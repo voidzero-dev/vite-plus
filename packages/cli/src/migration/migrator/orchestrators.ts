@@ -14,8 +14,8 @@ import {
   collectCatalogAdditions,
   collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
+  collectPackageSourceScanSignals,
   collectRetainedImportDependencies,
-  collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
   dropDeadOxlintPluginsDependency,
@@ -58,11 +58,8 @@ import {
   rewriteTsconfigTypes,
   rewriteYarnrcYml,
   setDirectViteEdge,
-  sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
-  usesVitestBrowserMode,
-  usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
   workspaceUsesWebdriverio,
   workspaceSupportsCatalog,
@@ -113,19 +110,21 @@ export function rewriteStandaloneProject(
   );
   // Source-tree scan signals are computed once here and reused below (and inside
   // projectUsesVitestDirectly / collectCatalogAdditions) so the source tree
-  // is traversed once each instead of repeatedly. They do not depend on
+  // is traversed once instead of repeatedly. They do not depend on
   // package.json contents and no scanned source files are mutated before they
   // are consumed, so the values match the previous lazy per-call scans exactly.
-  const providerSourceModes = collectProviderSourceModes(projectPath);
-  const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath);
-  const browserMode = usesVitestBrowserMode(projectPath);
+  const { providerSourceModes, browserMode, retainedModule, webdriverioProvider } =
+    collectPackageSourceScanSignals(projectPath);
+  const usesWebdriverio = workspaceUsesWebdriverioProvider(
+    projectPath,
+    undefined,
+    new Map([[projectPath, webdriverioProvider]]),
+  );
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
   );
-  const retainedVitestModule =
-    retainedImportDependencies.vitest.has(projectPath) ||
-    sourceTreeReferencesRetainedVitestModule(projectPath);
+  const retainedVitestModule = retainedImportDependencies.vitest.has(projectPath) || retainedModule;
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
@@ -167,8 +166,9 @@ export function rewriteStandaloneProject(
     scripts?: Record<string, string>;
     pnpm?: PnpmPackageJsonSettings;
   }>(packageJsonPath, (pkg) => {
-    shouldAllowBrowserProviderBuilds =
-      hasOwnWebdriverioDependency(pkg) || usesWebdriverioProvider(projectPath);
+    // The single scan above already holds the webdriverio source signal, so
+    // reuse it instead of a second scan of the tree.
+    shouldAllowBrowserProviderBuilds = hasOwnWebdriverioDependency(pkg) || webdriverioProvider;
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
     usesVitest = projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
       browserMode,
@@ -634,21 +634,22 @@ export function rewriteMonorepoProject(
     installConfig?: { hoistingLimits?: string };
   }>(packageJsonPath, (pkg) => {
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    // Compute the browser-mode and retained-module source scans once and reuse
-    // them across rewritePackageJson and projectUsesVitestDirectly: the scans do
-    // not depend on package.json and nothing mutates the source tree between
-    // these reads, so this is identical to the previous per-call scans.
-    const browserMode = usesVitestBrowserMode(projectPath);
+    // Compute the browser-mode, retained-module and provider source scans in a
+    // single traversal and reuse them across rewritePackageJson and
+    // projectUsesVitestDirectly: the scans do not depend on package.json and
+    // nothing mutates the source tree between these reads, so this is identical
+    // to the previous per-call scans.
+    const { browserMode, retainedModule, providerSourceModes } =
+      collectPackageSourceScanSignals(projectPath);
     const retainedVitestModule =
-      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
-      sourceTreeReferencesRetainedVitestModule(projectPath);
+      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) || retainedModule;
     // rewrite scripts in package.json
     extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
       skipStagedMigration,
       catalogDependencyResolver,
       vitestBrowserMode: browserMode,
-      providerSourceModes: collectProviderSourceModes(projectPath),
+      providerSourceModes,
       usesVitestDirectly: projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
         browserMode,
         retainedModule: retainedVitestModule,

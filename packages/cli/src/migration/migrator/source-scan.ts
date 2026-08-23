@@ -360,8 +360,54 @@ export function sourceTreeMatches(
   return scanDir(projectPath, true);
 }
 
+/**
+ * Evaluate several independent content predicates in one traversal.
+ *
+ * `sourceTreeMatches` reads each eligible source file once. Every predicate that
+ * has not matched yet sees that content, and the traversal stops when all
+ * predicates have matched. Each result equals the result of `sourceTreeMatches`
+ * for that predicate alone, so N predicates cost one pass instead of N.
+ */
+function sourceTreeMatchesEach(
+  projectPath: string,
+  predicates: ReadonlyArray<(content: string) => boolean>,
+): Array<boolean> {
+  const results = predicates.map(() => false);
+  let undecided = predicates.length;
+  if (undecided === 0) {
+    return results;
+  }
+  sourceTreeMatches(projectPath, (content) => {
+    for (const [index, matchesContent] of predicates.entries()) {
+      if (!results[index] && matchesContent(content)) {
+        results[index] = true;
+        undecided--;
+      }
+    }
+    return undecided === 0;
+  });
+  return results;
+}
+
+// A hint list as a content predicate, for a standalone scan or a combined one.
+function hintMatcher(hints: ReadonlyArray<string>): (content: string) => boolean {
+  return (content) => hints.some((hint) => content.includes(hint));
+}
+
 function sourceTreeReferencesAny(projectPath: string, hints: ReadonlyArray<string>): boolean {
-  return sourceTreeMatches(projectPath, (content) => hints.some((hint) => content.includes(hint)));
+  return sourceTreeMatches(projectPath, hintMatcher(hints));
+}
+
+// Source references that keep the upstream `vitest` package identity. The
+// combined scan and `sourceTreeReferencesRetainedVitestModule` share this
+// definition.
+function matchesRetainedVitestModule(content: string): boolean {
+  return (
+    /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    content.includes('vitest/package.json') ||
+    /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
+  );
 }
 
 function findPackageTsconfigFiles(projectPath: string): Array<string> {
@@ -402,14 +448,7 @@ export function hasNuxtTestUtilsDependency(pkg: DependencyBag): boolean {
 export function sourceTreeReferencesRetainedVitestModule(projectPath: string): boolean {
   return (
     findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig) ||
-    sourceTreeMatches(projectPath, (content) => {
-      return (
-        /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
-        content.includes('vitest/package.json') ||
-        /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
-        /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
-      );
-    })
+    sourceTreeMatches(projectPath, matchesRetainedVitestModule)
   );
 }
 
@@ -431,14 +470,72 @@ export function usesWebdriverioProvider(projectPath: string): boolean {
 // yet (e.g. a `vite.config.ts` importing the provider via a `vite-plus/test`
 // shim). Mirrors `usesWebdriverioProvider`'s scan for each provider.
 export function collectProviderSourceModes(projectPath: string) {
+  const matches = sourceTreeMatchesEach(
+    projectPath,
+    OPT_IN_BROWSER_PROVIDERS.map((provider) =>
+      hintMatcher(BROWSER_PROVIDER_SPECIFIER_HINTS[provider]),
+    ),
+  );
   const modes: Record<string, boolean> = {};
-  for (const provider of OPT_IN_BROWSER_PROVIDERS) {
-    modes[provider] = sourceTreeReferencesAny(
-      projectPath,
-      BROWSER_PROVIDER_SPECIFIER_HINTS[provider],
-    );
+  for (const [index, provider] of OPT_IN_BROWSER_PROVIDERS.entries()) {
+    modes[provider] = matches[index];
   }
   return modes;
+}
+
+/** The source-scan signals that the migration needs for one package. */
+export interface PackageSourceScanSignals {
+  /** @see usesVitestBrowserMode */
+  browserMode: boolean;
+  /** @see sourceTreeReferencesRetainedVitestModule */
+  retainedModule: boolean;
+  /** @see collectProviderSourceModes */
+  providerSourceModes: Record<string, boolean>;
+  /** @see usesWebdriverioProvider */
+  webdriverioProvider: boolean;
+}
+
+/**
+ * Collect every per-package source signal in one traversal of the package tree.
+ *
+ * `usesVitestBrowserMode`, `usesWebdriverioProvider`, each provider scan in
+ * `collectProviderSourceModes`, and `sourceTreeReferencesRetainedVitestModule`
+ * walk the same files with the same rules. Separate calls read every eligible
+ * source file once per signal. This function reads each file once, and every
+ * result equals the result of the separate call.
+ *
+ * A tsconfig that already settles the retained-module signal keeps its
+ * short-circuit: the scan then skips the source predicate for that signal.
+ */
+export function collectPackageSourceScanSignals(projectPath: string): PackageSourceScanSignals {
+  const retainedFromTsconfig = findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig);
+
+  const predicates = [
+    hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS),
+    hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS),
+    ...OPT_IN_BROWSER_PROVIDERS.map((provider) =>
+      hintMatcher(BROWSER_PROVIDER_SPECIFIER_HINTS[provider]),
+    ),
+  ];
+  if (!retainedFromTsconfig) {
+    predicates.push(matchesRetainedVitestModule);
+  }
+
+  const [browserMode, webdriverioProvider, ...rest] = sourceTreeMatchesEach(
+    projectPath,
+    predicates,
+  );
+  const providerSourceModes: Record<string, boolean> = {};
+  for (const [index, provider] of OPT_IN_BROWSER_PROVIDERS.entries()) {
+    providerSourceModes[provider] = rest[index];
+  }
+
+  return {
+    browserMode,
+    retainedModule: retainedFromTsconfig || rest[OPT_IN_BROWSER_PROVIDERS.length] === true,
+    providerSourceModes,
+    webdriverioProvider,
+  };
 }
 
 /**

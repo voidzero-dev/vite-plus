@@ -39,11 +39,16 @@ const WEBDRIVERIO_ALLOW_SIGNAL_DEPS = [WEBDRIVERIO_PEER_DEP, WEBDRIVERIO_PROVIDE
 export function workspaceUsesWebdriverioProvider(
   rootDir: string,
   packages?: Array<WorkspacePackage>,
+  // Optional precomputed `usesWebdriverioProvider` results keyed by absolute
+  // package path. A caller that already scanned a path reuses the result;
+  // unknown paths fall back to a fresh scan.
+  precomputedSourceScans?: ReadonlyMap<string, boolean>,
 ): boolean {
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))].some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
     return Boolean(
-      (pkg && findDeclaredSpec(pkg, WEBDRIVERIO_PROVIDER)) || usesWebdriverioProvider(dir),
+      (pkg && findDeclaredSpec(pkg, WEBDRIVERIO_PROVIDER)) ||
+      (precomputedSourceScans?.get(dir) ?? usesWebdriverioProvider(dir)),
     );
   });
 }
