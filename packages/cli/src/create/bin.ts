@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { styleText } from 'node:util';
 
 import {
   intro,
@@ -70,7 +69,7 @@ import {
   runViteInstall,
   selectPackageManager,
 } from '../utils/prompts.ts';
-import { accent, formatDuration, muted, log, printHeader, success } from '../utils/terminal.ts';
+import { accent, muted, log, printHeader, success } from '../utils/terminal.ts';
 import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
@@ -100,6 +99,7 @@ import { getRandomProjectName } from './random-name.ts';
 import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
+import { showCreateSummary } from './summary.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -267,66 +267,11 @@ function formatTemplateName(templateName: string) {
   return `${frameworkName} + ${isTypeScript ? 'TypeScript' : 'JavaScript'}`;
 }
 
-function getNextCommand(projectDir: string, command: string) {
-  if (!projectDir || projectDir === '.') {
-    return command;
-  }
-  return `cd ${formatProjectDirArgument(projectDir)} && ${command}`;
-}
-
-function formatProjectDirArgument(projectDir: string) {
-  const argument = projectDir.startsWith('-') ? `./${projectDir}` : projectDir;
-  return /^[A-Za-z0-9_@./\\-]+$/.test(argument) ? argument : JSON.stringify(argument);
-}
-
 function getCopilotSetupRoot(projectRoot: string, isExistingMonorepo: boolean) {
   if (!isExistingMonorepo) {
     return projectRoot;
   }
   return findGitRoot(projectRoot) ?? projectRoot;
-}
-
-function showCreateSummary(options: {
-  description?: string;
-  gitInitialized: boolean;
-  installSummary?: CommandRunSummary;
-  nextCommand: string;
-  packageManager: string;
-  packageManagerVersion: string;
-  projectDir: string;
-}) {
-  const {
-    description,
-    gitInitialized,
-    installSummary,
-    nextCommand,
-    packageManager,
-    packageManagerVersion,
-    projectDir,
-  } = options;
-
-  log(
-    `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${
-      description ? ` with ${description}` : ''
-    }`,
-  );
-  log(
-    `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
-  );
-  if (installSummary?.status === 'installed') {
-    log(
-      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(
-        installSummary.durationMs,
-      )}`,
-    );
-  }
-  if (gitInitialized) {
-    const git =
-      !projectDir || projectDir === '.' ? 'git' : `git -C ${formatProjectDirArgument(projectDir)}`;
-    const gitCommand = `${git} add -A && ${git} commit -m "chore: initial commit"`;
-    log(`${styleText('blue', '→')} Git (optional): ${accent(gitCommand)}`);
-  }
-  log(`${styleText('blue', '→')} Next: ${accent(nextCommand)}`);
 }
 
 async function main() {
@@ -772,6 +717,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const vpRunCommand = launcherPackageManager
     ? formatLocalVpCommand(packageManager, 'vp run')
     : 'vp run';
+  // A failed install leaves no local `vp` to reach, so those launches recover with the package manager itself.
+  const vpInstallCommand = launcherPackageManager ? `${packageManager} install` : 'vp install';
 
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
     editor: options.editor,
@@ -1010,10 +957,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // A scaffold around existing files formats only the files that it added.
   const formatProject = async (projectPath: string, merged: MergeResult | undefined) => {
     if (merged && merged.written.length === 0) {
-      return;
+      return undefined;
     }
     updateCreateProgress('Formatting code');
-    await runViteFmt(projectPath, options.interactive, merged?.written, {
+    return runViteFmt(projectPath, options.interactive, merged?.written, {
       silent: compactOutput,
     });
   };
@@ -1108,8 +1055,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       getInstallOptions(merged, hooksSetUp),
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
-    await formatProject(fullPath, merged);
-    return installSummary;
+    const fmtSummary = await formatProject(fullPath, merged);
+    return { installSummary, fmtSummary };
   };
 
   // Their migration needs an install first, which a staging area does not get.
@@ -1220,13 +1167,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(workPath, bundled.scope, compactOutput);
     }
     workspaceInfo.rootDir = fullPath;
-    const installSummary = await finishProject(staging, fullPath, workspaceInfo.packages);
+    const { installSummary, fmtSummary: monorepoFmtSummary } = await finishProject(
+      staging,
+      fullPath,
+      workspaceInfo.packages,
+    );
     clearCreateProgress();
     showCreateSummary({
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
       gitInitialized,
       installSummary,
-      nextCommand: getNextCommand(projectDir, vpRunCommand),
+      fmtSummary: monorepoFmtSummary,
+      runCommand: vpRunCommand,
+      installCommand: vpInstallCommand,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       projectDir,
@@ -1378,6 +1331,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   let installSummary: CommandRunSummary | undefined;
+  let fmtSummary: CommandRunSummary | undefined;
 
   // For templates that ship ESLint/Prettier, install template deps first so
   // `@oxlint/migrate` can resolve eslint.config.js's plugin imports, then
@@ -1555,7 +1509,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const fmtPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
-    await runViteFmt(workspaceInfo.rootDir, options.interactive, fmtPaths, {
+    fmtSummary = await runViteFmt(workspaceInfo.rootDir, options.interactive, fmtPaths, {
       silent: compactOutput,
     });
     // No git setup here: `resolveGitInit` always returns false inside an
@@ -1585,7 +1539,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         addFrameworkShim(workPath, framework);
       }
     }
-    installSummary = await finishProject(staging, fullPath);
+    ({ installSummary, fmtSummary } = await finishProject(staging, fullPath));
   }
 
   clearCreateProgress();
@@ -1593,7 +1547,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
     gitInitialized,
     installSummary,
-    nextCommand: getNextCommand(projectDir, vpRunCommand),
+    fmtSummary,
+    runCommand: vpRunCommand,
+    installCommand: vpInstallCommand,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,

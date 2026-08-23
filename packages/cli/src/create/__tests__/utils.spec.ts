@@ -14,6 +14,7 @@ import {
   formatTargetDir,
   getProjectDirFromPackageName,
   renameFiles,
+  resolveCreateCompletion,
   shouldConfigureEditorsForCreate,
 } from '../utils.ts';
 
@@ -494,5 +495,71 @@ describe('appendMissingGitignorePatterns', () => {
     appendMissingGitignorePatterns(gitignorePath, 'dist\n');
 
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
+  });
+});
+
+describe('resolveCreateCompletion', () => {
+  const installed = { durationMs: 1, exitCode: 0, status: 'installed' } as const;
+  const formatted = { durationMs: 1, exitCode: 0, status: 'formatted' } as const;
+  const failed = { durationMs: 1, exitCode: 1, status: 'failed' } as const;
+  const skipped = { durationMs: 0, status: 'skipped' } as const;
+  const commands = { runCommand: 'vp run', installCommand: 'vp install' };
+
+  it('reports success and suggests running the project when both steps pass', () => {
+    expect(
+      resolveCreateCompletion({ ...commands, installSummary: installed, fmtSummary: formatted }),
+    ).toEqual({
+      failures: [],
+      nextCommand: 'vp run',
+      exitCode: 0,
+    });
+  });
+
+  it('reports a failed install and suggests the recovery command', () => {
+    expect(
+      resolveCreateCompletion({ ...commands, installSummary: failed, fmtSummary: formatted }),
+    ).toEqual({
+      failures: ['Dependencies were not installed'],
+      nextCommand: 'vp install',
+      exitCode: 1,
+    });
+  });
+
+  it('reports a failed format but still suggests running the project', () => {
+    expect(
+      resolveCreateCompletion({ ...commands, installSummary: installed, fmtSummary: failed }),
+    ).toEqual({
+      failures: ['Code was not formatted'],
+      nextCommand: 'vp run',
+      exitCode: 1,
+    });
+  });
+
+  it('reports both failures in the order the steps ran', () => {
+    expect(
+      resolveCreateCompletion({ ...commands, installSummary: failed, fmtSummary: failed }),
+    ).toEqual({
+      failures: ['Dependencies were not installed', 'Code was not formatted'],
+      nextCommand: 'vp install',
+      exitCode: 1,
+    });
+  });
+
+  it('does not treat a skipped install as a failure', () => {
+    expect(
+      resolveCreateCompletion({ ...commands, installSummary: skipped, fmtSummary: formatted }),
+    ).toEqual({
+      failures: [],
+      nextCommand: 'vp run',
+      exitCode: 0,
+    });
+  });
+
+  it('does not treat a step that never ran as a failure', () => {
+    expect(resolveCreateCompletion(commands)).toEqual({
+      failures: [],
+      nextCommand: 'vp run',
+      exitCode: 0,
+    });
   });
 });
