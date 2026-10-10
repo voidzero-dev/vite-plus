@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
@@ -113,6 +114,7 @@ import {
   ensureGitignoreVsCodeEditorConfigs,
   formatLocalVpCommand,
   formatTargetDir,
+  moveDirKeepingExisting,
   shouldConfigureEditorsForCreate,
 } from './utils.ts';
 
@@ -163,6 +165,8 @@ const listTemplatesMessage = renderCliDoc({
 
 export interface Options {
   directory?: string;
+  /** Scaffold into a non-empty directory, keeping the files already there. */
+  force?: boolean;
   interactive: boolean;
   list: boolean;
   verbose: boolean;
@@ -185,6 +189,7 @@ function parseArgs() {
     templateName: parsed.templateName,
     options: {
       directory: parsed.directory,
+      force: parsed.force ?? false,
       interactive: parsed.interactive ?? defaultInteractive(),
       list: parsed.list ?? false,
       verbose: parsed.verbose ?? false,
@@ -517,6 +522,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       'The --directory option is only available for builtin and bundled @org templates',
       1,
     );
+  }
+  if (options.force && !isDirectScaffoldTemplate) {
+    cancelAndExit('The --force option is only available for builtin and bundled @org templates', 1);
   }
   if (selectedTemplateName === BuiltinTemplate.monorepo && isMonorepo) {
     promptLog.info(
@@ -910,6 +918,47 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   };
 
+  // Builtin and bundled templates are scaffolded by Vite+ itself, so they can
+  // be written into a directory that already has files without replacing them.
+  const checkScaffoldDir = (dir: string) =>
+    checkProjectDirExists(path.join(workspaceInfo.rootDir, dir), options.interactive, {
+      canKeepExisting: true,
+      keepExisting: options.force,
+    });
+
+  // Template tools refuse or empty a non-empty directory, so when the existing
+  // files must be kept, scaffold into a staging directory inside the target and
+  // move over only what is not already there.
+  const scaffoldInto = async (
+    dir: string,
+    keepExisting: boolean,
+    scaffold: (dir: string) => Promise<ExecutionWithProjectDir>,
+  ): Promise<ExecutionWithProjectDir> => {
+    if (!keepExisting) {
+      return await scaffold(dir);
+    }
+    const stagingDir = path
+      .join(dir, `.vite-plus-create-${randomBytes(4).toString('hex')}`)
+      .split(path.sep)
+      .join('/');
+    const stagingPath = path.join(workspaceInfo.rootDir, stagingDir);
+    try {
+      const result = await scaffold(stagingDir);
+      if (result.exitCode !== 0 || !result.projectDir) {
+        return result;
+      }
+      const kept = moveDirKeepingExisting(stagingPath, path.join(workspaceInfo.rootDir, dir));
+      if (kept.length > 0) {
+        pauseCreateProgress();
+        prompts.log.info(`Skipped template files that already exist: ${kept.join(', ')}`);
+        resumeCreateProgress();
+      }
+      return { ...result, projectDir: dir };
+    } finally {
+      fs.rmSync(stagingPath, { recursive: true, force: true });
+    }
+  };
+
   updateCreateProgress('Scaffolding project');
 
   // Discover template
@@ -947,18 +996,20 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // #region Handle monorepo template
   if (templateInfo.command === BuiltinTemplate.monorepo || isBundledMonorepo) {
     updateCreateProgress('Creating monorepo');
-    await checkProjectDirExists(path.join(workspaceInfo.rootDir, targetDir), options.interactive);
-    const result = isBundledMonorepo
-      ? await executeBundledTemplate(workspaceInfo, {
-          ...templateInfo,
-          packageName,
-          targetDir,
-        })
-      : await executeMonorepoTemplate(
-          workspaceInfo,
-          { ...templateInfo, packageName, targetDir },
-          { silent: compactOutput },
-        );
+    const keepExisting = await checkScaffoldDir(targetDir);
+    const result = await scaffoldInto(targetDir, keepExisting, (dir) =>
+      isBundledMonorepo
+        ? executeBundledTemplate(workspaceInfo, {
+            ...templateInfo,
+            packageName,
+            targetDir: dir,
+          })
+        : executeMonorepoTemplate(
+            workspaceInfo,
+            { ...templateInfo, packageName, targetDir: dir },
+            { silent: compactOutput },
+          ),
+    );
     const { projectDir } = result;
     if (result.exitCode !== 0 || !projectDir) {
       failCreateProgress('Scaffolding failed');
@@ -1057,14 +1108,16 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   let result: ExecutionWithProjectDir;
   if (templateInfo.type === TemplateType.bundled) {
     pauseCreateProgress();
-    await checkProjectDirExists(path.join(workspaceInfo.rootDir, targetDir), options.interactive);
+    const keepExisting = await checkScaffoldDir(targetDir);
     resumeCreateProgress();
     updateCreateProgress('Copying template files');
-    result = await executeBundledTemplate(workspaceInfo, {
-      ...templateInfo,
-      packageName,
-      targetDir,
-    });
+    result = await scaffoldInto(targetDir, keepExisting, (dir) =>
+      executeBundledTemplate(workspaceInfo, {
+        ...templateInfo,
+        packageName,
+        targetDir: dir,
+      }),
+    );
   } else if (templateInfo.type === TemplateType.builtin) {
     // prompt for package name if not provided
     if (!targetDir) {
@@ -1079,7 +1132,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         : selected.targetDir;
     }
     pauseCreateProgress();
-    await checkProjectDirExists(path.join(workspaceInfo.rootDir, targetDir), options.interactive);
+    const keepExisting = await checkScaffoldDir(targetDir);
     resumeCreateProgress();
     updateCreateProgress('Generating project');
     // The generator prompts for a description before writing files.
@@ -1087,14 +1140,16 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     if (isGenerator) {
       pauseCreateProgress();
     }
-    result = await executeBuiltinTemplate(
-      workspaceInfo,
-      {
-        ...templateInfo,
-        packageName,
-        targetDir,
-      },
-      { silent: compactOutput },
+    result = await scaffoldInto(targetDir, keepExisting, (dir) =>
+      executeBuiltinTemplate(
+        workspaceInfo,
+        {
+          ...templateInfo,
+          packageName,
+          targetDir: dir,
+        },
+        { silent: compactOutput },
+      ),
     );
     if (isGenerator) {
       resumeCreateProgress();

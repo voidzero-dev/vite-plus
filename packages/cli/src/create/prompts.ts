@@ -85,6 +85,16 @@ export function suggestAvailableTargetDir(defaultTargetDir: string, cwd: string)
   return suggestedTargetDir;
 }
 
+export interface CheckProjectDirOptions {
+  /**
+   * Whether the template can scaffold into a non-empty directory while keeping
+   * the files already there. Only templates that Vite+ scaffolds itself can.
+   */
+  canKeepExisting?: boolean;
+  /** `--force`: keep the existing files without prompting. */
+  keepExisting?: boolean;
+}
+
 function describeExistingTarget(projectDirFullPath: string, stats: fs.Stats) {
   if (stats.isSymbolicLink()) {
     let linkedPath: string;
@@ -123,15 +133,32 @@ function stripTrailingPathSeparators(targetPath: string) {
   return targetPath.slice(0, end);
 }
 
-export async function checkProjectDirExists(projectDirFullPath: string, interactive?: boolean) {
+/**
+ * Make sure the project directory can be scaffolded into.
+ *
+ * Returns `true` when the directory is not empty and its files must be kept.
+ */
+export async function checkProjectDirExists(
+  projectDirFullPath: string,
+  interactive?: boolean,
+  options?: CheckProjectDirOptions,
+): Promise<boolean> {
   const targetPath = stripTrailingPathSeparators(projectDirFullPath);
   const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
   if (!stats || (stats.isDirectory() && isEmpty(targetPath))) {
-    return;
+    return false;
+  }
+  const canKeepExisting = (options?.canKeepExisting ?? false) && stats.isDirectory();
+  if (canKeepExisting && options?.keepExisting) {
+    return true;
   }
   const { description, removeLabel } = describeExistingTarget(targetPath, stats);
   if (!interactive) {
-    log.info('Use --directory to specify a different location or remove the directory first');
+    log.info(
+      canKeepExisting
+        ? 'Use --directory to specify a different location, remove the directory first, or pass --force to keep the existing files'
+        : 'Use --directory to specify a different location or remove the directory first',
+    );
     cancelAndExit(description, 1);
   }
 
@@ -147,6 +174,14 @@ export async function checkProjectDirExists(projectDirFullPath: string, interact
         label: removeLabel,
         value: 'yes',
       },
+      ...(canKeepExisting
+        ? [
+            {
+              label: 'Keep existing files and continue',
+              value: 'keep',
+            },
+          ]
+        : []),
     ],
   });
 
@@ -158,9 +193,12 @@ export async function checkProjectDirExists(projectDirFullPath: string, interact
     case 'yes':
       clearTargetPath(targetPath, stats);
       break;
+    case 'keep':
+      return true;
     case 'no':
       cancelAndExit();
   }
+  return false;
 }
 
 function isEmpty(path: string) {
