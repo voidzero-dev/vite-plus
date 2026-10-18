@@ -53,7 +53,8 @@ pub fn is_bare_app_command(args: &[impl AsRef<str>]) -> bool {
 /// A declared field is sufficient. Vite reports invalid values after the
 /// command starts. Dev, build, and preview use the same union of configuration
 /// and source `index.html` signals.
-fn root_has_intent_signal(
+#[must_use]
+pub fn root_has_intent_signal(
     config: &vp_static_config::FieldMap,
     dir: &AbsolutePath,
     command: &str,
