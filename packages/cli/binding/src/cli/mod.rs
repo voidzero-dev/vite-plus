@@ -4,6 +4,7 @@
 //! It handles argument parsing, command dispatching, and orchestration of the task execution.
 
 mod execution;
+mod framework_note;
 mod handler;
 mod help;
 mod lifecycle_env;
@@ -73,6 +74,14 @@ async fn execute_direct_subcommand(
         AppTarget::CurrentDir(workspace_root) => (cwd.clone(), workspace_root, false),
     };
     let cwd = &cwd;
+
+    if framework_note::print(&subcommand, cwd)
+        && let SynthesizableSubcommand::Dev { args } = &mut subcommand
+    {
+        // Vite runs in a child process and cannot see the parent's output.
+        // Preserve the hint when its startup banner would clear the screen.
+        args.push("--clearScreen=false".into());
+    }
 
     // The resolver hands back the workspace root it already found whenever the
     // command runs in the unchanged cwd (never after a -C/elicitation
