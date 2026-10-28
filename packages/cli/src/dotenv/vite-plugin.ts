@@ -1,12 +1,12 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import type { Plugin, PluginOption, UserConfig } from 'vite';
+import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
-import { findPackageRoot, resolveVarlockCli, withVarlockDefaults } from './varlock.ts';
+import { pkgRoot } from '../utils/path.ts';
+import { resolveVarlockCli, withVarlockDefaults } from './varlock.ts';
 
 export interface DotenvOptions {
   /**
@@ -27,6 +27,9 @@ export interface DotenvOptions {
 export const DOTENV_SCHEMA_FILE = '.env.schema';
 
 const VARLOCK_IMPORT = /^varlock(?:\/|$)/;
+
+/** Resolving from vite-plus's own manifest reaches its direct dependencies under pnpm. */
+const VITE_PLUS_ANCHOR = path.join(pkgRoot, 'package.json');
 
 export function hasDotenvSchema(root: string): boolean {
   if (fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE))) {
@@ -54,31 +57,101 @@ export function findDependencyBinDir(
   return fs.existsSync(path.join(dir, platform === 'win32' ? `${bin}.cmd` : bin)) ? dir : undefined;
 }
 
+function pathKey(env: NodeJS.ProcessEnv): string {
+  return Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
+}
+
 export function prependPathEntry(
   env: NodeJS.ProcessEnv,
   dir: string,
   delimiter: string = path.delimiter,
 ): void {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
+  const key = pathKey(env);
   const entries = (env[key] ?? '').split(delimiter).filter(Boolean);
   if (!entries.includes(dir)) {
     env[key] = [dir, ...entries].join(delimiter);
   }
 }
 
+function restoreEnv(key: string, value: string | undefined): void {
+  if (value === undefined) {
+    delete process.env[key];
+  } else {
+    process.env[key] = value;
+  }
+}
+
+type VarlockIntegration = typeof import('@varlock/vite-integration');
+let varlockIntegration: Promise<VarlockIntegration> | undefined;
+
 /**
- * The varlock Vite integration runs the varlock CLI that it finds in
- * `node_modules/.bin` above the project root, then on PATH. Under pnpm, a
- * dependency of vite-plus has no link there, so put vite-plus's own bin
- * directory on PATH before the integration loads.
+ * Import the varlock Vite integration with the environment it needs. The
+ * integration copies `process.env` at import time and passes that copy to
+ * every varlock CLI call, so the changes are undone right after the import
+ * and do not reach other child processes:
+ *
+ * - varlock telemetry is off unless the user set it.
+ * - The integration runs the varlock CLI that it finds in `node_modules/.bin`
+ *   above the project root, then on PATH. Under pnpm, a dependency of
+ *   vite-plus has no link there, so vite-plus's own bin directory goes first
+ *   on PATH.
  */
-function prepareVarlockProcessEnv(modulePath: string): void {
+async function importVarlockIntegration(): Promise<VarlockIntegration> {
+  const key = pathKey(process.env);
+  const savedPath = process.env[key];
+  const savedTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
   process.env.VARLOCK_TELEMETRY_DISABLED ??= '1';
-  const vitePlusRoot = findPackageRoot(modulePath, 'vite-plus');
-  const binDir = vitePlusRoot && findDependencyBinDir(vitePlusRoot, 'varlock');
+  const binDir = findDependencyBinDir(pkgRoot, 'varlock');
   if (binDir) {
     prependPathEntry(process.env, binDir);
   }
+  try {
+    return await import('@varlock/vite-integration');
+  } finally {
+    restoreEnv(key, savedPath);
+    restoreEnv('VARLOCK_TELEMETRY_DISABLED', savedTelemetry);
+  }
+}
+
+/**
+ * The dotenv plugin group that owns each config resolution. Vite passes the
+ * same `ConfigEnv` object to every plugin's `apply` during one resolution, so
+ * the first group claims it and later copies stay out. Copies appear when
+ * configs compose, for example `mergeConfig(defineConfig(a), defineConfig(b))`.
+ */
+const resolutionOwners = new WeakMap<ConfigEnv, symbol>();
+
+function claimResolution(env: ConfigEnv, group: symbol): boolean {
+  const owner = resolutionOwners.get(env);
+  if (owner === undefined) {
+    resolutionOwners.set(env, group);
+    return true;
+  }
+  return owner === group;
+}
+
+/**
+ * Include `plugin` only for the group that owns the resolution, and only when
+ * the merged config, which `apply` receives, keeps the feature on. The plugin
+ * is changed in place: copies would lose properties that other tools read.
+ */
+export function gateDotenvPlugin(
+  plugin: Plugin,
+  group: symbol,
+  enabled: (options: DotenvOptions) => boolean = () => true,
+): Plugin {
+  const original = plugin.apply;
+  plugin.apply = (config, env) => {
+    const options = config.dotenv ?? {};
+    if (options.schema === false || !enabled(options) || !claimResolution(env, group)) {
+      return false;
+    }
+    if (typeof original === 'function') {
+      return original(config, env);
+    }
+    return original === undefined || original === env.command;
+  };
+  return plugin;
 }
 
 /**
@@ -88,20 +161,33 @@ function prepareVarlockProcessEnv(modulePath: string): void {
  * vite-plus depends on varlock. One copy also keeps `ENV` and the plugin state
  * together.
  */
-function varlockResolvePlugin(anchor: string): Plugin {
+export function varlockResolvePlugin(): Plugin {
   return {
     name: 'vite-plus:dotenv-resolve',
     enforce: 'pre',
     resolveId: {
       filter: { id: VARLOCK_IMPORT },
-      handler(source, importer, options) {
-        if (importer === anchor) {
-          return null;
-        }
-        return this.resolve(source, anchor, { ...options, skipSelf: true });
+      handler(source, _importer, options) {
+        return this.resolve(source, VITE_PLUS_ANCHOR, { ...options, skipSelf: true });
       },
     },
   };
+}
+
+export function scanFailureMessage(
+  result: Pick<SpawnSyncReturns<Buffer>, 'status' | 'signal' | 'error'>,
+  target: string,
+): string | undefined {
+  if (result.error) {
+    return `Could not run \`varlock scan\` on ${target}: ${result.error.message}`;
+  }
+  if (result.signal) {
+    return `\`varlock scan\` on ${target} was stopped by ${result.signal}.`;
+  }
+  if (result.status !== 0) {
+    return `\`varlock scan\` failed on ${target}: it found sensitive values from the env config, or it could not load the config. See its output above. To skip this check, set \`dotenv.scanBuildOutput: false\` in vite.config.ts.`;
+  }
+  return undefined;
 }
 
 function scanBuildOutputPlugin(): Plugin {
@@ -131,10 +217,9 @@ function scanBuildOutputPlugin(): Plugin {
           [resolveVarlockCli(), 'scan', '--include-ignored', target],
           { cwd: root, env: withVarlockDefaults(process.env), stdio: 'inherit' },
         );
-        if (result.status !== 0) {
-          this.error(
-            `Sensitive values from the env config were found in ${target}. Remove them from client code, or set \`dotenv.scanBuildOutput: false\` in vite.config.ts.`,
-          );
+        const message = scanFailureMessage(result, target);
+        if (message) {
+          this.error(message);
         }
       },
     },
@@ -144,22 +229,26 @@ function scanBuildOutputPlugin(): Plugin {
 async function loadDotenvPlugins(
   root: string,
   schemaFound: boolean,
-  options: DotenvOptions,
+  group: symbol,
 ): Promise<PluginOption[]> {
   if (!schemaFound) {
     throw new Error(
       `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` to create one.`,
     );
   }
-  const modulePath = fileURLToPath(import.meta.url);
-  prepareVarlockProcessEnv(modulePath);
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
-  const { varlockVitePlugin } = await import('@varlock/vite-integration');
+  varlockIntegration ??= importVarlockIntegration();
+  const { varlockVitePlugin } = await varlockIntegration;
+  const varlockPlugins = [varlockVitePlugin()].flat(Infinity).filter(Boolean) as Plugin[];
   return [
-    varlockResolvePlugin(modulePath),
-    varlockVitePlugin(),
-    ...(options.scanBuildOutput === false ? [] : [scanBuildOutputPlugin()]),
+    gateDotenvPlugin(varlockResolvePlugin(), group),
+    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group)),
+    gateDotenvPlugin(
+      scanBuildOutputPlugin(),
+      group,
+      (options) => options.scanBuildOutput !== false,
+    ),
   ];
 }
 
@@ -173,8 +262,7 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
   if (process.env[CONFIG_METADATA_ENV] === '1') {
     return [];
   }
-  const options = config.dotenv ?? {};
-  const schema = options.schema ?? 'auto';
+  const schema = config.dotenv?.schema ?? 'auto';
   if (schema === false) {
     return [];
   }
@@ -183,5 +271,5 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
   if (!schemaFound && schema === 'auto') {
     return [];
   }
-  return [loadDotenvPlugins(root, schemaFound, options)];
+  return [loadDotenvPlugins(root, schemaFound, Symbol('vite-plus:dotenv'))];
 }

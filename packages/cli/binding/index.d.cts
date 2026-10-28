@@ -3921,6 +3921,7 @@ export interface DotenvArgs {
   targets: Array<string>;
   staged: boolean;
   includeIgnored: boolean;
+  interactive: boolean;
   execCommand: Array<string>;
 }
 

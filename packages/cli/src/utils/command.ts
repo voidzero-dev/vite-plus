@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +14,12 @@ export interface RunCommandOptions {
    * config worker executing a blocking plugin factory) hangs the caller forever.
    */
   timeoutMs?: number;
+  /**
+   * Stay alive until the child exits: ignore SIGINT, which a terminal sends to
+   * the whole process group, and pass SIGTERM and SIGHUP on to the child.
+   * Without it, a supervisor that signals only this process orphans the child.
+   */
+  forwardSignals?: boolean;
 }
 
 export interface ExecutionResult {
@@ -102,17 +109,36 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
+/** Install the `forwardSignals` handlers for `child`. Returns the function that removes them. */
+export function forwardSignalsTo(child: Pick<ChildProcess, 'kill'>): () => void {
+  const ignore = () => {};
+  const forward = (signal: NodeJS.Signals) => {
+    child.kill(signal);
+  };
+  process.on('SIGINT', ignore);
+  process.on('SIGTERM', forward);
+  process.on('SIGHUP', forward);
+  return () => {
+    process.off('SIGINT', ignore);
+    process.off('SIGTERM', forward);
+    process.off('SIGHUP', forward);
+  };
+}
+
 export async function runCommand(options: RunCommandOptions): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
     stdio: 'inherit',
     cwd: options.cwd,
     env: options.envs,
   });
+  const stopForwarding = options.forwardSignals ? forwardSignalsTo(child) : undefined;
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
+      stopForwarding?.();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
+      stopForwarding?.();
       reject(err);
     });
   });
@@ -130,15 +156,18 @@ export async function runCommandCapturingStdout(
     cwd: options.cwd,
     env: options.envs,
   });
+  const stopForwarding = options.forwardSignals ? forwardSignalsTo(child) : undefined;
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
     child.stdout?.on('data', (data) => {
       stdout.push(data);
     });
     child.on('close', (code, signal) => {
+      stopForwarding?.();
       resolve({ exitCode: exitCodeFromClose(code, signal), stdout: Buffer.concat(stdout) });
     });
     child.on('error', (err) => {
+      stopForwarding?.();
       reject(err);
     });
   });
