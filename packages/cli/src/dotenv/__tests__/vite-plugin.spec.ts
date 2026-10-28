@@ -125,9 +125,15 @@ describe('dotenv Vite plugins', () => {
     ).toEqual(['vite-plus:dotenv-resolve', 'varlock-lifecycle', 'varlock-main']);
   });
 
-  it('fails when dotenv.schema is true and no schema exists', async () => {
-    const [plugins] = dotenvPlugins({ root, dotenv: { schema: true } });
-    await expect(plugins).rejects.toThrow('`dotenv.schema` is true');
+  it('requires a schema only when the merged config keeps dotenv.schema: true', () => {
+    const plugins = dotenvPlugins({ root, dotenv: { schema: true } }) as Plugin[];
+    expect(plugins.map((plugin) => plugin.name)).toEqual(['vite-plus:dotenv-require-schema']);
+    expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
+    expect(applied(plugins, { root, dotenv: { schema: true } }, buildEnv())).toEqual([
+      'vite-plus:dotenv-require-schema',
+    ]);
+    const config = plugins[0].config as () => void;
+    expect(() => config()).toThrow('`dotenv.schema` is true');
   });
 });
 
