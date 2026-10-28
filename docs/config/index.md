@@ -18,6 +18,7 @@ export default defineConfig({
   test: {},
   pack: {},
   staged: {},
+  dotenv: {},
 });
 ```
 
@@ -33,6 +34,7 @@ Vite+ extends the basic Vite configuration with these additions:
 - [`test`](/config/test) for Vitest
 - [`pack`](/config/pack) for tsdown
 - [`staged`](/config/staged) for staged-file checks
+- [`dotenv`](/config/dotenv) for `.env` schema loading and secret redaction
 - [`defaultPackage`](#defaultpackage) for the default target of bare app commands at a workspace root
 
 ## defaultPackage
