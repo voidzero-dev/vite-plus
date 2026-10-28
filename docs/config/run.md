@@ -469,28 +469,6 @@ tasks: {
 }
 ```
 
-### `dotenv`
-
-- **Type:** `boolean | string[]`
-- **Default:** `false`
-
-Inject variables from `.env.schema` and the local `.env` files into the task, and track them in its cache key. `true` selects every variable in the schema. An array uses the same pattern syntax as [`cache.env`](#cache-env).
-
-```ts [vite.config.ts]
-tasks: {
-  seed: {
-    command: 'node scripts/seed.ts',
-    dotenv: true,
-  },
-  deploy: {
-    command: 'node deploy.ts',
-    dotenv: ['DEPLOY_*', '!DEPLOY_TOKEN'],
-  },
-}
-```
-
-Public values are fingerprinted by value. Sensitive values are fingerprinted through a salted hash, so the plaintext never enters the cache store. See [Dotenv Config](/config/dotenv#task-option-run-tasks-name-dotenv) and [Env Files](/guide/dotenv#using-env-files-in-tasks).
-
 ### `cwd`
 
 - **Type:** `string`

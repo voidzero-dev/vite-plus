@@ -1,6 +1,15 @@
 {
   "schemaVersion": 1,
-  "versionExportIds": ["vite", "rolldown", "vitest", "oxfmt", "oxlint", "tsrs", "tsdown"],
+  "versionExportIds": [
+    "vite",
+    "rolldown",
+    "vitest",
+    "oxfmt",
+    "oxlint",
+    "tsrs",
+    "tsdown",
+    "varlock"
+  ],
   "nodes": [
     {
       "id": "vite-plus",
@@ -86,6 +95,17 @@
       "versionSource": {
         "type": "npm-dependency",
         "package": "tsrs"
+      }
+    },
+    {
+      "id": "varlock",
+      "name": "varlock",
+      "kind": "tool",
+      "delivery": ["dependency"],
+      "aliases": [],
+      "versionSource": {
+        "type": "npm-dependency",
+        "package": "varlock"
       }
     },
     {
@@ -201,6 +221,11 @@
     {
       "from": "vite-plus",
       "to": "oxfmt",
+      "relationship": "depends-on"
+    },
+    {
+      "from": "vite-plus",
+      "to": "varlock",
       "relationship": "depends-on"
     },
     {

@@ -360,7 +360,9 @@ mod tests {
     fn global_subcommands_produce_invalid_subcommand_error() {
         use clap::error::ErrorKind;
 
-        for subcommand in ["config", "create", "env", "hooks", "implode", "migrate", "upgrade"] {
+        for subcommand in
+            ["config", "create", "dotenv", "env", "hooks", "implode", "migrate", "upgrade"]
+        {
             let error = CLIArgs::try_parse_from(["vp", subcommand])
                 .expect_err(&format!("expected error for global subcommand '{subcommand}'"));
             assert_eq!(

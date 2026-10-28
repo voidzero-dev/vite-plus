@@ -70,6 +70,7 @@ export default defineConfig([
       bin: './src/bin.ts',
       index: './src/index.ts',
       'define-config': './src/define-config.ts',
+      env: './src/env.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
@@ -85,6 +86,7 @@ export default defineConfig([
       'sync-versions/bin': './src/sync-versions/bin.ts',
       version: './src/version.ts',
       'config/bin': './src/config/bin.ts',
+      'dotenv/bin': './src/dotenv/bin.ts',
       'hooks/bin': './src/hooks/bin.ts',
       'staged/bin': './src/staged/bin.ts',
       // `vpx <script>` loader: `--import` entry and its off-thread ESM hooks

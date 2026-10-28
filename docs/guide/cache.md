@@ -83,7 +83,7 @@ tasks: {
 
 To pass a variable to the task **without** affecting cache behavior, use [`cache.untrackedEnv`](/config/run#cache-untrackedenv). This is useful for variables like `CI` or `GITHUB_ACTIONS` that should be available in the task, but do not affect caching behavior.
 
-Values from `.env` files are not passed through either. When the project has a `.env.schema` file, set [`dotenv`](/config/run#dotenv) on the task to inject and track them. See [Env Files](/guide/dotenv#using-env-files-in-tasks).
+Values from `.env` files are not passed through either. When the project has a `.env.schema` file, run the task's command through `vp dotenv exec --` to give it the resolved values. See [Env Files](/guide/dotenv#using-env-files-in-tasks).
 
 See [Run Config](/config/run#cache-env) for details on wildcard patterns and the full list of automatically passed-through variables.
 
