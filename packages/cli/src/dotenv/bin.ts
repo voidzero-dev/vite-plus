@@ -38,6 +38,7 @@ async function main(): Promise<number> {
     args: [cli, ...invocation.argv],
     cwd,
     envs: withVarlockDefaults(process.env),
+    forwardSignals: true,
   };
 
   if (invocation.output === 'inherit') {
