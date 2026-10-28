@@ -31,6 +31,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
+import { dotenvPlugins, type DotenvOptions } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
 import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';
 import type { RunConfig } from './run-config.ts';
@@ -86,6 +87,11 @@ declare module 'vite' {
     run?: RunConfig;
 
     staged?: StagedConfig;
+
+    /**
+     * Load and validate `.env` files against `.env.schema`.
+     */
+    dotenv?: DotenvOptions;
 
     /**
      * Options for `vp create`.
@@ -976,20 +982,32 @@ function injectPlugin<T extends UserConfig>(config: T): T {
   };
 }
 
+/**
+ * A root config also loads `.env.schema`. Projects and nested test projects
+ * share the root's env, so they do not load it again.
+ */
+function injectRootPlugins<T extends UserConfig>(config: T): T {
+  const injected = injectPlugin(config);
+  const dotenv = dotenvPlugins(injected);
+  return dotenv.length === 0
+    ? injected
+    : { ...injected, plugins: [...(injected.plugins ?? []), ...dotenv] };
+}
+
 function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
       const result = config(env);
       if (types.isPromise(result)) {
-        return result.then(injectPlugin);
+        return result.then(injectRootPlugins);
       }
-      return injectPlugin(result);
+      return injectRootPlugins(result);
     };
   }
   if (types.isPromise(config)) {
-    return config.then(injectPlugin);
+    return config.then(injectRootPlugins);
   }
-  return injectPlugin(config);
+  return injectRootPlugins(config);
 }
 
 /**

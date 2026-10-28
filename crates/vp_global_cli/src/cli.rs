@@ -118,6 +118,13 @@ pub enum Commands {
         args: Vec<String>,
     },
 
+    /// Manage .env files with a validated .env.schema
+    #[command(disable_help_flag = true)]
+    Dotenv {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
     // =========================================================================
     // Category C: Local CLI Delegation (forwarded to the local vite-plus CLI)
     // =========================================================================
@@ -1157,6 +1164,8 @@ pub async fn run_command_with_options(
         Commands::Hooks { args } => commands::hooks::execute(cwd, &args, raw_subcommand).await,
 
         Commands::Staged { args } => commands::staged::execute(cwd, &args, raw_subcommand).await,
+
+        Commands::Dotenv { args } => commands::dotenv::execute(cwd, &args, raw_subcommand).await,
 
         // Category C: Local CLI Delegation (forwarded to the local vite-plus CLI)
         Commands::Dev { args } => {

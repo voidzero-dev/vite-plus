@@ -1,0 +1,185 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { DotenvArgs } from '../../../binding/index.js';
+import {
+  buildVarlockInvocation,
+  findPackageRoot,
+  formatCheckPassMessage,
+  hasVarlockDependency,
+  parseLoadOutput,
+  renderMaskedValues,
+  withVarlockDefaults,
+} from '../varlock.ts';
+
+function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>): DotenvArgs {
+  return {
+    format: 'env',
+    reveal: false,
+    targets: [],
+    staged: false,
+    includeIgnored: false,
+    execCommand: [],
+    ...overrides,
+  };
+}
+
+describe('buildVarlockInvocation', () => {
+  it('maps init to varlock init', () => {
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }))).toEqual({
+      argv: ['init'],
+      output: 'inherit',
+    });
+  });
+
+  it('validates with redacted JSON so check never prints values', () => {
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }))).toEqual({
+      argv: ['load', '--format', 'json', '--agent', '--env', 'production'],
+      output: 'check',
+    });
+  });
+
+  it('masks print output unless --reveal is passed', () => {
+    for (const format of ['env', 'json', 'shell'] as const) {
+      expect(buildVarlockInvocation(dotenvArgs({ command: 'print', format }))).toEqual({
+        argv: ['load', '--format', 'json', '--agent'],
+        output: 'masked',
+      });
+      expect(
+        buildVarlockInvocation(dotenvArgs({ command: 'print', format, reveal: true })),
+      ).toEqual({ argv: ['load', '--format', format], output: 'inherit' });
+    }
+  });
+
+  it('explains one key, or lists every item through the pretty load output', () => {
+    expect(
+      buildVarlockInvocation(dotenvArgs({ command: 'explain', key: 'API_URL', env: 'test' })),
+    ).toEqual({ argv: ['explain', 'API_URL', '--env', 'test'], output: 'inherit' });
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'explain' }))).toEqual({
+      argv: ['load'],
+      output: 'inherit',
+    });
+  });
+
+  it('passes scan flags before the targets', () => {
+    expect(
+      buildVarlockInvocation(
+        dotenvArgs({ command: 'scan', targets: ['dist'], staged: true, includeIgnored: true }),
+      ),
+    ).toEqual({ argv: ['scan', '--staged', '--include-ignored', 'dist'], output: 'inherit' });
+  });
+
+  it('maps exec to varlock run and keeps the command after --', () => {
+    expect(
+      buildVarlockInvocation(
+        dotenvArgs({ command: 'exec', execCommand: ['node', '--inspect', 'a.ts'] }),
+      ),
+    ).toEqual({ argv: ['run', '--', 'node', '--inspect', 'a.ts'], output: 'inherit' });
+  });
+});
+
+describe('renderMaskedValues', () => {
+  const values = {
+    API_URL: 'http://localhost:3000',
+    API_PORT: 3000,
+    DEBUG: false,
+    GREETING: 'hello "world"',
+    STRIPE_SECRET_KEY: 'sk▒▒▒▒▒',
+    EMPTY: null,
+  };
+
+  it('renders dotenv lines and quotes values that need it', () => {
+    expect(renderMaskedValues(values, 'env')).toBe(
+      [
+        'API_URL=http://localhost:3000',
+        'API_PORT=3000',
+        'DEBUG=false',
+        'GREETING="hello \\"world\\""',
+        'STRIPE_SECRET_KEY="sk▒▒▒▒▒"',
+        'EMPTY=',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('renders shell exports with single quotes', () => {
+    expect(renderMaskedValues({ A: "it's", B: 'plain' }, 'shell')).toBe(
+      "export A='it'\\''s'\nexport B=plain\n",
+    );
+  });
+
+  it('renders JSON as is', () => {
+    expect(renderMaskedValues({ A: 1 }, 'json')).toBe('{\n  "A": 1\n}\n');
+  });
+
+  it('prints nothing for an empty config', () => {
+    expect(renderMaskedValues({}, 'env')).toBe('');
+  });
+});
+
+describe('parseLoadOutput', () => {
+  it('accepts a JSON object only', () => {
+    expect(parseLoadOutput('{"A":"1"}')).toEqual({ A: '1' });
+    expect(parseLoadOutput('[1]')).toBeUndefined();
+    expect(parseLoadOutput('not json')).toBeUndefined();
+  });
+});
+
+describe('formatCheckPassMessage', () => {
+  it('counts config items', () => {
+    expect(formatCheckPassMessage({ A: 1, B: 2 })).toBe('Found no errors in 2 config items');
+    expect(formatCheckPassMessage({ A: 1 })).toBe('Found no errors in 1 config item');
+    expect(formatCheckPassMessage(undefined)).toBe('Found no errors in the env config');
+  });
+});
+
+describe('withVarlockDefaults', () => {
+  it('turns telemetry off unless the user set the variable', () => {
+    expect(withVarlockDefaults({ PATH: '/bin' })).toEqual({
+      PATH: '/bin',
+      VARLOCK_TELEMETRY_DISABLED: '1',
+    });
+    const env = { VARLOCK_TELEMETRY_DISABLED: '0' };
+    expect(withVarlockDefaults(env)).toBe(env);
+  });
+});
+
+describe('package lookups', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('finds the package root by name', () => {
+    const pkg = path.join(dir, 'node_modules', 'varlock');
+    fs.mkdirSync(path.join(pkg, 'dist', 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"varlock"}');
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"app"}');
+
+    expect(findPackageRoot(path.join(pkg, 'dist', 'runtime', 'env.cjs'), 'varlock')).toBe(pkg);
+    expect(findPackageRoot(path.join(pkg, 'dist', 'runtime', 'env.cjs'), 'app')).toBe(dir);
+    expect(findPackageRoot(path.join(dir, 'file.js'), 'missing')).toBeUndefined();
+  });
+
+  it('detects varlock only in dependencies, like varlock init', () => {
+    expect(hasVarlockDependency(dir)).toBe(false);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ devDependencies: { varlock: '^1.0.0' } }),
+    );
+    expect(hasVarlockDependency(dir)).toBe(false);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ dependencies: { varlock: '^1.0.0' } }),
+    );
+    expect(hasVarlockDependency(dir)).toBe(true);
+  });
+});
