@@ -10,7 +10,6 @@ import { pkgRoot } from '../../utils/path.ts';
 import {
   dotenvPlugins,
   findDependencyBinDir,
-  hasDotenvSchema,
   prependPathEntry,
   scanFailureMessage,
   varlockResolvePlugin,
@@ -59,16 +58,13 @@ describe('dotenv Vite plugins', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('detects .env.schema or a varlock.loadPath in package.json', () => {
-    expect(hasDotenvSchema(root)).toBe(false);
+  it('detects a schema through varlock.loadPath in package.json', async () => {
+    expect(dotenvPlugins({ root })).toEqual([]);
     fs.writeFileSync(
       path.join(root, 'package.json'),
       JSON.stringify({ varlock: { loadPath: './env/' } }),
     );
-    expect(hasDotenvSchema(root)).toBe(true);
-    fs.rmSync(path.join(root, 'package.json'));
-    fs.writeFileSync(path.join(root, '.env.schema'), '# @defaultSensitive=false\n# ---\n');
-    expect(hasDotenvSchema(root)).toBe(true);
+    expect(await loadPlugins({ root })).not.toHaveLength(0);
   });
 
   it('adds nothing without a schema', () => {
@@ -144,7 +140,9 @@ describe('varlockResolvePlugin', () => {
     };
     expect(hook.filter.id.test('varlock')).toBe(true);
     expect(hook.filter.id.test('varlock/env')).toBe(true);
+    expect(hook.filter.id.test('vite-plus/env')).toBe(true);
     expect(hook.filter.id.test('varlock-plugin')).toBe(false);
+    expect(hook.filter.id.test('vite-plus/test')).toBe(false);
 
     const resolve = vi.fn(async () => ({ id: '/resolved/env.js' }));
     const result = await hook.handler.call({ resolve }, 'varlock/env', '/app/src/main.ts', {
@@ -155,6 +153,30 @@ describe('varlockResolvePlugin', () => {
       ssr: true,
       skipSelf: true,
     });
+  });
+
+  it('resolves vite-plus/env to the same varlock/env module', async () => {
+    const hook = varlockResolvePlugin().resolveId as {
+      handler: (this: unknown, source: string, importer: string, options: object) => unknown;
+    };
+    const resolve = vi.fn(async () => ({ id: '/resolved/env.js' }));
+    await hook.handler.call({ resolve }, 'vite-plus/env', '/app/src/main.ts', {});
+    expect(resolve).toHaveBeenCalledWith('varlock/env', path.join(pkgRoot, 'package.json'), {
+      skipSelf: true,
+    });
+  });
+
+  it('bundles varlock in server environments only', () => {
+    const configEnvironment = varlockResolvePlugin().configEnvironment as (
+      name: string,
+      config: { consumer?: 'client' | 'server' },
+    ) => unknown;
+    expect(configEnvironment('ssr', {})).toEqual({ resolve: { noExternal: ['varlock'] } });
+    expect(configEnvironment('worker', { consumer: 'server' })).toEqual({
+      resolve: { noExternal: ['varlock'] },
+    });
+    expect(configEnvironment('client', {})).toBeUndefined();
+    expect(configEnvironment('browser', { consumer: 'client' })).toBeUndefined();
   });
 });
 

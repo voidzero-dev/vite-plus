@@ -10,7 +10,9 @@ import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorMsg, passMsg, warnMsg } from '../utils/terminal.ts';
 import {
   buildVarlockInvocation,
+  DOTENV_SCHEMA_FILE,
   formatCheckPassMessage,
+  hasDotenvSchema,
   hasVarlockDependency,
   parseLoadOutput,
   renderMaskedValues,
@@ -22,6 +24,15 @@ async function main(): Promise<number> {
   const args = unwrapCliParseOutcome(parseDotenvArgs(process.argv.slice(3)));
   const invocation = buildVarlockInvocation(args);
   const cwd = process.cwd();
+
+  // Without a schema, varlock loads an empty config and every command
+  // succeeds, so a misplaced `check` or `scan` would pass without checking.
+  if (args.command !== 'init' && !hasDotenvSchema(cwd)) {
+    errorMsg(
+      `No ${DOTENV_SCHEMA_FILE} in ${cwd}, and its package.json sets no \`varlock.loadPath\`. Run this command from the project root, or run \`vp dotenv init\` to create a schema.`,
+    );
+    return 1;
+  }
 
   let cli: string;
   try {

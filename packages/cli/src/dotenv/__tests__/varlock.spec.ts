@@ -9,6 +9,7 @@ import {
   buildVarlockInvocation,
   findPackageRoot,
   formatCheckPassMessage,
+  hasDotenvSchema,
   hasVarlockDependency,
   parseLoadOutput,
   renderMaskedValues,
@@ -139,6 +140,13 @@ describe('parseLoadOutput', () => {
   it('skips lines that varlock prints before the JSON object', () => {
     expect(parseLoadOutput('warning: plugin is outdated\n{\n  "A": "1"\n}\n')).toEqual({ A: '1' });
   });
+
+  it('skips lines that varlock prints after the JSON object', () => {
+    expect(parseLoadOutput('{\n  "A": "1"\n}\nA new varlock version is available\n')).toEqual({
+      A: '1',
+    });
+    expect(parseLoadOutput('note: cached\n{"A":"1"}\ndone\n')).toEqual({ A: '1' });
+  });
 });
 
 describe('formatCheckPassMessage', () => {
@@ -169,6 +177,18 @@ describe('package lookups', () => {
 
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('detects .env.schema or a varlock.loadPath in package.json', () => {
+    expect(hasDotenvSchema(dir)).toBe(false);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ varlock: { loadPath: './env/' } }),
+    );
+    expect(hasDotenvSchema(dir)).toBe(true);
+    fs.rmSync(path.join(dir, 'package.json'));
+    fs.writeFileSync(path.join(dir, '.env.schema'), '# @defaultSensitive=false\n# ---\n');
+    expect(hasDotenvSchema(dir)).toBe(true);
   });
 
   it('finds the package root by name', () => {
