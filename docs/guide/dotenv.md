@@ -45,6 +45,8 @@ vp dotenv init
 
 `varlock init` also adds `varlock` to the `dependencies` in `package.json`. Vite+ already bundles varlock, so `vp dotenv init` prints a warning when this happens. Remove the extra copy with `vp remove varlock`.
 
+In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
+
 From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error, and `vp build` stops with exit code 1. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
 
 ```ts [src/api.ts]
@@ -101,6 +103,8 @@ APP_ENV=staging vp build
 Vite's `--mode` flag does not change the varlock environment.
 
 To keep the schema somewhere other than the project root, set `varlock.loadPath` in `package.json`. Vite's `envDir` option is not supported while a schema is active.
+
+Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in the directory where you run `vp`. A root given on the command line, as in `vp dev ./app`, is not part of this check, so run `vp` from the project directory or use `vp -C ./app dev`.
 
 ## Sensitive values
 

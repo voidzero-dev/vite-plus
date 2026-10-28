@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -15,7 +16,7 @@ export interface RunCommandOptions {
   timeoutMs?: number;
 }
 
-/** Options of `runCommand`, which shows the output of the child in the terminal. */
+/** Options of the runners that keep the child attached to the terminal. */
 export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
   /**
    * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
@@ -119,32 +120,37 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
+/** Install the `outliveSignals` handlers for `child`. Returns the function that removes them. */
+export function outliveSignalsWith(child: Pick<ChildProcess, 'kill'>): () => void {
+  const forward = (signal: NodeJS.Signals) => {
+    child.kill(signal);
+  };
+  process.on('SIGINT', ignoreInterrupt);
+  for (const signal of FORWARDED_SIGNALS) {
+    process.on(signal, forward);
+  }
+  return () => {
+    process.off('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.off(signal, forward);
+    }
+  };
+}
+
 export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
     stdio: 'inherit',
     cwd: options.cwd,
     env: options.envs,
   });
-  const forward = (signal: NodeJS.Signals) => child.kill(signal);
-  if (options.outliveSignals) {
-    process.on('SIGINT', ignoreInterrupt);
-    for (const signal of FORWARDED_SIGNALS) {
-      process.on(signal, forward);
-    }
-  }
-  const stopOutliving = () => {
-    process.off('SIGINT', ignoreInterrupt);
-    for (const signal of FORWARDED_SIGNALS) {
-      process.off(signal, forward);
-    }
-  };
+  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
-      stopOutliving();
+      stopOutliving?.();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
-      stopOutliving();
+      stopOutliving?.();
       reject(err);
     });
   });
@@ -155,22 +161,25 @@ export async function runCommand(options: RunInteractiveCommandOptions): Promise
  * prompt (for example, a secret-manager sign-in) and report errors live.
  */
 export async function runCommandCapturingStdout(
-  options: RunCommandOptions,
+  options: RunInteractiveCommandOptions,
 ): Promise<ExecutionResult & { stdout: Buffer }> {
   const child = spawn(options.command, options.args, {
     stdio: ['inherit', 'pipe', 'inherit'],
     cwd: options.cwd,
     env: options.envs,
   });
+  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise((resolve, reject) => {
-    const stdout: Buffer[] = [];
-    child.stdout?.on('data', (data) => {
+    const stdout: Array<Buffer> = [];
+    child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
     });
     child.on('close', (code, signal) => {
+      stopOutliving?.();
       resolve({ exitCode: exitCodeFromClose(code, signal), stdout: Buffer.concat(stdout) });
     });
     child.on('error', (err) => {
+      stopOutliving?.();
       reject(err);
     });
   });
