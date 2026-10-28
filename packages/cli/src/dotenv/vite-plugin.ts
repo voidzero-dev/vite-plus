@@ -6,7 +6,12 @@ import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { pkgRoot } from '../utils/path.ts';
-import { resolveVarlockCli, withVarlockDefaults } from './varlock.ts';
+import {
+  DOTENV_SCHEMA_FILE,
+  hasDotenvSchema,
+  resolveVarlockCli,
+  withVarlockDefaults,
+} from './varlock.ts';
 
 export interface DotenvOptions {
   /**
@@ -24,24 +29,11 @@ export interface DotenvOptions {
   scanBuildOutput?: boolean;
 }
 
-export const DOTENV_SCHEMA_FILE = '.env.schema';
-
-const VARLOCK_IMPORT = /^varlock(?:\/|$)/;
+const VITE_PLUS_ENV = 'vite-plus/env';
+const VARLOCK_IMPORT = /^(?:varlock(?:\/|$)|vite-plus\/env$)/;
 
 /** Resolving from vite-plus's own manifest reaches its direct dependencies under pnpm. */
 const VITE_PLUS_ANCHOR = path.join(pkgRoot, 'package.json');
-
-export function hasDotenvSchema(root: string): boolean {
-  if (fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE))) {
-    return true;
-  }
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
-    return Boolean(manifest?.varlock?.loadPath);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * The bin directory that the package manager links for the dependencies of
@@ -155,20 +147,35 @@ export function gateDotenvPlugin(
 }
 
 /**
- * Resolve `varlock` and `varlock/*` from vite-plus, not from the importer.
- * The integration's SSR init code and user code that follows the varlock docs
- * import `varlock/env`, which a pnpm project cannot resolve when only
- * vite-plus depends on varlock. One copy also keeps `ENV` and the plugin state
- * together.
+ * Resolve `varlock`, `varlock/*`, and `vite-plus/env` to the varlock that
+ * vite-plus depends on, not from the importer.
+ *
+ * - The integration's SSR init code and user code that follows the varlock
+ *   docs import `varlock/env`, which a pnpm project cannot resolve when only
+ *   vite-plus depends on varlock.
+ * - `vite-plus/env` re-exports `varlock/env`. Resolving it to the same module
+ *   keeps one varlock runtime per environment, the one that the SSR init code
+ *   initializes.
+ * - Server environments externalize dependencies and resolve them again from
+ *   the importer at run time, which skips this hook. varlock is therefore
+ *   bundled (`noExternal`) in server environments, so the server output does
+ *   not import it at run time.
  */
 export function varlockResolvePlugin(): Plugin {
   return {
     name: 'vite-plus:dotenv-resolve',
     enforce: 'pre',
+    configEnvironment(name, config) {
+      if (name === 'client' || config.consumer === 'client') {
+        return undefined;
+      }
+      return { resolve: { noExternal: ['varlock'] } };
+    },
     resolveId: {
       filter: { id: VARLOCK_IMPORT },
       handler(source, _importer, options) {
-        return this.resolve(source, VITE_PLUS_ANCHOR, { ...options, skipSelf: true });
+        const target = source === VITE_PLUS_ENV ? 'varlock/env' : source;
+        return this.resolve(target, VITE_PLUS_ANCHOR, { ...options, skipSelf: true });
       },
     },
   };
