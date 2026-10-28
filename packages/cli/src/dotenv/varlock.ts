@@ -6,6 +6,25 @@ import { resolveBundled } from '../utils/constants.ts';
 
 export type DotenvFormat = 'env' | 'json' | 'shell';
 
+export const DOTENV_SCHEMA_FILE = '.env.schema';
+
+/**
+ * Whether varlock has a schema to load in `root`: a `.env.schema` file, or a
+ * `varlock.loadPath` in `package.json`, which varlock reads from the working
+ * directory.
+ */
+export function hasDotenvSchema(root: string): boolean {
+  if (fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE))) {
+    return true;
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
+    return Boolean(manifest?.varlock?.loadPath);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * How `vp dotenv` runs the varlock CLI and handles its stdout.
  *
@@ -133,15 +152,25 @@ function parseJsonObject(text: string): Record<string, unknown> | undefined {
 
 /**
  * Parse the JSON object that `varlock load --format json` prints. varlock may
- * write other lines (such as plugin warnings) to stdout before it.
+ * write other lines (such as plugin warnings) to stdout before or after it.
  */
 export function parseLoadOutput(stdout: string): Record<string, unknown> | undefined {
   const whole = parseJsonObject(stdout);
   if (whole) {
     return whole;
   }
-  const start = stdout.search(/^\{/m);
-  return start > 0 ? parseJsonObject(stdout.slice(start)) : undefined;
+  const lines = stdout.split(/\r?\n/);
+  const first = lines.findIndex((line) => line.startsWith('{'));
+  if (first === -1) {
+    return undefined;
+  }
+  for (let end = lines.length; end > first; end--) {
+    const parsed = parseJsonObject(lines.slice(first, end).join('\n'));
+    if (parsed) {
+      return parsed;
+    }
+  }
+  return undefined;
 }
 
 export function formatCheckPassMessage(values: Record<string, unknown> | undefined): string {

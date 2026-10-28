@@ -132,18 +132,20 @@ vp dotenv check
 
 `--env <name>` selects an environment when the schema does not use `@currentEnv`. With `@currentEnv`, set its variable instead, for example `APP_ENV=production vp dotenv check`.
 
+Every `vp dotenv` command except `init` fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything.
+
 ### `vp dotenv print`
 
 Print the resolved values for other tools. Sensitive values are masked unless you pass `--reveal`:
 
 ```bash
-vp dotenv print                        # KEY=value lines, secrets masked
-vp dotenv print --format json          # a JSON object
-vp dotenv print --format shell         # export KEY=value lines for `eval`
-vp dotenv print --reveal --format env  # plaintext, for a deploy step that needs it
+vp dotenv print                           # KEY=value lines, secrets masked
+vp dotenv print --format json             # a JSON object, secrets masked
+vp dotenv print --reveal --format shell   # export lines in plaintext, for `eval`
+vp dotenv print --reveal --format env     # plaintext, for a deploy step that needs it
 ```
 
-Treat `--reveal` output like the contents of `.env.local`: do not send it to a log.
+Masked output is for reading. Do not `eval` it: the shell would get the masked placeholders instead of the values. Treat `--reveal` output like the contents of `.env.local`: do not send it to a log.
 
 ### `vp dotenv explain`
 
@@ -191,7 +193,22 @@ export default defineConfig({
 });
 ```
 
-The task cache already tracks the `.env` files that the command reads, so a changed value runs the task again. Tasks that run `vp dev`, `vp build`, or `vp test` need no wrapper: those commands load the schema themselves.
+The task cache already tracks the `.env` files that the command reads, so a changed value runs the task again. Tasks that run `vp dev`, `vp build`, or `vp test` need no wrapper, because those commands load the schema themselves.
+
+The clean environment also hides variables that come from your shell or from CI, such as the `@currentEnv` variable (`APP_ENV`) or secrets that CI injects. Inside a task, varlock cannot see them until you pass them through. Put `APP_ENV` in [`cache.env`](/config/run#cache-env), so that a change runs the task again. Put secrets in [`cache.untrackedEnv`](/config/run#cache-untrackedenv), so that their values stay out of the cache key. A change to an untracked value does not run the task again.
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    tasks: {
+      build: {
+        command: 'vp build',
+        cache: { env: ['APP_ENV'], untrackedEnv: ['STRIPE_SECRET_KEY'] },
+      },
+    },
+  },
+});
+```
 
 ## Commit hooks and CI
 
@@ -206,7 +223,7 @@ In CI, run `vp dotenv check` before the build. See [Commit Hooks](/guide/commit-
 
 ## Server-side rendering
 
-The varlock integration adds startup code to server entry points, and that code imports varlock at runtime. When you deploy a server build, install `varlock` as a dependency of the server package, and start the server with `vp dotenv exec --` so that the resolved environment is present.
+The varlock integration adds startup code to server entry points. Vite+ bundles varlock's runtime into server builds, so the server output does not need `varlock` at run time. The startup code reads the resolved environment that `varlock run` injects, so start the server with `vp dotenv exec --`, or install `varlock` and use `varlock run --`.
 
 ## Coding agents
 
