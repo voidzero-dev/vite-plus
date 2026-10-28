@@ -5,7 +5,12 @@ import { PassThrough } from 'node:stream';
 import spawn from 'cross-spawn';
 import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { runCommand, runCommandSilently } from '../command.ts';
+import {
+  outliveSignalsWith,
+  runCommand,
+  runCommandCapturingStdout,
+  runCommandSilently,
+} from '../command.ts';
 
 vi.mock('cross-spawn', { spy: true });
 
@@ -124,4 +129,35 @@ describe('command runners', () => {
       expect(result.exitCode).toBe(132);
     },
   );
+
+  it('captures stdout while stderr stays attached', async () => {
+    const result = await runCommandCapturingStdout({
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write("{}"); process.exit(2)'],
+      cwd: process.cwd(),
+      envs: process.env,
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).toBe('{}');
+  });
+});
+
+function signalListenerCounts(): Array<number> {
+  return (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
+}
+
+describe('outliveSignalsWith', () => {
+  it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
+    const before = signalListenerCounts();
+    const child = { kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => true) };
+
+    const stop = outliveSignalsWith(child);
+    process.emit('SIGINT', 'SIGINT');
+    process.emit('SIGTERM', 'SIGTERM');
+    process.emit('SIGHUP', 'SIGHUP');
+    stop();
+
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGHUP']]);
+    expect(signalListenerCounts()).toEqual(before);
+  });
 });

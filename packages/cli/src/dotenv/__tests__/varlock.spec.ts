@@ -22,15 +22,20 @@ function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>
     targets: [],
     staged: false,
     includeIgnored: false,
+    interactive: true,
     execCommand: [],
     ...overrides,
   };
 }
 
 describe('buildVarlockInvocation', () => {
-  it('maps init to varlock init', () => {
+  it('maps init to varlock init, with --agent when prompts are off', () => {
     expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }))).toEqual({
       argv: ['init'],
+      output: 'inherit',
+    });
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'init', interactive: false }))).toEqual({
+      argv: ['init', '--agent'],
       output: 'inherit',
     });
   });
@@ -87,6 +92,8 @@ describe('renderMaskedValues', () => {
     API_PORT: 3000,
     DEBUG: false,
     GREETING: 'hello "world"',
+    PRICE: '$5',
+    QUOTE: "it's\nfine",
     STRIPE_SECRET_KEY: 'sk▒▒▒▒▒',
     EMPTY: null,
   };
@@ -97,8 +104,10 @@ describe('renderMaskedValues', () => {
         'API_URL=http://localhost:3000',
         'API_PORT=3000',
         'DEBUG=false',
-        'GREETING="hello \\"world\\""',
-        'STRIPE_SECRET_KEY="sk▒▒▒▒▒"',
+        `GREETING='hello "world"'`,
+        "PRICE='$5'",
+        'QUOTE="it\'s\\nfine"',
+        "STRIPE_SECRET_KEY='sk▒▒▒▒▒'",
         'EMPTY=',
         '',
       ].join('\n'),
@@ -125,6 +134,10 @@ describe('parseLoadOutput', () => {
     expect(parseLoadOutput('{"A":"1"}')).toEqual({ A: '1' });
     expect(parseLoadOutput('[1]')).toBeUndefined();
     expect(parseLoadOutput('not json')).toBeUndefined();
+  });
+
+  it('skips lines that varlock prints before the JSON object', () => {
+    expect(parseLoadOutput('warning: plugin is outdated\n{\n  "A": "1"\n}\n')).toEqual({ A: '1' });
   });
 });
 
