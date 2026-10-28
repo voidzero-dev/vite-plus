@@ -117,3 +117,29 @@ export async function runCommand(options: RunCommandOptions): Promise<ExecutionR
     });
   });
 }
+
+/**
+ * Capture stdout and keep stdin and stderr attached, so the child can still
+ * prompt (for example, a secret-manager sign-in) and report errors live.
+ */
+export async function runCommandCapturingStdout(
+  options: RunCommandOptions,
+): Promise<ExecutionResult & { stdout: Buffer }> {
+  const child = spawn(options.command, options.args, {
+    stdio: ['inherit', 'pipe', 'inherit'],
+    cwd: options.cwd,
+    env: options.envs,
+  });
+  return new Promise((resolve, reject) => {
+    const stdout: Buffer[] = [];
+    child.stdout?.on('data', (data) => {
+      stdout.push(data);
+    });
+    child.on('close', (code, signal) => {
+      resolve({ exitCode: exitCodeFromClose(code, signal), stdout: Buffer.concat(stdout) });
+    });
+    child.on('error', (err) => {
+      reject(err);
+    });
+  });
+}

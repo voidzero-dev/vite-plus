@@ -33,14 +33,14 @@ The committed `.env.schema` replaces `.env.example` and stays authoritative: eve
 Relevant capabilities:
 
 - **CLI**: `init` (scaffold a schema from existing `.env` files), `load` (validate and print, with `--format json|env|shell`), `run -- <cmd>` (inject resolved env into a subprocess, with stdout redaction), `scan` (find plaintext secrets in files and build output, with `--staged` and git-hook install), `explain`, plus encryption and secret-manager plugin commands.
-- **`@varlock/vite-integration`**: a Vite plugin that replaces Vite's own dotenv loading, inlines non-sensitive values as `ENV.xxx` at build time (no `VITE_` prefix needed), supports `%ENV.X%` in HTML, scans build output for leaked sensitive values, and patches `console` for redaction in dev/SSR.
+- **`@varlock/vite-integration`**: a Vite plugin that loads env through the varlock CLI, inlines non-sensitive values as `ENV.xxx` at build time (no `VITE_` prefix needed), supports `%ENV.X%` in HTML, guards SSR HTTP responses against leaks, and patches `console` for redaction in dev/SSR. It does not scan build output.
 - **Runtime API**: `import { ENV } from 'varlock/env'` with generated TypeScript types via `@generateTsTypes`.
 - **Sensitivity is declared, not inferred from prefixes** (`@sensitive`, `@defaultSensitive`, or `@defaultSensitive=inferFromPrefix('VITE_')` for compatibility).
 
 Constraints that shape this design:
 
 - The parser (`@env-spec/parser`) and resolver are **JavaScript only**. No Rust implementation exists.
-- The varlock package requires **Node >= 22.3**.
+- The varlock package requires **Node >= 22.3**, which the `vite-plus` engine range already exceeds.
 - The Vite plugin **ignores Vite's `envDir`** and uses its own `loadPath` convention.
 - Varlock selects environments through `@currentEnv` (e.g. `$APP_ENV`), not through Vite's `mode`.
 
@@ -84,70 +84,81 @@ Ship `varlock` and `@varlock/vite-integration` as **runtime dependencies** of `@
 
 Mechanics:
 
-- Add both packages to `packages/cli/package.json` dependencies and declare varlock in `packages/cli/toolchain.config.json`, so `vp --version` reports the bundled version and the upstream-bump automation covers it.
-- Re-export the runtime entry as **`vite-plus/env`** (and `vite-plus/env/auto-load`), mirroring the `vite-plus/test*` pattern. User code imports `import { ENV } from 'vite-plus/env'`. The injected Vite plugin aliases `varlock/env` to the bundled copy, so varlock's generated types and docs examples also work unchanged.
-- The CLI command (section 2) executes the bundled JS package through the managed Node runtime. The standalone Bun-compiled varlock binary is not used: it would add a second distribution channel and bypass the runtime that `vp` already manages.
-- Disable varlock's upstream telemetry when Vite+ invokes it, consistent with how Vite+ treats other bundled tools.
-- Node floor: varlock requires Node >= 22.3. `vp` manages Node per project. The dotenv feature must fail with a clear message ("requires Node 22.3+, current project pins X") instead of a module crash when the pinned runtime is older.
+- Add both packages to the catalog and to `packages/cli/package.json` dependencies, pinned to exact versions that move together: the plugin parses the output of the varlock CLI it runs. Declare varlock in `packages/cli/toolchain.config.json` and `versionExportIds`, so `vp --version`, `vp toolchain`, and `vite-plus/versions` report the bundled version.
+- Re-export the runtime entry as **`vite-plus/env`**, mirroring the `vite-plus/test*` pattern. User code imports `import { ENV } from 'vite-plus/env'`. A small resolve plugin (section 3) sends `varlock` and `varlock/*` imports to the bundled copy, so varlock's generated types and docs examples also work unchanged.
+- The CLI command (section 2) runs the bundled package's own `bin` script with the current Node runtime. The standalone Bun-compiled varlock binary is not used: it would add a second distribution channel and bypass the runtime that `vp` already manages.
+- varlock telemetry is opt-out (PostHog). Vite+ sets `VARLOCK_TELEMETRY_DISABLED=1` when it runs varlock, unless the user set the variable.
+- Node floor: varlock requires Node >= 22.3 and its Vite integration Node >= 22. The `vite-plus` package already requires `^22.18.0 || ^24.11.0 || >=26.0.0`, so no extra runtime check is necessary.
 
 ### 2. CLI surface: `vp dotenv`
 
 A new command family named **`vp dotenv`**. Naming rationale: `vp env` is taken by runtime management, `vp secrets` undersells the feature (schema and validation apply to non-secret config too), and `dotenv` names exactly the file family the command manages. Subcommand names follow the Vite+ vocabulary rather than varlock's: `check` validates like `vp check`, `exec` runs a command in an environment like `vp exec`, and `print` is separate from `check` so plaintext secrets only ever leave one command, behind an explicit `--reveal` flag.
 
-| Command                   | Wraps              | Behavior                                                                                                                           |
-| ------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `vp dotenv init`          | `varlock init`     | Scaffold `.env.schema` from existing `.env` files, add the `.gitignore` exception, offer type generation.                          |
-| `vp dotenv check`         | `varlock load`     | Validate schema plus local values. No output on success, exit non-zero on errors. Never prints values. This is the CI entry point. |
-| `vp dotenv print`         | `varlock printenv` | Print resolved values as `env`, `json`, or `shell`. Sensitive values are masked unless `--reveal` is passed.                       |
-| `vp dotenv explain`       | `varlock explain`  | Pretty-print every item with type, source, and sensitivity, values masked.                                                         |
-| `vp dotenv scan`          | `varlock scan`     | Find plaintext secrets in files, staged changes, or build output.                                                                  |
-| `vp dotenv exec -- <cmd>` | `varlock run`      | Inject resolved env into a subprocess with stdout redaction.                                                                       |
+| Command                    | Runs                                                   | Behavior                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vp dotenv init`           | `varlock init`                                         | Scaffold `.env.schema` from existing `.env` files and code, add the `.gitignore` exception when needed, pick a type-generation decorator.      |
+| `vp dotenv check`          | `varlock load --format json --agent`                   | Validate schema plus local values. Discard stdout and print a `pass:` line. varlock reports errors on stderr. This is the CI entry point.      |
+| `vp dotenv print`          | `varlock load --format json --agent`                   | Vite+ renders the redacted JSON as `env`, `json`, or `shell`. varlock rejects `--agent` with `env` and `shell`, so Vite+ does the rendering.   |
+| `vp dotenv print --reveal` | `varlock load --format <format>`                       | Plaintext output in varlock's own format.                                                                                                      |
+| `vp dotenv explain [KEY]`  | `varlock explain KEY`, or `varlock load` without a key | `varlock explain` requires a key. The pretty `load` output is the all-items view, and it masks sensitive values.                               |
+| `vp dotenv scan`           | `varlock scan`                                         | Find plaintext secrets in files, staged changes, or build output. `--install-hook` is not exposed: Vite+ owns hooks.                           |
+| `vp dotenv exec -- <cmd>`  | `varlock run -- <cmd>`                                 | Inject resolved env into a subprocess with stdout redaction. `varlock run` has no `--env` option, so the environment comes from `@currentEnv`. |
 
-Implementation follows the `staged` template exactly:
+`varlock init` always installs `varlock` into `dependencies` unless that key exists, and no flag skips the step. `vp dotenv init` wraps it unchanged and warns afterwards when the dependency appeared, with `vp remove varlock` as the fix. An upstream option to skip the install is listed under open questions.
 
-- A branch in `packages/cli/src/bin.ts` that lazy-imports `./dotenv/bin.js`.
-- A tsdown entry `'dotenv/bin': './src/dotenv/bin.ts'` in `packages/cli/tsdown.config.ts`.
+Implementation follows the `hooks` and `staged` template:
+
+- A clap grammar in `packages/cli/binding/src/js_command_args/commands/dotenv.rs` with a NAPI `parseDotenvArgs`, per `rfcs/napi-clap-cli-args.md`.
+- A branch in `packages/cli/src/bin.ts` that lazy-imports `./dotenv/bin.js`, and a tsdown entry `'dotenv/bin'`.
 - A `Commands::Dotenv` variant in `crates/vp_global_cli/src/cli.rs` delegating through `commands/delegate.rs`, with `disable_help_flag` and trailing var args.
-- Help rows in both `help.rs` files (section "Develop" or a new "Config" row), plus `skip_clap_unified_help`.
-- Output through `packages/cli/src/utils/terminal.ts`, prompts through `@voidzero-dev/vite-plus-prompts`.
+- A help row in the "Develop" section, plus `skip_clap_unified_help`.
+- Output through `packages/cli/src/utils/terminal.ts`.
 
-The wrapper stays thin: it resolves the bundled varlock, maps Vite+ conventions (project root, managed Node, telemetry off), and forwards everything else. `vp help dotenv` documents the mapping. Power users can always run `vpx varlock <args>` for upstream commands Vite+ does not surface (encryption, plugins, proxy).
+The wrapper stays thin: it resolves the bundled varlock, maps Vite+ conventions (project root, current Node, telemetry off), and forwards everything else. Power users can run `vpx varlock <args>` for upstream commands Vite+ does not surface (encryption, plugins, proxy).
 
 ### 3. Vite and Vitest integration
 
-**Activation**: `defineConfig` injects `@varlock/vite-integration` through the existing `injectPluginIntoInlineConfig` path when both hold:
+**Activation**: `defineConfig` adds the dotenv plugins to root configs (not `defineProject` or nested test projects, which inherit the root plugins) when all hold:
 
-1. A `.env.schema` file exists at the project root (or at the configured path).
-2. The project config does not disable it.
+1. The project root (the config's `root`, or the working directory) has `.env.schema`, or its `package.json` sets `varlock.loadPath`.
+2. `dotenv.schema` is not `false`.
+3. The config is not being read only for metadata (`VP_RESOLVING_CONFIG_METADATA`), like every other built-in plugin. Schema errors must not break `vp run` config extraction.
 
 Config key, grouped under one Vite+ extension to keep the surface small:
 
 ```ts
 export default defineConfig({
   dotenv: {
-    schema: true, // default: auto (true when .env.schema exists)
-    scanBuildOutput: true, // default: true when schema is active
+    schema: 'auto', // or true (require a schema) / false (never load)
+    scanBuildOutput: true,
   },
 });
 ```
 
+Facts about `@varlock/vite-integration` 1.5.4 that shape the injection:
+
+- **Import has side effects.** The module runs `varlock load --format json-full --compact` through the CLI as soon as it is imported. Vite+ adds the plugins as a `Promise<PluginOption[]>` and imports the integration only when a schema is present.
+- **It finds the CLI through `node_modules/.bin`, then `PATH`.** The search starts at the project root and stops at the first `.git` directory. Under pnpm, a dependency of `vite-plus` gets no link there, so the integration would fail with "Unable to find varlock executable". pnpm does link the bins of a package's own dependencies into `<package>/node_modules/.bin`, so Vite+ prepends `vite-plus/node_modules/.bin` to `PATH` before the import. npm and Bun hoist the link to the project's `node_modules/.bin`, which the integration finds itself.
+- **Its generated SSR code imports `varlock/*` from the user's project.** A pnpm project cannot resolve that when only `vite-plus` depends on varlock. A `vite-plus:dotenv-resolve` plugin (`enforce: 'pre'`, filtered on `^varlock(/|$)`) re-resolves these imports with a file inside `vite-plus` as the importer. This also keeps one copy of the varlock runtime.
+- **No options for redaction or build-output scanning.** Console patching follows the schema's `@redact` settings, read by the varlock runtime; no environment variable or plugin option controls it. The integration has no `generateBundle` or `writeBundle` hook, so it does not scan build output.
+
 Rules:
 
-- **Metadata-resolution guard**: the injection is skipped when `VP_RESOLVING_CONFIG_METADATA` is set, like every other built-in plugin. Schema errors must not break `vp run` config extraction.
-- **Static extractor**: `crates/vp_static_config` is unchanged. It never reads `.env` files today and continues not to. The `dotenv` key is a plain literal in most configs, so the extractor can report it statically, which Phase 3 uses.
-- **Mode mapping**: when the schema declares `@currentEnv` (e.g. `$APP_ENV`) and that variable is unset in the ambient environment, the integration derives it from Vite's `mode` (`development` for dev, `production` for build, `test` under Vitest). An explicit ambient value always wins. This gives upstream varlock semantics while keeping `vp build --mode staging` meaningful.
-- **`envDir`**: the varlock plugin ignores Vite's `envDir` and warns. Vite+ surfaces that warning through its own output helper and documents `dotenv.schema: '<path>'` as the replacement.
-- **Vitest**: the same injection applies to `vp test`, via the existing test-side plugin injection. Two test-specific defaults: console-patch redaction is **disabled under Vitest** by default (patched console methods would interfere with test reporters and snapshot output), and validation failures fail fast before the run starts. A `dotenv.redactInTests: true` escape hatch re-enables redaction.
-- **`vp pack` (tsdown)**: out of scope for Phase 1. tsdown keeps its `--env-file` flags. A later phase can add an equivalent tsdown integration, tracked as an open question.
+- **Build-output scan**: a `vite-plus:dotenv-scan-build-output` plugin runs `varlock scan --include-ignored <outDir>` in `writeBundle`, for client environments only (server bundles may embed resolved env in varlock's `resolved-env` mode). A match fails the build. `dotenv.scanBuildOutput: false` turns it off.
+- **Static extractor**: `crates/vp_static_config` is unchanged. It never reads `.env` files today and continues not to.
+- **Environment selection**: varlock picks `.env.[env]` files from the variable that `@currentEnv` names (for example `APP_ENV=staging vp build`). Vite's `--mode` does not map to it in Phase 1; see open question 3.
+- **`envDir`**: the integration ignores Vite's `envDir` and warns. Users keep schema files elsewhere with `varlock.loadPath` in `package.json`, which both the CLI and the integration read. `dotenv.schema` therefore has no path form.
+- **Vitest**: `vp test` loads the same root config, so the schema loads there too. Redaction behaves as the schema configures it; a test-specific default would need an upstream control.
+- **`vp pack` (tsdown)**: out of scope for Phase 1. tsdown keeps its `--env-file` flags.
 
-What users get with zero config beyond the schema file: validated env on every dev/build/test, `ENV.xxx` build-time inlining without the `VITE_` prefix, build-output leak scanning, and generated types.
+What users get with zero config beyond the schema file: validated env on every dev/build/preview/test, `ENV.xxx` build-time inlining without the `VITE_` prefix, client build-output leak scanning, and generated types.
 
 ### 4. Secret scanning and git hooks
 
 - `vp dotenv scan` wraps `varlock scan` (section 2).
 - **`vp staged` / git hooks**: when a project has `.env.schema`, the hook flow installed by `vp create` (`installGitHooks`) adds `varlock scan --staged` as a pre-commit step. Existing projects opt in through the same hooks configuration.
 - **`vp check`**: add `dotenv` as a check step that runs `vp dotenv check` plus `vp dotenv scan`, active only when `.env.schema` exists. This keeps "the one command CI runs" accurate.
-- Build-output scanning is already part of the Vite plugin (section 3), so bundled client secrets are caught at `vp build` time even without hooks.
+- Client build-output scanning runs in `vp build` (section 3), so bundled client secrets are caught even without hooks.
 
 ### 5. `vp create` and `vp migrate`
 
@@ -209,31 +220,37 @@ All env-spec parsing and resolution stays in the JS layer:
 
 ## Rollout
 
-| Phase | Scope                                                                                                                                                         | Risk                                       |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| 1     | Bundle varlock + plugin, `vite-plus/env` re-export, `vp dotenv init/check/explain/scan/run`, auto plugin injection for dev/build/test, `.gitignore` fix, docs | Low: additive, inert without `.env.schema` |
-| 2     | `vp create` prompt + agent guidance, `vp migrate` module + wrapper recognition, git-hook scan step, `vp check` step                                           | Low-medium: touches scaffolding flows      |
-| 3     | `vp run` task injection + sensitive-value fingerprinting, tsdown/`vp pack` integration decision                                                               | Medium: cache format and NAPI surface      |
+| Phase | Scope                                                                                                                                                                                                  | Risk                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| 1     | Bundle varlock + plugin, `vite-plus/env` re-export, `vp dotenv init/check/print/explain/scan/exec`, auto plugin injection for dev/build/preview/test, client build-output scan, `.gitignore` fix, docs | Low: additive, inert without `.env.schema` |
+| 2     | `vp create` prompt + agent guidance, `vp migrate` module + wrapper recognition, git-hook scan step, `vp check` step                                                                                    | Low-medium: touches scaffolding flows      |
+| 3     | `vp run` task injection + sensitive-value fingerprinting, tsdown/`vp pack` integration decision                                                                                                        | Medium: cache format and NAPI surface      |
 
 Every phase is inert for projects without a `.env.schema` file. Existing dotenv behavior (Vite's `loadEnv`, `VITE_` prefix) is untouched until a project adopts the schema, and `@defaultSensitive=inferFromPrefix('VITE_')` gives a no-behavior-change adoption path.
 
 ## Risks and mitigations
 
-- **Upstream velocity.** Varlock is pre-2.0 and the env-spec RFC is open. Mitigation: pin the version in `toolchain.config.json`, cover the `vp dotenv` surface and plugin injection with CLI snapshot fixtures, and route upgrades through the existing upstream-bump flow.
-- **Node >= 22.3 floor.** Projects pinned to older Node get a clear actionable error from `vp dotenv` and from plugin injection, not a crash (section 1).
-- **Console/stream patching side effects.** Redaction patches global `console` and can patch `process.stdout.write`. Mitigation: disabled under Vitest by default, and the `dotenv` config key can disable redaction while keeping validation.
-- **Two sources of truth during adoption.** A project with both `.env.example` and `.env.schema` is confusing. `vp dotenv init` and the migrator offer to delete `.env.example` after generating the schema, and `vp dotenv check` warns when both exist.
-- **`envDir` users.** The varlock plugin ignores `envDir`. The injection detects a configured `envDir` and surfaces a migration hint before the upstream warning fires.
+- **Upstream velocity.** Varlock is pre-2.0 and the env-spec RFC is open. Mitigation: pin both packages to exact versions, cover the `vp dotenv` surface and plugin injection with CLI snapshot fixtures, and route upgrades through the existing upstream-bump flow.
+- **Coupling to integration internals.** The `PATH` and resolve workarounds depend on how the integration finds the CLI and what its SSR code imports. Mitigation: snapshot fixtures for a pnpm project, and the upstream asks below, which would remove both workarounds.
+- **Console/stream patching side effects.** Redaction patches global `console` and can patch `process.stdout.write`, also under `vp test`. Mitigation: the schema's `@redact` decorator turns it off; an upstream control would allow a Vite+ default for tests.
+- **A second copy of varlock.** `varlock init` adds `varlock` to `dependencies`. Under npm, that copy's bin wins the integration's `.bin` search, so the CLI and the plugin can differ in version. Mitigation: `vp dotenv init` warns and suggests `vp remove varlock`.
+- **Two sources of truth during adoption.** A project with both `.env.example` and `.env.schema` is confusing. `varlock init` offers to delete `.env.example` in interactive mode; the Phase 2 migrator does the same.
+- **`envDir` users.** The integration ignores `envDir` and prints its own warning, which points to `varlock.loadPath`.
 - **Snapshot-test flakiness.** `vp dotenv` fixtures must avoid network (no plugin installs) and keep caches isolated per case, per the snapshot-runner rules.
 
 ## Open questions
 
 1. **`vp pack` / tsdown**: should library builds get the same schema loading (replacing `--env-file`)? Depends on an upstream tsdown integration or a small Vite+-owned shim.
 2. **`vp check` default**: should the dotenv step be on by default when a schema exists, or opt-in for one release first?
-3. **Mode mapping details**: exact precedence between `--mode`, `APP_ENV`, and `@currentEnv` for preview environments (e.g. `vite preview`).
+3. **Mode mapping**: should Vite+ set the `@currentEnv` variable from Vite's `mode` when it is unset (`development` for dev, `production` for build, `test` for Vitest)? It needs the variable name from the schema header, and `varlock --env` cannot help because `@currentEnv` overrides it.
 4. **`vpx --env-file`**: deprecate in favor of `vp dotenv exec --` once Phase 1 lands, or keep both indefinitely?
 5. **Monorepos**: varlock's `loadPath` is cwd-based. How schema files compose across workspace packages (one root schema with `@import` vs per-package schemas) needs a worked example before the docs ship.
 6. **Reclaiming the `env` name**: `env` is the most accurate name for this feature, and users will ask why `vp env` does not manage `.env` files. A future major release could rename runtime management to `vp runtime` (or fold it into `vp toolchain`, which has its own RFC) and make `vp env` the dotenv family, with `vp dotenv` kept as an alias. This is a breaking change and is out of scope here, but the `vp dotenv` surface should avoid any design that would make such a rename harder.
+7. **Upstream asks** (issues to file with varlock, not patches):
+   - An option for `varlock init` to skip the dependency install, for toolchains that bundle varlock.
+   - `execSyncVarlock` could prefer the CLI script of its own package before the `.bin` search and `PATH`. That removes the Vite+ `PATH` workaround and the version-skew risk.
+   - A way to resolve the integration's SSR imports from the integration's location, which removes the resolve plugin.
+   - A programmatic or environment control for console redaction, so Vite+ can choose a default under `vp test`.
 
 ## Rejected alternatives
 
