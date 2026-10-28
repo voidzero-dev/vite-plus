@@ -118,6 +118,7 @@ describe('versions export', () => {
       expect(versions.oxlint).toBeTypeOf('string');
       expect(versions.oxfmt).toBeTypeOf('string');
       expect(versions.tsrs).toBeTypeOf('string');
+      expect(versions.varlock).toBeTypeOf('string');
     });
   });
 });

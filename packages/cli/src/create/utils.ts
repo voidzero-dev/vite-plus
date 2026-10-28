@@ -276,6 +276,7 @@ const DOTENV_GITIGNORE_LINES = [
   '.env',
   '.env.*',
   '!.env.example',
+  '!.env.schema',
 ] as const;
 
 /**

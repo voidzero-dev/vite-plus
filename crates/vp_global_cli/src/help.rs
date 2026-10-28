@@ -297,6 +297,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                     row("lint", "Lint code"),
                     row("fmt, format", "Format code"),
                     row("test", "Run tests"),
+                    row("dotenv", "Manage .env files with a validated schema"),
                 ],
             ),
             section_rows(
@@ -452,6 +453,7 @@ fn skip_clap_unified_help(command: &str) -> bool {
             | "config"
             | "hooks"
             | "staged"
+            | "dotenv"
             | "dev"
             | "build"
             | "preview"
