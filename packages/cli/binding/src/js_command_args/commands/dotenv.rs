@@ -36,6 +36,13 @@ enum DotenvSubcommand {
 
 #[derive(Debug, Args)]
 struct InitArgs {
+    #[arg(
+        long = "no-interactive",
+        action = ArgAction::SetTrue,
+        help = "Use the default answers instead of prompting"
+    )]
+    no_interactive: bool,
+
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 }
@@ -110,7 +117,6 @@ struct ExecArgs {
         required = true,
         num_args = 1..,
         trailing_var_arg = true,
-        allow_hyphen_values = true,
         help = "Command and arguments to run"
     )]
     command: Vec<String>,
@@ -140,6 +146,7 @@ pub struct DotenvArgs {
     pub targets: Vec<String>,
     pub staged: bool,
     pub include_ignored: bool,
+    pub interactive: bool,
     pub exec_command: Vec<String>,
 }
 
@@ -154,6 +161,7 @@ impl DotenvArgs {
             targets: Vec::new(),
             staged: false,
             include_ignored: false,
+            interactive: true,
             exec_command: Vec::new(),
         }
     }
@@ -162,7 +170,9 @@ impl DotenvArgs {
 impl From<DotenvCliArgs> for DotenvArgs {
     fn from(value: DotenvCliArgs) -> Self {
         match value.command {
-            DotenvSubcommand::Init(_) => Self::new("init"),
+            DotenvSubcommand::Init(args) => {
+                Self { interactive: !args.no_interactive, ..Self::new("init") }
+            }
             DotenvSubcommand::Check(args) => Self { env: args.env, ..Self::new("check") },
             DotenvSubcommand::Print(args) => Self {
                 env: args.env,
@@ -252,7 +262,10 @@ mod tests {
 
     #[test]
     fn parses_init_and_check() {
-        assert_eq!(parsed(&["init"]).command, "init");
+        let args = parsed(&["init"]);
+        assert_eq!(args.command, "init");
+        assert!(args.interactive);
+        assert!(!parsed(&["init", "--no-interactive"]).interactive);
 
         let args = parsed(&["check", "--env", "production"]);
         assert_eq!(args.command, "check");
@@ -317,5 +330,10 @@ mod tests {
         assert_eq!(parse_error(&["check", "--env", ""]).kind, "invalid-value");
         assert_eq!(parse_error(&["print", "--format", "yaml"]).kind, "invalid-value");
         assert_eq!(parse_error(&["exec"]).kind, "missing-argument");
+        // An option before the command must not become the command to run.
+        assert_eq!(
+            parse_error(&["exec", "--env", "production", "--", "node"]).kind,
+            "unknown-argument"
+        );
     }
 }

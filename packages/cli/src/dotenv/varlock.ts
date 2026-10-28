@@ -29,7 +29,8 @@ function envArgs(env: string | undefined | null): string[] {
 export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
   switch (args.command) {
     case 'init':
-      return { argv: ['init'], output: 'inherit' };
+      // `--agent` is varlock's non-interactive mode: default answers, no prompts.
+      return { argv: args.interactive ? ['init'] : ['init', '--agent'], output: 'inherit' };
     case 'check':
       return {
         argv: ['load', '--format', 'json', '--agent', ...envArgs(args.env)],
@@ -86,7 +87,15 @@ function quoteEnvValue(value: string): string {
   if (SAFE_VALUE.test(value)) {
     return value;
   }
-  const escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
+  // Single quotes are literal in dotenv files: no `$` expansion and no escapes.
+  if (!/['\n\r]/.test(value)) {
+    return `'${value}'`;
+  }
+  const escaped = value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\r', '\\r');
   return `"${escaped}"`;
 }
 
@@ -111,16 +120,28 @@ export function renderMaskedValues(values: Record<string, unknown>, format: Dote
   return lines.length > 0 ? `${lines.join('\n')}\n` : '';
 }
 
-/** Parse the JSON object that `varlock load --format json` prints. */
-export function parseLoadOutput(stdout: string): Record<string, unknown> | undefined {
+function parseJsonObject(text: string): Record<string, unknown> | undefined {
   try {
-    const parsed: unknown = JSON.parse(stdout);
+    const parsed: unknown = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Parse the JSON object that `varlock load --format json` prints. varlock may
+ * write other lines (such as plugin warnings) to stdout before it.
+ */
+export function parseLoadOutput(stdout: string): Record<string, unknown> | undefined {
+  const whole = parseJsonObject(stdout);
+  if (whole) {
+    return whole;
+  }
+  const start = stdout.search(/^\{/m);
+  return start > 0 ? parseJsonObject(stdout.slice(start)) : undefined;
 }
 
 export function formatCheckPassMessage(values: Record<string, unknown> | undefined): string {

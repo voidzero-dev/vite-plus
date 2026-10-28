@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { runCommand, runCommandSilently } from '../command.ts';
+import {
+  forwardSignalsTo,
+  runCommand,
+  runCommandCapturingStdout,
+  runCommandSilently,
+} from '../command.ts';
 
 describe('command runners', () => {
   it('resolves with the child output when no timeout is set', async () => {
@@ -63,4 +68,33 @@ describe('command runners', () => {
       expect(result.exitCode).toBe(132);
     },
   );
+
+  it('captures stdout while stderr stays attached', async () => {
+    const result = await runCommandCapturingStdout({
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write("{}"); process.exit(2)'],
+      cwd: process.cwd(),
+      envs: process.env,
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).toBe('{}');
+  });
+});
+
+describe('forwardSignalsTo', () => {
+  it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
+    const counts = () =>
+      (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
+    const before = counts();
+    const child = { kill: vi.fn(() => true) };
+
+    const stop = forwardSignalsTo(child);
+    process.emit('SIGINT', 'SIGINT');
+    process.emit('SIGTERM', 'SIGTERM');
+    process.emit('SIGHUP', 'SIGHUP');
+    stop();
+
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGHUP']]);
+    expect(counts()).toEqual(before);
+  });
 });
