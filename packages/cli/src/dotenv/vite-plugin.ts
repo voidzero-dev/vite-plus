@@ -233,16 +233,7 @@ function scanBuildOutputPlugin(): Plugin {
   };
 }
 
-async function loadDotenvPlugins(
-  root: string,
-  schemaFound: boolean,
-  group: symbol,
-): Promise<PluginOption[]> {
-  if (!schemaFound) {
-    throw new Error(
-      `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` to create one.`,
-    );
-  }
+async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
@@ -260,6 +251,24 @@ async function loadDotenvPlugins(
 }
 
 /**
+ * Fail the config resolution when the merged config still sets
+ * `dotenv.schema: true` and no schema exists. Vite awaits plugin promises
+ * before it calls `apply`, so a rejected promise would fail even when a later
+ * config overrides the option with `false`.
+ */
+export function requireSchemaPlugin(root: string): Plugin {
+  return {
+    name: 'vite-plus:dotenv-require-schema',
+    apply: (config) => config.dotenv?.schema === true,
+    config() {
+      throw new Error(
+        `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` to create one.`,
+      );
+    },
+  };
+}
+
+/**
  * The plugins that load `.env.schema` for a root Vite config, or none.
  *
  * `vp dev ./app` sets the root on the command line, which a config file cannot
@@ -274,9 +283,8 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
     return [];
   }
   const root = path.resolve(config.root ?? process.cwd());
-  const schemaFound = hasDotenvSchema(root);
-  if (!schemaFound && schema === 'auto') {
-    return [];
+  if (!hasDotenvSchema(root)) {
+    return schema === true ? [requireSchemaPlugin(root)] : [];
   }
-  return [loadDotenvPlugins(root, schemaFound, Symbol('vite-plus:dotenv'))];
+  return [loadDotenvPlugins(Symbol('vite-plus:dotenv'))];
 }
