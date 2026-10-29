@@ -130,52 +130,41 @@ function claimResolution(env: ConfigEnv, group: symbol): boolean {
 }
 
 /**
- * The root whose schema the integration has loaded in this process.
+ * The schema root that the integration has loaded in this process.
  *
- * The integration keeps one loaded env in module state and reloads it when
- * the Vite root changes, and varlock's runtime env lives in `process.env` and
- * on `globalThis`. One process can therefore hold one schema root. Kept on
- * `globalThis`, so every vite-plus copy in the process sees the same owner.
+ * The integration keeps one loaded env in module state, and varlock's runtime
+ * env lives in `process.env` and on `globalThis`, so one process can hold one
+ * schema root. Kept on `globalThis`, so every vite-plus copy in the process
+ * sees the same owner.
  */
 const INTEGRATION_OWNER = Symbol.for('vite-plus:dotenv-integration-owner');
 
-interface IntegrationOwner {
-  group: symbol;
-  root: string;
-}
-
-const ownerHolder = globalThis as { [INTEGRATION_OWNER]?: IntegrationOwner };
+const ownerHolder = globalThis as { [INTEGRATION_OWNER]?: string };
 
 /**
- * Whether the integration may apply in a resolution with this root.
- *
- * - The first root owns the integration. A config for the same root, such as
- *   a dev restart, takes over.
- * - The owner's group at another root is an inherited Vitest project. It keeps
- *   the env that the owner root loaded.
- * - Another group at another root has its own schema. Applying it would mix
- *   the two schemas' values, so the resolution fails.
+ * Claim the integration for `schemaRoot`. A config that Vite or Vitest
+ * evaluates again (a dev restart, or Vitest loading the parent config for an
+ * inline project) has the same schema root. A config with a different schema
+ * root would mix the two schemas' values, so the resolution fails.
  */
-function claimIntegration(config: UserConfig, group: symbol): boolean {
-  const root = path.resolve(config.root ?? process.cwd());
+function claimIntegration(schemaRoot: string): void {
   const owner = ownerHolder[INTEGRATION_OWNER];
-  if (owner === undefined || owner.root === root) {
-    ownerHolder[INTEGRATION_OWNER] = { group, root };
-    return true;
+  if (owner === undefined) {
+    ownerHolder[INTEGRATION_OWNER] = schemaRoot;
+    return;
   }
-  if (owner.group === group) {
-    return false;
+  if (owner !== schemaRoot) {
+    throw new Error(
+      `Two configs in one vp process load different ${DOTENV_SCHEMA_FILE} files: ${owner} and ${schemaRoot}. varlock keeps one loaded env per process, so the second would replace the values of the first. Use one schema at the workspace root (it can \`@import\` package files), or run vp separately in each package.`,
+    );
   }
-  throw new Error(
-    `Two configs in one vp process load different ${DOTENV_SCHEMA_FILE} files: ${owner.root} and ${root}. varlock keeps one loaded env per process, so the second would replace the values of the first. Use one schema at the workspace root (it can \`@import\` package files), or run vp separately in each package.`,
-  );
 }
 
 interface GateOptions {
   /** Whether the merged dotenv options keep this plugin on. */
   enabled?: (options: DotenvOptions) => boolean;
-  /** Apply only in resolutions at the root that owns the integration. */
-  pinRoot?: boolean;
+  /** The schema root to claim when the plugin applies. */
+  schemaRoot?: string;
 }
 
 /**
@@ -186,7 +175,7 @@ interface GateOptions {
 export function gateDotenvPlugin(
   plugin: Plugin,
   group: symbol,
-  { enabled = () => true, pinRoot = false }: GateOptions = {},
+  { enabled = () => true, schemaRoot }: GateOptions = {},
 ): Plugin {
   const original = plugin.apply;
   plugin.apply = (config, env) => {
@@ -194,8 +183,8 @@ export function gateDotenvPlugin(
     if (options.schema === false || !enabled(options) || !claimResolution(env, group)) {
       return false;
     }
-    if (pinRoot && !claimIntegration(config, group)) {
-      return false;
+    if (schemaRoot !== undefined) {
+      claimIntegration(schemaRoot);
     }
     if (typeof original === 'function') {
       return original(config, env);
@@ -256,17 +245,17 @@ export function scanFailureMessage(
   return undefined;
 }
 
-function scanBuildOutputPlugin(): Plugin {
-  let root = process.cwd();
+/**
+ * `varlock scan` resolves the schema from its working directory, so it runs in
+ * the schema root, which can differ from the Vite root.
+ */
+function scanBuildOutputPlugin(schemaRoot: string): Plugin {
   return {
     name: 'vite-plus:dotenv-scan-build-output',
     apply: 'build',
     // Server bundles may legitimately embed resolved env (varlock's
     // `resolved-env` SSR mode), so only client output is scanned.
     applyToEnvironment: (environment) => environment.config.consumer === 'client',
-    configResolved(config) {
-      root = config.root;
-    },
     writeBundle: {
       order: 'post',
       sequential: true,
@@ -276,12 +265,12 @@ function scanBuildOutputPlugin(): Plugin {
         if (!outDir) {
           return;
         }
-        const target = path.relative(root, outDir) || '.';
+        const target = path.relative(schemaRoot, outDir) || '.';
         // Build output is usually git-ignored, which `varlock scan` skips by default.
         const result = spawnSync(
           process.execPath,
           [resolveVarlockCli(), 'scan', '--include-ignored', target],
-          { cwd: root, env: withVarlockDefaults(process.env), stdio: 'inherit' },
+          { cwd: schemaRoot, env: withVarlockDefaults(process.env), stdio: 'inherit' },
         );
         const message = scanFailureMessage(result, target);
         if (message) {
@@ -329,19 +318,23 @@ export function vitestValidationPlugin(state: VarlockLoadState): Plugin {
   };
 }
 
-async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {
+async function loadDotenvPlugins(group: symbol, schemaRoot: string): Promise<PluginOption[]> {
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
   const integration = await varlockIntegration;
-  const varlockPlugins = [integration.varlockVitePlugin()]
+  // The integration reloads whenever `rootDir ?? config.root` differs from the
+  // root it loaded. Vitest projects change `root` in ways `defineConfig` cannot
+  // see, and a reload would replace the env of every project, so the
+  // integration stays on the root where the schema was detected.
+  const varlockPlugins = [integration.varlockVitePlugin({ rootDir: schemaRoot })]
     .flat(Infinity)
     .filter(Boolean) as Plugin[];
   return [
     gateDotenvPlugin(varlockResolvePlugin(), group),
-    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { pinRoot: true })),
-    gateDotenvPlugin(vitestValidationPlugin(integration), group, { pinRoot: true }),
-    gateDotenvPlugin(scanBuildOutputPlugin(), group, {
+    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { schemaRoot })),
+    gateDotenvPlugin(vitestValidationPlugin(integration), group),
+    gateDotenvPlugin(scanBuildOutputPlugin(schemaRoot), group, {
       enabled: (options) => options.scanBuildOutput !== false,
     }),
   ];
@@ -357,7 +350,7 @@ const REQUIRE_SCHEMA_PLUGIN_NAME = 'vite-plus:dotenv-require-schema';
  * `defineConfig(mergeConfig(defineConfig(base), { dotenv: { schema: false } }))`,
  * never imports the integration.
  */
-function lazyDotenvEntry(group: symbol): PluginOption {
+function lazyDotenvEntry(group: symbol, schemaRoot: string): PluginOption {
   let loading: Promise<PluginOption[]> | undefined;
   const entry = {
     [DOTENV_ENTRY]: true,
@@ -366,7 +359,7 @@ function lazyDotenvEntry(group: symbol): PluginOption {
       onFulfilled?: (value: PluginOption[]) => unknown,
       onRejected?: (reason: unknown) => unknown,
     ) {
-      loading ??= loadDotenvPlugins(group);
+      loading ??= loadDotenvPlugins(group, schemaRoot);
       return loading.then(onFulfilled, onRejected);
     },
   };
@@ -427,5 +420,5 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
   if (!hasDotenvSchema(root)) {
     return schema === true ? [requireSchemaPlugin(root)] : [];
   }
-  return [lazyDotenvEntry(Symbol('vite-plus:dotenv'))];
+  return [lazyDotenvEntry(Symbol('vite-plus:dotenv'), root)];
 }
