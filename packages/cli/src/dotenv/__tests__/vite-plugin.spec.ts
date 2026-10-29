@@ -15,9 +15,20 @@ import {
   varlockResolvePlugin,
 } from '../vite-plugin.ts';
 
-const importTime = vi.hoisted(() => ({ telemetry: undefined as string | undefined }));
+const importTime = vi.hoisted(() => ({
+  order: [] as string[],
+  telemetry: undefined as string | undefined,
+  runtimeTelemetry: 'not imported' as string | undefined,
+}));
+
+vi.mock('varlock/env', () => {
+  importTime.order.push('varlock/env');
+  importTime.runtimeTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
+  return {};
+});
 
 vi.mock('@varlock/vite-integration', () => {
+  importTime.order.push('@varlock/vite-integration');
   importTime.telemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
   return {
     varlockVitePlugin: () => [{ name: 'varlock-lifecycle' }, { name: 'varlock-main' }],
@@ -100,6 +111,14 @@ describe('dotenv Vite plugins', () => {
     ]);
     expect(importTime.telemetry).toBe('1');
     expect(process.env.VARLOCK_TELEMETRY_DISABLED).toBeUndefined();
+  });
+
+  it('loads the varlock runtime before it changes the environment', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    await loadPlugins({ root });
+    // The runtime snapshots process.env on first load and restores it on reload.
+    expect(importTime.order).toEqual(['varlock/env', '@varlock/vite-integration']);
+    expect(importTime.runtimeTelemetry).toBeUndefined();
   });
 
   it('keeps only the first group when composed configs carry several', async () => {
