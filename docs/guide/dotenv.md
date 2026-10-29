@@ -47,7 +47,7 @@ vp dotenv init
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
-From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error, and `vp build` stops with exit code 1. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
+From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` stops with exit code 1, and `vp test` fails before any test runs. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
 
 ```ts [src/api.ts]
 import { ENV } from 'vite-plus/env';
