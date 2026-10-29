@@ -37,7 +37,7 @@ struct ToolSpec {
     bundled_version_key: Option<&'static str>,
 }
 
-const TOOL_SPECS: [ToolSpec; 7] = [
+const TOOL_SPECS: [ToolSpec; 8] = [
     ToolSpec {
         id: "vite",
         package_name: "@voidzero-dev/vite-plus-core",
@@ -57,6 +57,7 @@ const TOOL_SPECS: [ToolSpec; 7] = [
         package_name: "@voidzero-dev/vite-plus-core",
         bundled_version_key: Some("tsdown"),
     },
+    ToolSpec { id: "varlock", package_name: "varlock", bundled_version_key: None },
 ];
 
 const NOT_FOUND: &str = "Not found";
