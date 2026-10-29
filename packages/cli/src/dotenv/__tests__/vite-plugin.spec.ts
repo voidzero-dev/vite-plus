@@ -72,6 +72,7 @@ describe('dotenv Vite plugins', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-'));
     vi.stubEnv(CONFIG_METADATA_ENV, undefined);
     vi.stubEnv('VARLOCK_TELEMETRY_DISABLED', undefined);
+    resetIntegrationOwner();
   });
 
   afterEach(() => {
@@ -150,6 +151,19 @@ describe('dotenv Vite plugins', () => {
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
     // A new resolution, such as a dev server restart, is claimed again.
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
+  });
+
+  it('fails when a second config loads a different schema in the same process', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const app = path.join(root, 'packages/app');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, '.env.schema'), '');
+    const first = await loadPlugins({ root });
+    const second = await loadPlugins({ root: app });
+    expect(applied(first, { root }, buildEnv())).toContain('varlock-main');
+    expect(() => applied(second, { root: app }, buildEnv())).toThrow(
+      'Two configs in one vp process load different .env.schema files',
+    );
   });
 
   it('keeps the integration on the first root, for inherited test projects', async () => {
@@ -284,11 +298,22 @@ describe('scanFailureMessage', () => {
 });
 
 /** A call of the guard's `configureVitest` hook for the given load state. */
-function configureVitest(state: { varlockLastError?: string; varlockLoadedEnv?: unknown }) {
-  const plugin = vitestValidationPlugin(state as never) as unknown as {
-    configureVitest: () => void;
-  };
-  return () => plugin.configureVitest();
+/** Resolve the guard plugin as Vitest (or `vp dev`) would; returns the check to run. */
+function resolveGuard(
+  state: { varlockLastError?: string; varlockLoadedEnv?: unknown },
+  { vitest = true }: { vitest?: boolean } = {},
+) {
+  const plugin = vitestValidationPlugin(state as never);
+  const config = plugin.config as { handler: (config: UserConfig, env: ConfigEnv) => void };
+  config.handler(
+    { environments: vitest ? { __vitest__: {} } : {} },
+    { command: 'serve', mode: 'test', isSsrBuild: false, isPreview: false },
+  );
+  return () => (plugin.configResolved as () => void)();
+}
+
+function resetIntegrationOwner(): void {
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('vite-plus:dotenv-integration-owner')];
 }
 
 function dotenvEntries(config: UserConfig): unknown[] {
@@ -296,17 +321,18 @@ function dotenvEntries(config: UserConfig): unknown[] {
 }
 
 describe('vitestValidationPlugin', () => {
-  it('fails the run when the last load reported errors', () => {
-    expect(configureVitest({ varlockLastError: 'STRIPE_SECRET_KEY is required' })).toThrow(
+  it('fails a Vitest run when the last load reported errors', () => {
+    expect(resolveGuard({ varlockLastError: 'STRIPE_SECRET_KEY is required' })).toThrow(
       'The env config failed validation, so the tests did not run.',
     );
-    expect(configureVitest({ varlockLoadedEnv: { errors: { STRIPE_SECRET_KEY: [] } } })).toThrow(
+    expect(resolveGuard({ varlockLoadedEnv: { errors: { STRIPE_SECRET_KEY: [] } } })).toThrow(
       'The env config failed validation',
     );
   });
 
-  it('lets a valid config run', () => {
-    expect(configureVitest({ varlockLoadedEnv: { config: {} } })).not.toThrow();
+  it('lets a valid config run, and leaves `vp dev` to the error page', () => {
+    expect(resolveGuard({ varlockLoadedEnv: { config: {} } })).not.toThrow();
+    expect(resolveGuard({ varlockLastError: 'invalid' }, { vitest: false })).not.toThrow();
   });
 });
 

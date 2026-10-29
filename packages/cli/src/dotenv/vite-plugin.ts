@@ -130,27 +130,51 @@ function claimResolution(env: ConfigEnv, group: symbol): boolean {
 }
 
 /**
- * The root of the first resolution each group applied to. The integration
- * keeps its loaded env in module state and reloads it whenever the Vite root
- * changes, so an inherited Vitest project with its own `root` would replace
- * the root schema for every project. A dev restart keeps the same root.
+ * The root whose schema the integration has loaded in this process.
+ *
+ * The integration keeps one loaded env in module state and reloads it when
+ * the Vite root changes, and varlock's runtime env lives in `process.env` and
+ * on `globalThis`. One process can therefore hold one schema root. Kept on
+ * `globalThis`, so every vite-plus copy in the process sees the same owner.
  */
-const groupRoots = new Map<symbol, string>();
+const INTEGRATION_OWNER = Symbol.for('vite-plus:dotenv-integration-owner');
 
-function claimRoot(config: UserConfig, group: symbol): boolean {
+interface IntegrationOwner {
+  group: symbol;
+  root: string;
+}
+
+const ownerHolder = globalThis as { [INTEGRATION_OWNER]?: IntegrationOwner };
+
+/**
+ * Whether the integration may apply in a resolution with this root.
+ *
+ * - The first root owns the integration. A config for the same root, such as
+ *   a dev restart, takes over.
+ * - The owner's group at another root is an inherited Vitest project. It keeps
+ *   the env that the owner root loaded.
+ * - Another group at another root has its own schema. Applying it would mix
+ *   the two schemas' values, so the resolution fails.
+ */
+function claimIntegration(config: UserConfig, group: symbol): boolean {
   const root = path.resolve(config.root ?? process.cwd());
-  const claimed = groupRoots.get(group);
-  if (claimed === undefined) {
-    groupRoots.set(group, root);
+  const owner = ownerHolder[INTEGRATION_OWNER];
+  if (owner === undefined || owner.root === root) {
+    ownerHolder[INTEGRATION_OWNER] = { group, root };
     return true;
   }
-  return claimed === root;
+  if (owner.group === group) {
+    return false;
+  }
+  throw new Error(
+    `Two configs in one vp process load different ${DOTENV_SCHEMA_FILE} files: ${owner.root} and ${root}. varlock keeps one loaded env per process, so the second would replace the values of the first. Use one schema at the workspace root (it can \`@import\` package files), or run vp separately in each package.`,
+  );
 }
 
 interface GateOptions {
   /** Whether the merged dotenv options keep this plugin on. */
   enabled?: (options: DotenvOptions) => boolean;
-  /** Apply only in resolutions with the group's first root. */
+  /** Apply only in resolutions at the root that owns the integration. */
   pinRoot?: boolean;
 }
 
@@ -170,7 +194,7 @@ export function gateDotenvPlugin(
     if (options.schema === false || !enabled(options) || !claimResolution(env, group)) {
       return false;
     }
-    if (pinRoot && !claimRoot(config, group)) {
+    if (pinRoot && !claimIntegration(config, group)) {
       return false;
     }
     if (typeof original === 'function') {
@@ -276,19 +300,33 @@ type VarlockLoadState = Pick<VarlockIntegration, 'varlockLastError' | 'varlockLo
  * Vitest resolves its config with `command: 'serve'`, and for `serve` the
  * integration only installs a dev-server error page instead of exiting, so
  * tests that never read the invalid value would pass.
+ *
+ * The check runs in `configResolved`, after the integration's `config` hook
+ * has loaded the schema. `configureVitest` would not run for a root config
+ * that only lists file-based projects, because Vitest calls it for runnable
+ * projects only.
  */
 export function vitestValidationPlugin(state: VarlockLoadState): Plugin {
+  let isVitest = false;
   return {
     name: 'vite-plus:dotenv-vitest-validation',
-    configureVitest() {
+    config: {
+      order: 'post',
+      handler(config, { command }) {
+        // Vitest adds this environment before post config hooks; `vp dev` keeps
+        // the integration's error page instead.
+        isVitest = command === 'serve' && !!config.environments?.['__vitest__'];
+      },
+    },
+    configResolved() {
       const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
-      if (state.varlockLastError !== undefined || loaded?.errors) {
+      if (isVitest && (state.varlockLastError !== undefined || loaded?.errors)) {
         throw new Error(
           'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
         );
       }
     },
-  } as Plugin;
+  };
 }
 
 async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {

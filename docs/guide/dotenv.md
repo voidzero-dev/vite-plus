@@ -106,6 +106,8 @@ To keep the schema somewhere other than the project root, set `varlock.loadPath`
 
 Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in the directory where you run `vp`. A root given on the command line, as in `vp dev ./app`, is not part of this check, so a schema there is not loaded. With `dotenv.schema: true`, the command fails and names that schema. Run `vp` from the project directory, or use `vp -C ./app dev`.
 
+One `vp` process loads one schema. When two project configs in one `vp test` run have different `.env.schema` files, the command fails instead of mixing their values. Use one schema at the workspace root, which can `@import` package files, or run `vp test` in each package.
+
 ## Sensitive values
 
 Mark a secret with `@sensitive`, or flip the default with `@defaultSensitive=true`. A sensitive value is protected in three places:
