@@ -130,6 +130,31 @@ function claimResolution(env: ConfigEnv, group: symbol): boolean {
 }
 
 /**
+ * The root of the first resolution each group applied to. The integration
+ * keeps its loaded env in module state and reloads it whenever the Vite root
+ * changes, so an inherited Vitest project with its own `root` would replace
+ * the root schema for every project. A dev restart keeps the same root.
+ */
+const groupRoots = new Map<symbol, string>();
+
+function claimRoot(config: UserConfig, group: symbol): boolean {
+  const root = path.resolve(config.root ?? process.cwd());
+  const claimed = groupRoots.get(group);
+  if (claimed === undefined) {
+    groupRoots.set(group, root);
+    return true;
+  }
+  return claimed === root;
+}
+
+interface GateOptions {
+  /** Whether the merged dotenv options keep this plugin on. */
+  enabled?: (options: DotenvOptions) => boolean;
+  /** Apply only in resolutions with the group's first root. */
+  pinRoot?: boolean;
+}
+
+/**
  * Include `plugin` only for the group that owns the resolution, and only when
  * the merged config, which `apply` receives, keeps the feature on. The plugin
  * is changed in place: copies would lose properties that other tools read.
@@ -137,12 +162,15 @@ function claimResolution(env: ConfigEnv, group: symbol): boolean {
 export function gateDotenvPlugin(
   plugin: Plugin,
   group: symbol,
-  enabled: (options: DotenvOptions) => boolean = () => true,
+  { enabled = () => true, pinRoot = false }: GateOptions = {},
 ): Plugin {
   const original = plugin.apply;
   plugin.apply = (config, env) => {
     const options = config.dotenv ?? {};
     if (options.schema === false || !enabled(options) || !claimResolution(env, group)) {
+      return false;
+    }
+    if (pinRoot && !claimRoot(config, group)) {
       return false;
     }
     if (typeof original === 'function') {
@@ -240,21 +268,79 @@ function scanBuildOutputPlugin(): Plugin {
   };
 }
 
+/** The integration's exported load state: live bindings of its last load. */
+type VarlockLoadState = Pick<VarlockIntegration, 'varlockLastError' | 'varlockLoadedEnv'>;
+
+/**
+ * Fail a Vitest run before tests execute when the env config is invalid.
+ * Vitest resolves its config with `command: 'serve'`, and for `serve` the
+ * integration only installs a dev-server error page instead of exiting, so
+ * tests that never read the invalid value would pass.
+ */
+export function vitestValidationPlugin(state: VarlockLoadState): Plugin {
+  return {
+    name: 'vite-plus:dotenv-vitest-validation',
+    configureVitest() {
+      const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
+      if (state.varlockLastError !== undefined || loaded?.errors) {
+        throw new Error(
+          'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
+        );
+      }
+    },
+  } as Plugin;
+}
+
 async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
-  const { varlockVitePlugin } = await varlockIntegration;
-  const varlockPlugins = [varlockVitePlugin()].flat(Infinity).filter(Boolean) as Plugin[];
+  const integration = await varlockIntegration;
+  const varlockPlugins = [integration.varlockVitePlugin()]
+    .flat(Infinity)
+    .filter(Boolean) as Plugin[];
   return [
     gateDotenvPlugin(varlockResolvePlugin(), group),
-    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group)),
-    gateDotenvPlugin(
-      scanBuildOutputPlugin(),
-      group,
-      (options) => options.scanBuildOutput !== false,
-    ),
+    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { pinRoot: true })),
+    gateDotenvPlugin(vitestValidationPlugin(integration), group, { pinRoot: true }),
+    gateDotenvPlugin(scanBuildOutputPlugin(), group, {
+      enabled: (options) => options.scanBuildOutput !== false,
+    }),
   ];
+}
+
+const DOTENV_ENTRY = Symbol.for('vite-plus:dotenv-entry');
+const REQUIRE_SCHEMA_PLUGIN_NAME = 'vite-plus:dotenv-require-schema';
+
+/**
+ * A plugin entry that starts loading only when Vite awaits it. `defineConfig`
+ * strips older entries (`isDotenvEntry`) before it decides, so a config that
+ * an outer `defineConfig` disables, as in
+ * `defineConfig(mergeConfig(defineConfig(base), { dotenv: { schema: false } }))`,
+ * never imports the integration.
+ */
+function lazyDotenvEntry(group: symbol): PluginOption {
+  let loading: Promise<PluginOption[]> | undefined;
+  const entry = {
+    [DOTENV_ENTRY]: true,
+    // oxlint-disable-next-line unicorn/no-thenable -- Vite awaits plugin entries; a thenable defers the import until then.
+    then(
+      onFulfilled?: (value: PluginOption[]) => unknown,
+      onRejected?: (reason: unknown) => unknown,
+    ) {
+      loading ??= loadDotenvPlugins(group);
+      return loading.then(onFulfilled, onRejected);
+    },
+  };
+  return entry as unknown as PluginOption;
+}
+
+/** Whether `plugin` was added by `dotenvPlugins` for an earlier config. */
+export function isDotenvEntry(plugin: unknown): boolean {
+  if (typeof plugin !== 'object' || plugin === null) {
+    return false;
+  }
+  return DOTENV_ENTRY in plugin || (plugin as Plugin).name === REQUIRE_SCHEMA_PLUGIN_NAME;
 }
 
 /**
@@ -269,7 +355,7 @@ async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {
  */
 export function requireSchemaPlugin(detectedRoot: string): Plugin {
   return {
-    name: 'vite-plus:dotenv-require-schema',
+    name: REQUIRE_SCHEMA_PLUGIN_NAME,
     apply: (config) => config.dotenv?.schema === true,
     configResolved(config) {
       const finalRoot = path.resolve(config.root);
@@ -303,5 +389,5 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
   if (!hasDotenvSchema(root)) {
     return schema === true ? [requireSchemaPlugin(root)] : [];
   }
-  return [loadDotenvPlugins(Symbol('vite-plus:dotenv'))];
+  return [lazyDotenvEntry(Symbol('vite-plus:dotenv'))];
 }
