@@ -104,7 +104,7 @@ A new command family named **`vp dotenv`**. Naming rationale: `vp env` is taken 
 | `vp dotenv scan`           | `varlock scan`                                                    | Find plaintext secrets in files, staged changes, or build output. `--install-hook` is not exposed: Vite+ owns hooks.                                                                                                    |
 | `vp dotenv exec -- <cmd>`  | `varlock run -- <cmd>`                                            | Inject resolved env into a subprocess with stdout redaction. `varlock run` has no `--env` option, so the environment comes from `@currentEnv`.                                                                          |
 
-`varlock init` always installs `varlock` into `dependencies` unless that key exists, and no flag skips the step. `vp dotenv init` wraps it unchanged and warns afterwards when the dependency appeared, with `vp remove varlock` as the fix. An upstream option to skip the install is listed under open questions.
+`varlock init` always installs `varlock` into `dependencies` unless that key exists, and no flag skips the step. `vp dotenv init` wraps it unchanged and afterwards reminds the user to keep that dependency at the bundled version. The direct dependency is useful: TypeScript resolves the generated `varlock/env` augmentation from the project, and pnpm and npm share one copy when the versions match. An upstream option to skip the install is listed under open questions.
 
 Implementation follows the `hooks` and `staged` template:
 
@@ -234,7 +234,7 @@ Every phase is inert for projects without a `.env.schema` file. Existing dotenv 
 - **Upstream velocity.** Varlock is pre-2.0 and the env-spec RFC is open. Mitigation: pin both packages to exact versions, cover the `vp dotenv` surface and plugin injection with CLI snapshot fixtures, and route upgrades through the existing upstream-bump flow.
 - **Coupling to integration internals.** The `PATH` and resolve workarounds depend on how the integration finds the CLI and what its SSR code imports. Mitigation: snapshot fixtures for a pnpm project, and the upstream asks below, which would remove both workarounds.
 - **Console/stream patching side effects.** Redaction patches global `console` and can patch `process.stdout.write`, also under `vp test`. Mitigation: the schema's `@redact` decorator turns it off; an upstream control would allow a Vite+ default for tests.
-- **A second copy of varlock.** `varlock init` adds `varlock` to `dependencies`. Under npm, that copy's bin wins the integration's `.bin` search, so the CLI and the plugin can differ in version. Mitigation: `vp dotenv init` warns and suggests `vp remove varlock`.
+- **A second varlock version.** `varlock init` adds `varlock` to `dependencies`. When its version differs from the bundled one, the project gets two copies, and under npm the project's bin wins the integration's `.bin` search, so the CLI and the plugin can differ. Mitigation: `vp dotenv init` reminds the user to keep the bundled version; a future check could compare the versions.
 - **Two sources of truth during adoption.** A project with both `.env.example` and `.env.schema` is confusing. `varlock init` offers to delete `.env.example` in interactive mode; the Phase 2 migrator does the same.
 - **`envDir` users.** The integration ignores `envDir` and prints its own warning, which points to `varlock.loadPath`.
 - **Snapshot-test flakiness.** `vp dotenv` fixtures must avoid network (no plugin installs) and keep caches isolated per case, per the snapshot-runner rules.
@@ -253,7 +253,7 @@ Every phase is inert for projects without a `.env.schema` file. Existing dotenv 
    - A way to resolve the integration's SSR imports from the integration's location, which removes the resolve plugin.
    - A programmatic or environment control for console redaction, so Vite+ can choose a default under `vp test`.
    - Injected-env reuse for `varlock scan`, so the build-output scan does not resolve secrets a second time.
-8. **Generated types under pnpm**: `@generateTsTypes` with the default `exposeEnv=global` augments the `varlock/env` module. A pnpm project cannot resolve `varlock/env` when only `vite-plus` depends on varlock, so the augmentation may fail or not reach `ENV` from `vite-plus/env`. This needs a check with a real install. Possible answers: keep `varlock` as a direct dependency for types (which conflicts with the `vp dotenv init` warning), hoist it with pnpm's `publicHoistPattern`, or ask upstream for an augmentation target that Vite+ can re-export.
+8. **Generated types under pnpm**: `@generateTsTypes` with the default `exposeEnv=global` augments the `varlock/env` module, which TypeScript resolves from the project. For now the project keeps a direct `varlock` dependency at the bundled version, which `vp dotenv init` reminds users about. To drop that requirement, Vite+ needs an augmentation target it can resolve itself: pnpm's `publicHoistPattern` for `varlock`, or an upstream option to augment a module that Vite+ re-exports.
 
 ## Rejected alternatives
 

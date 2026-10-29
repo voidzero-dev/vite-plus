@@ -43,7 +43,7 @@ vp dotenv init
 
 `init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema and mark each secret with `@sensitive`.
 
-`varlock init` also adds `varlock` to the `dependencies` in `package.json`. Vite+ already bundles varlock, so `vp dotenv init` prints a warning when this happens. Remove the extra copy with `vp remove varlock`.
+`varlock init` also adds `varlock` to the `dependencies` in `package.json`. Keep it, at the version that Vite+ bundles (`vp --version` lists it): TypeScript resolves `varlock/env` from your project to apply the generated `ENV` types, and package managers share one copy when the versions match. `vp dotenv init` prints a reminder with the version when it sees the new dependency.
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
