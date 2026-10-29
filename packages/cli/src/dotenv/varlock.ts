@@ -204,25 +204,31 @@ export function findPackageRoot(start: string, name: string): string | undefined
 }
 
 /**
- * Absolute path of the bundled varlock CLI script.
+ * The bundled varlock package: its CLI script and its version.
  *
  * varlock does not export `./package.json`, so resolve a public entry and walk
  * up to the package root.
  */
-export function resolveVarlockCli(): string {
+export function resolveVarlockPackage(): { cli: string; version: string } {
   const entry = resolveBundled('varlock/env');
   const root = findPackageRoot(entry, 'varlock');
   if (!root) {
     throw new Error(`Could not find the varlock package root from ${entry}`);
   }
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')) as {
+    version?: string;
     bin?: string | Record<string, string>;
   };
   const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.varlock;
   if (!bin) {
     throw new Error(`Could not find the 'varlock' bin entry in ${root}/package.json`);
   }
-  return path.join(root, bin);
+  return { cli: path.join(root, bin), version: manifest.version ?? 'unknown' };
+}
+
+/** Absolute path of the bundled varlock CLI script. */
+export function resolveVarlockCli(): string {
+  return resolveVarlockPackage().cli;
 }
 
 /** varlock telemetry is opt-out. Vite+ turns it off unless the user set the variable. */

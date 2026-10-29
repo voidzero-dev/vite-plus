@@ -7,7 +7,7 @@
 import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
-import { errorMsg, passMsg, warnMsg } from '../utils/terminal.ts';
+import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import {
   buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
@@ -16,7 +16,7 @@ import {
   hasVarlockDependency,
   parseLoadOutput,
   renderMaskedValues,
-  resolveVarlockCli,
+  resolveVarlockPackage,
   withVarlockDefaults,
 } from './varlock.ts';
 
@@ -34,9 +34,9 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  let cli: string;
+  let varlock: { cli: string; version: string };
   try {
-    cli = resolveVarlockCli();
+    varlock = resolveVarlockPackage();
   } catch (err) {
     errorMsg(
       `Could not find the varlock package bundled with Vite+. Run \`vp install\` to restore dependencies.\n${err instanceof Error ? err.message : String(err)}`,
@@ -46,7 +46,7 @@ async function main(): Promise<number> {
 
   const options = {
     command: process.execPath,
-    args: [cli, ...invocation.argv],
+    args: [varlock.cli, ...invocation.argv],
     cwd,
     envs: withVarlockDefaults(process.env),
     forwardSignals: true,
@@ -57,7 +57,7 @@ async function main(): Promise<number> {
     const { exitCode } = await runCommand(options);
     if (args.command === 'init' && exitCode === 0 && !hadDependency && hasVarlockDependency(cwd)) {
       warnMsg(
-        '`varlock init` added `varlock` to dependencies, but Vite+ already bundles it. Run `vp remove varlock` to keep a single copy.',
+        `\`varlock init\` added \`varlock\` to dependencies. Keep it at ${varlock.version}, the version Vite+ bundles: TypeScript needs it to apply the generated ENV types, and another version can disagree with the bundled Vite integration.`,
       );
     }
     return exitCode;
@@ -76,7 +76,12 @@ async function main(): Promise<number> {
     errorMsg('Could not read the resolved values from varlock.');
     return 1;
   }
-  process.stdout.write(renderMaskedValues(values, args.format));
+  const rendered = renderMaskedValues(values, args.format);
+  if (rendered) {
+    // `log` goes through console, which ignores a closed pipe
+    // (`vp dotenv print | head -n 1`); a raw stdout write throws EPIPE.
+    log(rendered.endsWith('\n') ? rendered.slice(0, -1) : rendered);
+  }
   return 0;
 }
 
