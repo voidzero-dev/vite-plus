@@ -20,4 +20,5 @@ Tools:
   oxlint    <version>
   tsrs      <version>
   tsdown    <version>
+  varlock   <version>
 ```

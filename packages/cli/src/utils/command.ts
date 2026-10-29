@@ -109,17 +109,18 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
+const ignoreSignal = () => {};
+
 /** Install the `forwardSignals` handlers for `child`. Returns the function that removes them. */
 export function forwardSignalsTo(child: Pick<ChildProcess, 'kill'>): () => void {
-  const ignore = () => {};
   const forward = (signal: NodeJS.Signals) => {
     child.kill(signal);
   };
-  process.on('SIGINT', ignore);
+  process.on('SIGINT', ignoreSignal);
   process.on('SIGTERM', forward);
   process.on('SIGHUP', forward);
   return () => {
-    process.off('SIGINT', ignore);
+    process.off('SIGINT', ignoreSignal);
     process.off('SIGTERM', forward);
     process.off('SIGHUP', forward);
   };

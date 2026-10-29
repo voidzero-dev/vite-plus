@@ -25,7 +25,14 @@ vi.mock('@varlock/vite-integration', () => {
 });
 
 async function loadPlugins(config: UserConfig): Promise<Plugin[]> {
-  return (await Promise.all(dotenvPlugins(config))).flat(Infinity) as Plugin[];
+  const plugins: unknown[] = await Promise.all(
+    dotenvPlugins(config).map((plugin) => Promise.resolve(plugin)),
+  );
+  return plugins.flat(Infinity) as Plugin[];
+}
+
+function pluginNames(plugins: unknown[]): string[] {
+  return plugins.map((plugin) => (plugin as Plugin).name);
 }
 
 /** The plugins that Vite keeps for one resolution, filtered like Vite's `filterPlugin`. */
@@ -127,15 +134,32 @@ describe('dotenv Vite plugins', () => {
 
   it('requires a schema only when the merged config keeps dotenv.schema: true', () => {
     const plugins = dotenvPlugins({ root, dotenv: { schema: true } }) as Plugin[];
-    expect(plugins.map((plugin) => plugin.name)).toEqual(['vite-plus:dotenv-require-schema']);
+    expect(pluginNames(plugins)).toEqual(['vite-plus:dotenv-require-schema']);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
     expect(applied(plugins, { root, dotenv: { schema: true } }, buildEnv())).toEqual([
       'vite-plus:dotenv-require-schema',
     ]);
-    const config = plugins[0].config as () => void;
-    expect(() => config()).toThrow('`dotenv.schema` is true');
+    expect(() => resolveWith(plugins[0], { root })).toThrow(
+      `\`dotenv.schema\` is true, but ${root} has no .env.schema`,
+    );
+  });
+
+  it('names a schema that exists only in the final Vite root', () => {
+    const app = path.join(root, 'app');
+    fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, '.env.schema'), '');
+    const [plugin] = dotenvPlugins({ root, dotenv: { schema: true } }) as Plugin[];
+    expect(() => resolveWith(plugin, { root: app })).toThrow(
+      `\`dotenv.schema\` is true, and ${app} has a schema, but it was not loaded`,
+    );
   });
 });
+
+/** Run a plugin's `configResolved` with a minimal resolved config. */
+function resolveWith(plugin: Plugin, config: UserConfig & { root: string }): void {
+  const hook = plugin.configResolved as (config: unknown) => void;
+  hook(config);
+}
 
 describe('varlockResolvePlugin', () => {
   it('resolves varlock imports from the vite-plus package', async () => {

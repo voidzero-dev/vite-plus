@@ -26,6 +26,7 @@ Core Commands:
   config         Configure hooks and agent integration
   hooks          Manage the Git hook dispatcher
   staged         Run linters on staged files
+  dotenv         Manage .env files with a validated schema
   toolchain      Show Vite+ tool versions and relationships
 
 Package Manager Commands:

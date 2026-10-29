@@ -81,11 +81,13 @@ describe('command runners', () => {
   });
 });
 
+function signalListenerCounts(): number[] {
+  return (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
+}
+
 describe('forwardSignalsTo', () => {
   it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
-    const counts = () =>
-      (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
-    const before = counts();
+    const before = signalListenerCounts();
     const child = { kill: vi.fn(() => true) };
 
     const stop = forwardSignalsTo(child);
@@ -95,6 +97,6 @@ describe('forwardSignalsTo', () => {
     stop();
 
     expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGHUP']]);
-    expect(counts()).toEqual(before);
+    expect(signalListenerCounts()).toEqual(before);
   });
 });

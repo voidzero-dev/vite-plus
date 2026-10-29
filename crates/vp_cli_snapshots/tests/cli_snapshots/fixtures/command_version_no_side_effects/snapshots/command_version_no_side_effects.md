@@ -20,6 +20,7 @@ Tools:
   oxlint    <version>
   tsrs      <version>
   tsdown    <version>
+  varlock   <version>
 
 Environment:
   Package manager  Not found
