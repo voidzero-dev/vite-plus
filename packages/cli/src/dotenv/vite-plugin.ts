@@ -87,8 +87,15 @@ let varlockIntegration: Promise<VarlockIntegration> | undefined;
  *   above the project root, then on PATH. Under pnpm, a dependency of
  *   vite-plus has no link there, so vite-plus's own bin directory goes first
  *   on PATH.
+ *
+ * The varlock runtime also snapshots `process.env` when `varlock/env` first
+ * loads, and writes that snapshot back on every later reload (a dev restart,
+ * or a Vite root that differs from the working directory). It is loaded
+ * first, so the snapshot holds the user's own PATH, not the changed one. The
+ * snapshot lives on `globalThis`, so the first load wins for every copy.
  */
 async function importVarlockIntegration(): Promise<VarlockIntegration> {
+  await import('varlock/env');
   const key = pathKey(process.env);
   const savedPath = process.env[key];
   const savedTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
