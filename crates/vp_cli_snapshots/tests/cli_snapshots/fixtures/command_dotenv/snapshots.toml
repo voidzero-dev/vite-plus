@@ -1,0 +1,29 @@
+[[case]]
+name = "command_dotenv_help"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "dotenv", "-h"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--help"], continue-on-failure = true },
+  { argv = ["vp", "help", "dotenv"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_errors"
+vp = "global"
+steps = [
+  { argv = ["vp", "dotenv", "check"], comment = "fails without a schema instead of passing an empty config", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node"], comment = "an option before the command is rejected, not run as the command", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "yaml"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_schema"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "the required secret has no value", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.local", "STRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print"], comment = "the secret is masked", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "json"], continue-on-failure = true },
+]
