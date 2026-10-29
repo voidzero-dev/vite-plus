@@ -87,6 +87,10 @@ export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
       };
     case 'exec':
       return { argv: ['run', '--', ...args.execCommand], output: 'inherit' };
+    default: {
+      const command: never = args.command;
+      throw new Error(`Unknown dotenv command: ${String(command)}`);
+    }
   }
 }
 
@@ -96,10 +100,13 @@ function stringifyValue(value: unknown): string {
   if (typeof value === 'string') {
     return value;
   }
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
   if (value === null || value === undefined) {
     return '';
   }
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return JSON.stringify(value) ?? '';
 }
 
 function quoteEnvValue(value: string): string {
