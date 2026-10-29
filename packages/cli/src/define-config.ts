@@ -31,7 +31,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
-import { dotenvPlugins, type DotenvOptions } from './dotenv/vite-plugin.ts';
+import { dotenvPlugins, isDotenvEntry, type DotenvOptions } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
 import type { RunConfig } from './run-config.ts';
 import type { StagedConfig } from './staged-config.ts';
@@ -895,6 +895,9 @@ function withoutVitePlusTestPlugins(plugin: PluginOption): PluginOption {
 }
 
 function keepUserPlugin(plugin: PluginOption): boolean {
+  if (isDotenvEntry(plugin)) {
+    return false;
+  }
   return !plugin || !('name' in plugin) || !VITE_PLUS_TEST_PLUGIN_NAMES.has(plugin.name);
 }
 
@@ -983,7 +986,9 @@ function injectPlugin<T extends UserConfig>(config: T): T {
 
 /**
  * A root config also loads `.env.schema`. Projects and nested test projects
- * share the root's env, so they do not load it again.
+ * share the root's env, so they do not load it again. `injectPlugin` drops the
+ * dotenv entries of composed configs first, so only this config's options
+ * decide, and a dropped entry never starts its import.
  */
 function injectRootPlugins<T extends UserConfig>(config: T): T {
   const injected = injectPlugin(config);
