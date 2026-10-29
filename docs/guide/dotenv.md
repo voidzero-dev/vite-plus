@@ -104,7 +104,7 @@ Vite's `--mode` flag does not change the varlock environment.
 
 To keep the schema somewhere other than the project root, set `varlock.loadPath` in `package.json`. Vite's `envDir` option is not supported while a schema is active.
 
-Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in the directory where you run `vp`. A root given on the command line, as in `vp dev ./app`, is not part of this check, so run `vp` from the project directory or use `vp -C ./app dev`.
+Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in the directory where you run `vp`. A root given on the command line, as in `vp dev ./app`, is not part of this check, so a schema there is not loaded. With `dotenv.schema: true`, the command fails and names that schema. Run `vp` from the project directory, or use `vp -C ./app dev`.
 
 ## Sensitive values
 

@@ -50,6 +50,7 @@ vite-plus@<version>
 ├── depends on oxlint@<version>
 ├── depends on tsrs@<version>
 ├── depends on oxfmt@<version>
+├── depends on varlock@<version>
 ├── compiles vite-task (built <build-time>, revision <revision>)
 └── compiles oxc-node@<version> (<revision>)
     ├── compiles oxc@<version>
@@ -87,6 +88,7 @@ vite-plus@<version>
 ├── depends on oxlint@<version>
 ├── depends on tsrs@<version>
 ├── depends on oxfmt@<version>
+├── depends on varlock@<version>
 ├── compiles vite-task (built <build-time>, revision <revision>)
 └── compiles oxc-node@<version> (<revision>)
     ├── compiles oxc@<version>

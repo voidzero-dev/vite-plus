@@ -31,6 +31,7 @@ Develop:
   lint         Lint code
   fmt, format  Format code
   test         Run tests
+  dotenv       Manage .env files with a validated schema
 
 Execute:
   run    Run tasks (also available as standalone `vpr`)
@@ -91,6 +92,7 @@ Tools:
   oxlint    <version>
   tsrs      <version>
   tsdown    <version>
+  varlock   <version>
 
 Environment:
   Package manager  Not found

@@ -251,18 +251,28 @@ async function loadDotenvPlugins(group: symbol): Promise<PluginOption[]> {
 }
 
 /**
- * Fail the config resolution when the merged config still sets
- * `dotenv.schema: true` and no schema exists. Vite awaits plugin promises
- * before it calls `apply`, so a rejected promise would fail even when a later
- * config overrides the option with `false`.
+ * Fail the config resolution when the merged config sets `dotenv.schema: true`
+ * and no schema was loaded.
+ *
+ * `defineConfig` runs before Vite applies a root given on the command line
+ * (`vp build app`), so the error checks the final root and says so when only
+ * that root has a schema. Vite awaits plugin promises before it calls
+ * `apply`, so the check must not be a rejected promise, or a later
+ * `dotenv.schema: false` could not win.
  */
-export function requireSchemaPlugin(root: string): Plugin {
+export function requireSchemaPlugin(detectedRoot: string): Plugin {
   return {
     name: 'vite-plus:dotenv-require-schema',
     apply: (config) => config.dotenv?.schema === true,
-    config() {
+    configResolved(config) {
+      const finalRoot = path.resolve(config.root);
+      if (finalRoot !== detectedRoot && hasDotenvSchema(finalRoot)) {
+        throw new Error(
+          `\`dotenv.schema\` is true, and ${finalRoot} has a schema, but it was not loaded. Vite+ looks for ${DOTENV_SCHEMA_FILE} in the \`root\` of vite.config.ts or the working directory (${detectedRoot}), not in a root given on the command line. Run vp from ${finalRoot}, or use \`vp -C <dir> <command>\`.`,
+        );
+      }
       throw new Error(
-        `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` to create one.`,
+        `\`dotenv.schema\` is true, but ${finalRoot} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` to create one.`,
       );
     },
   };
@@ -271,8 +281,8 @@ export function requireSchemaPlugin(root: string): Plugin {
 /**
  * The plugins that load `.env.schema` for a root Vite config, or none.
  *
- * `vp dev ./app` sets the root on the command line, which a config file cannot
- * see. Detection then uses the config's `root` or the working directory.
+ * Detection uses the config's `root` or the working directory. A root given on
+ * the command line (`vp dev ./app`) is applied later by Vite and is not seen.
  */
 export function dotenvPlugins(config: UserConfig): PluginOption[] {
   if (process.env[CONFIG_METADATA_ENV] === '1') {
