@@ -15,7 +15,8 @@ import {
   prependPathEntry,
   scanFailureMessage,
   varlockResolvePlugin,
-  vitestValidationPlugin,
+  clientEnvFilterPlugin,
+  validationGuardPlugin,
 } from '../vite-plugin.ts';
 
 const importTime = vi.hoisted(() => ({
@@ -125,7 +126,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-vitest-validation',
+      'vite-plus:dotenv-validation',
+      'vite-plus:dotenv-client-env',
       'vite-plus:dotenv-scan-build-output',
     ]);
     expect(importTime.telemetry).toBe('1');
@@ -149,7 +151,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-vitest-validation',
+      'vite-plus:dotenv-validation',
+      'vite-plus:dotenv-client-env',
       'vite-plus:dotenv-scan-build-output',
     ];
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
@@ -200,7 +203,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-vitest-validation',
+      'vite-plus:dotenv-validation',
+      'vite-plus:dotenv-client-env',
     ]);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
     expect(
@@ -209,7 +213,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-vitest-validation',
+      'vite-plus:dotenv-validation',
+      'vite-plus:dotenv-client-env',
     ]);
   });
 
@@ -312,16 +317,16 @@ describe('scanFailureMessage', () => {
 });
 
 /** A call of the guard's `configureVitest` hook for the given load state. */
-/** Resolve the guard plugin as Vitest (or `vp dev`) would; returns the check to run. */
+/** Resolve the guard plugin for one command; returns the check to run. */
 function resolveGuard(
   state: { varlockLastError?: string; varlockLoadedEnv?: unknown },
-  { vitest = true }: { vitest?: boolean } = {},
+  run: 'vitest' | 'preview' | 'dev' = 'vitest',
 ) {
-  const plugin = vitestValidationPlugin(state as never);
+  const plugin = validationGuardPlugin(state as never);
   const config = plugin.config as { handler: (config: UserConfig, env: ConfigEnv) => void };
   config.handler(
-    { environments: vitest ? { __vitest__: {} } : {} },
-    { command: 'serve', mode: 'test', isSsrBuild: false, isPreview: false },
+    { environments: run === 'vitest' ? { __vitest__: {} } : {} },
+    { command: 'serve', mode: 'test', isSsrBuild: false, isPreview: run === 'preview' },
   );
   return () => (plugin.configResolved as () => void)();
 }
@@ -334,19 +339,53 @@ function dotenvEntries(config: UserConfig): unknown[] {
   return (config.plugins ?? []).filter((plugin) => isDotenvEntry(plugin));
 }
 
-describe('vitestValidationPlugin', () => {
-  it('fails a Vitest run when the last load reported errors', () => {
+describe('validationGuardPlugin', () => {
+  it('fails a Vitest run or a preview when the last load reported errors', () => {
     expect(resolveGuard({ varlockLastError: 'STRIPE_SECRET_KEY is required' })).toThrow(
       'The env config failed validation, so the tests did not run.',
     );
     expect(resolveGuard({ varlockLoadedEnv: { errors: { STRIPE_SECRET_KEY: [] } } })).toThrow(
       'The env config failed validation',
     );
+    expect(resolveGuard({ varlockLastError: 'invalid' }, 'preview')).toThrow(
+      'The env config failed validation, so the preview did not start.',
+    );
   });
 
   it('lets a valid config run, and leaves `vp dev` to the error page', () => {
     expect(resolveGuard({ varlockLoadedEnv: { config: {} } })).not.toThrow();
-    expect(resolveGuard({ varlockLastError: 'invalid' }, { vitest: false })).not.toThrow();
+    expect(resolveGuard({ varlockLastError: 'invalid' }, 'dev')).not.toThrow();
+  });
+});
+
+describe('clientEnvFilterPlugin', () => {
+  it('removes sensitive keys from import.meta.env and keeps public ones', () => {
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: {
+        config: { VITE_SECRET: { isSensitive: true }, VITE_API_URL: { isSensitive: false } },
+      },
+    } as never);
+    const warnings: string[] = [];
+    const env = { VITE_SECRET: 'sk_live', VITE_API_URL: 'https://api', MODE: 'development' };
+    (plugin.configResolved as (config: unknown) => void)({
+      env,
+      logger: { warn: (message: string) => warnings.push(message) },
+    });
+    expect(env).toEqual({ VITE_API_URL: 'https://api', MODE: 'development' });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('Removed sensitive values from import.meta.env: VITE_SECRET.');
+  });
+
+  it('stays quiet when no sensitive key reached the client env', () => {
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: { config: { STRIPE_SECRET_KEY: { isSensitive: true } } },
+    } as never);
+    const warnings: string[] = [];
+    (plugin.configResolved as (config: unknown) => void)({
+      env: { MODE: 'development' },
+      logger: { warn: (message: string) => warnings.push(message) },
+    });
+    expect(warnings).toEqual([]);
   });
 });
 
