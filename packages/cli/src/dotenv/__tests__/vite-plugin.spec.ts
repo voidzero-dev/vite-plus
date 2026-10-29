@@ -22,6 +22,7 @@ const importTime = vi.hoisted(() => ({
   order: [] as string[],
   telemetry: undefined as string | undefined,
   runtimeTelemetry: 'not imported' as string | undefined,
+  pluginOptions: [] as unknown[],
 }));
 
 vi.mock('varlock/env', () => {
@@ -34,7 +35,10 @@ vi.mock('@varlock/vite-integration', () => {
   importTime.order.push('@varlock/vite-integration');
   importTime.telemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
   return {
-    varlockVitePlugin: () => [{ name: 'varlock-lifecycle' }, { name: 'varlock-main' }],
+    varlockVitePlugin: (options: unknown) => {
+      importTime.pluginOptions.push(options);
+      return [{ name: 'varlock-lifecycle' }, { name: 'varlock-main' }];
+    },
   };
 });
 
@@ -166,17 +170,27 @@ describe('dotenv Vite plugins', () => {
     );
   });
 
-  it('keeps the integration on the first root, for inherited test projects', async () => {
+  it('keeps the integration on the detected schema root in every project', async () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     const plugins = await loadPlugins({ root });
+    // The integration loads from rootDir, so another Vite root does not reload it.
+    expect(importTime.pluginOptions.at(-1)).toEqual({ rootDir: root });
     expect(applied(plugins, { root }, buildEnv())).toContain('varlock-main');
-    // A project resolution with its own root would reload the shared state.
-    expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toEqual([
-      'vite-plus:dotenv-resolve',
-      'vite-plus:dotenv-scan-build-output',
-    ]);
-    // A restart with the same root still applies.
-    expect(applied(plugins, { root }, buildEnv())).toContain('varlock-main');
+    // An inherited project with its own root keeps the transforms and ENV setup.
+    expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toContain(
+      'varlock-main',
+    );
+  });
+
+  it('accepts a config evaluated again for another root with the same schema', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const first = await loadPlugins({ root });
+    // Vitest loads the parent config again for an inline project with its own root.
+    const again = await loadPlugins({ root });
+    expect(applied(first, { root }, buildEnv())).toContain('varlock-main');
+    expect(applied(again, { root: path.join(root, 'packages/a') }, buildEnv())).toContain(
+      'varlock-main',
+    );
   });
 
   it('reads the dotenv options from the merged config', async () => {
