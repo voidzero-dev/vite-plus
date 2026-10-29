@@ -2,17 +2,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { ConfigEnv, Plugin, UserConfig } from 'vite';
+import { mergeConfig, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { defineConfig } from '../../define-config.ts';
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { pkgRoot } from '../../utils/path.ts';
 import {
   dotenvPlugins,
   findDependencyBinDir,
+  isDotenvEntry,
   prependPathEntry,
   scanFailureMessage,
   varlockResolvePlugin,
+  vitestValidationPlugin,
 } from '../vite-plugin.ts';
 
 const importTime = vi.hoisted(() => ({
@@ -76,6 +79,16 @@ describe('dotenv Vite plugins', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  // Must stay first: the integration import is cached for the whole file.
+  it('does not import the integration until Vite awaits the entry', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const [entry] = dotenvPlugins({ root });
+    expect(isDotenvEntry(entry)).toBe(true);
+    expect(importTime.order).toEqual([]);
+    await (entry as PromiseLike<unknown>);
+    expect(importTime.order).toEqual(['varlock/env', '@varlock/vite-integration']);
+  });
+
   it('detects a schema through varlock.loadPath in package.json', async () => {
     expect(dotenvPlugins({ root })).toEqual([]);
     fs.writeFileSync(
@@ -107,6 +120,7 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
+      'vite-plus:dotenv-vitest-validation',
       'vite-plus:dotenv-scan-build-output',
     ]);
     expect(importTime.telemetry).toBe('1');
@@ -130,11 +144,25 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
+      'vite-plus:dotenv-vitest-validation',
       'vite-plus:dotenv-scan-build-output',
     ];
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
     // A new resolution, such as a dev server restart, is claimed again.
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
+  });
+
+  it('keeps the integration on the first root, for inherited test projects', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const plugins = await loadPlugins({ root });
+    expect(applied(plugins, { root }, buildEnv())).toContain('varlock-main');
+    // A project resolution with its own root would reload the shared state.
+    expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toEqual([
+      'vite-plus:dotenv-resolve',
+      'vite-plus:dotenv-scan-build-output',
+    ]);
+    // A restart with the same root still applies.
+    expect(applied(plugins, { root }, buildEnv())).toContain('varlock-main');
   });
 
   it('reads the dotenv options from the merged config', async () => {
@@ -144,11 +172,17 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
+      'vite-plus:dotenv-vitest-validation',
     ]);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
     expect(
       applied(plugins, { root }, { ...buildEnv(), command: 'serve', mode: 'development' }),
-    ).toEqual(['vite-plus:dotenv-resolve', 'varlock-lifecycle', 'varlock-main']);
+    ).toEqual([
+      'vite-plus:dotenv-resolve',
+      'varlock-lifecycle',
+      'varlock-main',
+      'vite-plus:dotenv-vitest-validation',
+    ]);
   });
 
   it('requires a schema only when the merged config keeps dotenv.schema: true', () => {
@@ -246,6 +280,58 @@ describe('scanFailureMessage', () => {
     expect(scanFailureMessage({ status: 1, signal: null, error: undefined }, 'dist')).toContain(
       'it found sensitive values from the env config, or it could not load the config',
     );
+  });
+});
+
+/** A call of the guard's `configureVitest` hook for the given load state. */
+function configureVitest(state: { varlockLastError?: string; varlockLoadedEnv?: unknown }) {
+  const plugin = vitestValidationPlugin(state as never) as unknown as {
+    configureVitest: () => void;
+  };
+  return () => plugin.configureVitest();
+}
+
+function dotenvEntries(config: UserConfig): unknown[] {
+  return (config.plugins ?? []).filter((plugin) => isDotenvEntry(plugin));
+}
+
+describe('vitestValidationPlugin', () => {
+  it('fails the run when the last load reported errors', () => {
+    expect(configureVitest({ varlockLastError: 'STRIPE_SECRET_KEY is required' })).toThrow(
+      'The env config failed validation, so the tests did not run.',
+    );
+    expect(configureVitest({ varlockLoadedEnv: { errors: { STRIPE_SECRET_KEY: [] } } })).toThrow(
+      'The env config failed validation',
+    );
+  });
+
+  it('lets a valid config run', () => {
+    expect(configureVitest({ varlockLoadedEnv: { config: {} } })).not.toThrow();
+  });
+});
+
+describe('defineConfig and dotenv entries', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-define-'));
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    vi.stubEnv(CONFIG_METADATA_ENV, undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('keeps one entry when defineConfig calls compose', () => {
+    expect(dotenvEntries(defineConfig({ root }))).toHaveLength(1);
+    expect(dotenvEntries(defineConfig(defineConfig({ root })))).toHaveLength(1);
+  });
+
+  it('drops the entry when an outer defineConfig disables the schema', () => {
+    const config = defineConfig(mergeConfig(defineConfig({ root }), { dotenv: { schema: false } }));
+    expect(dotenvEntries(config)).toEqual([]);
   });
 });
 
