@@ -285,33 +285,75 @@ function scanBuildOutputPlugin(schemaRoot: string): Plugin {
 type VarlockLoadState = Pick<VarlockIntegration, 'varlockLastError' | 'varlockLoadedEnv'>;
 
 /**
- * Fail a Vitest run before tests execute when the env config is invalid.
- * Vitest resolves its config with `command: 'serve'`, and for `serve` the
- * integration only installs a dev-server error page instead of exiting, so
- * tests that never read the invalid value would pass.
+ * Stop `vp test` and `vp preview` when the env config is invalid. Vite
+ * resolves both with `command: 'serve'`, and for `serve` the integration only
+ * installs a dev-server error page instead of exiting. Preview never calls
+ * `configureServer`, and tests that never read the invalid value would pass.
  *
  * The check runs in `configResolved`, after the integration's `config` hook
  * has loaded the schema. `configureVitest` would not run for a root config
  * that only lists file-based projects, because Vitest calls it for runnable
  * projects only.
  */
-export function vitestValidationPlugin(state: VarlockLoadState): Plugin {
-  let isVitest = false;
+export function validationGuardPlugin(state: VarlockLoadState): Plugin {
+  let blocked: 'tests' | 'preview' | undefined;
   return {
-    name: 'vite-plus:dotenv-vitest-validation',
+    name: 'vite-plus:dotenv-validation',
     config: {
       order: 'post',
-      handler(config, { command }) {
+      handler(config, { command, isPreview }) {
         // Vitest adds this environment before post config hooks; `vp dev` keeps
         // the integration's error page instead.
-        isVitest = command === 'serve' && !!config.environments?.['__vitest__'];
+        if (isPreview) {
+          blocked = 'preview';
+        } else if (command === 'serve' && config.environments?.['__vitest__']) {
+          blocked = 'tests';
+        } else {
+          blocked = undefined;
+        }
       },
     },
     configResolved() {
       const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
-      if (isVitest && (state.varlockLastError !== undefined || loaded?.errors)) {
+      if (blocked && (state.varlockLastError !== undefined || loaded?.errors)) {
+        const outcome = blocked === 'tests' ? 'the tests did not run' : 'the preview did not start';
         throw new Error(
-          'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
+          `The env config failed validation, so ${outcome}. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.`,
+        );
+      }
+    },
+  };
+}
+
+/**
+ * Remove sensitive values from Vite's client env.
+ *
+ * varlock writes every resolved value into `process.env`, sensitive ones
+ * included, and Vite's `loadEnv` copies each `process.env` key with an env
+ * prefix (`VITE_`) into `config.env`, which becomes `import.meta.env` in the
+ * browser. A value that only varlock knows, such as a decrypted or
+ * secret-manager value, would then reach client code in `vp dev`. The keys are
+ * removed in `configResolved`, after the integration has loaded the schema
+ * and before Vite builds `import.meta.env`.
+ */
+export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
+  return {
+    name: 'vite-plus:dotenv-client-env',
+    configResolved(config) {
+      const items = (
+        state.varlockLoadedEnv as { config?: Record<string, { isSensitive?: boolean }> }
+      )?.config;
+      const env = config.env as Record<string, unknown>;
+      const removed = Object.keys(items ?? {}).filter(
+        (key) => items?.[key]?.isSensitive && Object.hasOwn(env, key),
+      );
+      for (const key of removed) {
+        delete env[key];
+      }
+      if (removed.length > 0) {
+        config.logger.warn(
+          `Removed sensitive values from import.meta.env: ${removed.join(', ')}. The schema marks them @sensitive, so client code must not receive them. Read them in server code through ENV from vite-plus/env.`,
+          { timestamp: true },
         );
       }
     },
@@ -333,7 +375,8 @@ async function loadDotenvPlugins(group: symbol, schemaRoot: string): Promise<Plu
   return [
     gateDotenvPlugin(varlockResolvePlugin(), group),
     ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { schemaRoot })),
-    gateDotenvPlugin(vitestValidationPlugin(integration), group),
+    gateDotenvPlugin(validationGuardPlugin(integration), group),
+    gateDotenvPlugin(clientEnvFilterPlugin(integration), group),
     gateDotenvPlugin(scanBuildOutputPlugin(schemaRoot), group, {
       enabled: (options) => options.scanBuildOutput !== false,
     }),
