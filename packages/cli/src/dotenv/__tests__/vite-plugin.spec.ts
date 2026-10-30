@@ -10,6 +10,7 @@ import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { pkgRoot } from '../../utils/path.ts';
 import {
   dotenvPlugins,
+  dotenvProjectPlugins,
   findDependencyBinDir,
   isDotenvEntry,
   prependPathEntry,
@@ -24,6 +25,7 @@ const importTime = vi.hoisted(() => ({
   telemetry: undefined as string | undefined,
   runtimeTelemetry: 'not imported' as string | undefined,
   pluginOptions: [] as unknown[],
+  loadedRoots: [] as unknown[],
 }));
 
 vi.mock('varlock/env', () => {
@@ -36,6 +38,10 @@ vi.mock('@varlock/vite-integration', () => {
   importTime.order.push('@varlock/vite-integration');
   importTime.telemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
   return {
+    getVarlockLoadedEnv: (rootDir: unknown) => {
+      importTime.loadedRoots.push(rootDir);
+      return undefined;
+    },
     varlockVitePlugin: (options: unknown) => {
       importTime.pluginOptions.push(options);
       return [{ name: 'varlock-lifecycle' }, { name: 'varlock-main' }];
@@ -69,6 +75,11 @@ function applied(plugins: Plugin[], config: UserConfig, env: ConfigEnv): string[
 function buildEnv(): ConfigEnv {
   return { command: 'build', mode: 'production', isSsrBuild: false, isPreview: false };
 }
+
+// The owner record lives on globalThis; keep it out of other test files.
+afterEach(() => {
+  resetIntegrationOwner();
+});
 
 describe('dotenv Vite plugins', () => {
   let root: string;
@@ -126,8 +137,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-scan-build-output',
     ]);
     expect(importTime.telemetry).toBe('1');
@@ -151,8 +162,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-scan-build-output',
     ];
     expect(applied(plugins, { root }, buildEnv())).toEqual(expected);
@@ -171,6 +182,42 @@ describe('dotenv Vite plugins', () => {
     expect(() => applied(second, { root: app }, buildEnv())).toThrow(
       'Two configs in one vp process load different .env.schema files',
     );
+  });
+
+  it('loads the schema root before the first config hook', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    await loadPlugins({ root });
+    // Sets the integration's restart flag even when _VARLOCK_ENV_KEY is preset.
+    expect(importTime.loadedRoots.at(-1)).toBe(root);
+  });
+
+  it('fails when merged configs bring different schemas into one resolution', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const app = path.join(root, 'app');
+    fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, '.env.schema'), '');
+    const plugins = [...(await loadPlugins({ root })), ...(await loadPlugins({ root: app }))];
+    expect(() => applied(plugins, { root: app }, buildEnv())).toThrow(
+      'Two configs in one vp process load different .env.schema files',
+    );
+  });
+
+  it('reuses the claimed schema in independent projects, without validation or scan', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    expect(dotenvProjectPlugins({})).toEqual([]);
+    applied(await loadPlugins({ root }), { root }, buildEnv());
+    const [entry] = dotenvProjectPlugins({ root: path.join(root, 'packages/a') });
+    expect(isDotenvEntry(entry)).toBe(true);
+    const plugins = ((await (entry as PromiseLike<unknown>)) as unknown[]).flat(
+      Infinity,
+    ) as Plugin[];
+    expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toEqual([
+      'vite-plus:dotenv-resolve',
+      'varlock-lifecycle',
+      'varlock-main',
+      'vite-plus:dotenv-client-env',
+    ]);
+    expect(dotenvProjectPlugins({ dotenv: { schema: false } })).toEqual([]);
   });
 
   it('keeps the integration on the detected schema root in every project', async () => {
@@ -203,8 +250,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-validation',
     ]);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
     expect(
@@ -213,8 +260,8 @@ describe('dotenv Vite plugins', () => {
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
-      'vite-plus:dotenv-validation',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-validation',
     ]);
   });
 
@@ -406,6 +453,18 @@ describe('defineConfig and dotenv entries', () => {
   it('keeps one entry when defineConfig calls compose', () => {
     expect(dotenvEntries(defineConfig({ root }))).toHaveLength(1);
     expect(dotenvEntries(defineConfig(defineConfig({ root })))).toHaveLength(1);
+  });
+
+  it('adds a follower entry to independent projects of a root with a schema', () => {
+    const config = defineConfig({
+      root,
+      test: {
+        projects: [{ extends: false, test: { name: 'browser' } }, { test: { name: 'inherited' } }],
+      },
+    });
+    const [independent, inherited] = config.test!.projects! as UserConfig[];
+    expect(dotenvEntries(independent)).toHaveLength(1);
+    expect(inherited.plugins).toBeUndefined();
   });
 
   it('drops the entry when an outer defineConfig disables the schema', () => {
