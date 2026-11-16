@@ -19,9 +19,6 @@ const NPM_LIFECYCLE_EVENT_ENV_NAME: &str = "npm_lifecycle_event";
 /// invocation takes the first argument before help normalization.
 pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     let Some(command) = command.filter(|command| !command.is_empty()) else { return };
-    // A task spawned this command, so the user is already on a script-running
-    // path. npm-compatible runners set `npm_lifecycle_event`; Vite Task uses
-    // its own marker.
     if spawned_from_script() {
         return;
     }
@@ -37,6 +34,7 @@ pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     ));
 }
 
+/// npm-compatible runners set `npm_lifecycle_event`; Vite Task uses its own marker.
 #[must_use]
 pub fn spawned_from_script() -> bool {
     std::env::var_os(env_vars::VP_RUN).is_some()
