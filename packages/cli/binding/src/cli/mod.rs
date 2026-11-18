@@ -9,6 +9,7 @@ mod handler;
 mod help;
 mod lifecycle_env;
 mod resolver;
+mod script_note;
 mod types;
 
 use std::{borrow::Cow, env, ffi::OsStr, sync::Arc};
@@ -24,7 +25,6 @@ pub use types::{
 };
 pub(crate) use types::{CapturedCommandOutput, EnvMap};
 use vp_app_target::AppTarget;
-use vp_cli_help::script_note;
 use vp_error::Error;
 pub use vp_shared::init_tracing;
 use vp_shared::{PrependOptions, env_vars, prepend_tools_to_path_env};
@@ -48,6 +48,7 @@ use self::{
 async fn execute_direct_subcommand(
     mut subcommand: SynthesizableSubcommand,
     raw_args: &[String],
+    invoked_command: Option<&str>,
     cwd: &AbsolutePathBuf,
     options: Option<CliOptions>,
     explicit_chdir: bool,
@@ -75,11 +76,14 @@ async fn execute_direct_subcommand(
     };
     let cwd = &cwd;
 
-    // Explicit Vite arguments can select another root or config. Only hint
-    // for bare dev, after defaultPackage / package selection.
+    // Both hints must describe the resolved package, not the invocation directory.
+    let script_note_printed =
+        script_note::print(invoked_command, cwd, retargeted || explicit_chdir);
+    // Only show the framework hint for bare dev. Explicit Vite arguments
+    // can select another root or config.
     if let SynthesizableSubcommand::Dev { args } = &mut subcommand
         && args.is_empty()
-        && framework_note::print(cwd, retargeted || explicit_chdir)
+        && (script_note_printed || framework_note::print(cwd, retargeted || explicit_chdir))
     {
         // Vite runs in a child process and cannot see the parent's output.
         // Preserve the hint when its startup banner would clear the screen.
@@ -519,8 +523,15 @@ pub async fn main(
             // legitimately trigger a project's `install` lifecycle scripts
             // through the package manager, so redirecting those to `vpr` would
             // be wrong; and `exec` names a binary rather than a task.
-            script_note::print(raw_subcommand.as_deref(), &cwd);
-            execute_direct_subcommand(subcmd, &args_vec, &cwd, options, explicit_chdir).await
+            execute_direct_subcommand(
+                subcmd,
+                &args_vec,
+                raw_subcommand.as_deref(),
+                &cwd,
+                options,
+                explicit_chdir,
+            )
+            .await
         }
         CLIArgs::ViteTask(command) => {
             execute_vite_task_command(command, cwd, options).await.map(Outcome::Exit)

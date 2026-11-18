@@ -19,7 +19,12 @@ const NPM_LIFECYCLE_EVENT_ENV_NAME: &str = "npm_lifecycle_event";
 /// invocation takes the first argument before help normalization.
 pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     let Some(command) = command.filter(|command| !command.is_empty()) else { return };
-    if spawned_from_script() {
+    // A task spawned this command, so the user is already on a script-running
+    // path. npm-compatible runners set `npm_lifecycle_event`; Vite Task uses
+    // its own marker.
+    if std::env::var_os(env_vars::VP_RUN).is_some()
+        || std::env::var_os(NPM_LIFECYCLE_EVENT_ENV_NAME).is_some_and(|event| !event.is_empty())
+    {
         return;
     }
     if !has_package_json_script(cwd, command) {
@@ -32,13 +37,6 @@ pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
         "You are running {built_in} as a Vite+ built-in command. \
          If you meant to run the {command} npm script, use {via_run} instead."
     ));
-}
-
-/// npm-compatible runners set `npm_lifecycle_event`; Vite Task uses its own marker.
-#[must_use]
-pub fn spawned_from_script() -> bool {
-    std::env::var_os(env_vars::VP_RUN).is_some()
-        || std::env::var_os(NPM_LIFECYCLE_EVENT_ENV_NAME).is_some_and(|event| !event.is_empty())
 }
 
 /// Whether the package enclosing `cwd` defines a `<name>` script.
