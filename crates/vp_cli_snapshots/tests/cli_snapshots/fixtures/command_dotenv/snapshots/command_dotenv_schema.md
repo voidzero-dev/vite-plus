@@ -25,7 +25,7 @@ the required secret has no value
    └ undefined
    - Value is required but is currently empty
 
-💥 Resolved config/env did not pass validation 💥
+💥 [varlock] Invalid env vars: STRIPE_SECRET_KEY 💥
 ```
 
 ## `vpt write-file .env.local 'STRIPE_SECRET_KEY=sk_test_1234567890abcdef
