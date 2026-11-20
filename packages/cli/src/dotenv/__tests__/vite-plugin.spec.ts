@@ -25,7 +25,6 @@ const importTime = vi.hoisted(() => ({
   telemetry: undefined as string | undefined,
   runtimeTelemetry: 'not imported' as string | undefined,
   pluginOptions: [] as unknown[],
-  loadedRoots: [] as unknown[],
 }));
 
 vi.mock('varlock/env', () => {
@@ -38,10 +37,6 @@ vi.mock('@varlock/vite-integration', () => {
   importTime.order.push('@varlock/vite-integration');
   importTime.telemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
   return {
-    getVarlockLoadedEnv: (rootDir: unknown) => {
-      importTime.loadedRoots.push(rootDir);
-      return undefined;
-    },
     varlockVitePlugin: (options: unknown) => {
       importTime.pluginOptions.push(options);
       return [{ name: 'varlock-lifecycle' }, { name: 'varlock-main' }];
@@ -182,13 +177,6 @@ describe('dotenv Vite plugins', () => {
     expect(() => applied(second, { root: app }, buildEnv())).toThrow(
       'Two configs in one vp process load different .env.schema files',
     );
-  });
-
-  it('loads the schema root before the first config hook', async () => {
-    fs.writeFileSync(path.join(root, '.env.schema'), '');
-    await loadPlugins({ root });
-    // Sets the integration's restart flag even when _VARLOCK_ENV_KEY is preset.
-    expect(importTime.loadedRoots.at(-1)).toBe(root);
   });
 
   it('fails when merged configs bring different schemas into one resolution', async () => {

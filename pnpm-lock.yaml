@@ -225,8 +225,8 @@ catalogs:
       specifier: 7.0.0-dev.20260707.2
       version: 7.0.0-dev.20260707.2
     '@varlock/vite-integration':
-      specifier: 1.5.4
-      version: 1.5.4
+      specifier: 1.5.6
+      version: 1.5.6
     '@vitest/browser':
       specifier: 5.1.2
       version: 5.1.2
@@ -360,8 +360,8 @@ catalogs:
       specifier: ^8.0.0
       version: 8.0.0
     varlock:
-      specifier: 1.23.0
-      version: 1.23.0
+      specifier: 1.25.0
+      version: 1.25.0
     verkit:
       specifier: ^0.5.0
       version: 0.5.0
@@ -458,7 +458,7 @@ importers:
         version: 1.97.0
       '@varlock/vite-integration':
         specifier: 'catalog:'
-        version: 1.5.4(varlock@1.23.0)(vite@packages+core)
+        version: 1.5.6(varlock@1.25.0)(vite@packages+core)
       '@vitest/browser':
         specifier: 'catalog:'
         version: 5.1.2(vite@packages+core)(vitest@5.1.2)
@@ -494,7 +494,7 @@ importers:
         version: 7.1.0-rc.2
       varlock:
         specifier: 'catalog:'
-        version: 1.23.0
+        version: 1.25.0
       vite:
         specifier: workspace:@voidzero-dev/vite-plus-core@*
         version: link:../core
@@ -4066,29 +4066,29 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@varlock/native-helper-darwin@1.23.0':
-    resolution: {integrity: sha512-BdDfoQvsfDOiMMneU8NjIsPA0d6vfkSXl9F1qHtiL0Cht1Qn5u4EWKhK5atDF4iYDwI/IXjaWVZ9xIKqQb1XOA==}
+  '@varlock/native-helper-darwin@1.24.0':
+    resolution: {integrity: sha512-/uMRBzTZxdtlwyszdPbamFojDfRQYTNY0l20SoX8UoTXrI+Kq7B3tt2ZDP0WfOhb9EAP1egAewBuGLj8NzemMQ==}
     os: [darwin]
 
-  '@varlock/native-helper-linux-arm64@1.23.0':
-    resolution: {integrity: sha512-+9bDk8ql64DLA8mPejpbDP7kezk43E+RZK6/tsfQenj/LeW0pziP7XwsJZ8WhLVkrRDyZ6DJfKTjxB06vxu0jg==}
+  '@varlock/native-helper-linux-arm64@1.24.0':
+    resolution: {integrity: sha512-o2cMTiRtFNMNijxQxb8I7L6aQnEOTxB4QKYIZKAqbjoUCAFhStCwl1n2hj1J/rvCegSSaJT040T7r4culNZEqg==}
     cpu: [arm64]
     os: [linux]
 
-  '@varlock/native-helper-linux-x64@1.23.0':
-    resolution: {integrity: sha512-gIWpGcXfHgo5Pci2aMRUxPN73QvkR0iwEOpBkdA+WINAl428cszkj5lt1fetjL889V29U4+S41XvC4Vk7u2ujQ==}
+  '@varlock/native-helper-linux-x64@1.24.0':
+    resolution: {integrity: sha512-gToIgVYiYBf5rEdgM2nUV+r/5pPdQWZu6/GW4uZQqYQ0ApRL3ZTPXF2D9FWnDXDhI5CyXnckxokzP5azcSRDBA==}
     cpu: [x64]
     os: [linux]
 
-  '@varlock/native-helper-win32-x64@1.23.0':
-    resolution: {integrity: sha512-X55fq6Q6Fj3DHwEz1R87WiMEhG6vOCqwZp5D/gy/vqPmmC0ujOWxUItkK32jhn4BspXu5vHtv3j25GfL4/toGQ==}
+  '@varlock/native-helper-win32-x64@1.24.0':
+    resolution: {integrity: sha512-qudkH54KfX8dBmsQyAlC8BYlPwrxF0Drg6q4MHHVC7l7taTClYNqf6M6xRdIoNynyPDKTTPNjpOvoHwvRanEpg==}
     os: [win32, linux]
 
-  '@varlock/vite-integration@1.5.4':
-    resolution: {integrity: sha512-DimVk/CBJskNsTiVUnu8/4b7Nn497IkJLNC7AYH9/NfH+N37pWZP4/hDLLqo3dNC0LdyD2wgcgkHIFCvZ16ONw==}
+  '@varlock/vite-integration@1.5.6':
+    resolution: {integrity: sha512-+qHnpHrI1jPDbRZZQdACv9wDJ5wUe+v8uKE9RtJV3MXX5GoPDP24WBbgtDOZ4Zk2phMR4Wa8rcyyf9cymgY4ZQ==}
     engines: {node: '>=22'}
     peerDependencies:
-      varlock: ^1.23.0
+      varlock: ^1.25.0
       vite: workspace:@voidzero-dev/vite-plus-core@*
 
   '@vitejs/devtools-kit@0.9.1':
@@ -6991,8 +6991,8 @@ packages:
   varint@6.0.0:
     resolution: {integrity: sha512-cXEIW6cfr15lFv563k4GuVuW/fiwjknytD37jIOLSdSWuOI6WnO/oKwmP2FQTU2l01LP8/M5TSAJpzUaGe3uWg==}
 
-  varlock@1.23.0:
-    resolution: {integrity: sha512-eHJ6PxWJJqBq/+Ki2Uc9HNClpRS4JDLZ9YCL6vJ1f9eGSJxrUOPeDdVpmYcrmjms+RRtEVheiDvYHJJ1WrE3kg==}
+  varlock@1.25.0:
+    resolution: {integrity: sha512-SBTZzrqQD+er1dPCJLE/BzHsCHKJj6j3HHuJHq4b+erDB06MS3MZ/EUgXwKkCytYiM97BZyLk8Plf6Qs2ezkGg==}
     engines: {bun: '>=1.3.3', node: '>=22.3.0'}
     hasBin: true
 
@@ -9454,21 +9454,21 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@varlock/native-helper-darwin@1.23.0':
+  '@varlock/native-helper-darwin@1.24.0':
     optional: true
 
-  '@varlock/native-helper-linux-arm64@1.23.0':
+  '@varlock/native-helper-linux-arm64@1.24.0':
     optional: true
 
-  '@varlock/native-helper-linux-x64@1.23.0':
+  '@varlock/native-helper-linux-x64@1.24.0':
     optional: true
 
-  '@varlock/native-helper-win32-x64@1.23.0':
+  '@varlock/native-helper-win32-x64@1.24.0':
     optional: true
 
-  '@varlock/vite-integration@1.5.4(varlock@1.23.0)(vite@packages+core)':
+  '@varlock/vite-integration@1.5.6(varlock@1.25.0)(vite@packages+core)':
     dependencies:
-      varlock: 1.23.0
+      varlock: 1.25.0
       vite: link:packages/core
 
   '@vitejs/devtools-kit@0.9.1(@devframes/agentic@1.4.0)(cac@7.1.1)(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core)':
@@ -12552,12 +12552,12 @@ snapshots:
 
   varint@6.0.0: {}
 
-  varlock@1.23.0:
+  varlock@1.25.0:
     optionalDependencies:
-      '@varlock/native-helper-darwin': 1.23.0
-      '@varlock/native-helper-linux-arm64': 1.23.0
-      '@varlock/native-helper-linux-x64': 1.23.0
-      '@varlock/native-helper-win32-x64': 1.23.0
+      '@varlock/native-helper-darwin': 1.24.0
+      '@varlock/native-helper-linux-arm64': 1.24.0
+      '@varlock/native-helper-linux-x64': 1.24.0
+      '@varlock/native-helper-win32-x64': 1.24.0
 
   vary@1.1.2: {}
 
