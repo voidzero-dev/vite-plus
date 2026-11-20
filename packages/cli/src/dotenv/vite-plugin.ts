@@ -396,11 +396,6 @@ async function loadDotenvPlugins(group: DotenvGroup, role: GroupRole): Promise<P
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
   const integration = await varlockIntegration;
-  // Load the schema root before the first `config` hook. The integration sets
-  // its restart flag only when that hook finds the root already loaded; its
-  // own preload for this is skipped when `_VARLOCK_ENV_KEY` is set, so the
-  // first dev restart would keep stale values.
-  integration.getVarlockLoadedEnv(group.schemaRoot);
   // The integration reloads whenever `rootDir ?? config.root` differs from the
   // root it loaded. Vitest projects change `root` in ways `defineConfig` cannot
   // see, and a reload would replace the env of every project, so the
