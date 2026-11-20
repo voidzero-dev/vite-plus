@@ -108,6 +108,8 @@ Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in 
 
 One `vp` process loads one schema. Every test project, including `defineProject` files and projects with `extends: false`, uses the root config's schema. When two project configs in one `vp test` run have different `.env.schema` files, the command fails instead of mixing their values. Use one schema at the workspace root, which can `@import` package files, or run `vp test` in each package.
 
+When you change an env file, `vp dev` restarts and loads the new values. A restart without an env file change does not load again, so values from a secret manager or an `exec()` call stay the same. To get new values from them, stop and start `vp dev`.
+
 ## Sensitive values
 
 Mark a secret with `@sensitive`, or flip the default with `@defaultSensitive=true`. A sensitive value is protected in three places:
