@@ -1145,15 +1145,17 @@ export async function resolveConfigFromFile(
   );
 }
 
-export function lazyPlugins(cb: () => Array<PluginOption>): Array<PluginOption> | undefined;
-export function lazyPlugins(
-  cb: () => Promise<Array<PluginOption>>,
-): Array<PluginOption> | undefined;
+export function lazyPlugins(cb: () => Array<PluginOption>): Array<PluginOption>;
+export function lazyPlugins(cb: () => Promise<Array<PluginOption>>): Array<PluginOption>;
 export function lazyPlugins(
   cb: () => Array<PluginOption> | Promise<Array<PluginOption>>,
-): Array<PluginOption> | undefined {
+): Array<PluginOption> {
   if (process.env[CONFIG_METADATA_ENV] === '1') {
-    return undefined;
+    // Vite's `plugins?: PluginOption[]` is optional without `undefined`, so
+    // returning an empty array (instead of `undefined`) keeps
+    // `defineConfig({ plugins: lazyPlugins(...) })` type-checking under
+    // `exactOptionalPropertyTypes`.
+    return [];
   }
   const result = cb();
   if (types.isPromise(result)) {
