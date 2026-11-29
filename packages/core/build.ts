@@ -71,6 +71,7 @@ await bundleRolldown();
 await buildVite();
 await bundleTsdown();
 await brandTsdown();
+await restoreNativePreviewTsgo();
 await wireBundledTsdownExtensions();
 generateLicenseFile({
   title: 'Vite-Plus core license',
@@ -374,7 +375,7 @@ async function bundleRolldown() {
     throw new Error('Missing Rolldown package version');
   }
   const webContainerVersionLookup =
-    'JSON.parse(fs.readFileSync(__require.resolve("rolldown/package.json"), "utf-8")).version';
+    'JSON.parse(fs.readFileSync((/* @__PURE__ */ __require()).resolve("rolldown/package.json"), "utf-8")).version';
   let webContainerVersionRewrites = 0;
   const rolldownFiles = new Set<string>();
 
@@ -485,16 +486,15 @@ async function bundleTsdown() {
   // in and they cannot be bundled. Both are core `dependencies`, so they resolve
   // at runtime and CSS bundling works without users installing anything.
   //
-  // `yuku-parser` (used by `rolldown-plugin-dts`) loads native bindings through
-  // `yuku-core`. Keep it external and declare it as a core dependency so the
-  // native loader resolves its platform package at runtime. Pin its version
-  // to the one resolved by the bundled plugin. `yuku-ast` and
-  // `yuku-codegen` are pure JavaScript in Yuku 0.19 and are bundled into core.
+  // `yuku` (used by `rolldown-plugin-dts`) loads native bindings through its
+  // optional `@yuku-toolchain/*` packages. Keep it external and declare it as a
+  // core dependency so the native loader resolves its platform package at
+  // runtime. Pin its version to the one resolved by the bundled plugin.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
-    'yuku-parser',
+    'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
 
@@ -669,6 +669,76 @@ async function brandTsdown() {
   }
 }
 
+// rolldown-plugin-dts 0.30 restricted its CLI backend to TypeScript 7.0 and
+// dropped the native-preview peer. Keep the existing Vite+ path for consumers
+// who pair classic TypeScript with @typescript/native-preview. Newer native
+// TypeScript releases continue to use the plugin's API backend.
+async function restoreNativePreviewTsgo() {
+  const tsdownDistDir = join(projectDir, 'dist/tsdown');
+  const chunkFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
+  const patches = [
+    {
+      search: `function isLegacyTsgo(moduleUrl) {
+	return moduleUrl != null && moduleUrl === getDefaultTsgoModuleUrl() && !!getPackageInfo("typescript")?.version.startsWith("7.0.") && !tryLoadTsgoApi(moduleUrl);
+}`,
+      replacement: `function useNativePreviewTsgo() {
+	return !getPackageInfo("typescript")?.version.startsWith("7.") && !!getPackageInfo("@typescript/native-preview");
+}
+function isLegacyTsgo(moduleUrl) {
+	return moduleUrl != null && moduleUrl === getDefaultTsgoModuleUrl() && (useNativePreviewTsgo() || !!getPackageInfo("typescript")?.version.startsWith("7.0.")) && !tryLoadTsgoApi(moduleUrl);
+}`,
+    },
+    {
+      search: `function resolveTsgoPath(logger) {
+	if (tsgoPathCache) return tsgoPathCache;
+	const pkgJsonPath = tryResolve("typescript/package.json");
+	if (!pkgJsonPath) throw new Error("TypeScript Go is not installed. Please install the \`typescript@7.0\` package to use the \`tsgo\` generator.");
+	const { version } = require(pkgJsonPath);
+	logger.info(\`Emit types with \${styleText("underline", \`typescript@\${version}\`)}\`);
+	const getExePath = require(path.join(path.dirname(pkgJsonPath), "lib/getExePath.js"));
+	return tsgoPathCache = (typeof getExePath === "function" ? getExePath : getExePath.default)();
+}`,
+      replacement: `function resolveTsgoPath(logger) {
+	if (tsgoPathCache) return tsgoPathCache;
+	const pkgName = useNativePreviewTsgo() ? "@typescript/native-preview" : "typescript";
+	const pkgJsonPath = tryResolve(\`\${pkgName}/package.json\`);
+	if (!pkgJsonPath) throw new Error("TypeScript Go is not installed. Please install the \`typescript@7.0\` or \`@typescript/native-preview\` package to use the \`tsgo\` generator.");
+	const { version } = require(pkgJsonPath);
+	logger.info(\`Emit types with \${styleText("underline", \`\${pkgName}@\${version}\`)}\`);
+	const getExePath = require(path.join(path.dirname(pkgJsonPath), "lib/getExePath.js"));
+	return tsgoPathCache = (typeof getExePath === "function" ? getExePath : getExePath.default)();
+}`,
+    },
+  ];
+  const patchCounts = patches.map(() => 0);
+
+  for (const chunkFile of chunkFiles) {
+    let content = await readFile(chunkFile, 'utf8');
+    let changed = false;
+    for (const [index, patch] of patches.entries()) {
+      if (!content.includes(patch.search)) {
+        continue;
+      }
+      content = content.replace(patch.search, () => {
+        patchCounts[index]++;
+        return patch.replacement;
+      });
+      changed = true;
+    }
+    if (changed) {
+      await writeFile(chunkFile, content, 'utf8');
+    }
+  }
+
+  for (const [index, count] of patchCounts.entries()) {
+    if (count !== 1) {
+      throw new Error(
+        `restoreNativePreviewTsgo: expected one tsgo compatibility anchor ${index + 1}, found ${count}`,
+      );
+    }
+  }
+}
+
 // Wire the bundled `@tsdown/exe` and `@tsdown/css` extensions into the bundled
 // tsdown so they load from the local chunks instead of resolving external
 // top-level packages. See https://github.com/voidzero-dev/vite-plus/issues/1586
@@ -768,10 +838,9 @@ async function mergePackageJson() {
   );
 
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
-  // dts plugin still resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `@typescript/native-preview` from core at runtime,
-  // and its declarations import their types, so isolated installs need them
-  // declared here.
+  // dts plugin resolves `vue-tsc`, `@volar/typescript` and `@vue/language-core`
+  // from core at runtime, and its declarations import their types, so isolated
+  // installs need them declared here.
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
@@ -784,6 +853,11 @@ async function mergePackageJson() {
     ...tsdownPkg.peerDependenciesMeta,
     ...vitePkg.peerDependenciesMeta,
   };
+
+  // Vite+ keeps supporting the explicit tsgo CLI path for classic TypeScript
+  // plus native-preview even though newer dts plugins no longer declare it.
+  destPkg.peerDependencies['@typescript/native-preview'] = '*';
+  destPkg.peerDependenciesMeta['@typescript/native-preview'] = { optional: true };
 
   // `rolldown` is bundled into core (see bundleRolldown).
   delete destPkg.peerDependencies.rolldown;
