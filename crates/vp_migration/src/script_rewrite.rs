@@ -475,16 +475,20 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
         None => return false,
     };
 
-    let source_idx = suffix.0.iter().position(|item| {
-        matches!(item, ast::CommandPrefixOrSuffixItem::Word(w) if w.value == config.source_command)
-    });
-    let Some(idx) = source_idx else {
+    let cmd_idx = suffix.0.iter().position(
+        |item| matches!(item, ast::CommandPrefixOrSuffixItem::Word(w) if !w.value.contains('=')),
+    );
+    let Some(idx) = cmd_idx else {
         return false;
     };
-
-    if let ast::CommandPrefixOrSuffixItem::Word(w) = &mut suffix.0[idx] {
-        w.value = "vp".to_owned();
+    let ast::CommandPrefixOrSuffixItem::Word(w) = &mut suffix.0[idx] else {
+        return false;
+    };
+    if w.value != config.source_command {
+        return false;
     }
+
+    w.value = "vp".to_owned();
     suffix.0.insert(idx + 1, make_suffix_word(config.target_subcommand));
 
     strip_flags_from_suffix(cmd, idx + 2, config);

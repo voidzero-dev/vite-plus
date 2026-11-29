@@ -251,6 +251,16 @@ mod tests {
             rewrite_eslint_script("cross-env NODE_ENV=test CI=true eslint --cache ."),
             "cross-env NODE_ENV=test CI=true vp lint ."
         );
+
+        // eslint passed as an argument to another command under cross-env stays untouched
+        assert_eq!(
+            rewrite_eslint_script("cross-env NODE_ENV=test vitest run eslint"),
+            "cross-env NODE_ENV=test vitest run eslint"
+        );
+        assert_eq!(
+            rewrite_eslint_script("cross-env NODE_ENV=test echo eslint --cache"),
+            "cross-env NODE_ENV=test echo eslint --cache"
+        );
     }
 
     #[test]
