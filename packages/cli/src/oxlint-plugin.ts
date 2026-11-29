@@ -304,20 +304,15 @@ function nearestPackageKeepsVitest(filename: string): boolean {
 }
 
 // Match the migrator's published-plugin exemption. Development-only APIs do not
-// exempt a package; optional @oxlint/plugins is a consumer runtime dependency.
+// exempt a package; optional declarations are consumer runtime dependencies.
 function nearestPackageOwnsOxlintApi(filename: string): boolean {
-  return nearestPackageMatches(
-    filename,
-    oxlintOwnerPackageCache,
-    (pkg) =>
-      (isObjectValue(pkg.optionalDependencies) &&
-        pkg.optionalDependencies[OXLINT_PLUGINS_PACKAGE] !== undefined) ||
-      [pkg.dependencies, pkg.peerDependencies].some(
-        (dependencies) =>
-          isObjectValue(dependencies) &&
-          (dependencies[OXLINT_PACKAGE] !== undefined ||
-            dependencies[OXLINT_PLUGINS_PACKAGE] !== undefined),
-      ),
+  return nearestPackageMatches(filename, oxlintOwnerPackageCache, (pkg) =>
+    [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
+      (dependencies) =>
+        isObjectValue(dependencies) &&
+        (dependencies[OXLINT_PACKAGE] !== undefined ||
+          dependencies[OXLINT_PLUGINS_PACKAGE] !== undefined),
+    ),
   );
 }
 
