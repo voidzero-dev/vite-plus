@@ -2066,10 +2066,10 @@ struct SkipPackages {
     skip_vite: bool,
     /// Skip rewriting vitest imports (vitest is in peerDependencies or dependencies)
     skip_vitest: bool,
-    /// Skip rewriting tsdown imports (tsdown is in peerDependencies or dependencies)
+    /// Skip rewriting tsdown imports (tsdown is in dependencies, optionalDependencies, or peerDependencies)
     skip_tsdown: bool,
     /// Skip rewriting Oxlint JS-plugin API imports (`oxlint` or `@oxlint/plugins`
-    /// is in peerDependencies or dependencies, or @oxlint/plugins is optional).
+    /// is in dependencies, optionalDependencies, or peerDependencies).
     /// Published plugin consumers may not have Vite+. DevDependencies alone
     /// do not mark a published plugin and do not prevent rewriting.
     skip_oxlint: bool,
@@ -2090,9 +2090,9 @@ pub struct RewriteImportsOptions {
     /// whose nearest package.json declares `@nuxt/test-utils`.
     pub preserve_vitest_in_nuxt_packages: bool,
     /// Directories of packages that declared `oxlint` or `@oxlint/plugins` in
-    /// `dependencies` or `peerDependencies`, or optional `@oxlint/plugins`,
-    /// before migration. Capture these before manifest edits so ownership
-    /// does not depend on which dependency declarations survive those edits.
+    /// `dependencies`, `optionalDependencies`, or `peerDependencies` before
+    /// migration. Capture these before manifest edits so ownership does not
+    /// depend on which dependency declarations survive those edits.
     pub oxlint_owner_dirs: Vec<PathBuf>,
 }
 
@@ -2266,10 +2266,18 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
             .and_then(|v| v.as_object())
             .is_some_and(|deps| deps.contains_key(package_name))
     };
+    // Matches `declaresRuntimeDependency` in `migrator/shared.ts`: such a package keeps its
+    // declaration of a bundled tool, so its imports must keep resolving to that tool.
+    let declares_runtime = |package_name: &str| -> bool {
+        ["dependencies", "optionalDependencies", "peerDependencies"]
+            .into_iter()
+            .any(|key| has_package(key, package_name))
+    };
 
     // Peer and runtime dependencies preserve the existing whole-package skip
-    // behavior. Nuxt compatibility is narrower and accepts the three install
-    // groups where @nuxt/test-utils is normally declared.
+    // behavior; bundled tools also count optional declarations. Nuxt
+    // compatibility is narrower and accepts the three install groups where
+    // @nuxt/test-utils is normally declared.
     //
     // `vite` is additionally skipped when the package follows a published-plugin
     // naming convention: an unscoped name starting with `vite-plugin-`
@@ -2288,13 +2296,8 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
                 || package_name_is_plugin(&pkg),
             skip_vitest: has_package("peerDependencies", "vitest")
                 || has_package("dependencies", "vitest"),
-            skip_tsdown: has_package("peerDependencies", "tsdown")
-                || has_package("dependencies", "tsdown"),
-            skip_oxlint: has_package("peerDependencies", "oxlint")
-                || has_package("dependencies", "oxlint")
-                || has_package("peerDependencies", "@oxlint/plugins")
-                || has_package("dependencies", "@oxlint/plugins")
-                || has_package("optionalDependencies", "@oxlint/plugins"),
+            skip_tsdown: declares_runtime("tsdown"),
+            skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
         },
         uses_nuxt_test_utils: ["dependencies", "devDependencies", "optionalDependencies"]
             .into_iter()
@@ -5042,23 +5045,25 @@ export default defineConfig({});"#;
     }
 
     #[test]
-    fn test_optional_oxlint_keeps_existing_rewrite_policy() {
-        let temp = tempdir().unwrap();
-        std::fs::write(
-            temp.path().join("package.json"),
-            r#"{"optionalDependencies":{"oxlint":"^1.79.0"}}"#,
-        )
-        .unwrap();
-        let file = temp.path().join("plugin.js");
-        std::fs::write(&file, "import { defineRule } from 'oxlint';").unwrap();
+    fn test_optional_bundled_tools_keep_upstream_imports() {
+        for (package, content) in [
+            ("oxlint", "import { defineRule } from 'oxlint';"),
+            ("tsdown", "const { build } = await import('tsdown');"),
+        ] {
+            let temp = tempdir().unwrap();
+            std::fs::write(
+                temp.path().join("package.json"),
+                format!(r#"{{"optionalDependencies":{{"{package}":"*"}}}}"#),
+            )
+            .unwrap();
+            let file = temp.path().join("index.js");
+            std::fs::write(&file, content).unwrap();
 
-        let result = rewrite_imports_in_directory(temp.path()).unwrap();
+            let result = rewrite_imports_in_directory(temp.path()).unwrap();
 
-        assert_eq!(result.modified_files, vec![file.clone()]);
-        assert_eq!(
-            std::fs::read_to_string(file).unwrap(),
-            "import { defineRule } from 'vite-plus/lint/plugins';"
-        );
+            assert!(result.modified_files.is_empty(), "{package}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), content);
+        }
     }
 
     #[test]

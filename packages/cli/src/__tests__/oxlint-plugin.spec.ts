@@ -332,6 +332,11 @@ new RuleTester({
       `export { 'defineRule' as rule } from 'oxlint'`,
       `import { RuleTester } from 'oxlint/plugins-dev'`,
     ].map((code) => ({ code, filename: oxlintOptionalPluginPackageFilename })),
+    // Migration keeps optional `oxlint`, so its plugin API imports stay upstream too.
+    {
+      code: `import { defineRule } from 'oxlint'`,
+      filename: oxlintOptionalToolPackageFilename,
+    },
     // `declare module` keeps the upstream module identity, so augmentations
     // still merge with the upstream declarations.
     {
@@ -447,13 +452,6 @@ new RuleTester({
     },
   ],
   invalid: [
-    {
-      // Optional oxlint retains the existing tool-migration policy.
-      code: `import { defineRule } from 'oxlint'`,
-      filename: oxlintOptionalToolPackageFilename,
-      errors: 1,
-      output: `import { defineRule } from 'vite-plus/lint/plugins'`,
-    },
     {
       code: `import { definePlugin, defineRule } from '@oxlint/plugins'`,
       errors: 1,
