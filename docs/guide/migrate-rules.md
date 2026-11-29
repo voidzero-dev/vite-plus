@@ -394,7 +394,13 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
   - pnpm 12.17.0 and later: add the override `'vite-plugin-foo>vite:peer': '*'`. pnpm deprecated `peerDependencyRules` in this version.
   - Earlier pnpm versions: add the rule `allowedVersions: { 'vite-plugin-foo>vite': '*' }`.
 
-  Migration removes only the plain `vite` key, so both forms stay.
+  Migration removes only the plain `vite` and `vitest` keys, so both forms stay.
+
+**Vitest peer rule.** The managed `vitest` is pinned to the real bundled Vitest version (not an alias), so pnpm checks `vitest` peer ranges against a genuine version.
+
+- Migration does not add `vitest` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`, also when the workspace uses Vitest directly. The rule was needed only while `vitest` aliased to the deleted `@voidzero-dev/vite-plus-test` wrapper; with the real version it only hides real incompatibilities.
+- Migration removes `vitest` from `allowAny` and removes `allowedVersions.vitest` when its value is `'*'`, also when you wrote the entry. Another `allowedVersions.vitest` range, such as `'4 || 5'`, stays. The migrate summary names the removed rule.
+- After migration, a package whose `vitest` peer range excludes the bundled Vitest produces a peer warning. Update the package, or widen its `vitest` peer range only, with the same per-package forms as for `vite` above.
 
 **Other rules.**
 

@@ -60,11 +60,6 @@ catalog:
 overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```
 
 ## `vpt print-file packages/nuxt/nuxt.spec.ts`

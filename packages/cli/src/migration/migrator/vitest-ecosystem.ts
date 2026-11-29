@@ -40,6 +40,7 @@ import {
   isPlainRecord,
   pnpmOverrideKey,
   vitePeerDependencyRuleRequired,
+  vitestPeerDependencyRuleRequired,
 } from './shared.ts';
 
 // Official packages that do not declare a required `vitest` peer. Keep them
@@ -597,8 +598,12 @@ export interface PnpmPeerDependencyRuleKeys {
 // The pnpm peerDependencyRules keys vite-plus manages and removes. The managed
 // keys are the managed override keys, minus `vite` once its core alias
 // satisfies `vite` peer ranges on this pnpm version (see
-// `vitePeerDependencyRuleRequired`). The stale keys are:
-// - `vitest`, a lingering managed rule, when the workspace does not use Vitest.
+// `vitePeerDependencyRuleRequired`), and minus `vitest` once its managed spec
+// is the real bundled Vitest version (see `vitestPeerDependencyRuleRequired`).
+// The stale keys are:
+// - `vitest`, a lingering managed rule, when the rule is not required — also
+//   when the workspace uses Vitest, since the rule then only hides real
+//   incompatibilities.
 // - `vite`, when the rule is not required. Then it only hides real
 //   incompatibilities. Migration cannot tell whether an earlier migration or the
 //   user wrote the entry; its only purpose was to accept the `1.x` alias, so
@@ -611,11 +616,13 @@ export function pnpmPeerDependencyRuleKeys(
     VITE_PLUS_OVERRIDE_PACKAGES.vite,
     pnpmVersion,
   );
+  const vitestRuleRequired =
+    usesVitest && vitestPeerDependencyRuleRequired(VITE_PLUS_OVERRIDE_PACKAGES.vitest);
   const managed = Object.keys(managedOverridePackages(usesVitest)).filter(
-    (key) => viteRuleRequired || key !== 'vite',
+    (key) => (viteRuleRequired || key !== 'vite') && (vitestRuleRequired || key !== 'vitest'),
   );
   const stale: Array<string> = [];
-  if (!usesVitest && VITEST_IS_MANAGED_OVERRIDE) {
+  if (VITEST_IS_MANAGED_OVERRIDE && !vitestRuleRequired) {
     stale.push('vitest');
   }
   if (!viteRuleRequired) {
@@ -625,9 +632,10 @@ export function pnpmPeerDependencyRuleKeys(
 }
 
 // Whether migration wrote this `allowedVersions` value. It only ever wrote `'*'`
-// for `vite`, so another `vite` range is the user's own constraint and stays.
+// for `vite` and `vitest`, so another range is the user's own constraint and
+// stays.
 export function isManagedAllowedVersion(key: string, value: unknown): boolean {
-  return key !== 'vite' || value === '*';
+  return (key !== 'vite' && key !== 'vitest') || value === '*';
 }
 
 // Whether pnpm peerDependencyRules hold a stale `allowAny` or `allowedVersions`

@@ -73,11 +73,6 @@ overrides:
 allowBuilds:
   edgedriver: true
   geckodriver: true
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```
 
 ## `vp migrate --no-interactive`
