@@ -72,6 +72,7 @@ export function getScriptRulesYaml(skipStagedMigration?: boolean): string {
 const RUNTIME_TOOL_SCRIPT_RULES = [
   ['tsdown', 'id: replace-tsdown'],
   ['oxlint', 'id: replace-oxlint'],
+  ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
 
 export function scriptRulesYamlForPackage(
