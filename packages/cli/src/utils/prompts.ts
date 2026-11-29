@@ -30,10 +30,16 @@ export interface CommandRunSummary {
  * exit-1. Auto-installs run by `vp migrate` / `vp create` happen before the
  * user has a chance to approve build scripts via `pnpm.onlyBuiltDependencies`,
  * so transitive deps like `esbuild` would fail the install. Pass
- * `--ignore-scripts` in that window so the orchestration succeeds; the user's
- * own subsequent `vp install` keeps default pnpm behavior.
+ * `--config.strict-dep-builds=false` in that window so the orchestration
+ * succeeds: approved builds (for example a git dependency's `prepare`) still
+ * run, only unapproved ones are skipped, and the user's own subsequent
+ * `vp install` keeps default pnpm behavior. (`--ignore-scripts` would also
+ * stop the install from failing, but it skips approved builds too, and a
+ * skipped `prepare` is never re-run — a git dependency re-fetched after the
+ * migration's `vite@*` override stays without its `dist/` until
+ * `pnpm install --force`.)
  */
-export function shouldIgnoreScriptsForAutoInstall(
+export function shouldRelaxStrictDepBuildsForAutoInstall(
   packageManager: PackageManager | undefined,
   packageManagerVersion: string | undefined,
 ): boolean {
@@ -141,8 +147,8 @@ export async function runViteInstall(
     packageManagerOverride?: string;
     /**
      * Surface the package manager's gated build scripts instead of suppressing
-     * them. When set, the auto `--ignore-scripts` workaround is skipped (so
-     * pnpm records which packages need approval), a pnpm >= 11
+     * them. When set, the auto `--config.strict-dep-builds=false` workaround is
+     * skipped (so pnpm records which packages need approval), a pnpm >= 11
      * `ERR_PNPM_IGNORED_BUILDS` exit is treated as a successful install (deps
      * are on disk), and the gated package names (pnpm, yarn, npm >= 12) are
      * returned in `pendingBuilds`.
@@ -166,17 +172,22 @@ export async function runViteInstall(
 
   const detectIgnoredBuilds = options?.detectIgnoredBuilds === true;
   const installArgs = [...(extraArgs ?? [])];
-  // `--ignore-scripts` keeps auto-installs from hard-failing on pnpm >= 11, but
-  // it also makes the gated builds unrecoverable (`approve-builds` then reports
-  // nothing pending). When the caller wants to act on those builds, leave the
-  // flag off and instead tolerate the resulting `ERR_PNPM_IGNORED_BUILDS` exit
-  // below.
+  // `--config.strict-dep-builds=false` keeps auto-installs from hard-failing on
+  // pnpm >= 11 while still running approved builds (unlike `--ignore-scripts`,
+  // which also skips them unrecoverably). It must go through `vp install`'s
+  // pass-through slot — `vp install` has no first-class `--config` flag.
+  // Detection callers instead want pnpm to record the gated builds, so they
+  // leave the relaxation off and tolerate the resulting
+  // `ERR_PNPM_IGNORED_BUILDS` exit below.
   if (
     !detectIgnoredBuilds &&
-    shouldIgnoreScriptsForAutoInstall(options?.packageManager, options?.packageManagerVersion) &&
+    shouldRelaxStrictDepBuildsForAutoInstall(
+      options?.packageManager,
+      options?.packageManagerVersion,
+    ) &&
     !installArgs.includes('--ignore-scripts')
   ) {
-    installArgs.push('--ignore-scripts');
+    installArgs.push('--', '--config.strict-dep-builds=false');
   }
 
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);

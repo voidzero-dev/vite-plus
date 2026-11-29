@@ -79,7 +79,7 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     expect(summary.pendingBuilds).toEqual(['esbuild']);
   });
 
-  it('keeps the --ignore-scripts workaround (and no pendingBuilds) when detection is off', async () => {
+  it('relaxes strict-dep-builds (and reports no pendingBuilds) when detection is off', async () => {
     mockRun.mockResolvedValue(installResult(0, ''));
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
@@ -88,8 +88,28 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toBeUndefined();
+    // The relaxation must reach pnpm via `vp install`'s pass-through slot:
+    // `--ignore-scripts` would skip approved builds too (e.g. a git
+    // dependency's `prepare`), leaving them unbuilt with no way to recover.
     expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({ args: [expect.any(String), 'install', '--ignore-scripts'] }),
+      expect.objectContaining({
+        args: [expect.any(String), 'install', '--', '--config.strict-dep-builds=false'],
+      }),
+    );
+  });
+
+  it('keeps an explicit --ignore-scripts from the caller', async () => {
+    mockRun.mockResolvedValue(installResult(0, ''));
+    const summary = await runViteInstall('/project', false, ['--ignore-scripts'], {
+      silent: true,
+      packageManager: PackageManager.pnpm,
+      packageManagerVersion: '11.6.0',
+    });
+    expect(summary.status).toBe('installed');
+    expect(mockRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [expect.any(String), 'install', '--ignore-scripts'],
+      }),
     );
   });
 });
