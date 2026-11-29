@@ -847,6 +847,45 @@ describe('rewritePackageJson', () => {
       devDependencies: { 'vite-plus': 'latest' },
     });
   });
+
+  // A published package can list oxfmt at runtime so its consumers can run
+  // `oxfmt` without installing Vite+. Migration must keep that script.
+  it.each(['dependencies', 'optionalDependencies', 'peerDependencies'] as const)(
+    'keeps oxfmt scripts when oxfmt is declared in %s',
+    (field) => {
+      const pkg = {
+        [field]: { oxfmt: '^0.30.0' },
+        scripts: { format: 'oxfmt .' },
+      };
+      rewritePackageJson(pkg, PackageManager.pnpm);
+      expect(pkg.scripts).toEqual({ format: 'oxfmt .' });
+      expect(pkg[field]).toEqual({ oxfmt: '^0.30.0' });
+      expect(pkg).not.toHaveProperty(['devDependencies', 'vite-plus']);
+    },
+  );
+
+  it('still rewrites other commands in a script that keeps a runtime oxfmt invocation', () => {
+    const pkg = {
+      dependencies: { oxfmt: '^0.30.0' },
+      scripts: { ready: 'oxlint --fix && oxfmt --fix' },
+    };
+    rewritePackageJson(pkg, PackageManager.pnpm);
+    expect(pkg.scripts).toEqual({ ready: 'vp lint --fix && oxfmt --fix' });
+    expect(pkg.dependencies).toEqual({ oxfmt: '^0.30.0' });
+  });
+
+  it('rewrites oxfmt scripts when oxfmt is only a devDependency', () => {
+    const pkg = {
+      devDependencies: { oxfmt: '^0.30.0' },
+      scripts: { format: 'oxfmt .' },
+    };
+    rewritePackageJson(pkg, PackageManager.pnpm);
+    expect(pkg).toEqual({
+      scripts: { format: 'vp fmt .' },
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+  });
+
 });
 
 describe('runtime tsdown scripts in a workspace', () => {
@@ -898,6 +937,59 @@ describe('runtime tsdown scripts in a workspace', () => {
 
     const app = readJson(path.join(tmpDir, 'packages/app/package.json'));
     expect(app.scripts).toEqual({ build: 'vp pack' });
+    expect(app.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
+  });
+});
+
+describe('runtime oxfmt scripts in a workspace', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-runtime-oxfmt-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // A root `vite-plus` can put `vp` on PATH in the monorepo, which hides a
+  // rewritten `vp fmt` when the subpackage is used on its own.
+  it('keeps a runtime oxfmt script in a subpackage and still rewrites a devDependency-only one', () => {
+    writePkgAt(tmpDir, {
+      name: 'root',
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    writePkgAt(path.join(tmpDir, 'packages/formatter'), {
+      name: 'formatter',
+      dependencies: { oxfmt: '^0.30.0' },
+      scripts: { format: 'oxfmt .' },
+    });
+    writePkgAt(path.join(tmpDir, 'packages/app'), {
+      name: 'app',
+      devDependencies: { oxfmt: '^0.30.0' },
+      scripts: { format: 'oxfmt .' },
+    });
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: [
+        { name: 'formatter', path: 'packages/formatter' },
+        { name: 'app', path: 'packages/app' },
+      ],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+
+    const formatter = readJson(path.join(tmpDir, 'packages/formatter/package.json'));
+    expect(formatter.scripts).toEqual({ format: 'oxfmt .' });
+    expect(formatter.dependencies).toEqual({ oxfmt: '^0.30.0' });
+    expect(formatter).not.toHaveProperty(['devDependencies', 'vite-plus']);
+
+    const app = readJson(path.join(tmpDir, 'packages/app/package.json'));
+    expect(app.scripts).toEqual({ format: 'vp fmt .' });
     expect(app.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
   });
 });
