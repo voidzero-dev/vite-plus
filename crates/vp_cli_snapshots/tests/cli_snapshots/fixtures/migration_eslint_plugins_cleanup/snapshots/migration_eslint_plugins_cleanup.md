@@ -29,6 +29,7 @@ remove dev-only ESLint tooling and keep both declarations of the ESLint peer
   },
   "devDependencies": {
     "@nuxt/kit": "^3.13.0",
+    "@types/eslint": "^9.0.0",
     "@types/node": "^22.0.0",
     "@typescript-eslint/utils": "^8.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
