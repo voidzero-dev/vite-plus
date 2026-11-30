@@ -65,6 +65,7 @@ test("template", () => {});
   "private": true,
   "type": "module",
   "devDependencies": {
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

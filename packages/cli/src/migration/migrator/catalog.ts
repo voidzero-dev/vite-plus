@@ -55,6 +55,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
+  DependencyBag,
   PreparedOxlintConfigs,
   RetainedImportDependencies,
   PackageJsonDependencyField,
@@ -66,6 +67,7 @@ import {
   PROVIDER_OVERRIDE_DROP_NAMES,
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
+  findDeclaredSpec,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
   pinnedPackageManagerVersion,
@@ -742,6 +744,29 @@ export function setDirectViteEdge(
     delete target[key];
   }
   Object.assign(target, Object.fromEntries(entries));
+}
+
+// pnpm can auto-install upstream Vite for a package-local Vitest despite the
+// workspace override. Supply the same Vite peer as vite-plus so both resolve
+// to one Vitest instance (#3619).
+export function ensurePnpmVitestVitePeer(
+  pkg: DependencyBag,
+  packageManager: PackageManager,
+  supportCatalog: boolean,
+  catalogDependencyResolver?: CatalogDependencyResolver,
+): boolean {
+  if (
+    packageManager === PackageManager.pnpm &&
+    VITE_PLUS_OVERRIDE_PACKAGES.vite &&
+    findDeclaredSpec(pkg, 'vite') === undefined &&
+    [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+      (deps) => deps?.vitest !== undefined,
+    )
+  ) {
+    setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
+    return true;
+  }
+  return false;
 }
 
 // A peer declaration does not install Vitest and therefore must not keep a

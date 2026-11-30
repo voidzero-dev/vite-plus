@@ -19,6 +19,7 @@ import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
+  ensurePnpmVitestVitePeer,
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   collectProviderSourceModes,
@@ -304,6 +305,7 @@ function reconcileVitePlusBootstrapPackage(
   // An installed provider references the shared catalog entry added for a sibling.
   browserCatalogAdditions: ReadonlySet<string> = new Set(),
   retainedImportDependencies?: RetainedImportDependencies,
+  addedVitePeers?: Set<string>,
 ): boolean {
   const before = JSON.stringify(pkg);
   const usesVitest =
@@ -491,10 +493,15 @@ function reconcileVitePlusBootstrapPackage(
     // into every project. Remove that stale install pin when no remaining peer,
     // source import, or browser-mode signal needs it.
     for (const dependencies of installGroups) {
-      removeManagedVitestEntry(dependencies);
+      if (removeManagedVitestEntry(dependencies) && addedVitePeers?.delete(projectPath)) {
+        delete pkg.devDependencies?.vite;
+      }
     }
   }
 
+  if (ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver)) {
+    addedVitePeers?.add(projectPath);
+  }
   return before !== JSON.stringify(pkg);
 }
 
@@ -969,6 +976,7 @@ export function ensureVitePlusBootstrap(
   workspaceInfo: WorkspaceInfo,
   report?: MigrationReport,
   retainedImportDependencies?: RetainedImportDependencies,
+  addedVitePeers?: Set<string>,
 ): VitePlusBootstrapResult {
   const projectPath = workspaceInfo.rootDir;
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -1084,6 +1092,7 @@ export function ensureVitePlusBootstrap(
       catalogDependencyResolver,
       browserCatalogAdditions,
       retainedImportDependencies,
+      addedVitePeers,
     );
 
     if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -1184,6 +1193,7 @@ export function ensureVitePlusBootstrap(
           catalogDependencyResolver,
           browserCatalogAdditions,
           retainedImportDependencies,
+          addedVitePeers,
         );
         if (
           yarnHoisting &&

@@ -360,6 +360,21 @@ describe('rewritePackageJson', () => {
   // Vite+ now supplies its own Vite alias. The #1932 install-layout and cache
   // regression is covered by the migration_pnpm_vite_identity CLI fixture.
   describe('pnpm Vite dependencies', () => {
+    it.each([
+      [true, 'catalog:'],
+      [false, VITE_PLUS_OVERRIDE_PACKAGES.vite],
+    ] as const)(
+      'supplies the Vite peer for a direct Vitest install (catalogs: %s)',
+      (catalogs, vite) => {
+        const pkg = { devDependencies: { '@cloudflare/vitest-plugin': '1.8.4' } };
+        rewritePackageJson(pkg, PackageManager.pnpm, catalogs);
+        expect(pkg.devDependencies).toMatchObject({
+          vite,
+          vitest: catalogs ? 'catalog:' : VITEST_VERSION,
+        });
+      },
+    );
+
     it('does not add `vite` just because a package depends on vite-plus', () => {
       const sub = {
         devDependencies: { 'vite-plus': 'catalog:' },
@@ -405,7 +420,7 @@ describe('rewritePackageJson', () => {
       // A vite plugin that pins `vite` as a peer must keep its own contract;
       // injecting vite-plus-core as a concrete devDep would conflict with it.
       const pkg = {
-        devDependencies: { 'vite-plus': 'catalog:' },
+        devDependencies: { 'vite-plus': 'catalog:', vitest: 'catalog:' },
         peerDependencies: { vite: '^6.0.0' },
       };
       rewritePackageJson(pkg, PackageManager.pnpm, true);
@@ -416,7 +431,7 @@ describe('rewritePackageJson', () => {
     it('does not add a second vite when an empty-string vite spec is already declared under pnpm', () => {
       const pkg = {
         dependencies: { vite: '' },
-        devDependencies: { 'vite-plus': 'catalog:' },
+        devDependencies: { 'vite-plus': 'catalog:', vitest: 'catalog:' },
       };
       rewritePackageJson(pkg, PackageManager.pnpm, true);
       expect(fixtureObject(pkg, 'devDependencies').vite).toBeUndefined();
@@ -658,18 +673,20 @@ describe('rewritePackageJson', () => {
     expect(pkg.devDependencies).not.toHaveProperty('vite');
   });
 
-  it('does not inject a direct vite for pnpm/yarn/bun browser projects', async () => {
-    for (const pm of [PackageManager.pnpm, PackageManager.yarn, PackageManager.bun]) {
-      const pkg = {
-        devDependencies: {
-          '@vitest/browser-playwright': '^4.0.0',
-          playwright: '^1.60.0',
-          vitest: '^4.0.0',
-        },
-      };
-      rewritePackageJson(pkg, pm);
-      expect(pkg.devDependencies).not.toHaveProperty('vite');
-    }
+  it.each([
+    [PackageManager.pnpm, VITE_PLUS_OVERRIDE_PACKAGES.vite],
+    [PackageManager.yarn, undefined],
+    [PackageManager.bun, undefined],
+  ] as const)('rewrites the Vite peer for a %s browser project', (pm, vite) => {
+    const pkg = {
+      devDependencies: {
+        '@vitest/browser-playwright': '^4.0.0',
+        playwright: '^1.60.0',
+        vitest: '^4.0.0',
+      },
+    };
+    rewritePackageJson(pkg, pm);
+    expect(fixtureObject(pkg, 'devDependencies').vite).toBe(vite);
   });
 
   it('normalizes a pre-existing direct vite dep to the override target for an npm provider project', async () => {
@@ -2511,6 +2528,30 @@ describe('ensureVitePlusBootstrap', () => {
 
     const pkg = readJson(path.join(tmpDir, 'package.json'));
     expect(pkg.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
+  });
+
+  it('repairs a missing Vite peer on a previously migrated pnpm Vitest project', () => {
+    const manifest = path.join(tmpDir, 'package.json');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({
+        name: 'worker',
+        devDependencies: {
+          '@cloudflare/vitest-plugin': '1.8.4',
+          'vite-plus': 'catalog:',
+          vitest: 'catalog:',
+        },
+      }),
+    );
+    ensureVitePlusBootstrap(workspace);
+    const pkg = readJson(manifest);
+    delete fixtureObject(pkg, 'devDependencies').vite;
+    fs.writeFileSync(manifest, JSON.stringify(pkg));
+
+    checkBootstrapPass(workspace, true);
+    expect(readJson(manifest)).toHaveProperty(['devDependencies', 'vite'], 'catalog:');
+    checkBootstrapPass(workspace, false);
   });
 
   it('removes the stale vitest wrapper override for a non-vitest npm project', () => {

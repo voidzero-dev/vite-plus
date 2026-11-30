@@ -14,7 +14,6 @@ The existing-Vite+ upgrade path must also preserve dependency identity and cachi
 ## `node check-identity.mjs`
 
 ```
-Root and utils have no direct Vite; app keeps its declared Vite
 All packages share one Vite+, bundled Vite, and Vitest instance
 ```
 
@@ -67,6 +66,5 @@ vp run: cache hit, <duration> saved.
 Repeated migration must not inject Vite either.
 
 ```
-Root and utils have no direct Vite; app keeps its declared Vite
 All packages share one Vite+, bundled Vite, and Vitest instance
 ```

@@ -1,6 +1,9 @@
 # pnpm_peer_identity_and_test_cache
 
-Regression for #1932: a root and utility package without direct Vite must share the app's core and Vitest instances, and test tasks must cache.
+The root's direct Vitest and the utility package's bundled Vitest must share the app's core and runner, and test tasks must cache.
+
+## `vpt json-edit package.json devDependencies.@vitest/ui 5.1.1`
+
 
 ## `vp migrate --full --no-interactive --no-hooks --no-agent --no-editor`
 
@@ -11,7 +14,6 @@ Regression for #1932: a root and utility package without direct Vite must share 
 ## `node check-identity.mjs`
 
 ```
-Root and utils have no direct Vite; app keeps its declared Vite
 All packages share one Vite+, bundled Vite, and Vitest instance
 ```
 

@@ -147,6 +147,8 @@ What happens to each toolchain dependency, at a glance:
 
 You can use `vite-plus` in a pnpm package without declaring `vite`. The `vite-plus` package includes a `vite` dependency aliased to its core, which provides Vitest's required peer. Migration keeps the workspace override for other Vite consumers but does not add `vite` to a package solely because it uses `vite-plus`.
 
+When a pnpm package installs `vitest` directly and has no `vite` declaration, migration adds the core alias to its `devDependencies`. This gives Vitest the same Vite peer in both the project and Vite+, so plugins such as `@cloudflare/vitest-plugin` register tests with the runner used by `vp test`.
+
 Related rules:
 
 - A direct `vite` declaration is never removed merely because a root override exists.

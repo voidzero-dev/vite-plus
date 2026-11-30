@@ -7,7 +7,7 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
   const manifest = project('./package.json');
   const cliPath = project.resolve('vite-plus/package.json');
   const cli = createRequire(cliPath);
-  const vitestPath = cli.resolve('vitest/package.json');
+  const vitestPath = cli.resolve('vitest');
   const vitest = createRequire(vitestPath);
   const vitePath = cli.resolve('vite/package.json');
 
@@ -15,8 +15,13 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
   // separate core instance, when its consumer has no direct Vite dependency.
   assert.equal(vitest.resolve('vite/package.json'), vitePath);
   assert.equal(cli('vite/package.json').name, '@voidzero-dev/vite-plus-core');
-  if (directory === 'packages/app') {
-    assert.ok(manifest.devDependencies.vite, 'preserve the existing Vite dependency');
+  const usesVitestUi = manifest.devDependencies['@vitest/ui'] !== undefined;
+  if (usesVitestUi) {
+    assert.ok(manifest.devDependencies.vitest);
+    assert.equal(project.resolve('vitest'), vitestPath);
+  }
+  if (directory === 'packages/app' || usesVitestUi) {
+    assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {
     assert.equal(manifest.devDependencies.vite, undefined, `${directory} needs no direct Vite`);
@@ -28,5 +33,4 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
 for (const [name, paths] of Object.entries(instances)) {
   assert.equal(paths.size, 1, `${name} must have one instance across the workspace`);
 }
-console.log('Root and utils have no direct Vite; app keeps its declared Vite');
 console.log('All packages share one Vite+, bundled Vite, and Vitest instance');

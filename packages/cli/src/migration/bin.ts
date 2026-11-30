@@ -1365,6 +1365,9 @@ async function main() {
 
     // Runtime metadata can participate in the package manager's lockfile.
     let needsInstall = coreMigrationResult.dependencies || nodeUpgrades > 0;
+    // A config that only loads after install may let us drop a provisional
+    // Vitest dependency. Remove its Vite peer only if this migration added it.
+    const addedVitePeers = importRuleConfig === null ? new Set<string>() : undefined;
     async function reconcileBootstrap(dependencies: RetainedImportDependencies): Promise<boolean> {
       const resolved = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring package manager');
@@ -1372,6 +1375,7 @@ async function main() {
         { ...workspaceInfoOptional, ...resolved },
         report,
         dependencies,
+        addedVitePeers,
       ).changed;
     }
     if (vitePlusBootstrapPending && (await reconcileBootstrap(retainedImportDependencies))) {
