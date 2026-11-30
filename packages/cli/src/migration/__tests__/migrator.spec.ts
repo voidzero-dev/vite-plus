@@ -1264,6 +1264,16 @@ describe('rewriteEslintPackageJson', () => {
     });
   });
 
+  it('keeps @types/eslint while the project declares eslint at runtime', () => {
+    const pkg = {
+      peerDependencies: { eslint: '>=9' },
+      devDependencies: { eslint: '^9.0.0', '@types/eslint': '^9.0.0' },
+    };
+    const pkgPath = writePkg(pkg);
+    rewriteEslintPackageJson(pkgPath);
+    expect(readJson(pkgPath)).toEqual(pkg);
+  });
+
   it('deletes the dependency field entirely when our cleanup emptied it', () => {
     const pkgPath = writePkg({
       devDependencies: {
