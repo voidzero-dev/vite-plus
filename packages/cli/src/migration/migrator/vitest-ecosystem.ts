@@ -443,6 +443,7 @@ export function projectListsRequiredVitestPeer(
     devDependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
   },
+  { preserveIfMetadataUnavailable = true } = {},
 ): boolean {
   const installGroups = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
   const hasExistingVitest = installGroups.some(
@@ -487,7 +488,7 @@ export function projectListsRequiredVitestPeer(
   // unknown, preserve it rather than risk removing the provider for an
   // arbitrary integration such as vite-plugin-gherkin. A later migration with
   // complete metadata can safely remove a genuinely redundant pin.
-  return metadataUnavailable && hasExistingVitest;
+  return preserveIfMetadataUnavailable && metadataUnavailable && hasExistingVitest;
 }
 
 // True iff the project uses vitest DIRECTLY — via a dependency that is expected

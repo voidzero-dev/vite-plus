@@ -45,6 +45,7 @@ import {
   bunSupportsCatalog,
   pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   pnpmWorkspaceTsrsTrustPolicyExceptionPending,
+  projectListsRequiredVitestPeer,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   readPnpmWorkspaceCatalogDependencyResolver,
@@ -308,9 +309,19 @@ function reconcileVitePlusBootstrapPackage(
   deferRetainedImportVitePeers = false,
 ): boolean {
   const before = JSON.stringify(pkg);
-  const usesVitest =
-    retainedImportDependencies?.vitest.has(projectPath) ||
-    projectUsesVitestDirectly(projectPath, pkg);
+  const retainedVitestImport = retainedImportDependencies?.vitest.has(projectPath);
+  const usesVitest = retainedVitestImport || projectUsesVitestDirectly(projectPath, pkg);
+  // An unresolved import rule can only affect ordinary imports. Browser mode,
+  // required peers and always-preserved references already require local Vitest.
+  const deferVitePeer =
+    packageManager === PackageManager.pnpm &&
+    deferRetainedImportVitePeers &&
+    retainedVitestImport &&
+    !projectUsesVitestDirectly(
+      projectPath,
+      pkg,
+      projectListsRequiredVitestPeer(projectPath, pkg, { preserveIfMetadataUnavailable: false }),
+    );
   ensureVitePlusDependencySpecs(pkg, vitePlusVersion, ensureVitePlus);
 
   const installGroups = [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies];
@@ -497,9 +508,7 @@ function reconcileVitePlusBootstrapPackage(
     }
   }
 
-  // The lint config may be unavailable until install. Wait before adding Vite for
-  // a provisional import so a failed or interrupted install leaves no stale peer.
-  if (!(deferRetainedImportVitePeers && retainedImportDependencies?.vitest.has(projectPath))) {
+  if (!deferVitePeer) {
     ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
   }
   return before !== JSON.stringify(pkg);

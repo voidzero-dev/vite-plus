@@ -431,6 +431,8 @@ export function rewritePackageJson(
       );
     }
   }
+  // An existing direct Vitest needs its peer even when no new Vitest was added.
+  // First-time migration and project creation both install after rewriting manifests.
   ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
   return extractedStagedConfig;
 }

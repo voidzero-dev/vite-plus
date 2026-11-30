@@ -1666,9 +1666,11 @@ async function main() {
       }
     }
 
-    async function installExistingDependencies(): Promise<void> {
+    async function installExistingDependencies(
+      message = 'Installing dependencies',
+    ): Promise<boolean> {
       await ensureExistingPackageManager();
-      updateMigrationProgress('Installing dependencies');
+      updateMigrationProgress(message);
       const npmReinstallPreparation =
         packageManager === PackageManager.npm
           ? prepareNpmViteAliasReinstall(
@@ -1704,11 +1706,13 @@ async function main() {
         workspaceInfoOptional.rootDir,
         report,
       );
+      return installSummary.status === 'installed';
     }
+    let installedDependencies = false;
     if (needsInstall) {
       clearMigrationProgress();
       completeVitestV5Migration(vitestV5Plan, report);
-      await installExistingDependencies();
+      installedDependencies = await installExistingDependencies();
     }
 
     if (importRuleConfig === null) {
@@ -1730,14 +1734,16 @@ async function main() {
           oxlintOwnerDirs: deferredOxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
-      // The resolved rule can drop a provisional Vitest or confirm it needs a Vite peer.
+      // After a successful install, supply peers for the imports that remain even
+      // when the config still cannot load. A failed install can be retried first.
       if (
-        resolvedImportRuleConfig !== null &&
+        (resolvedImportRuleConfig !== null ||
+          (installedDependencies && packageManager === PackageManager.pnpm)) &&
         bootstrapPending(resolvedDependencies) &&
         (await reconcileBootstrap(resolvedDependencies))
       ) {
         didMigrate = true;
-        await installExistingDependencies();
+        await installExistingDependencies('Installing dependencies for retained imports');
       }
     }
 

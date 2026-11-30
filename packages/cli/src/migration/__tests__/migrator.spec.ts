@@ -2537,26 +2537,54 @@ describe('ensureVitePlusBootstrap', () => {
       const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
       fs.writeFileSync(
         manifest,
-        JSON.stringify({ name: 'app', devDependencies: { 'vite-plus': 'latest', vitest: '^5' } }),
+        JSON.stringify({
+          name: 'app',
+          devDependencies: { 'vite-plus': 'latest', vitest: '^5', library: '1.0.0' },
+        }),
       );
       const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
       ensureVitePlusBootstrap(workspace, undefined, imports, true);
       expect(readJson(manifest).devDependencies).toEqual({
+        library: '1.0.0',
         'vite-plus': 'catalog:',
         vitest: 'catalog:',
       });
 
       // A retry has only the manifest left by the interrupted install.
+      const libraryDir = path.join(tmpDir, 'node_modules', 'library');
+      fs.mkdirSync(libraryDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(libraryDir, 'package.json'),
+        JSON.stringify({ name: 'library', version: '1.0.0' }),
+      );
       const resolved = { ...imports, vitest: retained ? new Set([tmpDir]) : new Set<string>() };
       ensureVitePlusBootstrap(workspace, undefined, resolved);
       expect(readJson(manifest).devDependencies).toEqual(
         retained
-          ? { vite: 'catalog:', 'vite-plus': 'catalog:', vitest: 'catalog:' }
-          : { 'vite-plus': 'catalog:' },
+          ? { library: '1.0.0', vite: 'catalog:', 'vite-plus': 'catalog:', vitest: 'catalog:' }
+          : { library: '1.0.0', 'vite-plus': 'catalog:' },
       );
       expect(ensureVitePlusBootstrap(workspace, undefined, resolved).changed).toBe(false);
     },
   );
+
+  it('supplies the pnpm Vite peer before install for a known Vitest consumer', () => {
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
+    const manifest = path.join(tmpDir, 'package.json');
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({
+        name: 'worker',
+        devDependencies: { '@cloudflare/vitest-plugin': '1.8.4', 'vite-plus': 'latest' },
+      }),
+    );
+    const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
+    ensureVitePlusBootstrap(workspace, undefined, imports, true);
+    expect(readJson(manifest).devDependencies).toMatchObject({
+      vite: 'catalog:',
+      vitest: 'catalog:',
+    });
+  });
 
   it('repairs a missing Vite peer on a previously migrated pnpm Vitest project', () => {
     const manifest = path.join(tmpDir, 'package.json');

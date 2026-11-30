@@ -20,7 +20,11 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
     assert.ok(manifest.devDependencies.vitest);
     assert.equal(project.resolve('vitest'), vitestPath);
   }
-  if (directory === 'packages/app' || usesVitestUi) {
+  if (directory === 'packages/utils' && usesVitestUi) {
+    assert.equal(manifest.peerDependencies.vite, '^7');
+    assert.equal(manifest.devDependencies.vite, undefined);
+    assert.equal(project.resolve('vite/package.json'), vitePath);
+  } else if (directory === 'packages/app' || usesVitestUi) {
     assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {

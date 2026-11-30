@@ -18,14 +18,16 @@ vp = "global"
 # Dependency installation is slow on Linux CI.
 skip-platforms = ["linux"]
 local-registry = true
-comment = "The pnpm 10 upgrade preserves dependency identity and caching when the root and utility use the bundled Vitest."
+comment = "The pnpm 10 upgrade preserves the utility package's public Vite peer range and runs its direct Vitest with the same core and runner as Vite+."
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.1"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-identity.mjs"],
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "First run populates the test cache." },
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "Second run must hit the cache." },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
-  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration keeps Vite out of packages that only use the bundled Vitest." },
+  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration preserves the public peer range and the installed runner identity." },
 ]

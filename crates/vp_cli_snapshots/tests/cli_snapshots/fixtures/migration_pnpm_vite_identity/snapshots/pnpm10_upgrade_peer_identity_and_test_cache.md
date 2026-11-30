@@ -1,8 +1,14 @@
 # pnpm10_upgrade_peer_identity_and_test_cache
 
-The pnpm 10 upgrade preserves dependency identity and caching when the root and utility use the bundled Vitest.
+The pnpm 10 upgrade preserves the utility package's public Vite peer range and runs its direct Vitest with the same core and runner as Vite+.
 
 ## `vpt json-edit package.json packageManager pnpm@10.33.0`
+
+
+## `vpt json-edit packages/utils/package.json peerDependencies.vite ^7`
+
+
+## `vpt json-edit packages/utils/package.json devDependencies.@vitest/ui 5.1.1`
 
 
 ## `vp migrate --no-interactive`
@@ -63,7 +69,7 @@ vp run: cache hit, <duration> saved.
 
 ## `node check-identity.mjs`
 
-Repeated migration keeps Vite out of packages that only use the bundled Vitest.
+Repeated migration preserves the public peer range and the installed runner identity.
 
 ```
 All packages share one Vite+, bundled Vite, and Vitest instance

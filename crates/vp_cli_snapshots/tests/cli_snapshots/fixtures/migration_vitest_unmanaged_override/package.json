@@ -5,6 +5,7 @@
   },
   "devDependencies": {
     "@vitest/ui": "4.0.13",
+    "vite": "^7.0.0",
     "vitest": "4.0.13"
   }
 }
