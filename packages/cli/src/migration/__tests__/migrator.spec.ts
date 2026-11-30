@@ -885,7 +885,6 @@ describe('rewritePackageJson', () => {
       devDependencies: { 'vite-plus': 'latest' },
     });
   });
-
 });
 
 describe('runtime tsdown scripts in a workspace', () => {
@@ -1005,11 +1004,12 @@ describe('runtime tools keep their standalone configs', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // The kept `tsdown` or `oxlint` script still reads the standalone config.
+  // The kept `tsdown`, `oxlint`, or `oxfmt` script still reads the standalone config.
   it.each([
     ['tsdown', 'tsdown.config.ts', "export default { entry: ['src/index.ts'] };\n"],
     ['tsdown', 'tsdown.config.json', '{ "entry": ["src/index.ts"] }\n'],
     ['oxlint', '.oxlintrc.json', '{ "rules": { "eqeqeq": "error" } }\n'],
+    ['oxfmt', '.oxfmtrc.json', '{ "printWidth": 120 }\n'],
   ])('keeps %s config %s when the tool is a runtime dependency', (tool, filename, content) => {
     writePkgAt(tmpDir, {
       name: 'library',
@@ -1025,12 +1025,14 @@ describe('runtime tools keep their standalone configs', () => {
     const viteConfig = fs.existsSync(viteConfigPath) ? fs.readFileSync(viteConfigPath, 'utf8') : '';
     expect(viteConfig).not.toContain('src/index.ts');
     expect(viteConfig).not.toContain('eqeqeq');
+    expect(viteConfig).not.toContain('printWidth');
     expect(viteConfig).not.toContain('tsdown.config');
   });
 
   it.each([
     ['tsdown', 'tsdown.config.json', '{ "entry": ["src/index.ts"] }\n', 'src/index.ts'],
     ['oxlint', '.oxlintrc.json', '{ "rules": { "eqeqeq": "error" } }\n', 'eqeqeq'],
+    ['oxfmt', '.oxfmtrc.json', '{ "printWidth": 120 }\n', 'printWidth'],
   ])(
     'merges %s config %s when the tool is only a devDependency',
     (tool, filename, content, merged) => {
@@ -1061,6 +1063,27 @@ describe('runtime tools keep their standalone configs', () => {
 
     expect(fs.readFileSync(path.join(tmpDir, 'tsdown.config.ts'), 'utf8')).toBe(tsdownConfig);
     expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+  });
+
+  it('keeps a runtime oxfmt command in a standalone lint-staged config', () => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      scripts: { format: 'oxfmt' },
+      dependencies: { oxfmt: '*' },
+      devDependencies: { 'lint-staged': '^16.2.7', vite: '^7.0.0' },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'oxfmt', '*.js': 'oxlint --fix' }),
+    );
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), false, true);
+
+    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({ format: 'oxfmt' });
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+    const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('"*.ts": "oxfmt"');
+    expect(viteConfig).toContain('"*.js": "vp lint --fix"');
   });
 });
 
@@ -10180,6 +10203,22 @@ describe('Git hook setup policy', () => {
     expect(pkg).toHaveProperty(['scripts', 'prepare'], 'vp config');
     expect(pkg).toHaveProperty(['devDependencies', 'lint-staged'], '^16.2.7');
     expect(pkg['lint-staged']).toEqual({ '*.ts': 'eslint --fix' });
+  });
+
+  it('keeps a runtime oxfmt command when installing hooks from package.json lint-staged', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        dependencies: { oxfmt: '*' },
+        devDependencies: { 'lint-staged': '^16.2.7' },
+        'lint-staged': { '*.ts': 'oxfmt', '*.js': 'oxlint --fix' },
+      }),
+    );
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('"*.ts": "oxfmt"');
+    expect(viteConfig).toContain('"*.js": "vp lint --fix"');
   });
 
   it.each([
