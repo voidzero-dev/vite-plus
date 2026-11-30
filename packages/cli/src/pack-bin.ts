@@ -157,8 +157,13 @@ cli
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
         // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
         if (merged.dts) {
-          const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
-          merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
+          if (Array.isArray(merged.plugins)) {
+            merged.plugins = [...merged.plugins, externalDtsTypeOnlyPlugin()];
+          } else if (merged.plugins) {
+            merged.plugins = [merged.plugins, externalDtsTypeOnlyPlugin()];
+          } else {
+            merged.plugins = [externalDtsTypeOnlyPlugin()];
+          }
         }
         const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
         resolvedConfig.forEach((config) => config.configDeps.forEach((dep) => configDeps.add(dep)));
