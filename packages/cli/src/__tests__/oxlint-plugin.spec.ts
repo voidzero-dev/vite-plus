@@ -51,6 +51,16 @@ const vitestPeerPackageSource = path.join(
   import.meta.dirname,
   'fixtures/vitest-peer-package/src/index.ts',
 );
+// Migration keeps a browser package declared at runtime, including as optional,
+// so only that package's imports stay upstream.
+const vitestBrowserOptionalPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-optional-package/src/index.ts',
+);
+const vitestBrowserPreviewPeerPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-preview-peer-package/src/index.ts',
+);
 // `vite` and `vitest` only as devDependencies: the imports are still reported.
 const viteDevPackageConfig = path.join(
   import.meta.dirname,
@@ -440,6 +450,14 @@ new RuleTester({
       code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vitest/config';\nimport { page } from '@vitest/browser/context';`,
       filename: vitestPeerPackageSource,
     },
+    {
+      code: `export * from '@vitest/browser';\nimport { page } from '@vitest/browser/context';`,
+      filename: vitestBrowserOptionalPackageSource,
+    },
+    {
+      code: `export * from '@vitest/browser-preview';\nimport { page } from '@vitest/browser-preview/context';`,
+      filename: vitestBrowserPreviewPeerPackageSource,
+    },
     // `vite-plus` exports no `rolldown` subpaths, so these stay on `vite` even
     // in config entry files (same as the migrate rewriter).
     {
@@ -567,6 +585,19 @@ new RuleTester({
       errors: 1,
       filename: vitePeerPackageConfig,
       output: `import { expect } from 'vite-plus/test'`,
+    },
+    {
+      // Keeping one browser package doesn't keep `vitest` or the other browser package.
+      code: `export * from '@vitest/browser-preview';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from 'vite-plus/test/browser-preview';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      code: `export * from '@vitest/browser';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `export * from 'vite-plus/test/browser';\nimport { expect } from 'vite-plus/test';`,
     },
     {
       code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vite';`,

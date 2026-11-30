@@ -1644,6 +1644,21 @@ fn is_unscoped_vitest_rule(rule: &RuleConfig<SupportLang>) -> bool {
         || rule.id.starts_with("rewrite-vitest-subpath-")
 }
 
+/// The bundled browser package whose specifiers a Vitest rewrite rule matches.
+fn vitest_browser_rule_package(rule: &RuleConfig<SupportLang>) -> Option<&'static str> {
+    let rest = rule
+        .id
+        .strip_prefix("rewrite-vitest-browser-")
+        .or_else(|| rule.id.strip_prefix("rewrite-legacy-test-entry-@vitest-browser-"))?;
+    if rest.starts_with("preview-") {
+        Some("@vitest/browser-preview")
+    } else if rest.starts_with("playwright-") {
+        None
+    } else {
+        Some("@vitest/browser")
+    }
+}
+
 fn has_unscoped_vitest_import(content: &str) -> bool {
     let parsed = SupportLang::TypeScript.ast_grep(content);
     let root = parsed.root();
@@ -1936,6 +1951,12 @@ fn rewrite_reference_types(
                 continue;
             }
             if let Some(captures) = RE_REF_TEST_ENTRY.captures(line)
+                && retained_vitest_dependency(&captures[2])
+                    .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
+            {
+                continue;
+            }
+            if let Some(captures) = RE_REF_TEST_ENTRY.captures(line)
                 && let Some(target) = VITEST_V5_ENTRY_POINTS.get(&captures[2])
             {
                 *line = format!(
@@ -2066,6 +2087,11 @@ struct SkipPackages {
     skip_vite: bool,
     /// Skip rewriting vitest imports (vitest is in peerDependencies or dependencies)
     skip_vitest: bool,
+    /// Skip rewriting `@vitest/browser` imports (it is in dependencies,
+    /// optionalDependencies, or peerDependencies). Other Vitest imports still rewrite.
+    skip_vitest_browser: bool,
+    /// Skip rewriting `@vitest/browser-preview` imports, like `skip_vitest_browser`.
+    skip_vitest_browser_preview: bool,
     /// Skip rewriting tsdown imports (tsdown is in dependencies, optionalDependencies, or peerDependencies)
     skip_tsdown: bool,
     /// Skip rewriting Oxlint JS-plugin API imports (`oxlint` or `@oxlint/plugins`
@@ -2100,6 +2126,19 @@ impl SkipPackages {
     /// Check if all packages should be skipped (file can be skipped entirely)
     const fn all_skipped(&self) -> bool {
         self.skip_vite && self.skip_vitest && self.skip_tsdown && self.skip_oxlint
+    }
+
+    const fn skips_vitest_browser_package(&self) -> bool {
+        self.skip_vitest_browser || self.skip_vitest_browser_preview
+    }
+
+    /// Whether `package` is a bundled browser package that this package keeps.
+    fn keeps_vitest_browser_package(&self, package: &str) -> bool {
+        match package {
+            "@vitest/browser" => self.skip_vitest_browser,
+            "@vitest/browser-preview" => self.skip_vitest_browser_preview,
+            _ => false,
+        }
     }
 }
 
@@ -2296,6 +2335,8 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
                 || package_name_is_plugin(&pkg),
             skip_vitest: has_package("peerDependencies", "vitest")
                 || has_package("dependencies", "vitest"),
+            skip_vitest_browser: declares_runtime("@vitest/browser"),
+            skip_vitest_browser_preview: declares_runtime("@vitest/browser-preview"),
             skip_tsdown: declares_runtime("tsdown"),
             skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
         },
@@ -2422,7 +2463,7 @@ pub fn rewrite_imports_in_directory_with_options(
                 skip_packages.skip_vitest = true;
                 skip_packages.skip_oxlint = true;
             }
-            if skip_packages.all_skipped() {
+            if skip_packages.all_skipped() && !is_vite_config_file(&file_path) {
                 return (file_path, FileResult::Unchanged(Vec::new()), false);
             }
 
@@ -2509,7 +2550,9 @@ fn rewrite_import(
     let content = std::fs::read_to_string(file_path)?;
     let is_tsdown_config = file_path.file_stem().is_some_and(|stem| stem == "tsdown.config");
     let is_vite_config = is_vite_config_file(file_path);
-    let preserve_defaults = if !skip_packages.skip_tsdown && (is_tsdown_config || is_vite_config) {
+    // `vp pack` reads the pack options in a Vite config even when the package keeps
+    // its tsdown imports. A kept tsdown still owns its standalone config.
+    let preserve_defaults = if is_vite_config || (!skip_packages.skip_tsdown && is_tsdown_config) {
         Some(pack_config::preserve_legacy_defaults(file_path, root, is_tsdown_config, &content))
     } else {
         None
@@ -2614,7 +2657,20 @@ fn rewrite_import_content_full(
         } else {
             &*PARSED_VITEST_RULES
         };
-        let vitest_content = ast_grep::apply_loaded_rules(&new_content, vitest_rules);
+        let vitest_content = if skip_packages.skips_vitest_browser_package() {
+            // A kept browser package keeps its imports; other Vitest imports still rewrite.
+            vitest_rules
+                .iter()
+                .filter(|rule| {
+                    !vitest_browser_rule_package(rule)
+                        .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
+                })
+                .fold(new_content.clone(), |content, rule| {
+                    ast_grep::apply_loaded_rules(&content, std::slice::from_ref(rule))
+                })
+        } else {
+            ast_grep::apply_loaded_rules(&new_content, vitest_rules)
+        };
         if vitest_content != new_content {
             new_content = vitest_content;
             updated = true;
@@ -3103,6 +3159,30 @@ import { defineConfig as pack } from 'tsdown';
         assert!(std::fs::read_to_string(tsdown_config).unwrap().contains("copy: 'public'"));
         assert_eq!(std::fs::read_to_string(source_file).unwrap(), example);
         assert!(rewrite_imports_in_directory(temp.path()).unwrap().modified_files.is_empty());
+    }
+
+    #[test]
+    fn migrate_vite_pack_config_when_package_keeps_tsdown() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("package.json"),
+            r#"{"optionalDependencies":{"tsdown":"^0.23.0"},"devDependencies":{"vite-plus":"0.2.0"}}"#,
+        )
+        .unwrap();
+        let vite_config = temp.path().join("vite.config.ts");
+        let tsdown_config = temp.path().join("tsdown.config.mts");
+        let source_file = temp.path().join("build.ts");
+        std::fs::write(&vite_config, "export default { pack: { bundle: false } };").unwrap();
+        let tsdown_options = "export default { publicDir: 'public' };";
+        std::fs::write(&tsdown_config, tsdown_options).unwrap();
+        let source = "import { build } from 'tsdown';";
+        std::fs::write(&source_file, source).unwrap();
+        let result = rewrite_imports_in_directory(temp.path()).unwrap();
+        assert!(result.errors.is_empty());
+        assert_eq!(result.modified_files, vec![vite_config.clone()]);
+        assert!(std::fs::read_to_string(vite_config).unwrap().contains("unbundle: true"));
+        assert_eq!(std::fs::read_to_string(tsdown_config).unwrap(), tsdown_options);
+        assert_eq!(std::fs::read_to_string(source_file).unwrap(), source);
     }
 
     #[test]
@@ -4814,6 +4894,8 @@ export default defineConfig({});"#;
         let skip_packages = SkipPackages {
             skip_vite: true,
             skip_vitest: false,
+            skip_vitest_browser: false,
+            skip_vitest_browser_preview: false,
             skip_tsdown: false,
             skip_oxlint: false,
         };
@@ -4841,6 +4923,8 @@ export default defineConfig({});"#;
         let skip_packages = SkipPackages {
             skip_vite: false,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: false,
             skip_oxlint: false,
         };
@@ -4869,6 +4953,8 @@ export default defineConfig({});"#;
         let skip_packages = SkipPackages {
             skip_vite: true,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: true,
             skip_oxlint: true,
         };
@@ -4883,6 +4969,8 @@ export default defineConfig({});"#;
         let skip_all = SkipPackages {
             skip_vite: true,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: true,
             skip_oxlint: true,
         };
@@ -4891,6 +4979,8 @@ export default defineConfig({});"#;
         let skip_some = SkipPackages {
             skip_vite: true,
             skip_vitest: false,
+            skip_vitest_browser: false,
+            skip_vitest_browser_preview: false,
             skip_tsdown: true,
             skip_oxlint: false,
         };
@@ -5063,6 +5153,40 @@ export default defineConfig({});"#;
 
             assert!(result.modified_files.is_empty(), "{package}");
             assert_eq!(std::fs::read_to_string(file).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn test_runtime_browser_packages_keep_their_imports() {
+        for (package, other, other_target) in [
+            ("@vitest/browser", "@vitest/browser-preview", "vite-plus/test/browser-preview"),
+            ("@vitest/browser-preview", "@vitest/browser", "vite-plus/test/browser"),
+        ] {
+            let temp = tempdir().unwrap();
+            std::fs::write(
+                temp.path().join("package.json"),
+                format!(r#"{{"peerDependencies":{{"{package}":"^4.1.0"}}}}"#),
+            )
+            .unwrap();
+            let file = temp.path().join("index.ts");
+            let kept = format!(
+                "/// <reference types=\"{package}\" />\nexport * from '{package}';\nexport * from '{package}/context';\n"
+            );
+            std::fs::write(
+                &file,
+                format!("{kept}export * from '{other}';\nexport {{ expect }} from 'vitest';\n"),
+            )
+            .unwrap();
+
+            rewrite_imports_in_directory(temp.path()).unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(file).unwrap(),
+                format!(
+                    "{kept}export * from '{other_target}';\nexport {{ expect }} from 'vite-plus/test';\n"
+                ),
+                "{package}"
+            );
         }
     }
 
@@ -5846,6 +5970,8 @@ const { defineConfig } = require('vite');"#;
         let skip_packages = SkipPackages {
             skip_vite: false,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: false,
             skip_oxlint: false,
         };
@@ -6274,6 +6400,8 @@ export default defineConfig({});"#
         let skip_packages = SkipPackages {
             skip_vite: true,
             skip_vitest: false,
+            skip_vitest_browser: false,
+            skip_vitest_browser_preview: false,
             skip_tsdown: false,
             skip_oxlint: false,
         };
@@ -6295,6 +6423,8 @@ export default defineConfig({});"#
         let skip_packages = SkipPackages {
             skip_vite: false,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: false,
             skip_oxlint: false,
         };
@@ -6316,6 +6446,8 @@ export default defineConfig({});"#
         let skip_packages = SkipPackages {
             skip_vite: false,
             skip_vitest: false,
+            skip_vitest_browser: false,
+            skip_vitest_browser_preview: false,
             skip_tsdown: true,
             skip_oxlint: false,
         };
@@ -6337,6 +6469,8 @@ export default defineConfig({});"#
         let skip_packages = SkipPackages {
             skip_vite: true,
             skip_vitest: true,
+            skip_vitest_browser: true,
+            skip_vitest_browser_preview: true,
             skip_tsdown: true,
             skip_oxlint: true,
         };

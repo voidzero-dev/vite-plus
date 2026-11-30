@@ -13,13 +13,12 @@ import {
   alignVitestEcosystemPackages,
   getAlignedVitestEcosystemDependencySpec,
   getCatalogDependencySpec,
-  getScriptRulesYaml,
   hasNuxtTestUtilsDependency,
   managedOverridePackages,
   normalizeVitestPeerCatalogSpec,
   pruneLegacyWrapperAliases,
-  readRulesYaml,
   removeManagedVitestEntry,
+  scriptRulesYamlForPackage,
   setDirectViteEdge,
 } from '../migrator.ts';
 import type { PackageJsonDependencyField } from './shared.ts';
@@ -74,7 +73,7 @@ export function rewritePackageJson(
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, getScriptRulesYaml(skipStagedMigration)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration)),
     );
     if (updated) {
       pkg.scripts = updated;
@@ -87,7 +86,7 @@ export function rewritePackageJson(
   if (!skipStagedMigration && pkg['lint-staged']) {
     const config = pkg['lint-staged'];
     const updated = rewriteScriptMap(config, (serialized) =>
-      rewriteScripts(serialized, readRulesYaml()),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
     );
     extractedStagedConfig = updated ?? config;
   }

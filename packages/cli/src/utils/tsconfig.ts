@@ -183,7 +183,19 @@ const TSCONFIG_TYPE_REPLACEMENTS = {
   ),
 };
 
-export function hasTypesToRewriteInTsconfig(filePath: string): boolean {
+// A package that keeps tsdown keeps its `tsdown/client` types, like its tsdown imports.
+function tsconfigTypeReplacement(type: unknown, keepTsdown: boolean): string | undefined {
+  if (
+    typeof type !== 'string' ||
+    !hasOwnKey(TSCONFIG_TYPE_REPLACEMENTS, type) ||
+    (keepTsdown && type === 'tsdown/client')
+  ) {
+    return undefined;
+  }
+  return TSCONFIG_TYPE_REPLACEMENTS[type];
+}
+
+export function hasTypesToRewriteInTsconfig(filePath: string, keepTsdown = false): boolean {
   let text: string;
   try {
     text = fs.readFileSync(filePath, 'utf8');
@@ -194,8 +206,7 @@ export function hasTypesToRewriteInTsconfig(filePath: string): boolean {
   const options = parseCompilerOptions(text);
   const types = options?.types;
   return (
-    Array.isArray(types) &&
-    types.some((t) => typeof t === 'string' && hasOwnKey(TSCONFIG_TYPE_REPLACEMENTS, t))
+    Array.isArray(types) && types.some((t) => tsconfigTypeReplacement(t, keepTsdown) !== undefined)
   );
 }
 
@@ -217,7 +228,7 @@ export function hasVitestTypesInTsconfig(filePath: string): boolean {
   );
 }
 
-export function rewriteTypesInTsconfig(filePath: string): boolean {
+export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): boolean {
   let text: string;
   try {
     text = fs.readFileSync(filePath, 'utf8');
@@ -232,11 +243,10 @@ export function rewriteTypesInTsconfig(filePath: string): boolean {
   }
 
   const toReplace = types
-    .map((t, i) =>
-      typeof t === 'string' && hasOwnKey(TSCONFIG_TYPE_REPLACEMENTS, t)
-        ? { i, newVal: TSCONFIG_TYPE_REPLACEMENTS[t] }
-        : null,
-    )
+    .map((t, i) => {
+      const newVal = tsconfigTypeReplacement(t, keepTsdown);
+      return newVal === undefined ? null : { i, newVal };
+    })
     .filter((x): x is { i: number; newVal: string } => x !== null);
 
   if (toReplace.length === 0) {
