@@ -46,25 +46,15 @@ pub(crate) fn rewrite_pack_flags(script: &str) -> String {
 
 fn rewrite_direct_pack_flags(script: &str) -> String {
     rewrite_simple_commands(script, |cmd| {
-        let words = collect_command_words(cmd);
-        let start = match words.first().map(|word| word.value.as_str()) {
-            Some("vp") => 0,
-            Some("cross-env" | "cross-env-shell") => {
-                let Some(index) = words.iter().skip(1).position(|word| !word.value.contains('='))
-                else {
-                    return false;
-                };
-                index + 1
-            }
-            _ => return false,
+        let words = collect_launched_command_words(cmd);
+        let [command, subcommand, args @ ..] = words.as_slice() else {
+            return false;
         };
-        if words.get(start).is_none_or(|word| word.value != "vp")
-            || words.get(start + 1).is_none_or(|word| word.value != "pack")
-        {
+        if command.value != "vp" || subcommand.value != "pack" {
             return false;
         }
         let mut changed = false;
-        for word in words.iter().skip(start + 2) {
+        for word in args {
             if word.value == "--" {
                 break;
             }
@@ -247,9 +237,24 @@ struct BunxInvocation {
     target_suffix_index: usize,
 }
 
-fn collect_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
+fn cross_env_command_index(suffix: &ast::CommandSuffix) -> Option<usize> {
+    suffix.0.iter().position(
+        |item| matches!(item, ast::CommandPrefixOrSuffixItem::Word(w) if !w.value.contains('=')),
+    )
+}
+
+fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
     let mut words = Vec::new();
-    if let Some(name) = &cmd.word_or_name {
+    let Some(name) = &cmd.word_or_name else {
+        return words;
+    };
+    let mut start = 0;
+    if matches!(name.value.as_str(), "cross-env" | "cross-env-shell") {
+        let Some(index) = cmd.suffix.as_ref().and_then(cross_env_command_index) else {
+            return words;
+        };
+        start = index;
+    } else {
         words.push(CommandWord {
             position: CommandWordPosition::Name,
             ordinal: 0,
@@ -257,7 +262,7 @@ fn collect_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
         });
     }
     if let Some(suffix) = &cmd.suffix {
-        for (index, item) in suffix.0.iter().enumerate() {
+        for (index, item) in suffix.0.iter().enumerate().skip(start) {
             if let ast::CommandPrefixOrSuffixItem::Word(word) = item {
                 words.push(CommandWord {
                     position: CommandWordPosition::Suffix(index),
@@ -290,7 +295,7 @@ fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
 }
 
 /// Commands that launch a following command, either env-injection proxies
-/// (`dotenv`, `cross-env`, `portless`, ...) or package runners (`npm`, `pnpm`,
+/// (`dotenv`, `portless`, ...) or package runners (`npm`, `pnpm`,
 /// `yarn`, ...). Only when the command name is one of these does a trailing
 /// `--`/`run`/`exec` separator turn a subsequent `bunx` into a launcher whose
 /// inner command should be rewritten.
@@ -300,19 +305,9 @@ fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
 /// their arguments are never corrupted by the rewrite.
 const KNOWN_RUNNER_WRAPPERS: &[&str] = &[
     // Package runners.
-    "npm",
-    "pnpm",
-    "yarn",
-    "yarnpkg",
-    "bun",
-    "npx",
-    "pnpx",
+    "npm", "pnpm", "yarn", "yarnpkg", "bun", "npx", "pnpx",
     // Env-injection / proxy wrappers.
-    "cross-env",
-    "cross-env-shell",
-    "dotenv",
-    "dotenvx",
-    "portless",
+    "dotenv", "dotenvx", "portless",
 ];
 
 /// Whether `name` is a command that launches a following command (see
@@ -322,7 +317,7 @@ fn is_known_runner_wrapper(name: &str) -> bool {
 }
 
 fn find_bunx_invocations(cmd: &ast::SimpleCommand) -> Vec<BunxInvocation> {
-    let words = collect_command_words(cmd);
+    let words = collect_launched_command_words(cmd);
     let mut invocations = Vec::new();
 
     for start in 0..words.len() {
@@ -333,33 +328,13 @@ fn find_bunx_invocations(cmd: &ast::SimpleCommand) -> Vec<BunxInvocation> {
             continue;
         };
 
-        let allowed_position = match words[start].position {
-            // `bunx` is itself the command being run.
-            CommandWordPosition::Name => true,
-            // `bunx` appears as an argument: only treat it as a launcher when a
-            // recognized wrapper command (`words[0]`) hands off to it via a
-            // `--`/`run`/`exec` separator. A bare `--`/`run`/`exec` on a
-            // non-wrapper command (e.g. `echo -- bunx ...`) is literal text.
-            CommandWordPosition::Suffix(runner_index) => {
-                let preceded_by_separator = cmd
-                    .suffix
-                    .as_ref()
-                    .and_then(|suffix| runner_index.checked_sub(1).and_then(|i| suffix.0.get(i)))
-                    .is_some_and(|item| {
-                        matches!(
-                            item,
-                            ast::CommandPrefixOrSuffixItem::Word(word)
-                                if matches!(word.value.as_str(), "--" | "run" | "exec")
-                        )
-                    });
-                let command_is_wrapper = cmd
-                    .word_or_name
-                    .as_ref()
-                    .is_some_and(|name| is_known_runner_wrapper(&name.value));
-                preceded_by_separator && command_is_wrapper
-            }
-        };
-        if allowed_position {
+        // Only a known launcher can hand off to bunx after a separator.
+        // The ordinals keep a redirection between the two from looking adjacent.
+        let after_separator = start > 0
+            && is_known_runner_wrapper(&words[0].value)
+            && words[start - 1].ordinal + 1 == words[start].ordinal
+            && matches!(words[start - 1].value.as_str(), "--" | "run" | "exec");
+        if start == 0 || after_separator {
             invocations.push(BunxInvocation { target_suffix_index });
         }
     }
@@ -475,10 +450,7 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
         None => return false,
     };
 
-    let cmd_idx = suffix.0.iter().position(
-        |item| matches!(item, ast::CommandPrefixOrSuffixItem::Word(w) if !w.value.contains('=')),
-    );
-    let Some(idx) = cmd_idx else {
+    let Some(idx) = cross_env_command_index(suffix) else {
         return false;
     };
     let ast::CommandPrefixOrSuffixItem::Word(w) = &mut suffix.0[idx] else {

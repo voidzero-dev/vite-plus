@@ -252,6 +252,19 @@ mod tests {
             "cross-env NODE_ENV=test CI=true vp lint ."
         );
 
+        assert_eq!(
+            rewrite_eslint_script("cross-env NODE_ENV=test bunx --bun eslint --cache ."),
+            "cross-env NODE_ENV=test bunx --bun vp lint ."
+        );
+        assert_eq!(
+            rewrite_eslint_script("cross-env NODE_ENV=test echo -- bunx --bun eslint --cache ."),
+            "cross-env NODE_ENV=test echo -- bunx --bun eslint --cache ."
+        );
+        assert_eq!(
+            rewrite_eslint_script("cross-env-shell CI=true pnpm exec bunx --bun eslint ."),
+            "cross-env-shell CI=true pnpm exec bunx --bun vp lint ."
+        );
+
         // eslint passed as an argument to another command under cross-env stays untouched
         assert_eq!(
             rewrite_eslint_script("cross-env NODE_ENV=test vitest run eslint"),
