@@ -44,11 +44,14 @@ import { test } from 'vitest';
 test('application', () => {});
 ```
 
-## `vpt stat-file node_modules/vite/package.json --assert file`
+## `node check-vite-peer.mjs`
 
 ```
-node_modules/vite/package.json: file
+The project and Vite+ share Vitest and Vite+ core
 ```
+
+## `vpt cp pnpm-lock.yaml lockfile.before`
+
 
 ## `vpt stat-file install-requested --assert file`
 
@@ -66,4 +69,9 @@ install-requested: file
 
 ```
 install-requested: missing
+```
+
+## `node -e 'const fs = require('\''node:fs'\''); require('\''node:assert/strict'\'').deepEqual(fs.readFileSync('\''pnpm-lock.yaml'\''), fs.readFileSync('\''lockfile.before'\''));'`
+
+```
 ```

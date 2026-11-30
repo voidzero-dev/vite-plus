@@ -1666,9 +1666,7 @@ async function main() {
       }
     }
 
-    async function installExistingDependencies(
-      message = 'Installing dependencies',
-    ): Promise<boolean> {
+    async function installExistingDependencies(message = 'Installing dependencies'): Promise<void> {
       await ensureExistingPackageManager();
       updateMigrationProgress(message);
       const npmReinstallPreparation =
@@ -1706,13 +1704,11 @@ async function main() {
         workspaceInfoOptional.rootDir,
         report,
       );
-      return installSummary.status === 'installed';
     }
-    let installedDependencies = false;
     if (needsInstall) {
       clearMigrationProgress();
       completeVitestV5Migration(vitestV5Plan, report);
-      installedDependencies = await installExistingDependencies();
+      await installExistingDependencies();
     }
 
     if (importRuleConfig === null) {
@@ -1734,11 +1730,12 @@ async function main() {
           oxlintOwnerDirs: deferredOxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
-      // After a successful install, supply peers for the imports that remain even
-      // when the config still cannot load. A failed install can be retried first.
+      // A skipped install still needs a complete manifest for the caller's next
+      // pnpm install. Only an install failure should leave these peers deferred.
       if (
-        (resolvedImportRuleConfig !== null ||
-          (installedDependencies && packageManager === PackageManager.pnpm)) &&
+        needsInstall &&
+        finalInstallOk &&
+        (resolvedImportRuleConfig !== null || packageManager === PackageManager.pnpm) &&
         bootstrapPending(resolvedDependencies) &&
         (await reconcileBootstrap(resolvedDependencies))
       ) {
