@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual, styleText } from 'node:util';
+import { styleText } from 'node:util';
 
 import {
   confirm as promptConfirm,
@@ -1365,22 +1365,27 @@ async function main() {
 
     // Runtime metadata can participate in the package manager's lockfile.
     let needsInstall = coreMigrationResult.dependencies || nodeUpgrades > 0;
-    // A config that only loads after install may let us drop a provisional
-    // Vitest dependency. Remove its Vite peer only if this migration added it.
-    const addedVitePeers = importRuleConfig === null ? new Set<string>() : undefined;
-    async function reconcileBootstrap(dependencies: RetainedImportDependencies): Promise<boolean> {
+    async function reconcileBootstrap(
+      dependencies: RetainedImportDependencies,
+      deferRetainedImportVitePeers = false,
+    ): Promise<boolean> {
       const resolved = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring package manager');
       return ensureVitePlusBootstrap(
         { ...workspaceInfoOptional, ...resolved },
         report,
         dependencies,
-        addedVitePeers,
+        deferRetainedImportVitePeers,
       ).changed;
     }
-    if (vitePlusBootstrapPending && (await reconcileBootstrap(retainedImportDependencies))) {
-      didMigrate = true;
-      needsInstall = true;
+    if (vitePlusBootstrapPending) {
+      const changed = await reconcileBootstrap(
+        retainedImportDependencies,
+        importRuleConfig === null,
+      );
+      didMigrate ||= changed;
+      // Even if the only pending change was deferred, install to load the config.
+      needsInstall ||= changed || importRuleConfig === null;
     }
 
     let fixBaseUrl = false;
@@ -1725,10 +1730,9 @@ async function main() {
           oxlintOwnerDirs: deferredOxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
-      // The first install used the owners we could identify without loading
-      // the config. Sync again only if the resolved rule changes dependencies.
+      // The resolved rule can drop a provisional Vitest or confirm it needs a Vite peer.
       if (
-        !isDeepStrictEqual(resolvedDependencies, retainedImportDependencies) &&
+        resolvedImportRuleConfig !== null &&
         bootstrapPending(resolvedDependencies) &&
         (await reconcileBootstrap(resolvedDependencies))
       ) {

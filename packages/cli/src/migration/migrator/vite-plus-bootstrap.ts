@@ -305,7 +305,7 @@ function reconcileVitePlusBootstrapPackage(
   // An installed provider references the shared catalog entry added for a sibling.
   browserCatalogAdditions: ReadonlySet<string> = new Set(),
   retainedImportDependencies?: RetainedImportDependencies,
-  addedVitePeers?: Set<string>,
+  deferRetainedImportVitePeers = false,
 ): boolean {
   const before = JSON.stringify(pkg);
   const usesVitest =
@@ -493,14 +493,14 @@ function reconcileVitePlusBootstrapPackage(
     // into every project. Remove that stale install pin when no remaining peer,
     // source import, or browser-mode signal needs it.
     for (const dependencies of installGroups) {
-      if (removeManagedVitestEntry(dependencies) && addedVitePeers?.delete(projectPath)) {
-        delete pkg.devDependencies?.vite;
-      }
+      removeManagedVitestEntry(dependencies);
     }
   }
 
-  if (ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver)) {
-    addedVitePeers?.add(projectPath);
+  // The lint config may be unavailable until install. Wait before adding Vite for
+  // a provisional import so a failed or interrupted install leaves no stale peer.
+  if (!(deferRetainedImportVitePeers && retainedImportDependencies?.vitest.has(projectPath))) {
+    ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
   }
   return before !== JSON.stringify(pkg);
 }
@@ -976,7 +976,7 @@ export function ensureVitePlusBootstrap(
   workspaceInfo: WorkspaceInfo,
   report?: MigrationReport,
   retainedImportDependencies?: RetainedImportDependencies,
-  addedVitePeers?: Set<string>,
+  deferRetainedImportVitePeers = false,
 ): VitePlusBootstrapResult {
   const projectPath = workspaceInfo.rootDir;
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -1092,7 +1092,7 @@ export function ensureVitePlusBootstrap(
       catalogDependencyResolver,
       browserCatalogAdditions,
       retainedImportDependencies,
-      addedVitePeers,
+      deferRetainedImportVitePeers,
     );
 
     if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -1193,7 +1193,7 @@ export function ensureVitePlusBootstrap(
           catalogDependencyResolver,
           browserCatalogAdditions,
           retainedImportDependencies,
-          addedVitePeers,
+          deferRetainedImportVitePeers,
         );
         if (
           yarnHoisting &&

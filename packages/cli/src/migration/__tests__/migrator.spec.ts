@@ -2530,6 +2530,34 @@ describe('ensureVitePlusBootstrap', () => {
     expect(pkg.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
   });
 
+  it.each([true, false])(
+    'reconciles a provisional pnpm Vitest on retry (import retained: %s)',
+    (retained) => {
+      const manifest = path.join(tmpDir, 'package.json');
+      const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
+      fs.writeFileSync(
+        manifest,
+        JSON.stringify({ name: 'app', devDependencies: { 'vite-plus': 'latest', vitest: '^5' } }),
+      );
+      const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
+      ensureVitePlusBootstrap(workspace, undefined, imports, true);
+      expect(readJson(manifest).devDependencies).toEqual({
+        'vite-plus': 'catalog:',
+        vitest: 'catalog:',
+      });
+
+      // A retry has only the manifest left by the interrupted install.
+      const resolved = { ...imports, vitest: retained ? new Set([tmpDir]) : new Set<string>() };
+      ensureVitePlusBootstrap(workspace, undefined, resolved);
+      expect(readJson(manifest).devDependencies).toEqual(
+        retained
+          ? { vite: 'catalog:', 'vite-plus': 'catalog:', vitest: 'catalog:' }
+          : { 'vite-plus': 'catalog:' },
+      );
+      expect(ensureVitePlusBootstrap(workspace, undefined, resolved).changed).toBe(false);
+    },
+  );
+
   it('repairs a missing Vite peer on a previously migrated pnpm Vitest project', () => {
     const manifest = path.join(tmpDir, 'package.json');
     const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');

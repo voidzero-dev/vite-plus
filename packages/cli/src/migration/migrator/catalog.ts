@@ -754,9 +754,10 @@ export function ensurePnpmVitestVitePeer(
   packageManager: PackageManager,
   supportCatalog: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
-): boolean {
+): void {
   if (
     packageManager === PackageManager.pnpm &&
+    VITEST_IS_MANAGED_OVERRIDE &&
     VITE_PLUS_OVERRIDE_PACKAGES.vite &&
     findDeclaredSpec(pkg, 'vite') === undefined &&
     [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
@@ -764,9 +765,7 @@ export function ensurePnpmVitestVitePeer(
     )
   ) {
     setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
-    return true;
   }
-  return false;
 }
 
 // A peer declaration does not install Vitest and therefore must not keep a

@@ -14,7 +14,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json`
 
-user's Vitest and @vitest/ui stay direct devDependencies (not converted to catalog:), so they remain user-owned
+The project keeps its Vitest and @vitest/ui versions without gaining a direct Vite dependency.
 
 ```
 {
@@ -25,7 +25,6 @@ user's Vitest and @vitest/ui stay direct devDependencies (not converted to catal
   },
   "devDependencies": {
     "@vitest/ui": "<version>",
-    "vite": "catalog:",
     "vitest": "<version>",
     "vite-plus": "catalog:"
   }
@@ -51,7 +50,7 @@ peerDependencyRules:
 
 ## `vp migrate --no-interactive`
 
-unmanaged Vitest ecosystem versions remain stable on rerun
+Run the existing-project upgrade with the same unmanaged Vitest.
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -63,4 +62,21 @@ VITE+ - The Unified Toolchain for the Web
     vite               → <version>
     vitest      4.0.13 → <version>
     @vitest/ui  4.0.13 → <version>
+```
+
+## `vpt print-file package.json`
+
+```
+{
+  "name": "migration-vitest-unmanaged-override",
+  "scripts": {
+    "test": "vp test",
+    "prepare": "vp config"
+  },
+  "devDependencies": {
+    "@vitest/ui": "<version>",
+    "vitest": "<version>",
+    "vite-plus": "catalog:"
+  }
+}
 ```

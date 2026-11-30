@@ -18,7 +18,7 @@ vp = "global"
 # Dependency installation is slow on Linux CI.
 skip-platforms = ["linux"]
 local-registry = true
-comment = "The existing-Vite+ upgrade path must also preserve dependency identity and caching without injecting Vite, including on pnpm 10."
+comment = "The pnpm 10 upgrade preserves dependency identity and caching when the root and utility use the bundled Vitest."
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
@@ -27,5 +27,5 @@ steps = [
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "First run populates the test cache." },
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "Second run must hit the cache." },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
-  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration must not inject Vite either." },
+  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration keeps Vite out of packages that only use the bundled Vitest." },
 ]

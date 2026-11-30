@@ -403,9 +403,7 @@ export function rewritePackageJson(
   // Vite-plus already bundles upstream vitest as a direct dep, but a strict
   // pnpm / yarn Plug'n'Play layout will not expose that transitive `vitest`
   // to the package. Pinning it here points the dep at the same upstream
-  // version vite-plus ships with. Gated by needDirectVitest (browser-mode /
-  // vitest-adjacent, or some other change) — a pure normalize pass must not
-  // mutate the project beyond the vite-plus spec.
+  // version vite-plus ships with.
   if (needDirectVitest) {
     const installableDeps = {
       ...pkg.dependencies,

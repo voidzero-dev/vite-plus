@@ -1,6 +1,6 @@
 # pnpm10_upgrade_peer_identity_and_test_cache
 
-The existing-Vite+ upgrade path must also preserve dependency identity and caching without injecting Vite, including on pnpm 10.
+The pnpm 10 upgrade preserves dependency identity and caching when the root and utility use the bundled Vitest.
 
 ## `vpt json-edit package.json packageManager pnpm@10.33.0`
 
@@ -63,7 +63,7 @@ vp run: cache hit, <duration> saved.
 
 ## `node check-identity.mjs`
 
-Repeated migration must not inject Vite either.
+Repeated migration keeps Vite out of packages that only use the bundled Vitest.
 
 ```
 All packages share one Vite+, bundled Vite, and Vitest instance
