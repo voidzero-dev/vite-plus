@@ -902,6 +902,76 @@ describe('runtime tsdown scripts in a workspace', () => {
   });
 });
 
+describe('runtime tools keep their standalone configs', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-runtime-tool-configs-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // The kept `tsdown` or `oxlint` script still reads the standalone config.
+  it.each([
+    ['tsdown', 'tsdown.config.ts', "export default { entry: ['src/index.ts'] };\n"],
+    ['tsdown', 'tsdown.config.json', '{ "entry": ["src/index.ts"] }\n'],
+    ['oxlint', '.oxlintrc.json', '{ "rules": { "eqeqeq": "error" } }\n'],
+  ])('keeps %s config %s when the tool is a runtime dependency', (tool, filename, content) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      dependencies: { [tool]: '*' },
+      devDependencies: { vite: '^7.0.0' },
+    });
+    fs.writeFileSync(path.join(tmpDir, filename), content);
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    expect(fs.readFileSync(path.join(tmpDir, filename), 'utf8')).toBe(content);
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const viteConfig = fs.existsSync(viteConfigPath) ? fs.readFileSync(viteConfigPath, 'utf8') : '';
+    expect(viteConfig).not.toContain('src/index.ts');
+    expect(viteConfig).not.toContain('eqeqeq');
+    expect(viteConfig).not.toContain('tsdown.config');
+  });
+
+  it.each([
+    ['tsdown', 'tsdown.config.json', '{ "entry": ["src/index.ts"] }\n', 'src/index.ts'],
+    ['oxlint', '.oxlintrc.json', '{ "rules": { "eqeqeq": "error" } }\n', 'eqeqeq'],
+  ])(
+    'merges %s config %s when the tool is only a devDependency',
+    (tool, filename, content, merged) => {
+      writePkgAt(tmpDir, { name: 'app', devDependencies: { [tool]: '*', vite: '^7.0.0' } });
+      fs.writeFileSync(path.join(tmpDir, filename), content);
+
+      rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+      expect(fs.existsSync(path.join(tmpDir, filename))).toBe(false);
+      expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(merged);
+    },
+  );
+
+  it('keeps a runtime tsdown config in an existing Vite+ project', () => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      optionalDependencies: { tsdown: '*' },
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    const tsdownConfig =
+      "import { defineConfig } from 'tsdown';\nexport default defineConfig({});\n";
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), tsdownConfig);
+
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true)).toMatchObject({
+      tsdownConfig: false,
+    });
+
+    expect(fs.readFileSync(path.join(tmpDir, 'tsdown.config.ts'), 'utf8')).toBe(tsdownConfig);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+  });
+});
+
 describe('rewriteEslintPackageJson', () => {
   let tmpDir: string;
 

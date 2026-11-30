@@ -220,9 +220,14 @@ function isVitestFamilySpecifier(specifier: string): boolean {
   );
 }
 
-function isPackageSpecifier(specifier: string, name: string): boolean {
-  return specifier === name || specifier.startsWith(`${name}/`);
-}
+// Live entries of a kept browser package stay upstream. Removed provider subpaths and the
+// types-only `@vitest/browser-preview/context` still migrate, like `import_rewriter.rs`.
+const LIVE_VITEST_BROWSER_ENTRIES = new Set([
+  VITEST_BROWSER_PACKAGE,
+  ...['context', 'client', 'locators', 'matchers', 'utils'].map(
+    (subpath) => `${VITEST_BROWSER_PACKAGE}/${subpath}`,
+  ),
+]);
 
 function nearestPackageMatches(
   filename: string,
@@ -402,13 +407,10 @@ function maybeReportLiteral(
   if (keepsVitest && isVitestFamilySpecifier(literal.value)) {
     return;
   }
-  if (keepsVitestBrowser && isPackageSpecifier(literal.value, VITEST_BROWSER_PACKAGE)) {
+  if (keepsVitestBrowser && LIVE_VITEST_BROWSER_ENTRIES.has(literal.value)) {
     return;
   }
-  if (
-    keepsVitestBrowserPreview &&
-    isPackageSpecifier(literal.value, VITEST_BROWSER_PREVIEW_PACKAGE)
-  ) {
+  if (keepsVitestBrowserPreview && literal.value === VITEST_BROWSER_PREVIEW_PACKAGE) {
     return;
   }
   // Issue #2004: keep `vite`/`vite/*` imports outside config entry files.
