@@ -149,6 +149,8 @@ You can use `vite-plus` in a pnpm package without declaring `vite`. The `vite-pl
 
 When a pnpm package directly installs the Vite+-managed `vitest` and has no `vite` declaration, migration adds the core alias to its `devDependencies` for local testing. This gives Vitest the same Vite peer in both the project and Vite+, so plugins such as `@cloudflare/vitest-plugin` register tests with the runner used by `vp test`. Packages that already declare `peerDependencies.vite` keep their public peer range. If a later migration removes Vitest, it keeps the existing Vite dependency because the package may also use Vite directly.
 
+On pnpm 8 and 9 with `auto-install-peers=false`, a package that declares `vite` only in `peerDependencies` can be missing the core alias that its local Vitest needs. With automatic peer installation enabled, pnpm 8 can also install upstream Vite. In either case, keep the public peer range and add the workspace's Vite+ core alias to that package's `devDependencies.vite`.
+
 Related rules:
 
 - A direct `vite` declaration is never removed merely because a root override exists.
@@ -391,7 +393,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 - Migration does not add `vite` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`.
 - Migration removes `vite` from `allowAny` and removes `allowedVersions.vite` when its value is `'*'`, also when you wrote the entry. Those entries accepted the `1.x` core alias. Another `allowedVersions.vite` range, such as `'7 || 8'`, stays. Migration removes a field, or `peerDependencyRules`, when no entry remains. Other entries stay. The migrate summary names the removed rule.
 - For a preview build (`0.0.0-commit.<sha>`) or a Vite+ prerelease core (such as `8.4.0-vp.0`), migration keeps writing the `vite` rule. Package managers do not accept these versions for ranges such as `^8.0.0`.
-- On pnpm before 10.2.0, migration also keeps writing the `vite` rule. These versions apply the `vite@*` alias override to peer ranges, so every `vite` peer fails against the core without the rule.
+- On pnpm before 10.2.0, migration also keeps writing the `vite` rule because these versions apply the `vite@*` alias override to peer ranges. pnpm 10.0 and 10.1 can reject the resulting `npm:` peer spec with `ERR_PNPM_INVALID_PEER_DEPENDENCY_SPECIFICATION` before peer rules take effect. Upgrade to [pnpm 10.2.0](https://github.com/pnpm/pnpm/releases/tag/v10.2.0) or later to use the alias.
 - After migration, a plugin whose `vite` peer range excludes the bundled Vite (for example `^7.0.0`) produces a peer warning. With `strictPeerDependencies`, the install fails. Update the plugin, or widen the peer range of that plugin only:
   - pnpm 12.17.0 and later: add the override `'vite-plugin-foo>vite:peer': '*'`. pnpm deprecated `peerDependencyRules` in this version.
   - Earlier pnpm versions: add the rule `allowedVersions: { 'vite-plugin-foo>vite': '*' }`.
