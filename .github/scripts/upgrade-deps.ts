@@ -37,7 +37,7 @@ type LatestTagOptions = {
 };
 
 const upstreamNames = ['rolldown', 'vite', 'oxc-node'] as const;
-type UpstreamVersions = Record<(typeof upstreamNames)[number], { hash: string }>;
+type UpstreamVersions = Record<(typeof upstreamNames)[number], { hash: string; branch?: string }>;
 
 type PnpmWorkspaceVersions = {
   vitest: string;
@@ -240,6 +240,10 @@ async function updateUpstreamVersions(): Promise<void> {
     getLatestTag('oxc-project', 'oxc-node', { stableOnly: true }),
   ]);
   data.rolldown.hash = rolldown.sha;
+  const rolldownReleaseLine = /^v?(\d+\.\d+)\.\d+$/.exec(rolldown.tag)?.[1];
+  if (rolldownReleaseLine) {
+    data.rolldown.branch = `v${rolldownReleaseLine}`;
+  }
   data.vite.hash = vite.sha;
   recordChange('rolldown', oldRolldownHash, rolldown.sha, rolldown.tag);
   recordChange('vite', oldViteHash, vite.sha, vite.tag);
@@ -548,11 +552,29 @@ function syncBundledDependencies(): void {
   const pkg = readJsonObject(filePath);
   for (const { name, field, range } of ranges) {
     const dependencies = pkg[field];
-    if (!isObjectValue(dependencies) || typeof dependencies[name] !== 'string') {
+    if (!isObjectValue(dependencies)) {
+      throw new Error(`Missing ${field} in ${filePath}`);
+    }
+    const previousRange = dependencies[name];
+    // Yuku 0.28 consolidated the parser and its native core into `yuku`.
+    // Migrate core's external when the bundled plugin adopts the new package.
+    const replacesLegacyParser =
+      name === 'yuku' &&
+      typeof previousRange !== 'string' &&
+      typeof dependencies['yuku-parser'] === 'string';
+    if (replacesLegacyParser) {
+      delete dependencies['yuku-parser'];
+    }
+    if (typeof previousRange !== 'string' && !replacesLegacyParser) {
       throw new Error(`Missing ${field}.${name} in ${filePath}`);
     }
     // Preserve the original version if synchronization runs again after fixups.
-    recordChange(name, changes.get(name)?.old ?? dependencies[name], range);
+    recordChange(
+      name,
+      changes.get(name)?.old ??
+        (typeof previousRange === 'string' && !replacesLegacyParser ? previousRange : undefined),
+      range,
+    );
     dependencies[name] = range;
   }
   syncCoreVersion(pkg);

@@ -383,11 +383,7 @@ fn has_trusted_define_config_cjs_binding(stmt: &Statement<'_>) -> bool {
                         BindingPattern::ObjectPattern(pattern) => {
                             is_trusted_package_require(init)
                                 && pattern.properties.iter().any(|prop| {
-                                    !prop.computed
-                                        && prop
-                                            .key
-                                            .static_name()
-                                            .is_some_and(|key| key == DEFINE_CONFIG)
+                                    prop.key.literal_name().is_some_and(|key| key == DEFINE_CONFIG)
                                         && matches!(
                                             &prop.value,
                                             BindingPattern::BindingIdentifier(id)

@@ -44,12 +44,12 @@ const SPECIFIER_RE = /@rolldown\/binding-([a-z0-9-]+)/g;
 //
 // Anchoring on the rewritten specifier scopes the version replacement to
 // branches this build actually redirects; guards of platforms left on
-// `@rolldown/binding-*` keep comparing against the Rolldown version. Matching
-// bare `require(` also covers the bundled chunks' `__require(` calls.
+// `@rolldown/binding-*` keep comparing against the Rolldown version. Match both
+// plain `require(` and napi-rs's pure-annotated `__require()` bundled calls.
 function buildGuardRe(packageName: string): RegExp {
   const escaped = packageName.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
   return new RegExp(
-    `(require\\(["']${escaped}-[a-z0-9-]+\\/package\\.json["']\\)\\.version;\\s*if \\(bindingPackageVersion !== )(["'])[^"']+\\2([\\s\\S]{0,400}?expected )\\S+( but got)`,
+    `((?:_?_?require|\\(\\/\\* @__PURE__ \\*\\/ _?_?require\\(\\)\\))\\(["']${escaped}-[a-z0-9-]+\\/package\\.json["']\\)\\.version;\\s*if \\(bindingPackageVersion !== )(["'])[^"']+\\2([\\s\\S]{0,400}?expected )\\S+( but got)`,
     'g',
   );
 }
