@@ -978,21 +978,25 @@ export function detectScriptRunnerProject(
           : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
       ) ||
       (runner.detectKeptUses &&
-        findRunnerUse(
-          runner,
-          dir,
-          ownsRunnerAtRuntime(runner, pkg) ||
+        findRunnerUse(runner, dir, {
+          retainUnverified:
+            ownsRunnerAtRuntime(runner, pkg) ||
             runner.dependencies.some(
               (dependency) => pkg.devDependencies?.[dependency] !== undefined,
             ),
-        ) !== undefined) ||
+          // Detection asks whether the project itself uses the runner. A
+          // use confined to a Git-ignored vendored or generated tree must not
+          // turn into a migration prompt or the `--full` hint; retention
+          // scans keep reading those files (see `findRunnerUse`).
+          skipGitignoredDirs: true,
+        }) !== undefined) ||
       sourceTreeMatches(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
           return result !== undefined && 'content' in result;
         },
-        { includeExtensionless: runner.includeExtensionlessShebangs },
+        { includeExtensionless: runner.includeExtensionlessShebangs, skipGitignoredDirs: true },
       )
     );
   });
@@ -1128,12 +1132,17 @@ function rewriteRunnerShebangs(
 
 /**
  * Find a remaining use, including nested packages and build output that can resolve
- * the package's runner dependencies.
+ * the package's runner dependencies. Git-ignored files still count unless the caller
+ * opts out with `skipGitignoredDirs`: ignored build output can still load the runner,
+ * so dependency retention keeps reading it, while detection treats it as not-a-use.
  */
 function findRunnerUse(
   runner: ScriptRunnerMigration,
   dir: string,
-  retainUnverified = true,
+  {
+    retainUnverified = true,
+    skipGitignoredDirs = false,
+  }: { retainUnverified?: boolean; skipGitignoredDirs?: boolean } = {},
 ): string | undefined {
   let found: string | undefined;
   sourceTreeMatches(
@@ -1155,6 +1164,7 @@ function findRunnerUse(
       extensions: REFERENCE_EXTENSIONS,
       fileNamePattern: runner.referenceFileNamePattern,
       includeExtensionless: true,
+      skipGitignoredDirs,
       includePackageReferences: true,
       // Scripts, `imports` aliases, and tool settings such as ava's `nodeArguments`.
       matchesPackage: (packageDir, pkg) => {

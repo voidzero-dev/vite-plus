@@ -583,6 +583,17 @@ describe('migrateTsxToVpx', () => {
     });
   });
 
+  it('does not suggest migration for a tsx shebang in a gitignored directory', () => {
+    write('package.json', { devDependencies: { tsx: '^4.20.0' } });
+    write('.gitignore', 'bower_components/\n');
+    write('bower_components/some-lib/samples/app/tool.ts', '#!/usr/bin/env tsx\nexport {};\n');
+    expect(detectTsxProject(root)).toBe(false);
+
+    // The same shebang outside the ignored tree is a real use.
+    write('vendor/some-lib/bin/tool.ts', '#!/usr/bin/env tsx\nexport {};\n');
+    expect(detectTsxProject(root)).toBe(true);
+  });
+
   it('migrates a project that only uses preloads and removes the unused dependency', () => {
     write('package.json', {
       type: 'module',

@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { findRetainedVitestPackages } from '../../../binding/index.js';
+import { findRetainedVitestPackages, isDirectoryGitignored } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
+import { findGitRoot } from '../../utils/git.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -264,10 +265,36 @@ export function sourceTreeMatches(
     includeExtensionless?: boolean;
     matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
     skipDirs?: ReadonlySet<string>;
+    /**
+     * Skip directories that repository-owned `.gitignore` files exclude. The
+     * check is rooted at the Git root, so workspace packages inherit the
+     * repository root's ignore rules; projects without `.gitignore` files are
+     * unaffected. Off by default: retention scans read build output and
+     * vendored trees even when Git ignores them, because those files can still
+     * load the package's dependencies. Detection (`vp migrate` hints and
+     * prompts) opts in.
+     */
+    skipGitignoredDirs?: boolean;
   } = {},
 ): boolean {
   const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
   const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
+  // Fail open: without usable ignore rules, keep scanning instead of missing a
+  // use. `is_directory_gitignored` reads repository-owned `.gitignore` files
+  // only, so results are identical for every contributor.
+  const ignoreRoot = options.skipGitignoredDirs
+    ? (findGitRoot(projectPath) ?? projectPath)
+    : undefined;
+  const isGitignored = (dir: string): boolean => {
+    if (ignoreRoot === undefined) {
+      return false;
+    }
+    try {
+      return isDirectoryGitignored(ignoreRoot, dir);
+    } catch {
+      return false;
+    }
+  };
   function scanDir(dir: string, isRoot: boolean): boolean {
     let entries: Array<fs.Dirent>;
     try {
@@ -288,6 +315,11 @@ export function sourceTreeMatches(
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (skipDirs.has(entry.name)) {
+          continue;
+        }
+        // Check before descending: a negation cannot re-include an ignored
+        // parent directory, matching Git's own descent.
+        if (isGitignored(entryPath)) {
           continue;
         }
         if (scanDir(entryPath, false)) {

@@ -588,6 +588,41 @@ describe('ts-node migration', () => {
     expect(report.warnings).toContainEqual(expect.stringContaining(`${file} still uses ts-node`));
   });
 
+  it('does not suggest migration for ts-node used only in a gitignored directory', () => {
+    write('package.json', { type: 'module' });
+    write('.gitignore', 'node_modules/\nbower_components/\n');
+    write(
+      'bower_components/some-lib/samples/app/protractor.conf.js',
+      `exports.config = {
+  onPrepare() {
+    require('ts-node').register({ project: 'tsconfig.json' });
+  }
+};
+`,
+    );
+    expect(detectTsNodeProject(root)).toBe(false);
+
+    // The same vendored file outside the ignored tree is a real use.
+    write('vendor/some-lib/samples/app/protractor.conf.js', "require('ts-node').register();\n");
+    expect(detectTsNodeProject(root)).toBe(true);
+  });
+
+  it('retains the dependency used by a file in a gitignored directory', () => {
+    write('package.json', {
+      scripts: { seed: 'ts-node -T a.ts' },
+      devDependencies: { 'ts-node': '^10.9.2' },
+    });
+    write('.gitignore', 'dist/\n');
+    write('dist/legacy.js', "require('ts-node/register/transpile-only');\n");
+    const report = createMigrationReport();
+    expect(migrateTsNodeToVpx(root, undefined, report).dependencyRemoved).toBe(false);
+    expect(readJson('package.json')).toHaveProperty(['scripts', 'seed'], 'vpx a.ts');
+    expect(readJson('package.json')).toHaveProperty(['devDependencies', 'ts-node'], '^10.9.2');
+    expect(report.warnings).toContainEqual(
+      expect.stringContaining('dist/legacy.js still uses ts-node'),
+    );
+  });
+
   it.each(['dependencies', 'optionalDependencies', 'peerDependencies'])(
     'preserves scripts that need ts-node at runtime through %s',
     (field) => {
