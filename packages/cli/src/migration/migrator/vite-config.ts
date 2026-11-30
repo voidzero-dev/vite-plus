@@ -40,16 +40,20 @@ import {
   collectInstalledPackageNames,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
-  readRulesYaml,
   removeMigratedOxlintConfigs,
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
+  scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
-import { packageDeclaresRuntimeDependency, rewriteScriptMap } from './shared.ts';
+import {
+  packageDeclaresRuntimeDependency,
+  readPackageJsonIfExists,
+  rewriteScriptMap,
+} from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   OXLINT_OWNER_CONFIG_KEYS,
@@ -128,8 +132,10 @@ export function rewriteLintStagedConfigFile(projectPath: string, report?: Migrat
     // Skip if staged already exists in vite.config.ts (already migrated by rewritePackageJson).
     if (!hasStagedConfigInViteConfig(projectPath)) {
       const config = readJsonFile(configPath);
+      // Keep the commands of tools the package still declares at runtime, as in its scripts.
+      const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {};
       const updated = rewriteScriptMap(config, (serialized) =>
-        rewriteScripts(serialized, readRulesYaml()),
+        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
       const finalConfig = updated ?? config;
       if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report)) {
@@ -287,12 +293,15 @@ export function mergeViteConfigFiles(
   preparedOxlintConfigs?: PreparedOxlintConfigs,
 ): void {
   const configs = detectConfigs(projectPath);
-  // A package that declares oxlint at runtime keeps running `oxlint`, which still reads
-  // its standalone config.
+  // A package that declares oxlint or oxfmt at runtime keeps running that tool, which
+  // still reads its standalone config.
   const oxlintConfig = packageDeclaresRuntimeDependency(projectPath, 'oxlint')
     ? undefined
     : configs.oxlintConfig;
-  if (!configs.oxfmtConfig && !oxlintConfig) {
+  const oxfmtConfig = packageDeclaresRuntimeDependency(projectPath, 'oxfmt')
+    ? undefined
+    : configs.oxfmtConfig;
+  if (!oxfmtConfig && !oxlintConfig) {
     return;
   }
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
@@ -308,9 +317,9 @@ export function mergeViteConfigFiles(
       preparedOxlintConfigs,
     );
   }
-  if (configs.oxfmtConfig) {
+  if (oxfmtConfig) {
     // merge oxfmt config into vite.config.ts
-    mergeAndRemoveJsonConfig(projectPath, viteConfig, configs.oxfmtConfig, 'fmt', silent, report);
+    mergeAndRemoveJsonConfig(projectPath, viteConfig, oxfmtConfig, 'fmt', silent, report);
   }
 }
 

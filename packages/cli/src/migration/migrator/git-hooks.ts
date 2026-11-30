@@ -21,8 +21,8 @@ import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
-  readRulesYaml,
   removeLintStagedFromPackageJson,
+  scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -420,12 +420,13 @@ export function installGitHooks(
   const hasStandaloneConfig = hasStandaloneLintStagedConfig(projectPath);
   if (!hasExistingHookPolicy && !stagedMerged && !hasStandaloneConfig) {
     // Use lint-staged config from package.json if available, otherwise use default
-    const pkgData = readJsonFile(packageJsonPath) as {
+    const pkgData = readJsonFile(packageJsonPath) as DependencyBag & {
       'lint-staged'?: Record<string, string | Array<string>>;
     };
     const stagedConfig = pkgData?.['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
+    // Keep the commands of tools the package still declares at runtime, as in its scripts.
     const updated = rewriteScriptMap(stagedConfig, (serialized) =>
-      rewriteScripts(serialized, readRulesYaml()),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkgData ?? {})),
     );
     const finalConfig = updated ?? stagedConfig;
     stagedMerged = mergeStagedConfigToViteConfig(projectPath, finalConfig, silent, report);
