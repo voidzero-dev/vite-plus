@@ -801,6 +801,105 @@ describe('rewritePackageJson', () => {
     // The provider's runtime peer dep is preserved.
     expect(pkg.devDependencies).toHaveProperty('playwright', '*');
   });
+
+  // A published package can list tsdown or oxlint at runtime so its consumers
+  // can run them without installing Vite+. Migration must keep those commands.
+  it.each(['dependencies', 'optionalDependencies', 'peerDependencies'] as const)(
+    'keeps tsdown and oxlint commands when they are declared in %s',
+    (field) => {
+      const pkg = {
+        [field]: { tsdown: '^0.23.0', oxlint: '^1.0.0' },
+        scripts: { build: 'tsdown', lint: 'oxlint .' },
+        'lint-staged': { '*.ts': 'oxlint --fix' },
+      };
+      const staged = rewritePackageJson(pkg, PackageManager.pnpm);
+      expect(pkg.scripts).toEqual({ build: 'tsdown', lint: 'oxlint .' });
+      expect(staged).toEqual({ '*.ts': 'oxlint --fix' });
+      expect(pkg[field]).toEqual({ tsdown: '^0.23.0', oxlint: '^1.0.0' });
+      expect(pkg).not.toHaveProperty(['devDependencies', 'vite-plus']);
+    },
+  );
+
+  it.each([
+    ['tsdown', 'vp lint --fix && tsdown'],
+    ['oxlint', 'oxlint --fix && vp pack'],
+  ])(
+    'still rewrites other commands in a script that keeps a runtime %s invocation',
+    (tool, ready) => {
+      const pkg = {
+        dependencies: { [tool]: '*' },
+        scripts: { ready: 'oxlint --fix && tsdown' },
+      };
+      rewritePackageJson(pkg, PackageManager.pnpm);
+      expect(pkg.scripts).toEqual({ ready });
+      expect(pkg.dependencies).toEqual({ [tool]: '*' });
+    },
+  );
+
+  it('rewrites tsdown and oxlint scripts when they are only devDependencies', () => {
+    const pkg = {
+      devDependencies: { tsdown: '^0.23.0', oxlint: '^1.0.0' },
+      scripts: { build: 'tsdown', lint: 'oxlint .' },
+    };
+    rewritePackageJson(pkg, PackageManager.pnpm);
+    expect(pkg).toEqual({
+      scripts: { build: 'vp pack', lint: 'vp lint .' },
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+  });
+});
+
+describe('runtime tsdown scripts in a workspace', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-runtime-tsdown-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Migration adds no `vite-plus` to a package that keeps tsdown, so a
+  // rewritten `vp pack` would not run when the subpackage is used on its own.
+  it('keeps a runtime tsdown script in a subpackage and still rewrites a devDependency-only one', () => {
+    writePkgAt(tmpDir, {
+      name: 'root',
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    writePkgAt(path.join(tmpDir, 'packages/library'), {
+      name: 'library',
+      dependencies: { tsdown: '^0.23.0' },
+      scripts: { build: 'tsdown' },
+    });
+    writePkgAt(path.join(tmpDir, 'packages/app'), {
+      name: 'app',
+      devDependencies: { tsdown: '^0.23.0' },
+      scripts: { build: 'tsdown' },
+    });
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: [
+        { name: 'library', path: 'packages/library' },
+        { name: 'app', path: 'packages/app' },
+      ],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+
+    const library = readJson(path.join(tmpDir, 'packages/library/package.json'));
+    expect(library.scripts).toEqual({ build: 'tsdown' });
+    expect(library.dependencies).toEqual({ tsdown: '^0.23.0' });
+    expect(library).not.toHaveProperty(['devDependencies', 'vite-plus']);
+
+    const app = readJson(path.join(tmpDir, 'packages/app/package.json'));
+    expect(app.scripts).toEqual({ build: 'vp pack' });
+    expect(app.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
+  });
 });
 
 describe('rewriteEslintPackageJson', () => {
@@ -3571,6 +3670,23 @@ describe('ensureVitePlusBootstrap', () => {
     const pkg = readJson(path.join(tmpDir, 'package.json'));
     expect(pkg.peerDependencies).toEqual(peerDependencies);
     expect(pkg).not.toHaveProperty(['devDependencies', '@vitest/browser-preview']);
+  });
+
+  // The kept browser package still supplies its own imports. Other Vitest imports move to Vite+.
+  it.each([
+    ['@vitest/browser', 'peerDependencies'],
+    ['@vitest/browser-preview', 'optionalDependencies'],
+  ])('keeps re-exports of %s when it is declared in %s', (name, field) => {
+    writePkgAt(tmpDir, { name: 'test-plugin', [field]: { [name]: '^4 || ^5' } });
+    const indexPath = path.join(tmpDir, 'index.ts');
+    fs.writeFileSync(indexPath, `export * from '${name}';\nexport { expect } from 'vitest';\n`);
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), true, true);
+
+    expect(fs.readFileSync(indexPath, 'utf8')).toBe(
+      `export * from '${name}';\nexport { expect } from 'vite-plus/test';\n`,
+    );
+    expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty([field, name]);
   });
 
   it('repairs a missing Vitest dependency only in the workspace that keeps the import', () => {
@@ -9157,6 +9273,23 @@ describe('rewriteStandaloneProject — tsconfig types rewriting', () => {
     expect(fixtureObject(tsconfig.compilerOptions).types).not.toContain('tsdown/client');
   });
 
+  // A package that keeps tsdown keeps its tsdown imports, so its types stay on tsdown too.
+  it.each([
+    ['peerDependencies', 'tsdown/client'],
+    ['devDependencies', 'vite-plus/pack/client'],
+  ])('rewrites tsdown/client types only when tsdown is not kept (%s)', (field, type) => {
+    writePkgAt(tmpDir, { name: 'test', [field]: { tsdown: '^0.23.0' } });
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { types: ['tsdown/client'] } }, null, 2),
+    );
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    const tsconfig = readJson(path.join(tmpDir, 'tsconfig.json'));
+    expect(fixtureObject(tsconfig.compilerOptions).types).toEqual([type]);
+  });
+
   it('preserves vite/client in tsconfig.json (issue #2004: tsconfig is not a vite.config)', () => {
     fs.writeFileSync(
       path.join(tmpDir, 'tsconfig.json'),
@@ -9285,6 +9418,37 @@ describe('existing Vite+ core migration finalization', () => {
     );
     const tsconfig = readJson(path.join(tmpDir, 'tsconfig.app.json'));
     expect(fixtureObject(tsconfig.compilerOptions).types).toEqual(['vite-plus/pack/client']);
+    expect(detectPendingCoreMigration(workspaceInfo)).toEqual({
+      scripts: false,
+      tsconfigTypes: false,
+    });
+  });
+
+  it('keeps tsdown scripts and types in a package that declares tsdown at runtime', () => {
+    writePkgAt(tmpDir, {
+      name: 'test',
+      scripts: { build: 'tsdown', lint: 'oxlint' },
+      dependencies: { tsdown: '^0.23.0' },
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    const tsconfig = JSON.stringify({ compilerOptions: { types: ['tsdown/client'] } }, null, 2);
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+    expect(detectPendingCoreMigration(workspaceInfo)).toEqual({
+      scripts: true,
+      tsconfigTypes: false,
+    });
+
+    finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true, undefined, {
+      scripts: true,
+      tsconfigTypes: true,
+    });
+
+    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({
+      build: 'tsdown',
+      lint: 'vp lint',
+    });
+    expect(fs.readFileSync(path.join(tmpDir, 'tsconfig.json'), 'utf8')).toBe(tsconfig);
     expect(detectPendingCoreMigration(workspaceInfo)).toEqual({
       scripts: false,
       tsconfigTypes: false,
