@@ -451,11 +451,11 @@ new RuleTester({
       filename: vitestPeerPackageSource,
     },
     {
-      code: `export * from '@vitest/browser';\nimport { page } from '@vitest/browser/context';`,
+      code: `export * from '@vitest/browser';\nimport { page } from '@vitest/browser/context';\nimport { userEvent } from '@vitest/browser/locators';`,
       filename: vitestBrowserOptionalPackageSource,
     },
     {
-      code: `export * from '@vitest/browser-preview';\nimport { page } from '@vitest/browser-preview/context';`,
+      code: `export * from '@vitest/browser-preview';`,
       filename: vitestBrowserPreviewPeerPackageSource,
     },
     // `vite-plus` exports no `rolldown` subpaths, so these stay on `vite` even
@@ -598,6 +598,19 @@ new RuleTester({
       errors: 2,
       filename: vitestBrowserPreviewPeerPackageSource,
       output: `export * from 'vite-plus/test/browser';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      // Removed and types-only entries of a kept browser package still migrate.
+      code: `export * from '@vitest/browser/providers/webdriverio';`,
+      errors: 1,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from '@vitest/browser-webdriverio';`,
+    },
+    {
+      code: `import { page } from '@vitest/browser-preview/context';\nexport * from '@vitest/browser-preview/provider';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `import { page } from 'vite-plus/test/browser/context';\nexport * from 'vite-plus/test/browser/providers/preview';`,
     },
     {
       code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vite';`,

@@ -49,7 +49,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
-import { rewriteScriptMap } from './shared.ts';
+import { packageDeclaresRuntimeDependency, rewriteScriptMap } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   OXLINT_OWNER_CONFIG_KEYS,
@@ -201,6 +201,9 @@ export default defineConfig({});
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
  * - For TS/JS files: import the config file
+ *
+ * A package that declares tsdown at runtime keeps running `tsdown`, which still reads
+ * its standalone config.
  */
 export function mergeTsdownConfigFile(
   projectPath: string,
@@ -208,7 +211,7 @@ export function mergeTsdownConfigFile(
   report?: MigrationReport,
 ): boolean {
   const configs = detectConfigs(projectPath);
-  if (!configs.tsdownConfig) {
+  if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
     return false;
   }
   const createdViteConfig = !configs.viteConfig;
@@ -284,15 +287,20 @@ export function mergeViteConfigFiles(
   preparedOxlintConfigs?: PreparedOxlintConfigs,
 ): void {
   const configs = detectConfigs(projectPath);
-  if (!configs.oxfmtConfig && !configs.oxlintConfig) {
+  // A package that declares oxlint at runtime keeps running `oxlint`, which still reads
+  // its standalone config.
+  const oxlintConfig = packageDeclaresRuntimeDependency(projectPath, 'oxlint')
+    ? undefined
+    : configs.oxlintConfig;
+  if (!configs.oxfmtConfig && !oxlintConfig) {
     return;
   }
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
-  if (configs.oxlintConfig) {
+  if (oxlintConfig) {
     mergeOxlintConfigFile(
       projectPath,
       viteConfig,
-      configs.oxlintConfig,
+      oxlintConfig,
       silent,
       report,
       packages,

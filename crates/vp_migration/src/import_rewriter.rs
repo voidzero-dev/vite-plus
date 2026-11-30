@@ -1644,18 +1644,29 @@ fn is_unscoped_vitest_rule(rule: &RuleConfig<SupportLang>) -> bool {
         || rule.id.starts_with("rewrite-vitest-subpath-")
 }
 
-/// The bundled browser package whose specifiers a Vitest rewrite rule matches.
+/// Live entries of the bundled browser packages, by the package that owns them.
+/// A kept package keeps these imports. Removed provider subpaths and the
+/// types-only `@vitest/browser-preview/context` still migrate.
+const LIVE_VITEST_BROWSER_ENTRIES: [(&str, &str); 7] = [
+    ("@vitest/browser", "@vitest/browser"),
+    ("@vitest/browser/context", "@vitest/browser"),
+    ("@vitest/browser/client", "@vitest/browser"),
+    ("@vitest/browser/locators", "@vitest/browser"),
+    ("@vitest/browser/matchers", "@vitest/browser"),
+    ("@vitest/browser/utils", "@vitest/browser"),
+    ("@vitest/browser-preview", "@vitest/browser-preview"),
+];
+
+/// The bundled browser package that owns the live entries a Vitest rewrite rule matches.
 fn vitest_browser_rule_package(rule: &RuleConfig<SupportLang>) -> Option<&'static str> {
-    let rest = rule
-        .id
-        .strip_prefix("rewrite-vitest-browser-")
-        .or_else(|| rule.id.strip_prefix("rewrite-legacy-test-entry-@vitest-browser-"))?;
-    if rest.starts_with("preview-") {
-        Some("@vitest/browser-preview")
-    } else if rest.starts_with("playwright-") {
-        None
-    } else {
-        Some("@vitest/browser")
+    let entry = rule.id.strip_prefix("rewrite-vitest-")?;
+    let entry = ["-dynamic-import", "-import", "-export", "-require"]
+        .into_iter()
+        .find_map(|suffix| entry.strip_suffix(suffix))?;
+    match entry {
+        "browser" | "browser-context" | "browser-flat-subpath" => Some("@vitest/browser"),
+        "browser-preview" => Some("@vitest/browser-preview"),
+        _ => None,
     }
 }
 
@@ -1951,8 +1962,7 @@ fn rewrite_reference_types(
                 continue;
             }
             if let Some(captures) = RE_REF_TEST_ENTRY.captures(line)
-                && retained_vitest_dependency(&captures[2])
-                    .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
+                && skip_packages.keeps_vitest_browser_entry(&captures[2])
             {
                 continue;
             }
@@ -2128,10 +2138,6 @@ impl SkipPackages {
         self.skip_vite && self.skip_vitest && self.skip_tsdown && self.skip_oxlint
     }
 
-    const fn skips_vitest_browser_package(&self) -> bool {
-        self.skip_vitest_browser || self.skip_vitest_browser_preview
-    }
-
     /// Whether `package` is a bundled browser package that this package keeps.
     fn keeps_vitest_browser_package(&self, package: &str) -> bool {
         match package {
@@ -2139,6 +2145,14 @@ impl SkipPackages {
             "@vitest/browser-preview" => self.skip_vitest_browser_preview,
             _ => false,
         }
+    }
+
+    /// Whether `specifier` is a live entry of a bundled browser package that this package keeps.
+    fn keeps_vitest_browser_entry(&self, specifier: &str) -> bool {
+        LIVE_VITEST_BROWSER_ENTRIES
+            .iter()
+            .find(|(entry, _)| *entry == specifier)
+            .is_some_and(|(_, package)| self.keeps_vitest_browser_package(package))
     }
 }
 
@@ -2642,7 +2656,7 @@ fn rewrite_import_content_full(
     // specifiers, including `declare module 'vite'` augmentations (see the
     // comment in `rewrite_import`).
     if !skip_packages.skip_vite && vite_config_file {
-        let vite_content = ast_grep::apply_loaded_rules(&new_content, &PARSED_VITE_RULES);
+        let vite_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_VITE_RULES);
         if vite_content != new_content {
             new_content = vite_content;
             updated = true;
@@ -2657,20 +2671,14 @@ fn rewrite_import_content_full(
         } else {
             &*PARSED_VITEST_RULES
         };
-        let vitest_content = if skip_packages.skips_vitest_browser_package() {
-            // A kept browser package keeps its imports; other Vitest imports still rewrite.
-            vitest_rules
-                .iter()
-                .filter(|rule| {
-                    !vitest_browser_rule_package(rule)
-                        .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
-                })
-                .fold(new_content.clone(), |content, rule| {
-                    ast_grep::apply_loaded_rules(&content, std::slice::from_ref(rule))
-                })
-        } else {
-            ast_grep::apply_loaded_rules(&new_content, vitest_rules)
-        };
+        // A kept browser package keeps its live entries; other Vitest imports still rewrite.
+        let vitest_content = ast_grep::apply_loaded_rules(
+            &new_content,
+            vitest_rules.iter().filter(|rule| {
+                !vitest_browser_rule_package(rule)
+                    .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
+            }),
+        );
         if vitest_content != new_content {
             new_content = vitest_content;
             updated = true;
@@ -2679,7 +2687,7 @@ fn rewrite_import_content_full(
 
     // Apply tsdown rules if not skipped (using pre-parsed rules)
     if !skip_packages.skip_tsdown {
-        let tsdown_content = ast_grep::apply_loaded_rules(&new_content, &PARSED_TSDOWN_RULES);
+        let tsdown_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_TSDOWN_RULES);
         if tsdown_content != new_content {
             new_content = tsdown_content;
             updated = true;
@@ -2691,7 +2699,7 @@ fn rewrite_import_content_full(
     // that break live in the plugin and rule sources themselves.
     if !skip_packages.skip_oxlint {
         let oxlint_content =
-            ast_grep::apply_loaded_rules(&new_content, &PARSED_OXLINT_PLUGIN_RULES);
+            ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXLINT_PLUGIN_RULES);
         if oxlint_content != new_content {
             new_content = oxlint_content;
             updated = true;
@@ -5157,10 +5165,51 @@ export default defineConfig({});"#;
     }
 
     #[test]
-    fn test_runtime_browser_packages_keep_their_imports() {
-        for (package, other, other_target) in [
-            ("@vitest/browser", "@vitest/browser-preview", "vite-plus/test/browser-preview"),
-            ("@vitest/browser-preview", "@vitest/browser", "vite-plus/test/browser"),
+    fn test_runtime_browser_packages_keep_their_live_imports() {
+        // Live entries stay; removed and types-only entries still migrate.
+        for (package, source, expected) in [
+            (
+                "@vitest/browser",
+                r#"/// <reference types="@vitest/browser" />
+/// <reference types="@vitest/browser/context" />
+/// <reference types="@vitest/browser/providers/webdriverio" />
+export * from '@vitest/browser';
+export * from '@vitest/browser/context';
+export * from '@vitest/browser/locators';
+export * from '@vitest/browser/providers/webdriverio';
+export * from '@vitest/browser-preview';
+export { expect } from 'vitest';
+"#,
+                r#"/// <reference types="@vitest/browser" />
+/// <reference types="@vitest/browser/context" />
+/// <reference types="@vitest/browser-webdriverio" />
+export * from '@vitest/browser';
+export * from '@vitest/browser/context';
+export * from '@vitest/browser/locators';
+export * from '@vitest/browser-webdriverio';
+export * from 'vite-plus/test/browser-preview';
+export { expect } from 'vite-plus/test';
+"#,
+            ),
+            (
+                "@vitest/browser-preview",
+                r#"/// <reference types="@vitest/browser-preview" />
+/// <reference types="@vitest/browser-preview/context" />
+export * from '@vitest/browser-preview';
+export * from '@vitest/browser-preview/context';
+export * from '@vitest/browser-preview/provider';
+export * from '@vitest/browser';
+export { expect } from 'vitest';
+"#,
+                r#"/// <reference types="@vitest/browser-preview" />
+/// <reference types="vite-plus/test/browser/context" />
+export * from '@vitest/browser-preview';
+export * from 'vite-plus/test/browser/context';
+export * from 'vite-plus/test/browser/providers/preview';
+export * from 'vite-plus/test/browser';
+export { expect } from 'vite-plus/test';
+"#,
+            ),
         ] {
             let temp = tempdir().unwrap();
             std::fs::write(
@@ -5169,24 +5218,11 @@ export default defineConfig({});"#;
             )
             .unwrap();
             let file = temp.path().join("index.ts");
-            let kept = format!(
-                "/// <reference types=\"{package}\" />\nexport * from '{package}';\nexport * from '{package}/context';\n"
-            );
-            std::fs::write(
-                &file,
-                format!("{kept}export * from '{other}';\nexport {{ expect }} from 'vitest';\n"),
-            )
-            .unwrap();
+            std::fs::write(&file, source).unwrap();
 
             rewrite_imports_in_directory(temp.path()).unwrap();
 
-            assert_eq!(
-                std::fs::read_to_string(file).unwrap(),
-                format!(
-                    "{kept}export * from '{other_target}';\nexport {{ expect }} from 'vite-plus/test';\n"
-                ),
-                "{package}"
-            );
+            assert_eq!(std::fs::read_to_string(file).unwrap(), expected, "{package}");
         }
     }
 

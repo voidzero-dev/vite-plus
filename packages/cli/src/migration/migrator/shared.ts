@@ -491,6 +491,12 @@ export function declaresRuntimeDependency(pkg: DependencyBag, name: string): boo
   );
 }
 
+/** Whether the package at `projectPath` declares `name` at runtime and so keeps that tool. */
+export function packageDeclaresRuntimeDependency(projectPath: string, name: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  return !!pkg && declaresRuntimeDependency(pkg, name);
+}
+
 /**
  * Remove the bundled packages that Vite+ replaces. Returns whether the package
  * lists any of them as a devDependency, kept or not.

@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { displayRelative } from '../../utils/path.ts';
@@ -10,13 +8,12 @@ import {
   rewriteTypesInTsconfig,
 } from '../../utils/tsconfig.ts';
 import type { MigrationReport } from '../report.ts';
-import { declaresRuntimeDependency, readPackageJsonIfExists, warnMigration } from './shared.ts';
+import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 
 // A package that declares tsdown at runtime keeps its tsdown imports, so its
 // tsconfig keeps the `tsdown/client` types too.
 function keepsTsdown(projectPath: string): boolean {
-  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
-  return !!pkg && declaresRuntimeDependency(pkg, 'tsdown');
+  return packageDeclaresRuntimeDependency(projectPath, 'tsdown');
 }
 
 export function cleanupDeprecatedTsconfigOptions(
