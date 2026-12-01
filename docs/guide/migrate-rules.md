@@ -113,6 +113,8 @@ export default defineConfig({
 });
 ```
 
+Both packages install a `tsc` executable, and the package manager can link the one from `typescript-next`. Existing `tsc` scripts then run TypeScript 7. To keep the classic compiler in scripts, run it by path in the package that declares `typescript`, for example `node ./node_modules/typescript/bin/tsc --noEmit`.
+
 ## Task Cache Configuration
 
 `vp migrate` moves `env`, `untrackedEnv`, `input`, and `output` from the top level of each task into the task's [`cache`](/config/run#cache) object. It updates static `run.tasks` objects in `vite.config.*`. This also runs on existing Vite+ projects without `--full`, including workspace packages.
