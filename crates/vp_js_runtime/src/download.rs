@@ -79,34 +79,22 @@ pub async fn download_file(
                 .send()
                 .await?;
 
-            // A range-capable server answers `Range: bytes=<len>-` on an
-            // already-complete file with `416 Range Not Satisfiable` (there's
-            // nothing left to send). `error_for_status()` would surface that
-            // as a hard failure and every retry would resend the same doomed
-            // Range request against the same full-length file, permanently
-            // failing instead of restarting. Treat it like an inconsistent
-            // partial response: drop it and fall back to a plain full request.
-            if ranged.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-                drop(ranged);
-                let plain = full_response(client.get(url).timeout(timeout).send().await?)?;
-                let total = plain.content_length();
-                (plain, total, false)
-            } else {
-                let ranged = ranged.error_for_status()?;
-                match classify_range_response(&ranged, resume_from) {
-                    RangeOutcome::Resume { total } => (ranged, Some(total), true),
-                    RangeOutcome::Restart => {
-                        let total = ranged.content_length();
-                        (ranged, total, false)
-                    }
-                    RangeOutcome::Reject => {
-                        // Never consume an inconsistent partial response. Retry
-                        // once without Range so the outer retry loop can progress.
-                        drop(ranged);
-                        let plain = full_response(client.get(url).timeout(timeout).send().await?)?;
-                        let total = plain.content_length();
-                        (plain, total, false)
-                    }
+            // The partial file persists across runs, so a refused Range request
+            // must not fail for good. That includes `416` on an already-complete
+            // file and a mirror that rejects Range with `403`.
+            match classify_range_response(&ranged, resume_from) {
+                RangeOutcome::Resume { total } => (ranged, Some(total), true),
+                RangeOutcome::Restart => {
+                    let total = ranged.content_length();
+                    (ranged, total, false)
+                }
+                RangeOutcome::Reject => {
+                    // Never consume a refused or inconsistent partial response.
+                    // Retry once without Range so the outer retry loop can progress.
+                    drop(ranged);
+                    let plain = full_response(client.get(url).timeout(timeout).send().await?)?;
+                    let total = plain.content_length();
+                    (plain, total, false)
                 }
             }
         } else {
@@ -648,6 +636,33 @@ mod tests {
                 .path("/archive.bin")
                 .header("range", format!("bytes={}-", full_body.len()));
             then.status(416);
+        });
+        let plain_mock = server.mock(|when, then| {
+            when.method(GET).path("/archive.bin");
+            then.status(200).header("content-length", full_body.len().to_string()).body(full_body);
+        });
+
+        let url = format!("{}/archive.bin", server.base_url());
+        download_file(&url, &target, "Downloading test").await.unwrap();
+
+        range_mock.assert_hits(1);
+        plain_mock.assert_hits(1);
+        assert_eq!(tokio::fs::read(target.as_path()).await.unwrap(), full_body);
+    }
+
+    #[tokio::test]
+    async fn mirror_rejecting_range_restarts_with_a_plain_request() {
+        let server = MockServer::start();
+        let dir = TempDir::new().unwrap();
+        let target = temp_target(&dir);
+
+        let full_body = b"a-mirror-that-serves-plain-gets-but-refuses-range-requests";
+        let split_at = 20usize;
+        tokio::fs::write(target.as_path(), &full_body[..split_at]).await.unwrap();
+
+        let range_mock = server.mock(|when, then| {
+            when.method(GET).path("/archive.bin").header("range", format!("bytes={split_at}-"));
+            then.status(403);
         });
         let plain_mock = server.mock(|when, then| {
             when.method(GET).path("/archive.bin");
