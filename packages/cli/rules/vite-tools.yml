@@ -1,3 +1,15 @@
+# vite serve => vp dev (`serve` is Vite's alias of `dev`; vp has no `serve` command)
+---
+id: replace-vite-serve
+language: bash
+rule:
+  kind: word
+  regex: '^serve$'
+  follows:
+    kind: command_name
+    regex: '^vite$'
+fix: dev
+
 # vite --version / vite -v => vp --version / vp -v (global flags, not dev-specific)
 ---
 id: replace-vite-version
@@ -22,8 +34,9 @@ rule:
   inside:
     kind: command
     not:
-      # ignore non-flag arguments (subcommands like build, test, etc.)
-      regex: 'vite\s+[^-]'
+      # ignore subcommands like build, test, etc. A first argument that is a path
+      # (`.`, `./site`, `src/app`) is Vite's `[root]`, so it stays on `vp dev`.
+      regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp dev
 
 # vite <subcommand> => vp <subcommand> (handles vite build, vite test, vite dev, etc.)
@@ -36,7 +49,7 @@ rule:
   regex: '^vite$'
   inside:
     kind: command
-    regex: 'vite\s+[^-]'
+    regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp
 
 # oxlint => vp lint (handles all cases: with/without env var prefix and args)
