@@ -294,8 +294,9 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     }
 
     // Move extracted directory to cache location
-    move_to_cache(&extracted_path, install_dir, &binary_path).await?;
+    let published = move_to_cache(&extracted_path, install_dir, &binary_path).await;
     remove_dir_best_effort(&temp_path).await;
+    published?;
 
     tracing::info!("{} {version} installed at {install_dir:?}", provider.name());
 
@@ -1447,6 +1448,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_failed_publish_removes_staging() {
+        with_mock_mirror(&["20.18.0"], |_| async {
+            // A file where the install dir belongs makes publishing fail.
+            let node_dir = crate::cache::get_cache_dir().unwrap().join("node");
+            tokio::fs::create_dir_all(&node_dir).await.unwrap();
+            tokio::fs::write(node_dir.join("20.18.0"), b"not a directory").await.unwrap();
+
+            assert!(download_runtime(JsRuntimeType::Node, "20.18.0").await.is_err());
+            assert!(!tokio::fs::try_exists(node_dir.join(".20.18.0.staging")).await.unwrap());
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn test_remove_abandoned_downloads() {
         let vp_home = TempDir::new().unwrap();
         vp_shared::EnvConfig::with_vars_async(
@@ -1455,12 +1470,21 @@ mod tests {
                 let cache_dir = crate::cache::get_cache_dir().unwrap();
                 let node_dir = cache_dir.join("node");
                 let legacy = cache_dir.join(".tmpAbC123");
+                let legacy_in_progress = cache_dir.join(".tmpDeF456");
+                let legacy_unknown = cache_dir.join(".tmpGhI789");
                 let abandoned = node_dir.join(".20.0.0.staging");
                 let in_progress = node_dir.join(".22.0.0.staging");
                 let installed = node_dir.join("20.0.0");
-                for dir in [&legacy, &abandoned, &in_progress, &installed] {
+                for (dir, file) in [
+                    (&legacy, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&legacy_in_progress, "node-v22.0.0-linux-x64.tar.gz"),
+                    (&legacy_unknown, "partial"),
+                    (&abandoned, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&in_progress, "node-v22.0.0-linux-x64.tar.gz"),
+                    (&installed, "node"),
+                ] {
                     tokio::fs::create_dir_all(dir).await.unwrap();
-                    tokio::fs::write(dir.join("node.tar.gz"), b"partial").await.unwrap();
+                    tokio::fs::write(dir.join(file), b"partial").await.unwrap();
                 }
 
                 let _lock = lock_installation(&node_dir.join("22.0.0"), "22.0.0").await.unwrap();
@@ -1468,8 +1492,9 @@ mod tests {
 
                 assert!(!tokio::fs::try_exists(&legacy).await.unwrap());
                 assert!(!tokio::fs::try_exists(&abandoned).await.unwrap());
-                assert!(tokio::fs::try_exists(&in_progress).await.unwrap());
-                assert!(tokio::fs::try_exists(&installed).await.unwrap());
+                for kept in [&legacy_in_progress, &legacy_unknown, &in_progress, &installed] {
+                    assert!(tokio::fs::try_exists(kept).await.unwrap(), "{kept:?} was removed");
+                }
             },
         )
         .await;

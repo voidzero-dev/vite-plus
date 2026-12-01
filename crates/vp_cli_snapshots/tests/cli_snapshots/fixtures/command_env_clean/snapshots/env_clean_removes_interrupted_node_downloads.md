@@ -2,10 +2,10 @@
 
 A Node.js install killed mid-download leaves its staging directory behind, and older releases left unnamed `.tmp*` directories. Clean removes both.
 
-## `vpt write-file $VP_HOME/js_runtime/.tmpAbC123/node-v24.22.1.tar.gz partial`
+## `vpt write-file $VP_HOME/js_runtime/.tmpAbC123/node-v24.22.1-linux-x64.tar.gz partial`
 
 
-## `vpt write-file $VP_HOME/js_runtime/node/.24.22.1.staging/node-v24.22.1.tar.gz partial`
+## `vpt write-file $VP_HOME/js_runtime/node/.24.22.1.staging/node-v24.22.1-linux-x64.tar.gz partial`
 
 
 ## `vp env clean node`
