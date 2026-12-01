@@ -428,14 +428,21 @@ async fn execute_rollback(
         ));
     }
 
+    // Switching to a directory without the binary would remove the `vp` command.
+    let prev_binary = prev_dir.join("bin").join(vp_setup::VP_BINARY_NAME);
+    if !tokio::fs::metadata(&prev_binary).await.is_ok_and(|m| m.is_file()) {
+        return Err(Error::Upgrade(
+            format!("Previous version ({previous}) has no vp binary. Cannot rollback.").into(),
+        ));
+    }
+
     if !silent {
         let current_version = env!("CARGO_PKG_VERSION");
         output::info("rolling back to previous version...");
         output::info(&format!("switching from {} {} {}", current_version, output::ARROW, previous));
     }
 
-    ensure_env_forbidden_support(&prev_dir.join("bin").join(vp_setup::VP_BINARY_NAME), &previous)
-        .await?;
+    ensure_env_forbidden_support(&prev_binary, &previous).await?;
 
     // Save the current version as the new "previous" before swapping
     install::save_previous_version(install_dir).await?;
