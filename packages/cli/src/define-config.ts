@@ -1145,15 +1145,11 @@ export async function resolveConfigFromFile(
   );
 }
 
-export function lazyPlugins(cb: () => Array<PluginOption>): Array<PluginOption> | undefined;
-export function lazyPlugins(
-  cb: () => Promise<Array<PluginOption>>,
-): Array<PluginOption> | undefined;
 export function lazyPlugins(
   cb: () => Array<PluginOption> | Promise<Array<PluginOption>>,
-): Array<PluginOption> | undefined {
+): Array<PluginOption> {
   if (process.env[CONFIG_METADATA_ENV] === '1') {
-    return undefined;
+    return [];
   }
   const result = cb();
   if (types.isPromise(result)) {
