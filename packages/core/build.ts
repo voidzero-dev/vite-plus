@@ -374,8 +374,10 @@ async function bundleRolldown() {
   if (!rolldownVersion) {
     throw new Error('Missing Rolldown package version');
   }
+  // Rolldown 1.3.4 calls a lazy `(__require())` helper; earlier releases call
+  // `__require.resolve` directly.
   const webContainerVersionLookup =
-    'JSON.parse(fs.readFileSync(__require.resolve("rolldown/package.json"), "utf-8")).version';
+    /JSON\.parse\(fs\.readFileSync\((?:__require|\(\/\* @__PURE__ \*\/ __require\(\)\))\.resolve\("rolldown\/package\.json"\), "utf-8"\)\)\.version/g;
   let webContainerVersionRewrites = 0;
   const rolldownFiles = new Set<string>();
 
