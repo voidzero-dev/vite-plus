@@ -327,6 +327,73 @@ describe('tsup migration', () => {
     });
   });
 
+  it('ignores a package that declares tsup at runtime', () => {
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: 'tsup-plugin',
+          peerDependencies: { tsup: '^8.0.0' },
+          devDependencies: { tsup: '^8.5.0' },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    expect(detectTsupProject(projectPath)).toEqual({
+      hasDependency: false,
+      hasConfig: false,
+      configFile: undefined,
+    });
+  });
+
+  it('keeps the tsup setup of a workspace package that declares tsup at runtime', async () => {
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      '{"name":"workspace","private":true}\n',
+    );
+    fs.unlinkSync(path.join(projectPath, 'tsup.config.ts'));
+    const packages = [
+      { name: 'app', path: 'packages/app' },
+      { name: 'plugin', path: 'packages/plugin' },
+    ];
+    const manifests = [
+      { name: 'app', devDependencies: { tsup: '^8.5.0' } },
+      {
+        name: 'plugin',
+        peerDependencies: { tsup: '^8.0.0' },
+        devDependencies: { tsup: '^8.5.0' },
+      },
+    ];
+    for (const manifest of manifests) {
+      const packagePath = path.join(projectPath, 'packages', manifest.name);
+      fs.mkdirSync(packagePath, { recursive: true });
+      fs.writeFileSync(
+        path.join(packagePath, 'package.json'),
+        `${JSON.stringify({ ...manifest, scripts: { build: 'tsup' } }, null, 2)}\n`,
+      );
+      fs.writeFileSync(path.join(packagePath, 'tsup.config.ts'), 'export default {};\n');
+    }
+    const pluginPath = path.join(projectPath, 'packages/plugin');
+    const originalPluginPackage = fs.readFileSync(path.join(pluginPath, 'package.json'), 'utf8');
+
+    await expect(
+      migrateTsupToTsdown(projectPath, false, PackageManager.pnpm, undefined, packages, {
+        silent: true,
+      }),
+    ).resolves.toBe(true);
+
+    expect(mockRunCommandSilently).toHaveBeenCalledTimes(1);
+    expect(mockRunCommandSilently).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: path.join(projectPath, 'packages/app') }),
+    );
+    expect(fs.readFileSync(path.join(pluginPath, 'package.json'), 'utf8')).toBe(
+      originalPluginPackage,
+    );
+    expect(fs.existsSync(path.join(pluginPath, 'tsup.config.ts'))).toBe(true);
+  });
+
   it('restores all workspace targets when a later migration fails', async () => {
     fs.writeFileSync(
       path.join(projectPath, 'package.json'),

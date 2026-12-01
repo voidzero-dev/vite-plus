@@ -88,6 +88,7 @@ import {
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
   migrateEslintToOxlint,
+  migrateNativePreviewPack,
   migrateNodeVersionManagerFile,
   migratePrettierToOxfmt,
   migrateSetupVpVersion,
@@ -955,6 +956,7 @@ async function executeMigrationPlan(
 
   // 7. Rewrite configs
   updateMigrationProgress('Rewriting configs');
+  report.warnings.push(...migrateNativePreviewPack(workspaceInfo, report).warnings);
   if (workspaceInfo.isMonorepo) {
     rewriteMonorepo(workspaceInfo, skipStagedMigration, true, report, importRuleConfig);
   } else {
@@ -1268,6 +1270,10 @@ async function main() {
     // so surface it first instead of leaving the spinner silent. The spinner paints
     // this message synchronously on start(), before the walk begins.
     updateMigrationProgress('Rewriting toolchain imports across the workspace');
+    // A clean checkout has no installed tool manifests. Decide after the install.
+    const nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
+      deferUnchecked: true,
+    });
     const coreMigrationResult = finalizeCoreMigrationForExistingVitePlus(
       workspaceInfoOptional,
       true,
@@ -1276,6 +1282,8 @@ async function main() {
       importRuleConfig,
     );
     if (
+      nativePreview.changed ||
+      nativePreview.deferred ||
       coreMigrationResult.dependencies ||
       coreMigrationResult.scripts ||
       coreMigrationResult.tsconfigTypes ||
@@ -1334,7 +1342,7 @@ async function main() {
       if (vitestV5Preflight) {
         promptLog.warn(vitestV5Preflight);
       }
-      for (const warning of coreMigrationResult.taskCacheWarnings) {
+      for (const warning of [...coreMigrationResult.taskCacheWarnings, ...nativePreview.warnings]) {
         promptLog.warn(warning);
       }
       if (skippedSetupCandidates) {
@@ -1343,7 +1351,7 @@ async function main() {
       promptOutro(`This project is already using Vite+! ${accent('Happy coding!')}`);
       return;
     }
-    report.warnings.push(...migrationWarnings);
+    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
     for (const warning of coreMigrationResult.taskCacheWarnings) {
       addMigrationWarning(report, warning);
     }
@@ -1365,7 +1373,11 @@ async function main() {
       : undefined;
 
     // Runtime metadata can participate in the package manager's lockfile.
-    let needsInstall = coreMigrationResult.dependencies || nodeUpgrades > 0;
+    let needsInstall =
+      nativePreview.changed ||
+      !!nativePreview.deferred ||
+      coreMigrationResult.dependencies ||
+      nodeUpgrades > 0;
     async function reconcileBootstrap(
       dependencies: RetainedImportDependencies,
       deferVitePeers?: VitePeerDeferral,
@@ -1714,6 +1726,22 @@ async function main() {
       clearMigrationProgress();
       completeVitestV5Migration(vitestV5Plan, report);
       await installExistingDependencies();
+    }
+    if (nativePreview.deferred) {
+      // The install can be skipped or fail. Then the tools are still unknown.
+      const installed = finalInstallOk
+        ? migrateNativePreviewPack(workspaceInfoOptional, report, { deferUnchecked: true })
+        : nativePreview;
+      if (installed.deferred) {
+        report.warnings.push(
+          'Install dependencies, then run vp migrate again to migrate declaration builds that use @typescript/native-preview. Migration checks the TypeScript peer ranges of installed tools first.',
+        );
+      } else {
+        report.warnings.push(...installed.warnings);
+        if (installed.changed) {
+          await installExistingDependencies();
+        }
+      }
     }
 
     let resolvedDependencies = retainedImportDependencies;
