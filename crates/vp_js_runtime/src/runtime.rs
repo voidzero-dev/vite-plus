@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable};
 use js_semver::{Range, Version};
-use tempfile::TempDir;
 use vp_shared::OnFail;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
@@ -191,10 +190,6 @@ pub fn ensure_managed_node_allowed() -> Result<(), Error> {
 /// Returns an error if download, verification, or extraction fails, or
 /// [`Error::DisabledByEnvForbidden`] for Node.js when `VP_ENV_FORBIDDEN=1`, even
 /// when the version is already cached.
-///
-/// # Panics
-///
-/// Panics if the temp directory path is not absolute (should not happen in practice).
 pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     provider: &P,
     runtime_type: JsRuntimeType,
@@ -236,10 +231,12 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // Get download info from provider
     let download_info = provider.get_download_info(version, platform);
 
-    // Create temp directory for download under cache_dir to ensure rename works
-    // (rename fails with EXDEV if source and target are on different filesystems)
-    let temp_dir = TempDir::new_in(&cache_dir)?;
-    let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+    // Stage beside the install dir (same filesystem, so the final rename works)
+    // at a fixed path guarded by the lock above. A killed attempt cannot run a
+    // destructor, so the next attempt resumes its partial archive instead of
+    // leaking a fresh temp directory every time.
+    let temp_path = cache_dir.join(provider.name()).join(crate::cache::staging_dir_name(version));
+    tokio::fs::create_dir_all(&temp_path).await?;
     let archive_path = temp_path.join(&download_info.archive_filename);
 
     // Resolve the expected hash once. The SHASUMS fetch/verify/parse is
@@ -289,6 +286,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
 
     // Move extracted directory to cache location
     move_to_cache(&extracted_path, install_dir, &binary_path).await?;
+    // The runtime is installed, so a leftover staging dir must not fail the call.
+    if let Err(error) = tokio::fs::remove_dir_all(&temp_path).await {
+        tracing::warn!("Failed to remove staging directory {temp_path:?}: {error}");
+    }
 
     tracing::info!("{} {version} installed at {install_dir:?}", provider.name());
 
@@ -1322,6 +1323,105 @@ mod tests {
                 b"mock node binary"
             );
         })
+        .await;
+    }
+
+    /// A killed install leaves its staging dir behind, so the next install must
+    /// resume that partial archive and then remove the staging dir.
+    #[tokio::test]
+    async fn test_interrupted_download_resumes_from_staging() {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha256};
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let version = "20.17.0";
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
+                let archive = mock_runtime_archive(&info);
+                let hash = hex::encode(Sha256::digest(&archive));
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/SHASUMS256.txt"));
+                        then.status(200).body(format!("{hash}  {}\n", info.archive_filename));
+                    })
+                    .await;
+
+                let node_dir = crate::cache::get_cache_dir().unwrap().join("node");
+                let staging = node_dir.join(format!(".{version}.staging"));
+                let split_at = archive.len() / 2;
+                tokio::fs::create_dir_all(&staging).await.unwrap();
+                tokio::fs::write(staging.join(&info.archive_filename), &archive[..split_at])
+                    .await
+                    .unwrap();
+
+                let archive_path = format!("/v{version}/{}", info.archive_filename);
+                let resumed = server
+                    .mock_async(|when, then| {
+                        when.method(GET)
+                            .path(&archive_path)
+                            .header("range", format!("bytes={split_at}-"));
+                        then.status(206)
+                            .header(
+                                "content-range",
+                                format!("bytes {split_at}-{}/{}", archive.len() - 1, archive.len()),
+                            )
+                            .body(&archive[split_at..]);
+                    })
+                    .await;
+                let restarted = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(&archive_path);
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let runtime = download_runtime(JsRuntimeType::Node, version).await.unwrap();
+
+                assert_eq!(
+                    tokio::fs::read(runtime.get_binary_path()).await.unwrap(),
+                    b"mock node binary"
+                );
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
+                resumed.assert_hits_async(1).await;
+                restarted.assert_hits_async(0).await;
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_remove_abandoned_downloads() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, vp_home.path().as_os_str())],
+            |_| async {
+                let cache_dir = crate::cache::get_cache_dir().unwrap();
+                let node_dir = cache_dir.join("node");
+                let legacy = cache_dir.join(".tmpAbC123");
+                let abandoned = node_dir.join(".20.0.0.staging");
+                let in_progress = node_dir.join(".22.0.0.staging");
+                let installed = node_dir.join("20.0.0");
+                for dir in [&legacy, &abandoned, &in_progress, &installed] {
+                    tokio::fs::create_dir_all(dir).await.unwrap();
+                    tokio::fs::write(dir.join("node.tar.gz"), b"partial").await.unwrap();
+                }
+
+                let _lock = lock_installation(&node_dir.join("22.0.0"), "22.0.0").await.unwrap();
+                assert_eq!(crate::remove_abandoned_downloads().await.unwrap(), 2);
+
+                assert!(!tokio::fs::try_exists(&legacy).await.unwrap());
+                assert!(!tokio::fs::try_exists(&abandoned).await.unwrap());
+                assert!(tokio::fs::try_exists(&in_progress).await.unwrap());
+                assert!(tokio::fs::try_exists(&installed).await.unwrap());
+            },
+        )
         .await;
     }
 

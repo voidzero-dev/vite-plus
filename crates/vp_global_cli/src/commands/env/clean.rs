@@ -30,6 +30,13 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         let protected_versions = protected_node_versions(&cwd).await?;
         let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
         output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
+        let downloads = vp_js_runtime::remove_abandoned_downloads().await?;
+        if downloads > 0 {
+            output::success(&format!(
+                "Removed {downloads} interrupted Node.js download{}",
+                plural(downloads)
+            ));
+        }
     }
 
     if scope.includes_package_managers() {
