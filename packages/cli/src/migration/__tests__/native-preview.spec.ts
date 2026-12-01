@@ -45,6 +45,20 @@ describe('native-preview declaration migration', () => {
     );
   }
 
+  // The existing-project flow runs before the install and can defer the decision.
+  function migrateBeforeInstall() {
+    return migrateNativePreviewPack(
+      {
+        rootDir: root,
+        packages: [],
+        packageManager: PackageManager.pnpm,
+        packageManagerVersion: '11.24.0',
+      },
+      createMigrationReport(),
+      { deferUnchecked: true },
+    );
+  }
+
   it('upgrades the shared compiler for an inheriting library and preserves a sibling compiler', () => {
     const manifest = write('package.json', {
       devDependencies: { typescript: '5.9.3', ...preview },
@@ -282,6 +296,28 @@ describe('native-preview declaration migration', () => {
     expect(migrate()).toEqual({ changed: true, warnings });
     expect(readJsonFile(manifest)).toEqual({ devDependencies: deps });
     expect(fs.readFileSync(config, 'utf8')).toBe(contents);
+  });
+
+  it('defers an upgrade until the direct tools are installed', () => {
+    const pkg = { devDependencies: { typescript: '5.9.3', typedoc: '0.28.19', ...preview } };
+    const manifest = write('package.json', pkg);
+    const config = write('vite.config.ts', nativeConfig);
+
+    expect(migrateBeforeInstall()).toEqual({ changed: false, warnings: [], deferred: true });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+
+    // After the install, the tool's peer range keeps the classic compiler.
+    write('node_modules/typedoc/package.json', {
+      name: 'typedoc',
+      version: '0.28.19',
+      peerDependencies: { typescript: '5.0.x || 5.9.x' },
+    });
+    expect(migrateBeforeInstall()).toEqual({
+      changed: true,
+      warnings: [expect.stringContaining('because typedoc in package.json declares')],
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
   it('follows the Vite config that a member inherits from the workspace root', () => {

@@ -158,24 +158,35 @@ function hasOtherPreviewUses(dir: string): boolean {
   );
 }
 
+type ClassicCheck = { reason?: string; unchecked: boolean };
+type ToolCheck = { tool?: string; unchecked: boolean };
+// `deferred` means that migration changed nothing and needs installed dependencies.
+export type NativePreviewMigration = { changed: boolean; warnings: Array<string>; deferred?: true };
+
 // A tool such as knip or TypeDoc loads the TypeScript that satisfies its peer range.
-function classicCompilerTool(project: Project): string | undefined {
+// Only an installed manifest has that range, so report dependencies that are missing.
+function classicCompilerTool(project: Project): ToolCheck {
+  let unchecked = false;
   for (const field of INSTALL_FIELDS) {
     for (const name of Object.keys(project.pkg[field] ?? {})) {
-      if (name === 'typescript' || name === PREVIEW) {
+      // Vite+ and its core alias accept the target version.
+      if (['typescript', PREVIEW, 'vite', 'vite-plus'].includes(name)) {
         continue;
       }
       const installed = detectPackageMetadata(project.dir, name);
-      const manifest = installed
-        ? readPackageJsonIfExists(path.join(installed.path, 'package.json'))
-        : undefined;
+      if (!installed) {
+        // An optional dependency can be absent on this platform.
+        unchecked ||= field !== 'optionalDependencies';
+        continue;
+      }
+      const manifest = readPackageJsonIfExists(path.join(installed.path, 'package.json'));
       const peer = manifest?.peerDependencies?.typescript;
       if (peer && normalizeRange(peer) && !satisfies(TYPESCRIPT, peer)) {
-        return name;
+        return { tool: name, unchecked };
       }
     }
   }
-  return undefined;
+  return { unchecked };
 }
 
 // A shared TypeScript install can also supply a library's peer, an existing build
@@ -187,10 +198,14 @@ function classicCompilerReason(
   projects: ReadonlyArray<Project>,
   classicPack: string | undefined,
   rootDir: string,
-): string | undefined {
+): ClassicCheck {
   if (classicPack) {
-    return `${displayRelative(classicPack, rootDir)} selects a declaration generator that needs the classic TypeScript API from the same compiler`;
+    return {
+      reason: `${displayRelative(classicPack, rootDir)} selects a declaration generator that needs the classic TypeScript API from the same compiler`,
+      unchecked: false,
+    };
   }
+  let unchecked = false;
   for (const project of projects) {
     const { dir, file, pkg } = project;
     if (dir !== compiler.dir && (compiler !== root || installField(pkg, 'typescript'))) {
@@ -198,7 +213,10 @@ function classicCompilerReason(
     }
     const peer = pkg.peerDependencies?.typescript;
     if (peer && !satisfies(TYPESCRIPT, peer)) {
-      return `${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`;
+      return {
+        reason: `${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
+        unchecked,
+      };
     }
     if (
       sourceTreeMatches(dir, (source) =>
@@ -207,24 +225,36 @@ function classicCompilerReason(
         ),
       )
     ) {
-      return `the package of ${displayRelative(file, rootDir)} imports the classic TypeScript API`;
+      return {
+        reason: `the package of ${displayRelative(file, rootDir)} imports the classic TypeScript API`,
+        unchecked,
+      };
     }
-    const tool = classicCompilerTool(project);
-    if (tool) {
-      return `${tool} in ${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`;
+    const check = classicCompilerTool(project);
+    unchecked ||= check.unchecked;
+    if (check.tool) {
+      return {
+        reason: `${check.tool} in ${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
+        unchecked,
+      };
     }
   }
-  return undefined;
+  return { unchecked };
 }
 
-/** Migrate only packages that selected the preview compiler for declaration emit. */
+/**
+ * Migrate only packages that selected the preview compiler for declaration emit.
+ * With `deferUnchecked`, an upgrade that depends on uninstalled dependencies
+ * changes nothing and returns `deferred`, so the caller can install first.
+ */
 export function migrateNativePreviewPack(
   workspace: Pick<
     WorkspaceInfoOptional,
     'rootDir' | 'packages' | 'packageManager' | 'packageManagerVersion'
   >,
   report: MigrationReport,
-) {
+  options: { deferUnchecked?: boolean } = {},
+): NativePreviewMigration {
   const warnings: Array<string> = [];
   let changed = false;
   let resolveCatalog: CatalogDependencyResolver | undefined;
@@ -303,22 +333,28 @@ export function migrateNativePreviewPack(
   // packages that load it build declarations with the classic `tsc` generator.
   const upgrades = new Set<Project>();
   const keepClassic = new Map<Project, string>();
+  let unchecked = false;
   for (const compiler of candidates.keys()) {
     if (reviewCompiler.has(compiler)) {
       continue;
     }
-    const reason = classicCompilerReason(
+    const check = classicCompilerReason(
       compiler,
       root,
       projects,
       classicPacks.get(compiler),
       workspace.rootDir,
     );
-    if (reason) {
-      keepClassic.set(compiler, reason);
+    if (check.reason) {
+      keepClassic.set(compiler, check.reason);
     } else {
       upgrades.add(compiler);
+      unchecked ||= check.unchecked;
     }
+  }
+  // An upgrade could break a tool whose manifest is not installed yet.
+  if (unchecked && options.deferUnchecked) {
+    return { changed: false, warnings: [], deferred: true };
   }
   // One config builds every package that loads it, so they must use one generator.
   for (let selectionChanged = true; selectionChanged;) {
