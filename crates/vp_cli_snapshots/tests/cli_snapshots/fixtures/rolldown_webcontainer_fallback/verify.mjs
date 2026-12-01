@@ -29,7 +29,9 @@ assert.ok(bindingExport, 'the emitted loader must export its binding initializer
 // No real /tmp files or package-manager processes are used by the loader.
 const baseDir = `/tmp/rolldown-${version}`;
 const bindingEntry = `${baseDir}/node_modules/@rolldown/binding-wasm32-wasi/rolldown-binding.wasi.cjs`;
-const wasmBinding = {};
+// The real `rolldown-binding.wasi.cjs` stamps its own target, and the Rolldown
+// 1.3.4 loader reports the target of the binding that it loads.
+const wasmBinding = { __napiBindingTarget: 'wasm32-wasi' };
 let cached = mode === 'cached';
 let downloads = 0;
 let cacheChecks = 0;
