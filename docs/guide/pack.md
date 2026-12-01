@@ -47,7 +47,7 @@ With `dts` enabled, tsdown selects the declaration generator. It uses the projec
 
 If `typescript` is not installed, `vp pack` generates declarations with the `tsrs` compiler that Vite+ ships for type-aware linting. This support is experimental. tsrs reads compiler options only from the tsconfig file, so `dts.compilerOptions` and `dts.tsconfigRaw` require `typescript`.
 
-To use tsrs also when the project installs `typescript`, set the generator. `vp pack` then uses the `tsrs` that Vite+ ships and prints the same experimental notice. To use another `tsrs` installation, set `dts.tsrs.moduleUrl`.
+To use tsrs also when the project installs `typescript`, set the generator. `vp pack` then uses the `tsrs` that Vite+ ships and prints the same experimental notice. To use another `tsrs` installation, set `dts.tsrs.moduleUrl`. The experimental warning of the declaration plugin then stays.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';

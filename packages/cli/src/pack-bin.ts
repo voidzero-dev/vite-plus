@@ -9,7 +9,6 @@ import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from '
 import {
   bundledTsrsVersion,
   createDtsGeneratorEnvironment,
-  hasExplicitDtsGenerator,
   selectDtsGenerator,
   usesBundledTsrs,
   withTsrsWarningSuppressed,
@@ -160,19 +159,18 @@ cli
         ? viteConfig.pack
         : [viteConfig?.pack ?? {}];
       const dtsEnvironment = createDtsGeneratorEnvironment();
-      // The first config that uses bundled tsrs with the reason, and the `typescript`
-      // path that kept upstream selection.
-      let tsrsNotice: { config: ResolvedConfig; reason: string } | undefined;
+      // The first config that uses tsrs with its notice, and the `typescript` path
+      // that kept upstream selection.
+      let tsrsNotice: { config: ResolvedConfig; message: () => string } | undefined;
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
         const merged = { ...packConfig, ...flags };
         // Default after merging so `pack.envPrefix` from the config file is kept.
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
-        // Vite+ can select tsrs below, or supply it to an explicit tsrs generator.
-        // Its experimental notice must not fail a `failOnWarn` build, and an info
-        // line replaces it. tsdown builds its logger during resolution, so add the
-        // entry before resolution.
-        if (!hasExplicitDtsGenerator(merged.dts) || usesBundledTsrs(merged.dts)) {
+        // When Vite+ supplies its own tsrs, the plugin's experimental notice must
+        // not fail a `failOnWarn` build, and an info line replaces it. tsdown builds
+        // its logger during resolution, so add the entry before resolution.
+        if (usesBundledTsrs(merged.dts)) {
           merged.suppressWarnings = withTsrsWarningSuppressed(merged.suppressWarnings);
         }
         // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
@@ -186,10 +184,23 @@ cli
           // tsdown has resolved declaration enablement, including inference from package.json.
           const selection = selectDtsGenerator(config, dtsEnvironment);
           config.dts = selection.dts;
-          if (selection.kind === 'tsrs') {
-            tsrsNotice ??= { config, reason: ' because `typescript` is not installed' };
-          } else if (selection.kind === 'explicit-tsrs' && selection.bundled) {
-            tsrsNotice ??= { config, reason: '' };
+          if (selection.kind === 'tsrs' || selection.kind === 'explicit-tsrs') {
+            const reason =
+              selection.kind === 'tsrs' ? ' because `typescript` is not installed' : '';
+            if (selection.bundled) {
+              tsrsNotice ??= {
+                config,
+                message: () =>
+                  `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${reason}`,
+              };
+            } else if (reason) {
+              // The user's tsrs keeps the upstream warning. Still name the reason.
+              tsrsNotice ??= {
+                config,
+                message: () =>
+                  `Generating declarations with the tsrs in dts.tsrs.moduleUrl (experimental)${reason}`,
+              };
+            }
           } else if (selection.kind === 'unchanged') {
             typescriptPath ??= selection.typescriptPath;
           }
@@ -197,9 +208,7 @@ cli
         configs.push(...resolvedConfig);
       }
       if (tsrsNotice) {
-        tsrsNotice.config.logger.info(
-          `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${tsrsNotice.reason}`,
-        );
+        tsrsNotice.config.logger.info(tsrsNotice.message());
       } else if (typescriptPath && cli.options.debug) {
         globalLogger.info(
           `Declarations use the default generator selection because \`typescript\` resolves to ${typescriptPath}`,

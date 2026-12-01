@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { DtsGeneratorEnvironment } from '../pack-dts.js';
 import {
-  hasExplicitDtsGenerator,
   readIsolatedDeclarations,
   selectDtsGenerator,
   TSRS_EXPERIMENTAL_WARNING,
@@ -62,6 +61,18 @@ describe('selectDtsGenerator', () => {
     expect(selectDtsGenerator(config(cwd, {}), noTypeScript)).toEqual({
       kind: 'tsrs',
       dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
+      bundled: true,
+    });
+  });
+
+  it('keeps a user tsrs moduleUrl when it selects tsrs', () => {
+    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
+    const tsrs = { moduleUrl: 'file:///custom/tsrs.cjs' };
+
+    expect(selectDtsGenerator(config(cwd, { tsrs }), noTypeScript)).toEqual({
+      kind: 'tsrs',
+      dts: { generator: 'tsrs', tsrs },
+      bundled: false,
     });
   });
 
@@ -135,12 +146,13 @@ describe('selectDtsGenerator', () => {
 
   it.each([
     [{ generator: 'tsrs' }, true],
+    [{}, true],
+    [true, true],
+    [undefined, true],
     [{ generator: 'tsrs', tsrs: { moduleUrl: 'file:///custom/tsrs.cjs' } }, false],
+    [{ tsrs: { moduleUrl: 'file:///custom/tsrs.cjs' } }, false],
     [{ generator: 'tsgo' }, false],
-    [{}, false],
-    [true, false],
-    [undefined, false],
-  ] as const)('reports whether %j leaves tsrs to Vite+', (dts, expected) => {
+  ] as const)('reports whether Vite+ supplies tsrs for %j', (dts, expected) => {
     expect(usesBundledTsrs(dts)).toBe(expected);
   });
 
@@ -327,12 +339,5 @@ describe('warning suppression', () => {
     expect(suppress('custom')).toBe(true);
     expect(suppress(TSRS_NOTICE)).toBe(true);
     expect(suppress('other')).toBe(false);
-  });
-
-  it('detects an explicit generator', () => {
-    expect(hasExplicitDtsGenerator({ generator: 'tsc' })).toBe(true);
-    expect(hasExplicitDtsGenerator({})).toBe(false);
-    expect(hasExplicitDtsGenerator(true)).toBe(false);
-    expect(hasExplicitDtsGenerator(undefined)).toBe(false);
   });
 });

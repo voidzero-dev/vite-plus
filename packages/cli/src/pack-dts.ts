@@ -67,8 +67,8 @@ export type DtsGeneratorSelection<T extends DtsGeneratorOptions> =
   | { kind: 'unchanged'; dts: false | T; typescriptPath?: string }
   /** The user selected `tsrs`. `bundled` means that Vite+ filled the missing `moduleUrl`. */
   | { kind: 'explicit-tsrs'; dts: T; bundled: boolean }
-  /** Vite+ selected `tsrs` because `typescript` did not resolve. */
-  | { kind: 'tsrs'; dts: T };
+  /** Vite+ selected `tsrs` because `typescript` did not resolve. `bundled` as above. */
+  | { kind: 'tsrs'; dts: T; bundled: boolean };
 
 /**
  * The environment of the installed `vite-plus`. The declaration plugin is
@@ -104,16 +104,18 @@ export function bundledTsrsVersion(): string {
   return version;
 }
 
-/** Whether a `pack.dts` value sets `generator` itself. */
-export function hasExplicitDtsGenerator(
-  dts: boolean | string | DtsGeneratorOptions | undefined,
-): boolean {
-  return typeof dts === 'object' && dts.generator !== undefined;
-}
-
-/** Whether a `pack.dts` value selects `tsrs` and leaves its `moduleUrl` to Vite+. */
+/**
+ * Whether Vite+ supplies its own `tsrs` when `tsrs` runs for a `pack.dts` value.
+ * That is the case without a user `dts.tsrs.moduleUrl`, when the value selects
+ * no generator or `generator: 'tsrs'`.
+ */
 export function usesBundledTsrs(dts: boolean | string | DtsGeneratorOptions | undefined): boolean {
-  return typeof dts === 'object' && dts.generator === 'tsrs' && dts.tsrs?.moduleUrl === undefined;
+  if (typeof dts !== 'object') {
+    return true;
+  }
+  return (
+    dts.tsrs?.moduleUrl === undefined && (dts.generator === undefined || dts.generator === 'tsrs')
+  );
 }
 
 /** Adds {@link TSRS_EXPERIMENTAL_WARNING} to a `suppressWarnings` value and keeps its entries. */
@@ -195,7 +197,11 @@ export function selectDtsGenerator<T extends DtsGeneratorOptions>(
     );
   }
 
-  return { kind: 'tsrs', dts: withTsrsModuleUrl({ ...dts, generator: 'tsrs' }, env) };
+  return {
+    kind: 'tsrs',
+    dts: withTsrsModuleUrl({ ...dts, generator: 'tsrs' }, env),
+    bundled: dts.tsrs?.moduleUrl === undefined,
+  };
 }
 
 function usesCustomLanguages(dts: DtsGeneratorOptions): boolean {
