@@ -35,6 +35,7 @@
     "playwright": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
+    "verkit": "catalog:",
     "vite": "catalog:",
     "vite-plus": "workspace:*",
     "vitest": "catalog:"

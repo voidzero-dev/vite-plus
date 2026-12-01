@@ -6,6 +6,7 @@ import { getMajor, isRangeSubset, normalizeRange, satisfies } from 'verkit';
 import { classifyNativePreviewPackConfig } from '../../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import { NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT } from '../../utils/constants.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import { writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -18,7 +19,6 @@ import { readPackageJsonIfExists } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 
 const PREVIEW = '@typescript/native-preview';
-const TYPESCRIPT = '7.1.0-beta';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
 

@@ -171,6 +171,11 @@ jobs:
               `fsevents`, and `napi-windows-process-start-time` ranges into core and
               updates the upgrade metadata. `@oxlint/plugins` shares Oxlint's release
               version and must use the exact same version selected by the upgrade script.
+            - The upgrade script sets `NATIVE_DTS_TYPESCRIPT_VERSION` in
+              `packages/cli/src/utils/constants.ts`, the TypeScript release that
+              `vp migrate` installs for native declaration emit. It must satisfy the
+              `peerDependencies.typescript` range of the plugin bundled through tsdown.
+              If a fixup changes that plugin, check the constant against its new range.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}
@@ -259,7 +264,9 @@ jobs:
             Use `versions.json` to find snapshots that print an upgraded dependency's
             version. Run each affected case with `just snapshot-test <case>`. When
             `tsrs` changes, include `migration_monorepo_pnpm`, which prints the
-            bundled version in `trustPolicyExclude`. Keep fixture-supplied versions.
+            bundled version in `trustPolicyExclude`. When
+            `typescript (native-preview migration)` changes, include
+            `migration_pack_native_preview`. Keep fixture-supplied versions.
             If the diff shows only expected cosmetic changes, such as the recorded
             version bump, run `UPDATE_SNAPSHOTS=1 just snapshot-test <case>`, then
             rerun the case without `UPDATE_SNAPSHOTS`. Unexpected stack

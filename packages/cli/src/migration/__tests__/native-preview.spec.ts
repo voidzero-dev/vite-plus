@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
+import { NATIVE_DTS_TYPESCRIPT_VERSION } from '../../utils/constants.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { migrateNativePreviewPack } from '../migrator/native-preview.ts';
@@ -12,7 +13,7 @@ import { createMigrationReport } from '../report.ts';
 
 const preview = { '@typescript/native-preview': '7.0.0-dev.20260707.2' };
 const nativeConfig = "export default { pack: { dts: { generator: 'tsgo' } } };";
-const upgraded = '7.1.0-beta';
+const upgraded = NATIVE_DTS_TYPESCRIPT_VERSION;
 
 describe('native-preview declaration migration', () => {
   let root: string;

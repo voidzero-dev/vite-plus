@@ -58,6 +58,10 @@ test.each([false, true])(
       readFileSync(installerPath, 'utf8'),
     )![1];
     const pnpmDigest = Buffer.alloc(64, 0xab);
+    const constantsPath = join(tempDir, 'packages/cli/src/utils/constants.ts');
+    const oldNativeDtsTypeScript = /export const NATIVE_DTS_TYPESCRIPT_VERSION = '([^']+)';/.exec(
+      readFileSync(constantsPath, 'utf8'),
+    )![1];
     const workspacePath = join(tempDir, 'pnpm-workspace.yaml');
     writeFileSync(
       workspacePath,
@@ -108,6 +112,15 @@ test.each([false, true])(
           dist: { integrity: `sha512-${pnpmDigest.toString('base64')}` },
         });
       }
+      if (url === 'https://registry.npmjs.org/-/package/typescript/dist-tags') {
+        // Stable 7.0 predates native declaration emit, and the plugin rejects 7.2.
+        return Response.json({
+          latest: '7.0.3',
+          rc: '7.1.1-rc',
+          beta: '7.2.0-beta',
+          next: '7.1.0-dev.20261201.1',
+        });
+      }
       if (url === 'https://registry.npmjs.org/@tsdown/css/latest') {
         return Response.json({ dependencies: { lightningcss: '^1.33.0' } });
       }
@@ -152,6 +165,7 @@ test.each([false, true])(
         // The actual bundled plugin can change during dependency deduplication.
         writeJson(pluginPath, {
           dependencies: { yuku: '^0.29.0' },
+          peerDependencies: { typescript: '~7.0.0 || ~7.1.0-0' },
         });
         writeJson(yukuPath, { version: '0.29.2' });
       }
@@ -189,6 +203,9 @@ test.each([false, true])(
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  oxlint: =1.88.0\n');
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  tsrs: =7.1.0-beta.tsrs3\n');
     expect(readFileSync(nodeVersionPath, 'utf8')).toBe('24.10.2\n');
+    expect(readFileSync(constantsPath, 'utf8')).toContain(
+      `export const NATIVE_DTS_TYPESCRIPT_VERSION = '${failInstall ? oldNativeDtsTypeScript : '7.1.1-rc'}';`,
+    );
     expect(readFileSync(installerPath, 'utf8')).toContain(
       'const PINNED_PNPM_VERSION: &str = "10.40.2";',
     );
@@ -224,6 +241,9 @@ test.each([false, true])(
         : { old: pinnedOxcNode, new: 'a'.repeat(40), tag: 'v1.2.3' },
     );
     expect(versions.yuku).toEqual(failInstall ? undefined : { old: '^0.27.0', new: '0.29.2' });
+    expect(versions['typescript (native-preview migration)']).toEqual(
+      failInstall ? undefined : { old: oldNativeDtsTypeScript, new: '7.1.1-rc' },
+    );
     expect(readFileSync(join(metaDir, 'commit-message.txt'), 'utf8')).toContain(
       '- lint-staged: 16.2.6 -> 17.5.1',
     );

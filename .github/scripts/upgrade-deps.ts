@@ -15,6 +15,7 @@ import {
   getBundledDependencyRanges,
   getLatestNodeVersion,
   getPnpmInstallerIntegrity,
+  selectNativeDtsTypeScript,
   updatePnpmInstallerPins,
 } from './upgrade-deps-utils.ts';
 
@@ -175,6 +176,22 @@ async function getNpmVersion(packageName: string): Promise<string> {
     throw new Error(`Invalid npm response for ${packageName}: missing version field`);
   }
   return data.version;
+}
+
+async function getNpmDistTags(packageName: string): Promise<Record<string, string>> {
+  // The full TypeScript packument lists thousands of versions. Read only its tags.
+  const res = await fetch(`https://registry.npmjs.org/-/package/${packageName}/dist-tags`);
+  if (!res.ok) {
+    throw new Error(
+      `Failed to fetch npm dist-tags for ${packageName}: ${res.status} ${res.statusText}`,
+    );
+  }
+  const data = requireJsonObject(await res.json(), packageName);
+  return Object.fromEntries(
+    Object.entries(data).flatMap(([tag, version]) =>
+      typeof version === 'string' ? [[tag, version]] : [],
+    ),
+  );
 }
 
 async function getLatestNpmVersionForMajor(packageName: string, major: number): Promise<string> {
@@ -409,28 +426,28 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
   console.log('Updated pnpm-workspace.yaml');
 }
 
-// ============ Update VITEST_VERSION constant ============
-// Keeps the TypeScript source-of-truth (`packages/cli/src/utils/constants.ts`)
-// in sync with the `vitest:` catalog entry in pnpm-workspace.yaml. The
+// ============ Update version constants ============
+// Updates a version in the TypeScript source-of-truth (`packages/cli/src/utils/constants.ts`).
+// VITEST_VERSION follows the `vitest:` catalog entry in pnpm-workspace.yaml. The
 // constant is consumed by both `packages/cli` and `ecosystem-ci/patch-project.ts`
 // (which re-imports it), so daily upstream bumps must update it here too.
-async function updateVitestVersionConstant(vitestVersion: string): Promise<void> {
+function updateCliVersionConstant(name: string, version: string, changeName: string): void {
   const filePath = path.join(ROOT, 'packages/cli/src/utils/constants.ts');
   const content = fs.readFileSync(filePath, 'utf8');
-  const pattern = /export const VITEST_VERSION = '([\d.]+(?:-[\w.]+)?)';/;
+  const pattern = new RegExp(`export const ${name} = '([\\d.]+(?:-[\\w.]+)?)';`);
   let oldVersion: string | undefined;
   const updated = content.replace(pattern, (_match: string, captured: string) => {
     oldVersion = captured;
-    return `export const VITEST_VERSION = '${vitestVersion}';`;
+    return `export const ${name} = '${version}';`;
   });
   if (oldVersion === undefined) {
     throw new Error(
-      `Failed to match VITEST_VERSION in ${filePath} — the pattern ${pattern} is stale, ` +
+      `Failed to match ${name} in ${filePath} — the pattern ${pattern} is stale, ` +
         `please update it in .github/scripts/upgrade-deps.ts`,
     );
   }
   fs.writeFileSync(filePath, updated);
-  recordChange('VITEST_VERSION constant', oldVersion, vitestVersion);
+  recordChange(changeName, oldVersion, version);
   console.log('Updated packages/cli/src/utils/constants.ts');
 }
 
@@ -603,6 +620,7 @@ async function upgradeDependencies(): Promise<void> {
     oxcProjectRuntimeVersion,
     oxcProjectTypesVersion,
     oxcParserVersion,
+    typescriptDistTags,
   ] = await Promise.all([
     getLatestNodeVersion(SUPPORTED_NODE_MAJOR),
     getLatestPnpmInstaller(),
@@ -619,6 +637,7 @@ async function upgradeDependencies(): Promise<void> {
     getNpmVersion('@oxc-project/runtime'),
     getNpmVersion('@oxc-project/types'),
     getNpmVersion('oxc-parser'),
+    getNpmDistTags('typescript'),
   ]);
 
   console.log(`Node.js: ${nodeVersion}`);
@@ -659,7 +678,7 @@ async function upgradeDependencies(): Promise<void> {
     oxcProjectTypes: oxcProjectTypesVersion,
     oxcParser: oxcParserVersion,
   });
-  await updateVitestVersionConstant(vitestVersion);
+  updateCliVersionConstant('VITEST_VERSION', vitestVersion, 'VITEST_VERSION constant');
   updateNodeVersionFile(nodeVersion);
   // Keep the selected versions available if installation or upstream sync fails.
   writeMetaFiles();
@@ -670,6 +689,13 @@ async function upgradeDependencies(): Promise<void> {
   // sync-remote installs the merged workspace. Dedupe can select a newer dts
   // plugin, so sync its external dependencies only after both operations finish.
   syncBundledDependencies();
+  // The migration target must satisfy the TypeScript peer range of the bundled plugin.
+  updateCliVersionConstant(
+    'NATIVE_DTS_TYPESCRIPT_VERSION',
+    selectNativeDtsTypeScript(ROOT, typescriptDistTags),
+    'typescript (native-preview migration)',
+  );
+  writeMetaFiles();
   execFileSync('pnpm', ['install', '--no-frozen-lockfile'], { cwd: ROOT, stdio: 'inherit' });
 
   console.log('Done!');
