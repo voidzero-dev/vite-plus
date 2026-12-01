@@ -42,7 +42,7 @@ the `oxlint` peer entry survives. It is a consumer contract, not a tool this pac
   "name": "oxlint-plugin-example",
   "version": "1.0.0",
   "scripts": {
-    "lint": "vp lint .",
+    "lint": "oxlint .",
     "prepare": "vp config"
   },
   "peerDependencies": {

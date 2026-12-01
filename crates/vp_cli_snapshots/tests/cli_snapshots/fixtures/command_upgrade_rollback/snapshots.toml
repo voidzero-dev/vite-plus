@@ -55,3 +55,22 @@ steps = [
   # The fixture payload has no `vp` binary, so this error proves that the upgrade ran instead of reporting that it is up to date.
   { argv = ["vp", "upgrade", "999.0.1", "--silent"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_upgrade_rollback_missing_binary"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A rollback target without its vp binary fails and leaves `current` and `.previous-version` unchanged."
+env = { VP_SKIP_DEPS_INSTALL = "1", VP_NODE_MANAGER = "no", VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "mkdir", "external"], snapshot = false },
+  { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "external/vp"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-a"]], comment = "Deploy the first version", snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-b"]], comment = "Deploy the second version, which records the first as the rollback target", snapshot = false },
+  { argv = ["vpt", "rm", "home/rollback-a/bin/vp"], comment = "Break the rollback target but keep its directory", snapshot = false },
+  # `--silent` keeps the running CLI version out of the snapshot.
+  { argv = ["vp", "upgrade", "--rollback", "--silent"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
+  ["vpt", "print-file", "home/.previous-version"],
+  ["vpt", "stat-file", "home/current/bin/vp", "--assert", "file"],
+]

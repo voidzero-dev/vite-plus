@@ -1,7 +1,7 @@
 //! Cross-process file locks for asynchronous installation workflows.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io,
 };
 
@@ -15,18 +15,33 @@ use vt_path::AbsolutePath;
 pub async fn lock_exclusive(path: &AbsolutePath) -> io::Result<File> {
     let path = path.to_absolute_path_buf();
     tokio::task::spawn_blocking(move || {
-        // Truncation can fail on Windows while another process holds the lock.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.as_path())?;
+        let file = open_lock_file(&path)?;
         file.lock()?;
         Ok(file)
     })
     .await
     .map_err(io::Error::other)?
+}
+
+/// Take an exclusive lock without waiting, or return `None` while another
+/// holder has it. Lock file handling matches [`lock_exclusive`].
+pub async fn try_lock_exclusive(path: &AbsolutePath) -> io::Result<Option<File>> {
+    let path = path.to_absolute_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = open_lock_file(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn open_lock_file(path: &AbsolutePath) -> io::Result<File> {
+    // Truncation can fail on Windows while another process holds the lock.
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())
 }
 
 #[cfg(test)]

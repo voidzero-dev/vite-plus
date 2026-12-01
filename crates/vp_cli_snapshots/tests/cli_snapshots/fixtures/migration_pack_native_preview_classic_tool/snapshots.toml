@@ -1,0 +1,15 @@
+[[case]]
+name = "migration_pack_native_preview_classic_tool"
+vp = "global"
+local-registry = true
+comment = "Migrate a clean checkout whose direct tool needs classic TypeScript. Without installed tools, migration defers the compiler decision. After the install, it keeps TypeScript 5 and builds declarations with the tsc generator."
+steps = [
+  ["vp", "migrate", "--no-interactive"],
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "exec", "tsc", "--version"],
+  ["vp", "pack"],
+  ["vpt", "print-file", "dist/index.d.mts"],
+]
