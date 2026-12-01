@@ -29,11 +29,7 @@ pub(crate) fn staging_dir(runtime_dir: &AbsolutePath, version: &str) -> Absolute
 /// Returns an error if the cache directory or an install lock cannot be read.
 pub async fn remove_abandoned_downloads() -> Result<usize, Error> {
     let cache_dir = get_cache_dir()?;
-    let mut entries = match tokio::fs::read_dir(&cache_dir).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
+    let Some(mut entries) = read_dir_if_exists(&cache_dir).await? else { return Ok(0) };
 
     let mut removed = 0;
     while let Some(entry) = entries.next_entry().await? {
@@ -74,7 +70,7 @@ async fn remove_unlocked_legacy_staging_dir(
 }
 
 async fn legacy_staging_version(dir: &AbsolutePath) -> Result<Option<Str>, Error> {
-    let mut entries = tokio::fs::read_dir(dir).await?;
+    let Some(mut entries) = read_dir_if_exists(dir).await? else { return Ok(None) };
     while let Some(entry) = entries.next_entry().await? {
         let file_name = entry.file_name();
         if let Some(version) = file_name.to_str().and_then(legacy_archive_version) {
@@ -97,7 +93,7 @@ fn legacy_archive_version(name: &str) -> Option<&str> {
 }
 
 async fn remove_unlocked_staging_dirs(runtime_dir: &AbsolutePath) -> Result<usize, Error> {
-    let mut entries = tokio::fs::read_dir(runtime_dir).await?;
+    let Some(mut entries) = read_dir_if_exists(runtime_dir).await? else { return Ok(0) };
     let mut removed = 0;
     while let Some(entry) = entries.next_entry().await? {
         let file_name = entry.file_name();
@@ -117,6 +113,16 @@ async fn remove_unlocked_staging_dirs(runtime_dir: &AbsolutePath) -> Result<usiz
     Ok(removed)
 }
 
+/// `None` when the dir is already gone, for example because another process
+/// finished or cleaned it up after it was listed.
+async fn read_dir_if_exists(path: &AbsolutePath) -> Result<Option<tokio::fs::ReadDir>, Error> {
+    match tokio::fs::read_dir(path).await {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub(crate) async fn remove_dir_best_effort(path: &AbsolutePath) -> bool {
     match tokio::fs::remove_dir_all(path).await {
         Ok(()) => true,
@@ -130,7 +136,16 @@ pub(crate) async fn remove_dir_best_effort(path: &AbsolutePath) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::legacy_archive_version;
+    use vt_path::AbsolutePathBuf;
+
+    use super::{legacy_archive_version, legacy_staging_version};
+
+    #[tokio::test]
+    async fn a_vanished_legacy_staging_dir_is_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let gone = AbsolutePathBuf::new(temp.path().join(".tmpGone")).unwrap();
+        assert_eq!(legacy_staging_version(&gone).await.unwrap(), None);
+    }
 
     #[test]
     fn reads_the_full_version_from_legacy_archive_names() {
