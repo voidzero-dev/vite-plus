@@ -95,7 +95,9 @@ impl ToolPathEnv {
         options: PrependOptions,
     ) -> io::Result<()> {
         let dir = dir.as_ref();
-        if !options.dedupe_anywhere || !env::split_paths(&self.path).any(|path| path == dir) {
+        if !options.dedupe_anywhere
+            || !self.has_entry(dir, vt_path::current_dir().ok().as_ref().map(|cwd| cwd.as_path()))
+        {
             let mut paths = vec![dir.to_path_buf()];
             paths.extend(env::split_paths(&self.path).filter(|path| path != dir));
             self.path = env::join_paths(paths)
@@ -103,6 +105,14 @@ impl ToolPathEnv {
         }
         self.tools.extend(tools.iter().map(|tool| (*tool).to_owned()));
         Ok(())
+    }
+
+    /// Whether a PATH entry names `dir`. A PATH lookup resolves a relative entry
+    /// against the current directory, so compare that resolved directory too.
+    fn has_entry(&self, dir: &Path, cwd: Option<&Path>) -> bool {
+        env::split_paths(&self.path).any(|entry| {
+            entry == dir || (entry.is_relative() && cwd.is_some_and(|cwd| cwd.join(&entry) == dir))
+        })
     }
 
     pub fn into_envs(self) -> [(&'static str, OsString); 2] {
@@ -203,6 +213,17 @@ mod tests {
         let envs = child.into_envs();
         assert_eq!(envs[0].1, path);
         assert_eq!(envs[1].1, "node,npm,npx");
+    }
+
+    #[test]
+    fn a_relative_entry_names_the_directory_it_resolves_to() {
+        let path = env::join_paths(["tools/bin", "/system/bin"]).unwrap();
+        let child = ToolPathEnv::new(path, "");
+        let cwd = Path::new("/project");
+        assert!(child.has_entry(Path::new("/project/tools/bin"), Some(cwd)));
+        assert!(child.has_entry(Path::new("/system/bin"), Some(cwd)));
+        assert!(!child.has_entry(Path::new("/other/tools/bin"), Some(cwd)));
+        assert!(!child.has_entry(Path::new("/project/tools/bin"), None));
     }
 
     #[test]

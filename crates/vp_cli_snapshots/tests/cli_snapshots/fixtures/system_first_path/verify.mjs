@@ -134,6 +134,28 @@ if (scenario === 'managed-node-later') {
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /system-npm-ran/);
   }
+} else if (scenario === 'relative-system-npm') {
+  // A system npm found through a relative PATH entry must not move that entry,
+  // and its node, ahead of the selected managed Node.js.
+  writeFileSync(
+    'package.json',
+    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
+  );
+  writeFileSync('.nvmrc', `${process.versions.node}\n`);
+  run(['env', 'on', 'node']);
+  const relativeNpm = 'relative-npm-bin';
+  mkdirSync(relativeNpm);
+  executable(
+    join(relativeNpm, 'npm'),
+    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.9.0; else node -p "\'npm-node:\' + process.version"; fi\n',
+  );
+  executable(join(relativeNpm, 'node'), '#!/bin/sh\necho shadowed-by-relative-npm-dir\nexit 1\n');
+  const result = spawnSync('vp', ['install'], {
+    env: { ...env, PATH: [relativeNpm, env.PATH].join(delimiter) },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, new RegExp(`npm-node:v${process.versions.node}`));
 } else if (scenario === 'system-npx') {
   // npm 6 runs `vp dlx` through npx. The npx must come from the selected
   // system npm, not from the managed Node.js bin directory first on PATH.
