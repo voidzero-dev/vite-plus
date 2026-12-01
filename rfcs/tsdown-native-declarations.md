@@ -14,7 +14,7 @@ The change does not replace `tsc` tasks, the editor's compiler, Vue/Volar integr
 
 ## Baseline
 
-| Component                                 | `main`                        | After [#3511](https://github.com/voidzero-dev/vite-plus/pull/3511) |
+| Component                                 | Before #3511                  | After [#3511](https://github.com/voidzero-dev/vite-plus/pull/3511) |
 | ----------------------------------------- | ----------------------------- | ------------------------------------------------------------------ |
 | `tsdown`, `@tsdown/css`, `@tsdown/exe`    | `0.23.4`                      | `0.23.7`                                                           |
 | Declaration plugin bundled through tsdown | `0.28.8`, no `tsrs` generator | `0.30.2`. The `tsrs` generator first ships in `0.29.0`.            |
@@ -125,7 +125,7 @@ The experimental release does not need performance or memory benchmarks, parity 
   - Top-level `dts.vue`, `build`, `incremental`, `parallel`, `eager`, and `newContext` are deprecated. The plugin moves them under `dts.tsc` at runtime with a warning, so migration only needs to remove warnings. [Plugin deprecations](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/options.ts#L411-L435)
   - `@yuku-toolchain/*` publishes no musl package, so check `yuku` loading on musl.
 - **Migration.** Rewrites that change the output layout, such as a separate declaration-only pack config or a generated pack tsconfig, start as report-only findings.
-- **Templates.** Remove `typescript` from plain TypeScript templates only after the gates pass, and only when their scripts, editor setup, and framework dependencies permit it.
+- **Templates.** [sxzz/tsdown-templates#20](https://github.com/sxzz/tsdown-templates/pull/20) moves the `vite:library` template that `vp create` downloads to the bundled `tsrs`. It removes `typescript` and sets `dts: true`, and it waits for a Vite+ release that includes this change. Other templates keep `typescript` until the gates pass and their scripts, editor setup, and framework dependencies permit its removal.
 - **Programmatic default** for `build()` from `vite-plus/pack`, until upstream request 1 lands.
 - **Several TypeScript versions in one process.** The plugin caches one classic compiler per process.
 
