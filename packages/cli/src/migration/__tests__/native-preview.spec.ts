@@ -226,33 +226,6 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
   });
 
-  it.each([
-    [
-      'rejects',
-      '5.0.x || 5.9.x',
-      { changed: false, warnings: [expect.stringContaining('Its dependency typedoc')] },
-      { typescript: '5.9.3', typedoc: '0.28.19', ...preview },
-    ],
-    [
-      'accepts',
-      '^5.0.0 || ~7.1.0-0',
-      { changed: true, warnings: [] },
-      { typescript: upgraded, typedoc: '0.28.19' },
-    ],
-  ])('checks a direct tool whose TypeScript peer %s the upgrade', (_, peer, result, deps) => {
-    const pkg = { devDependencies: { typescript: '5.9.3', typedoc: '0.28.19', ...preview } };
-    const manifest = write('package.json', pkg);
-    write('node_modules/typedoc/package.json', {
-      name: 'typedoc',
-      version: '0.28.19',
-      peerDependencies: { typescript: peer },
-    });
-    write('vite.config.ts', nativeConfig);
-
-    expect(migrate()).toEqual(result);
-    expect(readJsonFile(manifest)).toEqual({ devDependencies: deps });
-  });
-
   it('follows the Vite config that a member inherits from the workspace root', () => {
     write('package.json', { devDependencies: { 'vite-plus': '^1.6.0' } });
     write('vite.config.ts', nativeConfig);

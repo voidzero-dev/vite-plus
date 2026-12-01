@@ -79,26 +79,6 @@ function usesSourcemaps(project: Project, source: string): boolean {
   );
 }
 
-// A tool such as TypeDoc loads the TypeScript installation that satisfies its peer.
-function classicCompilerTool(project: Project): string | undefined {
-  for (const field of INSTALL_FIELDS) {
-    for (const name of Object.keys(project.pkg[field] ?? {})) {
-      if (name === 'typescript' || name === PREVIEW) {
-        continue;
-      }
-      const installed = detectPackageMetadata(project.dir, name);
-      const manifest = installed
-        ? readPackageJsonIfExists(path.join(installed.path, 'package.json'))
-        : undefined;
-      const peer = manifest?.peerDependencies?.typescript;
-      if (peer && normalizeRange(peer) && !satisfies(TYPESCRIPT, peer)) {
-        return name;
-      }
-    }
-  }
-  return undefined;
-}
-
 // TypeScript 7.0 already supplied the native CLI under the typescript package name.
 function usesClassicCompiler(
   dir: string,
@@ -175,35 +155,21 @@ function classicCompilerConsumer(
   compiler: Project,
   root: Project,
   projects: ReadonlyArray<Project>,
-): { file: string; reason: string } | undefined {
-  for (const project of projects) {
-    const { dir, file, pkg } = project;
+) {
+  return projects.find(({ dir, pkg }) => {
     if (dir !== compiler.dir && (compiler !== root || installField(pkg, 'typescript'))) {
-      continue;
+      return false;
     }
     const peer = pkg.peerDependencies?.typescript;
-    if (
+    return (
       (peer && !satisfies(TYPESCRIPT, peer)) ||
       sourceTreeMatches(dir, (source) =>
         /\b(?:from\s*|(?:import|require)\s*\(\s*)['"]typescript(?:\/lib\/typescript(?:\.js)?)?['"]/.test(
           source,
         ),
       )
-    ) {
-      return {
-        file,
-        reason: `This package needs classic TypeScript or declares a peer range that excludes ${TYPESCRIPT}.`,
-      };
-    }
-    const tool = classicCompilerTool(project);
-    if (tool) {
-      return {
-        file,
-        reason: `Its dependency ${tool} declares a TypeScript peer range that excludes ${TYPESCRIPT}.`,
-      };
-    }
-  }
-  return undefined;
+    );
+  });
 }
 
 /** Migrate only packages that selected the preview compiler for declaration emit. */
@@ -292,7 +258,7 @@ export function migrateNativePreviewPack(
     if (consumer) {
       reviewCompiler.add(compiler);
       warnings.push(
-        `Review ${displayRelative(consumer.file, workspace.rootDir)}. ${consumer.reason} Keep its compiler and point pack.dts.tsgo.moduleUrl at a separate TypeScript 7.1+ installation.`,
+        `Review ${displayRelative(consumer.file, workspace.rootDir)}. This package needs classic TypeScript or declares a peer range that excludes ${TYPESCRIPT}. Keep its compiler and point pack.dts.tsgo.moduleUrl at a separate TypeScript 7.1+ installation.`,
       );
     }
     const classicPack = classicPacks.get(compiler);
