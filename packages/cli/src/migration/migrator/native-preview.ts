@@ -24,7 +24,7 @@ import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { createCatalogDependencyResolver } from './catalog.ts';
 import type { DependencyBag } from './shared.ts';
-import { readPackageJsonIfExists, REMOVE_PACKAGES } from './shared.ts';
+import { declaresRuntimeDependency, readPackageJsonIfExists, REMOVE_PACKAGES } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 
 const PREVIEW = '@typescript/native-preview';
@@ -193,6 +193,15 @@ function installedCompiler(
   });
 }
 
+// Vite+ and its core alias accept the target version.
+const TOOLCHAIN_PACKAGES: ReadonlySet<string> = new Set([
+  'typescript',
+  PREVIEW,
+  'vite',
+  'vite-plus',
+]);
+const REPLACED_PACKAGES: ReadonlySet<string> = new Set(REMOVE_PACKAGES);
+
 type ClassicCheck = { reason?: string; unchecked: boolean };
 type ToolCheck = { tool?: string; unchecked: boolean };
 // `deferred` means that migration changed nothing and needs installed dependencies.
@@ -204,9 +213,12 @@ function classicCompilerTool(project: Project): ToolCheck {
   let unchecked = false;
   for (const field of INSTALL_FIELDS) {
     for (const name of Object.keys(project.pkg[field] ?? {})) {
-      // Vite+ and its core alias accept the target version. Migration removes the
-      // standalone tools that Vite+ replaces, such as tsdown.
-      if (['typescript', PREVIEW, 'vite', 'vite-plus', ...REMOVE_PACKAGES].includes(name)) {
+      // Migration removes a tool that Vite+ replaces, such as tsdown, unless the
+      // package also declares it at runtime.
+      if (
+        TOOLCHAIN_PACKAGES.has(name) ||
+        (REPLACED_PACKAGES.has(name) && !declaresRuntimeDependency(project.pkg, name))
+      ) {
         continue;
       }
       const installed = detectPackageMetadata(project.dir, name);

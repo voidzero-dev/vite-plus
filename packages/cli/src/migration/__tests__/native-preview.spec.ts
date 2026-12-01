@@ -395,6 +395,29 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
   });
 
+  it('checks the peer range of a tsdown that the package also declares as a peer', () => {
+    const manifest = write('package.json', {
+      devDependencies: { tsdown: '0.23.4', typescript: '5.9.3', ...preview },
+      peerDependencies: { tsdown: '^0.23.0' },
+    });
+    write('node_modules/tsdown/package.json', {
+      name: 'tsdown',
+      version: '0.23.4',
+      peerDependencies: { typescript: '^5.0.0 || ^6.0.0 || ~7.0.0' },
+    });
+    const config = write('vite.config.ts', nativeConfig);
+
+    expect(migrate()).toEqual({
+      changed: true,
+      warnings: [expect.stringContaining('because tsdown in package.json declares')],
+    });
+    expect(readJsonFile(manifest)).toEqual({
+      devDependencies: { tsdown: '0.23.4', typescript: '5.9.3' },
+      peerDependencies: { tsdown: '^0.23.0' },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
   it('follows the Vite config that a member inherits from the workspace root', () => {
     write('package.json', { devDependencies: { 'vite-plus': '^1.6.0' } });
     write('vite.config.ts', nativeConfig);
