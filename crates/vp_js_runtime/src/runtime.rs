@@ -1472,6 +1472,7 @@ mod tests {
                 let legacy = cache_dir.join(".tmpAbC123");
                 let legacy_in_progress = cache_dir.join(".tmpDeF456");
                 let legacy_unknown = cache_dir.join(".tmpGhI789");
+                let legacy_prerelease = cache_dir.join(".tmpJkL012");
                 let abandoned = node_dir.join(".20.0.0.staging");
                 let in_progress = node_dir.join(".22.0.0.staging");
                 let installed = node_dir.join("20.0.0");
@@ -1479,6 +1480,7 @@ mod tests {
                     (&legacy, "node-v20.0.0-linux-x64.tar.gz"),
                     (&legacy_in_progress, "node-v22.0.0-linux-x64.tar.gz"),
                     (&legacy_unknown, "partial"),
+                    (&legacy_prerelease, "node-v27.0.0-alpha.0-linux-x64.tar.gz"),
                     (&abandoned, "node-v20.0.0-linux-x64.tar.gz"),
                     (&in_progress, "node-v22.0.0-linux-x64.tar.gz"),
                     (&installed, "node"),
@@ -1488,11 +1490,21 @@ mod tests {
                 }
 
                 let _lock = lock_installation(&node_dir.join("22.0.0"), "22.0.0").await.unwrap();
+                let _prerelease_lock =
+                    lock_installation(&node_dir.join("27.0.0-alpha.0"), "27.0.0-alpha.0")
+                        .await
+                        .unwrap();
                 assert_eq!(crate::remove_abandoned_downloads().await.unwrap(), 2);
 
                 assert!(!tokio::fs::try_exists(&legacy).await.unwrap());
                 assert!(!tokio::fs::try_exists(&abandoned).await.unwrap());
-                for kept in [&legacy_in_progress, &legacy_unknown, &in_progress, &installed] {
+                for kept in [
+                    &legacy_in_progress,
+                    &legacy_unknown,
+                    &legacy_prerelease,
+                    &in_progress,
+                    &installed,
+                ] {
                     assert!(tokio::fs::try_exists(kept).await.unwrap(), "{kept:?} was removed");
                 }
             },

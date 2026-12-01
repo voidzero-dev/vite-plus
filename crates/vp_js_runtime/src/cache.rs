@@ -73,19 +73,23 @@ async fn legacy_staging_version(dir: &AbsolutePath) -> Result<Option<Str>, Error
     let mut entries = tokio::fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         let file_name = entry.file_name();
-        let version = file_name
-            .to_str()
-            .and_then(|name| name.strip_prefix("node-v"))
-            .and_then(|name| name.split_once('-'))
-            .map(|(version, _)| version)
-            .filter(|version| {
-                !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            });
-        if let Some(version) = version {
+        if let Some(version) = file_name.to_str().and_then(legacy_archive_version) {
             return Ok(Some(version.into()));
         }
     }
     Ok(None)
+}
+
+/// Version in a `node-v<version>-<os>-<arch>[-musl][.<ext>]` archive or
+/// extracted dir name. The platform is stripped from the end because a
+/// prerelease version such as `27.0.0-rc.1` contains `-` itself.
+fn legacy_archive_version(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("node-v")?;
+    let rest = [".tar.gz", ".zip"].iter().find_map(|ext| rest.strip_suffix(ext)).unwrap_or(rest);
+    let rest = rest.strip_suffix("-musl").unwrap_or(rest);
+    let mut parts = rest.rsplitn(3, '-');
+    let (_arch, os, version) = (parts.next()?, parts.next()?, parts.next()?);
+    (matches!(os, "darwin" | "linux" | "win") && !version.is_empty()).then_some(version)
 }
 
 async fn remove_unlocked_staging_dirs(runtime_dir: &AbsolutePath) -> Result<usize, Error> {
@@ -116,6 +120,29 @@ pub(crate) async fn remove_dir_best_effort(path: &AbsolutePath) -> bool {
         Err(error) => {
             tracing::warn!("Failed to remove {path:?}: {error}");
             false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::legacy_archive_version;
+
+    #[test]
+    fn reads_the_full_version_from_legacy_archive_names() {
+        for (name, version) in [
+            ("node-v24.22.1-linux-x64.tar.gz", Some("24.22.1")),
+            ("node-v24.22.1-darwin-arm64", Some("24.22.1")),
+            ("node-v24.22.1-win-x64.zip", Some("24.22.1")),
+            ("node-v24.22.1-linux-x64-musl.tar.gz", Some("24.22.1")),
+            ("node-v27.0.0-alpha.0.0.0-linux-x64.tar.gz", Some("27.0.0-alpha.0.0.0")),
+            ("node-v27.0.0-rc.1-win-arm64", Some("27.0.0-rc.1")),
+            ("node-v24.22.1.tar.gz", None),
+            ("node-v-linux-x64.tar.gz", None),
+            ("node-v24.22.1-plan9-x64.tar.gz", None),
+            ("partial", None),
+        ] {
+            assert_eq!(legacy_archive_version(name), version, "{name}");
         }
     }
 }
