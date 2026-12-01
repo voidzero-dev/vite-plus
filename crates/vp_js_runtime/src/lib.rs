@@ -53,6 +53,7 @@ mod provider;
 mod providers;
 mod runtime;
 
+pub use cache::remove_abandoned_downloads;
 pub use dev_engines::{
     nvmrc_version_spans, parse_node_version_content, read_node_version_file, read_nvmrc_file,
 };

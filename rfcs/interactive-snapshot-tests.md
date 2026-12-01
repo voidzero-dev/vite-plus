@@ -197,10 +197,7 @@ name = "app_root_interactive_picker"
 vp = "global"
 comment = "Bare `vp dev` at a workspace root opens the package picker; arrow-down selects the web app, ctrl-c on the next prompt exits cleanly."
 steps = [
-  { argv = [
-    "vp",
-    "dev",
-  ], interactions = [
+  { argv = ["vp", "dev"], interactions = [
     { "expect-milestone" = "select:app-target:0" },
     { "write-key" = "down" },
     { "expect-milestone" = "select:app-target:1" },

@@ -110,6 +110,22 @@ describe('rewriteRolldownBindingRequires', () => {
     expect(rewritten.guardRewrites).toBe(1);
   });
 
+  it("handles Rolldown 1.3.4's lazy __require() calls", () => {
+    // Rolldown 1.3.4 builds its loader with a lazy `(__require())` helper.
+    const lazyFixture = loaderFixture.replaceAll('__require(', '(/* @__PURE__ */ __require())(');
+    const lazy = rewriteRolldownBindingRequires(lazyFixture, {
+      packageName: PACKAGE_NAME,
+      platformSuffixes,
+      version: VERSION,
+    });
+    expect(lazy.specifierRewrites).toBe(result.specifierRewrites);
+    expect(lazy.guardRewrites).toBe(result.guardRewrites);
+    expect(lazy.source).toContain(
+      '(/* @__PURE__ */ __require())("@voidzero-dev/vite-plus-darwin-arm64/package.json").version',
+    );
+    expect(lazy.source.match(/bindingPackageVersion !== "9\.9\.9"/g)).toHaveLength(3);
+  });
+
   it('is stable when applied twice', () => {
     const second = rewriteRolldownBindingRequires(result.source, {
       packageName: PACKAGE_NAME,

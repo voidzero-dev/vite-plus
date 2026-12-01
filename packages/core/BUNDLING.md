@@ -233,7 +233,6 @@ dist/
 │   ├── config.mjs
 │   ├── experimental-index.mjs
 │   ├── filter-index.mjs
-│   ├── parallel-plugin.mjs
 │   ├── parse-ast-index.mjs
 │   ├── plugins-index.mjs
 │   └── ...
@@ -276,7 +275,6 @@ dist/
 | `./rolldown/config`             | `./dist/rolldown/config.mjs`             | Rolldown config helpers |
 | `./rolldown/experimental`       | `./dist/rolldown/experimental-index.mjs` | Experimental features   |
 | `./rolldown/filter`             | `./dist/rolldown/filter-index.mjs`       | Filter utilities        |
-| `./rolldown/parallelPlugin`     | `./dist/rolldown/parallel-plugin.mjs`    | Parallel plugin support |
 | `./rolldown/parseAst`           | `./dist/rolldown/parse-ast-index.mjs`    | AST parsing             |
 | `./rolldown/plugins`            | `./dist/rolldown/plugins-index.mjs`      | Built-in plugins        |
 | `./rolldown/pluginutils`        | `./dist/pluginutils/index.js`            | Plugin utilities        |
