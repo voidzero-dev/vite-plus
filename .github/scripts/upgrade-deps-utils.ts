@@ -69,13 +69,14 @@ export function selectNativeDtsTypeScript(
   if (typeof peerRange !== 'string' || peerRange.trim() === '') {
     throw new Error(`Missing peerDependencies.typescript in ${pluginPath}`);
   }
-  // The `-0` lower bounds in the plugin's range accept prereleases of each line.
+  // Accept prereleases for the minimum only. The plugin's peer range must accept the
+  // release under standard semver matching, which npm applies to peer dependencies.
   const options = { includePrerelease: true };
   for (const tags of TYPESCRIPT_RELEASE_TAGS) {
     const releases = tags
       .flatMap((tag) => distTags[tag] ?? [])
       .filter((version) => satisfies(version, NATIVE_DTS_TYPESCRIPT_RANGE, options));
-    const version = findMaxSatisfying(releases, peerRange, options);
+    const version = findMaxSatisfying(releases, peerRange);
     if (version) {
       return version;
     }
