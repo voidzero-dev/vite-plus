@@ -4,7 +4,7 @@ vp = "global"
 local-registry = true
 comment = "The root's direct Vitest and the utility package's bundled Vitest must share the app's core and runner, and test tasks must cache."
 steps = [
-  { argv = ["vpt", "json-edit", "package.json", "devDependencies.@vitest/ui", "5.1.1"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-identity.mjs"],
@@ -22,7 +22,7 @@ comment = "The pnpm 10 upgrade preserves the utility package's public Vite peer 
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
-  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.1"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-identity.mjs"],
@@ -42,10 +42,10 @@ steps = [
   { argv = ["vpt", "replace-file-content", "pnpm-workspace.yaml", "autoInstallPeers: true", "autoInstallPeers: false\nresolvePeersFromWorkspaceRoot: false"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependenciesMeta.vite.optional", "true"], snapshot = false },
-  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.1"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   # Core has an optional tsrs peer. Match the version supplied by vite-plus so
   # this case isolates the effect of the workspace member's optional Vite peer.
-  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-beta.tsrs5"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-beta.tsrs7"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["vpt", "grep-file", "pnpm-lock.yaml", "autoInstallPeers: false"],

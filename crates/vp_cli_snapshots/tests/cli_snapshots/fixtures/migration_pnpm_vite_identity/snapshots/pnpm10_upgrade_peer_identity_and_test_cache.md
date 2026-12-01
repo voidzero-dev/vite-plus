@@ -8,7 +8,7 @@ The pnpm 10 upgrade preserves the utility package's public Vite peer range and r
 ## `vpt json-edit packages/utils/package.json peerDependencies.vite ^7`
 
 
-## `vpt json-edit packages/utils/package.json devDependencies.@vitest/ui 5.1.1`
+## `vpt json-edit packages/utils/package.json devDependencies.@vitest/ui 5.1.2`
 
 
 ## `vp migrate --no-interactive`

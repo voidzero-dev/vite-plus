@@ -2,7 +2,7 @@
 
 A config that still throws after install keeps the upstream Vitest import and its Vite peer. Rerunning migration does not reinstall.
 
-## `vpt json-edit package.json devDependencies.vitest 5.1.1`
+## `vpt json-edit package.json devDependencies.vitest 5.1.2`
 
 
 ## `vpt write-file vite.config.ts 'export default () => { throw new Error('\''missing project setting'\''); };

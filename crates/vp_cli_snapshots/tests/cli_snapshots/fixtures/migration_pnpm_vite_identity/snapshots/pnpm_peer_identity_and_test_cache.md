@@ -2,7 +2,7 @@
 
 The root's direct Vitest and the utility package's bundled Vitest must share the app's core and runner, and test tasks must cache.
 
-## `vpt json-edit package.json devDependencies.@vitest/ui 5.1.1`
+## `vpt json-edit package.json devDependencies.@vitest/ui 5.1.2`
 
 
 ## `vp migrate --full --no-interactive --no-hooks --no-agent --no-editor`

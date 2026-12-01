@@ -44,7 +44,6 @@ import {
   supportsCatalog,
   bunSupportsCatalog,
   pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
-  pnpmWorkspaceTsrsTrustPolicyExceptionPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   readPnpmWorkspaceCatalogDependencyResolver,
@@ -819,8 +818,7 @@ export function detectVitePlusBootstrapPending(
         readPnpmWorkspacePeerDependencyRules(projectPath),
         pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
       ) ||
-      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
-      pnpmWorkspaceTsrsTrustPolicyExceptionPending(projectPath)
+      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
     );
   }
 
@@ -1214,7 +1212,6 @@ export function ensureVitePlusBootstrap(
         ecosystemCatalogReferencesPending ||
         !pnpmWorkspaceExoticSubdepsSettingSatisfied(projectPath) ||
         pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
-        pnpmWorkspaceTsrsTrustPolicyExceptionPending(projectPath) ||
         workspaceCatalogVitePlusDependencyPending(
           projectPath,
           workspaceInfo.packages,

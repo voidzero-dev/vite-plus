@@ -2,7 +2,7 @@
 
 Skipping dependency installation still supplies the retained Vitest peer for a later pnpm install.
 
-## `vpt json-edit package.json devDependencies.vitest 5.1.1`
+## `vpt json-edit package.json devDependencies.vitest 5.1.2`
 
 
 ## `vpt write-file vite.config.ts 'export default () => { throw new Error('\''missing project setting'\''); };

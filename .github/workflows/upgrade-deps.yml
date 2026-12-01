@@ -263,8 +263,6 @@ jobs:
 
             Use `versions.json` to find snapshots that print an upgraded dependency's
             version. Run each affected case with `just snapshot-test <case>`. When
-            `tsrs` changes, include `migration_monorepo_pnpm`, which prints the
-            bundled version in `trustPolicyExclude`. When
             `typescript (native-preview migration)` changes, include
             `migration_pack_native_preview`. Keep fixture-supplied versions.
             If the diff shows only expected cosmetic changes, such as the recorded

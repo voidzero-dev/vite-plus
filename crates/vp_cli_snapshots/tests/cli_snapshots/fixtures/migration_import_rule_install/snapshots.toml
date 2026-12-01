@@ -48,7 +48,7 @@ local-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 comment = "A config that still throws after install keeps the upstream Vitest import and its Vite peer. Rerunning migration does not reinstall."
 steps = [
-  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.1"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.2"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "export default () => { throw new Error('missing project setting'); };\n"], snapshot = false },
   { argv = ["vpt", "write-file", ".pnpmfile.cjs", "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'install-requested'), 'install');\nmodule.exports = {};\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
@@ -70,7 +70,7 @@ local-registry = true
 env = { VP_SKIP_INSTALL = "1" }
 comment = "Skipping dependency installation still supplies the retained Vitest peer for a later pnpm install."
 steps = [
-  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.1"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.2"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "export default () => { throw new Error('missing project setting'); };\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
   ["vpt", "stat-file", "node_modules", "--assert", "missing"],
