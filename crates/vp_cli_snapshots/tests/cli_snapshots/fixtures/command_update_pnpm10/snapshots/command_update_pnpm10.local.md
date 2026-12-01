@@ -26,7 +26,7 @@ Options:
   -P, --prod                       Update dependencies (production)
   -i, --interactive                Interactive mode
       --no-optional                Exclude optionalDependencies
-      --no-save                    Update lockfile only, don't modify package.json
+      --no-save                    Request native no-save behavior.
       --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                       Print help
 ```
