@@ -34,8 +34,7 @@ node_modules: missing
   "scripts": {
     "build": "vp build"
   },
-  "type": "module",
-  "_vpProvisionalVitePeer": "catalog:"
+  "type": "module"
 }
 ```
 

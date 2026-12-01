@@ -85,7 +85,9 @@ test("application", () => {});
   "name": "app",
   "private": true,
   "type": "module",
-  "devDependencies": {}
+  "devDependencies": {
+    "vite": "catalog:"
+  }
 }
 ```
 

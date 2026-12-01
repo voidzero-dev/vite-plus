@@ -1,6 +1,6 @@
 # retry_after_failed_install
 
-A failed install leaves the Vite peer undecided. The next migration retries, reads the library metadata, and removes the provisional Vitest.
+After an install fails, the manifest already provides Vite for a manual install. Vitest then resolves to the runner used by Vite+.
 
 ## `vpt write-file .pnpmfile.cjs 'throw new Error('\''intentional install failure'\'');
 '`
@@ -39,6 +39,7 @@ warn: Dependency installation failed (exit code 1). Run `vp install` manually in
   "packageManager": "pnpm@10.33.0",
   "devDependencies": {
     "library": "file:./library",
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   }
@@ -48,29 +49,10 @@ warn: Dependency installation failed (exit code 1). Run `vp install` manually in
 ## `vpt rm .pnpmfile.cjs`
 
 
-## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
+## `vp install --no-frozen-lockfile --ignore-scripts`
 
 
-## `vpt stat-file node_modules/library/package.json --assert file`
-
-```
-node_modules/library/package.json: file
-```
-
-## `pnpm install --frozen-lockfile --ignore-scripts`
-
-
-## `vpt print-file package.json`
+## `node -e 'const { createRequire } = require('\''node:module'\''); const cli = createRequire(require.resolve('\''vite-plus/package.json'\'')); require('\''node:assert/strict'\'').equal(require.resolve('\''vitest'\''), cli.resolve('\''vitest'\''));'`
 
 ```
-{
-  "name": "missing-peer-metadata",
-  "private": true,
-  "type": "module",
-  "devDependencies": {
-    "library": "file:./library",
-    "vite-plus": "catalog:"
-  },
-  "packageManager": "pnpm@10.33.0"
-}
 ```

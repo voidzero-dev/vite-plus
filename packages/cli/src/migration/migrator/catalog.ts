@@ -68,7 +68,6 @@ import {
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
   findDeclaredSpec,
-  PROVISIONAL_VITE_PEER,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
   pinnedPackageManagerVersion,
@@ -747,18 +746,6 @@ export function setDirectViteEdge(
   Object.assign(target, Object.fromEntries(entries));
 }
 
-export function clearProvisionalVitePeer(pkg: DependencyBag, keepVite: boolean): boolean {
-  const spec = pkg[PROVISIONAL_VITE_PEER];
-  if (typeof spec !== 'string') {
-    return false;
-  }
-  if (!keepVite && pkg.devDependencies?.vite === spec) {
-    delete pkg.devDependencies.vite;
-  }
-  delete pkg[PROVISIONAL_VITE_PEER];
-  return true;
-}
-
 // pnpm can auto-install upstream Vite for a package-local Vitest despite the
 // workspace override. Supply the same Vite peer as vite-plus so both resolve
 // to one Vitest instance (#3619).
@@ -767,7 +754,6 @@ export function ensurePnpmVitestVitePeer(
   packageManager: PackageManager,
   supportCatalog: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
-  provisional = false,
 ): void {
   if (
     packageManager === PackageManager.pnpm &&
@@ -779,9 +765,6 @@ export function ensurePnpmVitestVitePeer(
     )
   ) {
     setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
-    if (provisional) {
-      pkg[PROVISIONAL_VITE_PEER] = pkg.devDependencies?.vite;
-    }
   }
 }
 

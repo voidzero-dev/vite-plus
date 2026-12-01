@@ -45,8 +45,6 @@ import {
   bunSupportsCatalog,
   pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   pnpmWorkspaceTsrsTrustPolicyExceptionPending,
-  detectRequiredVitestPeer,
-  clearProvisionalVitePeer,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   readPnpmWorkspaceCatalogDependencyResolver,
@@ -74,7 +72,6 @@ import type {
   PnpmPackageJsonSettings,
 } from './shared.ts';
 import {
-  PROVISIONAL_VITE_PEER,
   BROWSER_PROVIDER_PEER_DEPS,
   hasProviderPeerDependency,
   resolveProviderPeerSpec,
@@ -91,7 +88,6 @@ import {
 } from './shared.ts';
 
 export type BootstrapPackageJson = {
-  [PROVISIONAL_VITE_PEER]?: string;
   workspaces?: NpmWorkspaces;
   overrides?: JsonObject;
   resolutions?: Record<string, string>;
@@ -310,20 +306,11 @@ function reconcileVitePlusBootstrapPackage(
   // Catalog entries that migration keeps or adds. An installed provider references one added for a sibling.
   catalogAdditions: ReadonlySet<string> = new Set(),
   retainedImportDependencies?: RetainedImportDependencies,
-  importRulesUnresolved = false,
 ): boolean {
   const before = JSON.stringify(pkg);
-  const retainedVitestImport = retainedImportDependencies?.vitest.has(projectPath);
-  const requiredPeer = detectRequiredVitestPeer(projectPath, pkg);
-  const confirmedVitest =
-    (retainedVitestImport && !importRulesUnresolved) ||
-    projectUsesVitestDirectly(projectPath, pkg, requiredPeer === true);
-  const usesVitest = confirmedVitest || retainedVitestImport || requiredPeer === 'unknown';
-  const provisional = packageManager === PackageManager.pnpm && usesVitest && !confirmedVitest;
-  // Inspect the original spec before normalization. A user edit ends ownership.
-  if (!provisional || pkg[PROVISIONAL_VITE_PEER] !== pkg.devDependencies?.vite) {
-    clearProvisionalVitePeer(pkg, packageManager === PackageManager.pnpm && usesVitest);
-  }
+  const usesVitest =
+    retainedImportDependencies?.vitest.has(projectPath) ||
+    projectUsesVitestDirectly(projectPath, pkg);
   ensureVitePlusDependencySpecs(pkg, vitePlusVersion, ensureVitePlus);
 
   const installGroups = [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies];
@@ -486,13 +473,7 @@ function reconcileVitePlusBootstrapPackage(
     }
   }
 
-  ensurePnpmVitestVitePeer(
-    pkg,
-    packageManager,
-    supportCatalog,
-    catalogDependencyResolver,
-    provisional,
-  );
+  ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
   return before !== JSON.stringify(pkg);
 }
 
@@ -567,31 +548,6 @@ function someBootstrapProjectPackageJson(
   });
 }
 
-export function workspaceHasProvisionalVitePeer(
-  rootDir: string,
-  packages?: Array<WorkspacePackage>,
-): boolean {
-  return someBootstrapProjectPackageJson(
-    rootDir,
-    packages,
-    (pkg) => typeof pkg[PROVISIONAL_VITE_PEER] === 'string',
-  );
-}
-
-export function rollBackProvisionalVitePeers(
-  rootDir: string,
-  packages?: Array<WorkspacePackage>,
-): void {
-  for (const project of bootstrapProjectPaths(rootDir, packages)) {
-    const manifest = path.join(project, 'package.json');
-    if (fs.existsSync(manifest)) {
-      editJsonFile<BootstrapPackageJson>(manifest, (pkg) =>
-        clearProvisionalVitePeer(pkg, false) ? pkg : undefined,
-      );
-    }
-  }
-}
-
 function workspaceVitestEcosystemCatalogReferencesPending(
   rootDir: string,
   packages: Array<WorkspacePackage> | undefined,
@@ -661,7 +617,6 @@ export function detectVitePlusBootstrapPending(
   packages?: Array<WorkspacePackage>,
   packageManagerVersion?: string,
   retainedImportDependencies?: RetainedImportDependencies,
-  importRulesUnresolved = false,
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -745,7 +700,6 @@ export function detectVitePlusBootstrapPending(
         catalogDependencyResolver,
         catalogAdditions,
         retainedImportDependencies,
-        importRulesUnresolved,
       )
     ) {
       return true;
@@ -1003,7 +957,6 @@ export function ensureVitePlusBootstrap(
   workspaceInfo: WorkspaceInfo,
   report?: MigrationReport,
   retainedImportDependencies?: RetainedImportDependencies,
-  importRulesUnresolved = false,
 ): VitePlusBootstrapResult {
   const projectPath = workspaceInfo.rootDir;
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -1119,7 +1072,6 @@ export function ensureVitePlusBootstrap(
       catalogDependencyResolver,
       catalogAdditions,
       retainedImportDependencies,
-      importRulesUnresolved,
     );
 
     if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -1220,7 +1172,6 @@ export function ensureVitePlusBootstrap(
           catalogDependencyResolver,
           catalogAdditions,
           retainedImportDependencies,
-          importRulesUnresolved,
         );
         if (
           yarnHoisting &&

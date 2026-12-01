@@ -1,6 +1,6 @@
 # migration_pnpm_missing_peer_metadata
 
-A clean checkout drops both direct Vitest and its Vite peer once the installed library proves it needs neither.
+A clean checkout supplies Vite immediately. A subsequent migration drops redundant Vitest, keeps Vite, and then leaves the lockfile and installation alone.
 
 ## `vpt stat-file node_modules --assert missing`
 
@@ -20,16 +20,35 @@ node_modules: missing
   "type": "module",
   "devDependencies": {
     "library": "file:./library",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  },
+  "packageManager": "pnpm@10.33.0"
+}
+```
+
+## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
+
+
+## `vpt print-file package.json`
+
+```
+{
+  "name": "missing-peer-metadata",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "library": "file:./library",
+    "vite": "catalog:",
     "vite-plus": "catalog:"
   },
   "packageManager": "pnpm@10.33.0"
 }
 ```
 
-## `node --input-type=module -e 'import pkg from '\''./package.json'\'' with { type: '\''json'\'' }; import assert from '\''node:assert/strict'\''; assert.deepEqual(Object.keys(pkg.devDependencies).sort(), ['\''library'\'', '\''vite-plus'\'']);'`
+## `vpt cp pnpm-lock.yaml lockfile.before`
 
-```
-```
 
 ## `pnpm install --frozen-lockfile --ignore-scripts`
 
@@ -45,4 +64,9 @@ node_modules: missing
 
 ```
 install-requested: missing
+```
+
+## `node -e 'const fs = require('\''node:fs'\''); require('\''node:assert/strict'\'').deepEqual(fs.readFileSync('\''pnpm-lock.yaml'\''), fs.readFileSync('\''lockfile.before'\''));'`
+
+```
 ```

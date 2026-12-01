@@ -33,8 +33,7 @@ module.exports = {};
   "scripts": {
     "build": "vp build"
   },
-  "type": "module",
-  "_vpProvisionalVitePeer": "catalog:"
+  "type": "module"
 }
 ```
 

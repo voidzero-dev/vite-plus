@@ -432,35 +432,18 @@ function projectListsVitestEcosystemDep(pkg: {
   );
 }
 
-// A pnpm bin shim can expose the CLI's own Vitest via NODE_PATH even on a
-// clean checkout. Only the project's install (including a hoisted copy) can
-// establish that a missing optional dependency was skipped on this platform.
-function projectHasInstalledVitest(projectPath: string): boolean {
-  for (let dir = path.resolve(projectPath); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, 'node_modules', 'vitest', 'package.json'))) {
-      return true;
-    }
-    if (fs.existsSync(path.join(dir, '.pnp.cjs'))) {
-      return !!detectPackageMetadata(projectPath, 'vitest');
-    }
-    if (path.dirname(dir) === dir) {
-      return false;
-    }
-  }
-}
-
 // Detect installed dependencies whose package metadata declares a required
 // Vitest peer. Package names are not authoritative: integrations such as
 // `vite-plugin-gherkin` require Vitest without containing "vitest" in their
 // own name. Optional peers do not require package-local provisioning.
-export function detectRequiredVitestPeer(
+export function projectListsRequiredVitestPeer(
   projectPath: string,
   pkg: {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
   },
-): boolean | 'unknown' {
+): boolean {
   const installGroups = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
   const hasExistingVitest = installGroups.some(
     (dependencies) => dependencies?.vitest !== undefined,
@@ -477,16 +460,11 @@ export function detectRequiredVitestPeer(
     dependencyNames.delete(name);
   }
   let metadataUnavailable = false;
-  let optionalMissing = false;
 
   for (const name of dependencyNames) {
     const metadata = detectPackageMetadata(projectPath, name);
     if (!metadata) {
-      if (pkg.optionalDependencies?.[name] !== undefined) {
-        optionalMissing = true;
-      } else {
-        metadataUnavailable = true;
-      }
+      metadataUnavailable = true;
       continue;
     }
     try {
@@ -504,15 +482,12 @@ export function detectRequiredVitestPeer(
       metadataUnavailable = true;
     }
   }
-  // Unknown peer requirements justify retaining an existing Vitest on a clean
-  // checkout. An absent optional is expected once the project is installed.
-  if (
-    hasExistingVitest &&
-    (metadataUnavailable || (optionalMissing && !projectHasInstalledVitest(projectPath)))
-  ) {
-    return 'unknown';
-  }
-  return false;
+  // A clean checkout may not have node_modules/.pnp metadata yet. If the user
+  // already carries a direct Vitest while any dependency's peer contract is
+  // unknown, preserve it rather than risk removing the provider for an
+  // arbitrary integration such as vite-plugin-gherkin. A later migration with
+  // complete metadata can safely remove a genuinely redundant pin.
+  return metadataUnavailable && hasExistingVitest;
 }
 
 // True iff the project uses vitest DIRECTLY — via a dependency that is expected
@@ -543,7 +518,7 @@ export function projectUsesVitestDirectly(
 ): boolean {
   return (
     projectListsVitestEcosystemDep(pkg) ||
-    (requiredVitestPeer ?? detectRequiredVitestPeer(projectPath, pkg) !== false) ||
+    (requiredVitestPeer ?? projectListsRequiredVitestPeer(projectPath, pkg)) ||
     // Browser packages declared only as peers still become direct installs:
     // rewritePackageJson/reconcileVitePlusBootstrapPackage promote opt-in
     // providers into devDependencies and treat the bundled browser packages as
