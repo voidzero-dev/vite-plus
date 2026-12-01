@@ -43,7 +43,7 @@ import {
   pnpmSupportsWorkspaceSettings,
   prepareOxlintConfigs,
   supportsCatalog,
-  projectListsRequiredVitestPeer,
+  detectRequiredVitestPeer,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   removeLintStagedFromPackageJson,
@@ -169,8 +169,8 @@ export function rewriteStandaloneProject(
   }>(packageJsonPath, (pkg) => {
     shouldAllowBrowserProviderBuilds =
       hasOwnWebdriverioDependency(pkg) || usesWebdriverioProvider(projectPath);
-    const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    usesVitest = projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
+    const requiredVitestPeer = detectRequiredVitestPeer(projectPath, pkg);
+    usesVitest = projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer !== false, true, {
       browserMode,
       retainedModule: retainedVitestModule,
     });
@@ -628,7 +628,7 @@ export function rewriteMonorepoProject(
     scripts?: Record<string, string>;
     installConfig?: { hoistingLimits?: string };
   }>(packageJsonPath, (pkg) => {
-    const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
+    const requiredVitestPeer = detectRequiredVitestPeer(projectPath, pkg);
     // Compute the browser-mode and retained-module source scans once and reuse
     // them across rewritePackageJson and projectUsesVitestDirectly: the scans do
     // not depend on package.json and nothing mutates the source tree between
@@ -646,7 +646,7 @@ export function rewriteMonorepoProject(
       catalogDependencyResolver,
       browserMode,
       collectProviderSourceModes(projectPath),
-      projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
+      projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer !== false, true, {
         browserMode,
         retainedModule: retainedVitestModule,
       }),

@@ -49,7 +49,6 @@ import type {
   NodeVersionManagerDetection,
   VitestV5MigrationPlan,
   RetainedImportDependencies,
-  VitePeerDeferral,
 } from './migrator.ts';
 import {
   addFrameworkShim,
@@ -77,6 +76,8 @@ import {
   detectYarnPnpMode,
   DISABLED_IMPORT_RULE_CONFIG,
   ensureVitePlusBootstrap,
+  workspaceHasProvisionalVitePeer,
+  rollBackProvisionalVitePeers,
   finalizeCoreMigrationForExistingVitePlus,
   finishVitestV5Migration,
   formatVitestV5Findings,
@@ -1032,41 +1033,49 @@ async function executeMigrationPlan(
     plan.packageManager === PackageManager.npm
       ? prepareNpmViteAliasReinstall(workspaceInfo.rootDir, getWorkspaceProjectPaths(workspaceInfo))
       : undefined;
-  updateMigrationProgress('Installing dependencies');
-  const finalInstallSummary = await runViteInstall(
+  // The initial install is best-effort. A failure here must not override the
+  // result of installing the migrated manifest.
+  let installDurationMs = handleInstallResult(
+    initialInstallSummary,
     workspaceInfo.rootDir,
-    interactive,
-    installArgs,
+    report,
     {
+      propagateExitCode: false,
+    },
+  );
+  async function installMigratedDependencies() {
+    const installSummary = await runViteInstall(workspaceInfo.rootDir, interactive, installArgs, {
       silent: true,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-    },
-  );
-  if (finalInstallSummary.status === 'failed') {
+    });
+    installDurationMs += handleInstallResult(installSummary, workspaceInfo.rootDir, report);
+    return installSummary.status;
+  }
+  updateMigrationProgress('Installing dependencies');
+  let installStatus = await installMigratedDependencies();
+  if (
+    workspaceInfo.packageManager === PackageManager.pnpm &&
+    installStatus === 'installed' &&
+    workspaceHasProvisionalVitePeer(workspaceInfo.rootDir, workspaceInfo.packages)
+  ) {
+    const retained = collectRetainedImportDependencies(workspaceInfo, importRuleConfig);
+    if (ensureVitePlusBootstrap(workspaceInfo, report, retained).changed) {
+      installStatus = await installMigratedDependencies();
+    }
+  }
+  if (installStatus === 'failed') {
+    if (workspaceInfo.packageManager === PackageManager.pnpm) {
+      rollBackProvisionalVitePeers(workspaceInfo.rootDir, workspaceInfo.packages);
+    }
     npmReinstallPreparation?.restore();
   } else {
     npmReinstallPreparation?.commit();
   }
 
   clearMigrationProgress();
-  // Process the initial install first so the final install's exit code "wins":
-  // if the initial install failed but the final install succeeded, the
-  // migration should still report success (exit 0). The initial call opts out
-  // of exitCode propagation; only the final call may flip process.exitCode.
-  const initialInstallDurationMs = handleInstallResult(
-    initialInstallSummary,
-    workspaceInfo.rootDir,
-    report,
-    { propagateExitCode: false },
-  );
-  const finalInstallDurationMs = handleInstallResult(
-    finalInstallSummary,
-    workspaceInfo.rootDir,
-    report,
-  );
   if (
-    finalInstallSummary.status === 'installed' &&
+    installStatus === 'installed' &&
     canFormatWithOxfmt(plan.hasPrettierDependency, report.prettierMigrated)
   ) {
     await formatMigratedProject(workspaceInfo.rootDir, interactive, report, {
@@ -1074,8 +1083,8 @@ async function executeMigrationPlan(
     });
   }
   return {
-    installDurationMs: initialInstallDurationMs + finalInstallDurationMs,
-    finalInstallOk: finalInstallSummary.status === 'installed',
+    installDurationMs,
+    finalInstallOk: installStatus === 'installed',
     packageManagerVersion: downloadResult.version,
     report,
   };
@@ -1197,13 +1206,17 @@ async function main() {
     let packageManager = workspaceInfoOptional.packageManager;
     let downloadedPackageManager: WorkspaceInfo['downloadPackageManager'] | undefined;
     let packageManagerVersion = workspaceInfoOptional.packageManagerVersion;
-    const bootstrapPending = (dependencies: RetainedImportDependencies) =>
+    const bootstrapPending = (
+      dependencies: RetainedImportDependencies,
+      unresolved = importRuleConfig === null,
+    ) =>
       detectVitePlusBootstrapPending(
         workspaceInfoOptional.rootDir,
         packageManager,
         workspaceInfoOptional.packages,
         packageManagerVersion,
         dependencies,
+        unresolved,
       );
     const vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);
     async function ensureExistingPackageManager() {
@@ -1380,7 +1393,7 @@ async function main() {
       nodeUpgrades > 0;
     async function reconcileBootstrap(
       dependencies: RetainedImportDependencies,
-      deferVitePeers?: VitePeerDeferral,
+      importRulesUnresolved: boolean,
     ): Promise<boolean> {
       const resolved = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring package manager');
@@ -1388,21 +1401,16 @@ async function main() {
         { ...workspaceInfoOptional, ...resolved },
         report,
         dependencies,
-        deferVitePeers,
+        importRulesUnresolved,
       ).changed;
     }
     if (vitePlusBootstrapPending) {
       const changed = await reconcileBootstrap(
         retainedImportDependencies,
-        importRuleConfig === null ? 'imports-and-metadata' : 'metadata',
+        importRuleConfig === null,
       );
       didMigrate ||= changed;
-      // A deferred peer can be the only pending change, including on a retry
-      // after an interrupted install. Install to read its dependency metadata.
-      needsInstall ||=
-        changed ||
-        importRuleConfig === null ||
-        (packageManager === PackageManager.pnpm && bootstrapPending(retainedImportDependencies));
+      needsInstall ||= changed || importRuleConfig === null;
     }
 
     let fixBaseUrl = false;
@@ -1711,6 +1719,12 @@ async function main() {
       if (installSummary.status === 'failed') {
         clearMigrationProgress();
         npmReinstallPreparation?.restore();
+        if (packageManager === PackageManager.pnpm) {
+          rollBackProvisionalVitePeers(
+            workspaceInfoOptional.rootDir,
+            workspaceInfoOptional.packages,
+          );
+        }
       } else {
         npmReinstallPreparation?.commit();
       }
@@ -1745,6 +1759,7 @@ async function main() {
     }
 
     let resolvedDependencies = retainedImportDependencies;
+    let importRulesUnresolved = importRuleConfig === null;
     let recheckBootstrap = packageManager === PackageManager.pnpm;
     if (importRuleConfig === null) {
       let resolvedImportRuleConfig: string | null = null;
@@ -1760,6 +1775,7 @@ async function main() {
           resolvedImportRuleConfig,
         );
         recheckBootstrap = true;
+        importRulesUnresolved = false;
       }
       updateMigrationProgress('Rewriting toolchain imports across the workspace');
       didMigrate =
@@ -1768,14 +1784,14 @@ async function main() {
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
     }
-    // A skipped install still needs a complete manifest for the caller's next
-    // pnpm install. Only an install failure should leave these peers deferred.
+    // A successful install can settle a provisional peer. A skipped install
+    // retains its ownership record until the next migration has metadata.
     if (
       needsInstall &&
       finalInstallOk &&
       recheckBootstrap &&
-      bootstrapPending(resolvedDependencies) &&
-      (await reconcileBootstrap(resolvedDependencies))
+      bootstrapPending(resolvedDependencies, importRulesUnresolved) &&
+      (await reconcileBootstrap(resolvedDependencies, importRulesUnresolved))
     ) {
       didMigrate = true;
       await installExistingDependencies('Installing reconciled dependencies');

@@ -36,10 +36,65 @@ steps = [
 name = "skip_install_without_peer_metadata"
 vp = "local"
 local-registry = true
-env = { VP_SKIP_INSTALL = "1" }
+unset-env = ["VP_SKIP_INSTALL"]
 comment = "When installation is skipped and the library's peer requirements are unknown, the manifest supplies both Vitest and Vite for the caller's install."
 steps = [
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], envs = [["VP_SKIP_INSTALL", "1"]], snapshot = false },
   ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  ["vpt", "print-file", "package.json"],
+  { argv = ["pnpm", "install", "--no-frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "strict_peers_without_auto_install"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A library with a required Vitest peer can bootstrap with strict peers and automatic peer installation disabled."
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "strictPeerDependencies: true\nautoInstallPeers: false\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "library/package.json", "peerDependencies.vitest", "^5"], snapshot = false },
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["node", "-e", "const { createRequire } = require('node:module'); const fromVitePlus = createRequire(require.resolve('vite-plus/package.json')); require('node:assert/strict').equal(require.resolve('vitest'), fromVitePlus.resolve('vitest'));"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "first_migration_without_peer_metadata"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A first migration of a clean workspace reconciles the member's temporary peer even when the initial install could not provide metadata."
+steps = [
+  { argv = ["vpt", "rm", "unit.test.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"fresh-workspace\",\"private\":true,\"packageManager\":\"pnpm@10.33.0\"}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: ['packages/*']\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/package.json", "{\"name\":\"lib\",\"private\":true,\"devDependencies\":{\"vitest\":\"5.1.1\",\"library\":\"file:../../library\"}}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/unit.test.ts", "import { test } from 'vitest';\ntest('example', () => {});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".pnpmfile.cjs", "if (!require('./package.json').devDependencies?.['vite-plus']) throw new Error('initial install unavailable');\n"], snapshot = false },
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "packages/lib/unit.test.ts"],
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["vpt", "print-file", "packages/lib/package.json"],
+]
+
+[[case]]
+name = "skipped_optional_without_vitest_peer"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "An optional library unavailable on the current platform does not keep the speculative Vitest and Vite declarations after installation."
+steps = [
+  { argv = ["vpt", "write-file", "library/package.json", "{\"name\":\"library\",\"version\":\"1.0.0\",\"os\":[\"unsupported-test-platform\"]}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"skipped-optional\",\"private\":true,\"packageManager\":\"pnpm@10.33.0\",\"devDependencies\":{\"vite-plus\":\"latest\",\"vitest\":\"5.1.1\"},\"optionalDependencies\":{\"library\":\"file:./library\"}}\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/library", "--assert", "missing"],
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
   ["vpt", "print-file", "package.json"],
 ]

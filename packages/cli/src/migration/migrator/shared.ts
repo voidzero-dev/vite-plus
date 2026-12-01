@@ -419,7 +419,13 @@ export function isPlainRecord(value: unknown): value is YamlMapping {
   return isYamlMapping(value);
 }
 
+// Written only for a peer migration supplied while Vitest ownership is unknown.
+// Keeping the exact spec in the same manifest makes skipped/interrupted installs
+// recoverable without treating user-declared Vite dependencies as disposable.
+export const PROVISIONAL_VITE_PEER = '_vpProvisionalVitePeer';
+
 export type DependencyBag = {
+  [PROVISIONAL_VITE_PEER]?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;

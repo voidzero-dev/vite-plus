@@ -66,7 +66,7 @@ export function rewritePackageJson(
   retainedVitestModule = false,
   // Installed dependency metadata can reveal required Vitest peers whose
   // package names do not include "vitest".
-  requiredVitestPeer = false,
+  requiredVitestPeer: boolean | 'unknown' = false,
   // Catalog entries that migration keeps or adds. An installed provider references one added for a sibling.
   catalogAdditions: ReadonlySet<string> = new Set(),
   // Bundled browser packages that this package still imports.
@@ -290,12 +290,11 @@ export function rewritePackageJson(
     ...Object.keys(pkg.devDependencies ?? {}),
     ...Object.keys(pkg.optionalDependencies ?? {}),
   ];
-  const isVitestAdjacent =
-    !installableNames.includes('vitest') &&
-    installableNames.some(
-      (name) =>
-        name !== 'vitest' && name.includes('vitest') && !VITEST_DIRECT_USAGE_EXCLUDED.has(name),
-    );
+  const hasVitestConsumer = installableNames.some(
+    (name) =>
+      name !== 'vitest' && name.includes('vitest') && !VITEST_DIRECT_USAGE_EXCLUDED.has(name),
+  );
+  const isVitestAdjacent = !installableNames.includes('vitest') && hasVitestConsumer;
   // A @nuxt/test-utils package keeps its `from 'vitest'` imports (the import
   // rewriter preserves them for Nuxt packages), so it needs a package-local
   // `vitest` under strict pnpm/Yarn layouts even though its name doesn't
@@ -403,7 +402,17 @@ export function rewritePackageJson(
   }
   // An existing direct Vitest needs its peer even when no new Vitest was added.
   // First-time migration and project creation both install after rewriting manifests.
-  ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
+  ensurePnpmVitestVitePeer(
+    pkg,
+    packageManager,
+    supportCatalog,
+    catalogDependencyResolver,
+    requiredVitestPeer === 'unknown' &&
+      !retainedVitestModule &&
+      !hasVitestConsumer &&
+      !effectiveBrowserMode &&
+      !hasNuxtTestUtils,
+  );
   return extractedStagedConfig;
 }
 

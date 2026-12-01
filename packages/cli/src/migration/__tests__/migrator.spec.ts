@@ -2851,19 +2851,16 @@ describe('ensureVitePlusBootstrap', () => {
         vitest: new Set(initialImport ? [tmpDir] : []),
         browser: new Map<string, Set<string>>(),
       };
-      ensureVitePlusBootstrap(
-        workspace,
-        undefined,
-        imports,
-        initialImport ? 'imports-and-metadata' : 'metadata',
-      );
+      ensureVitePlusBootstrap(workspace, undefined, imports, initialImport);
       expect(readJson(manifest).devDependencies).toEqual({
         library: '1.0.0',
+        vite: 'catalog:',
         'vite-plus': 'catalog:',
         vitest: 'catalog:',
       });
 
-      // A retry has only the manifest left by the interrupted install.
+      expect(readJson(manifest)).toHaveProperty('_vpProvisionalVitePeer', 'catalog:');
+      // After installation the library's actual peer requirements are known.
       const libraryDir = path.join(tmpDir, 'node_modules', 'library');
       fs.mkdirSync(libraryDir, { recursive: true });
       fs.writeFileSync(
@@ -2885,6 +2882,49 @@ describe('ensureVitePlusBootstrap', () => {
     },
   );
 
+  it.each(['absent', 'pre-existing', 'edited after migration'])(
+    'releases only migration-owned Vite after skipping installation (Vite: %s)',
+    (userVite) => {
+      const manifest = path.join(tmpDir, 'package.json');
+      const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.33.0');
+      fs.writeFileSync(
+        manifest,
+        JSON.stringify({
+          devDependencies: {
+            'vite-plus': 'latest',
+            vitest: '^5',
+            vite: userVite === 'pre-existing' ? '^8' : undefined,
+          },
+          optionalDependencies: { 'platform-only-library': '1.0.0' },
+        }),
+      );
+      ensureVitePlusBootstrap(workspace);
+      const pending = readJson(manifest);
+      expect(pending.devDependencies).toHaveProperty('vite', 'catalog:');
+      expect('_vpProvisionalVitePeer' in pending).toBe(userVite !== 'pre-existing');
+      if (userVite === 'edited after migration') {
+        const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        pkg.devDependencies.vite = '^8';
+        fs.writeFileSync(manifest, JSON.stringify(pkg));
+      }
+
+      // pnpm installed Vitest but skipped the optional package on this platform.
+      const installed = path.join(tmpDir, 'node_modules', 'vitest');
+      fs.mkdirSync(installed, { recursive: true });
+      fs.writeFileSync(path.join(installed, 'package.json'), JSON.stringify({ name: 'vitest' }));
+      ensureVitePlusBootstrap(workspace);
+      const settled = readJson(manifest);
+      expect(settled.devDependencies).not.toHaveProperty('vitest');
+      expect(settled).not.toHaveProperty('_vpProvisionalVitePeer');
+      expect(settled.devDependencies).toEqual(
+        userVite === 'absent'
+          ? { 'vite-plus': 'catalog:' }
+          : { vite: 'catalog:', 'vite-plus': 'catalog:' },
+      );
+      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+    },
+  );
+
   it('supplies the pnpm Vite peer before install for a known Vitest consumer', () => {
     const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
     const manifest = path.join(tmpDir, 'package.json');
@@ -2896,7 +2936,7 @@ describe('ensureVitePlusBootstrap', () => {
       }),
     );
     const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
-    ensureVitePlusBootstrap(workspace, undefined, imports, 'imports-and-metadata');
+    ensureVitePlusBootstrap(workspace, undefined, imports, true);
     expect(readJson(manifest).devDependencies).toMatchObject({
       vite: 'catalog:',
       vitest: 'catalog:',
