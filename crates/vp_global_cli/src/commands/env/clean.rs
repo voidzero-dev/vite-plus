@@ -30,6 +30,21 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         let protected_versions = protected_node_versions(&cwd).await?;
         let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
         output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
+        // Leftovers of downloads interrupted by SIGTERM/SIGKILL are not
+        // runtimes; report them only when there was something to reclaim.
+        let staging_dir = data_dir.join("js_runtime");
+        match vp_js_runtime::clean_interrupted_staging_dirs(&staging_dir).await {
+            Ok(removed) if removed > 0 => {
+                output::success(&format!(
+                    "Removed {removed} interrupted download{}",
+                    plural(removed)
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                output::warn(&format!("Could not clean interrupted download directories: {e}"))
+            }
+        }
     }
 
     if scope.includes_package_managers() {

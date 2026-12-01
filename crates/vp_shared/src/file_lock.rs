@@ -1,7 +1,7 @@
 //! Cross-process file locks for asynchronous installation workflows.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io,
 };
 
@@ -24,6 +24,33 @@ pub async fn lock_exclusive(path: &AbsolutePath) -> io::Result<File> {
             .open(path.as_path())?;
         file.lock()?;
         Ok(file)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// Try to take an exclusive lock without blocking, for opportunistic cleanup
+/// that must not disturb a live installation.
+///
+/// Returns `Ok(None)` when another process holds the lock. The parent directory
+/// must exist. Keep the returned file open until the cleanup that depends on
+/// it finishes, and leave the lock file in place so other processes continue
+/// to lock the same inode.
+pub async fn try_lock_exclusive(path: &AbsolutePath) -> io::Result<Option<File>> {
+    let path = path.to_absolute_path_buf();
+    tokio::task::spawn_blocking(move || {
+        // Truncation can fail on Windows while another process holds the lock.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.as_path())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
     })
     .await
     .map_err(io::Error::other)?
@@ -56,6 +83,23 @@ mod tests {
         assert!(contender.try_lock().is_ok());
         drop(contender);
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep contents");
+    }
+
+    #[tokio::test]
+    async fn try_lock_reports_a_held_lock_without_waiting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = AbsolutePathBuf::new(temp.path().join("install.lock")).unwrap();
+
+        let held = lock_exclusive(&path).await.unwrap();
+        assert!(try_lock_exclusive(&path).await.unwrap().is_none());
+        drop(held);
+
+        let guard = try_lock_exclusive(&path).await.unwrap();
+        assert!(guard.is_some());
+        // The same process still sees the lock it took itself.
+        assert!(try_lock_exclusive(&path).await.unwrap().is_none());
+        drop(guard);
+        assert!(try_lock_exclusive(&path).await.unwrap().is_some());
     }
 
     #[tokio::test]

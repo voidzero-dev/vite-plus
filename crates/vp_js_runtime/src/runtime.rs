@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable};
 use js_semver::{Range, Version};
-use tempfile::TempDir;
 use vp_shared::OnFail;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
@@ -16,6 +15,7 @@ use crate::{
     },
     provider::{HashVerification, JsRuntimeProvider, ShasumsSignature},
     providers::NodeProvider,
+    staging::{remove_stale_staging_dirs, staging_dir_prefix},
 };
 
 /// Supported JavaScript runtime types
@@ -230,6 +230,11 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         return Ok(runtime);
     }
 
+    // Staging directories are created only while holding this version's lock,
+    // so while we hold it, every staging directory for this version belongs to
+    // a process that was killed mid-install and never ran its cleanup.
+    remove_stale_staging_dirs(&cache_dir, provider.name(), version).await;
+
     let download_message = format!("Downloading {} v{version}...", provider.name());
     tracing::info!("{download_message}");
 
@@ -237,8 +242,12 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     let download_info = provider.get_download_info(version, platform);
 
     // Create temp directory for download under cache_dir to ensure rename works
-    // (rename fails with EXDEV if source and target are on different filesystems)
-    let temp_dir = TempDir::new_in(&cache_dir)?;
+    // (rename fails with EXDEV if source and target are on different filesystems).
+    // The name embeds the provider and version so a later install can attribute
+    // and remove this directory if the process is killed before cleanup runs.
+    let temp_dir = tempfile::Builder::new()
+        .prefix(&staging_dir_prefix(provider.name(), version))
+        .tempdir_in(&cache_dir)?;
     let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
     let archive_path = temp_path.join(&download_info.archive_filename);
 
@@ -1143,6 +1152,44 @@ mod tests {
 
             // Verify the binary exists
             assert!(tokio::fs::try_exists(runtime.get_binary_path()).await.unwrap());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_download_runtime_removes_stale_staging_dirs_of_the_installed_version() {
+        with_mock_mirror(&["20.19.0"], |_temp_path| async move {
+            let cache_dir = crate::cache::get_cache_dir().unwrap();
+
+            // Leftovers of installs of the downloaded version that were killed
+            // before cleanup could run: one in the current naming scheme, one
+            // in the legacy scheme (Vite+ ≤ 1.8.0), holding a partial archive.
+            let stale = cache_dir.join(".tmp-node-20.19.0-x7Kd9z");
+            let legacy = cache_dir.join(".tmpAIgHeO");
+            tokio::fs::create_dir_all(stale.as_path()).await.unwrap();
+            tokio::fs::create_dir_all(legacy.as_path()).await.unwrap();
+            tokio::fs::write(legacy.join("node-v20.19.0-linux-x64.tar.gz"), "partial")
+                .await
+                .unwrap();
+            // A leftover of another version could belong to a live install.
+            let other = cache_dir.join(".tmp-node-20.18.0-abc123");
+            tokio::fs::create_dir_all(other.as_path()).await.unwrap();
+
+            download_runtime(JsRuntimeType::Node, "20.19.0").await.unwrap();
+
+            assert!(!tokio::fs::try_exists(stale.as_path()).await.unwrap());
+            assert!(!tokio::fs::try_exists(legacy.as_path()).await.unwrap());
+            assert!(tokio::fs::try_exists(other.as_path()).await.unwrap());
+
+            // The completed install leaves no staging directory of its own:
+            // only the untouched other-version leftover may remain.
+            let mut entries = tokio::fs::read_dir(cache_dir.as_path()).await.unwrap();
+            while let Some(entry) = entries.next_entry().await.unwrap() {
+                assert!(
+                    !entry.file_name().to_string_lossy().starts_with(".tmp-node-20.19.0"),
+                    "no staging directories of the installed version should remain"
+                );
+            }
         })
         .await;
     }

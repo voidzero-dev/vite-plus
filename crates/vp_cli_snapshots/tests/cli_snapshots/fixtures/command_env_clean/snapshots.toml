@@ -19,3 +19,23 @@ steps = [
   { argv = ["vp", "env", "clean", "pnpm"], comment = "cleanup removes stale installs but preserves the concrete family's managed fallback even in system-first mode" },
   { argv = ["node", "assert-one-pnpm-version.cjs"], comment = "the cached registry fallback remains available" },
 ]
+
+[[case]]
+name = "env_clean_interrupted_download_staging"
+vp = "global"
+seed-runtime = false
+comment = "Staging directories left by installs killed with SIGTERM/SIGKILL are reclaimed by vp env clean; an empty legacy staging directory cannot be attributed to a version and is kept (#3626)."
+steps = [
+  # A legacy leftover (Vite+ <= 1.8.0 naming) attributed by its partial archive.
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/.tmpAIgHeO"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/.tmpAIgHeO/node-v24.22.1-linux-x64.tar.gz", "partial archive"], snapshot = false },
+  # A current-format leftover attributed by its directory name.
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/.tmp-node-26.12.1-qZ9wXe"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/.tmp-node-26.12.1-qZ9wXe/node-v26.12.1-linux-x64.tar.gz", "partial archive"], snapshot = false },
+  # An empty legacy leftover names no version and stays untouched.
+  { argv = ["vpt", "mkdir", "$VP_HOME/js_runtime/.tmpEMPTY"], snapshot = false },
+  { argv = ["vp", "env", "clean", "node"], comment = "interrupted download leftovers are removed, and reported separately from removed runtimes" },
+  ["vpt", "stat-file", "$VP_HOME/js_runtime/.tmpAIgHeO", "--assert", "missing"],
+  ["vpt", "stat-file", "$VP_HOME/js_runtime/.tmp-node-26.12.1-qZ9wXe", "--assert", "missing"],
+  ["vpt", "stat-file", "$VP_HOME/js_runtime/.tmpEMPTY", "--assert", "dir"],
+]
