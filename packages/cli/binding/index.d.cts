@@ -4259,6 +4259,16 @@ export declare function rewriteImportsInDirectory(
 ): BatchRewriteResult;
 
 /**
+ * Select the classic `tsc` declaration generator where a config selects `tsgo`.
+ * Returns undefined unless every selection changes.
+ */
+export declare function rewriteNativePreviewPackConfigToTsc(
+  source: string,
+  standalone: boolean,
+  tsdownConfig?: string | undefined | null,
+): string | null;
+
+/**
  * Rewrite Prettier scripts: rename `prettier` → `vp fmt` and strip Prettier-only flags.
  *
  * Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,

@@ -1,8 +1,8 @@
 use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
 
-use super::{can_edit_object, find_property};
-use crate::vite_config::{is_define_config_call, rewrite_pack_dts_generators};
+use super::{can_edit_object, find_property, is_pack_object};
+use crate::vite_config::{is_define_config_call, pair_key_matches, rewrite_pack_dts_generators};
 
 #[derive(Clone, Copy)]
 enum Config<'a> {
@@ -65,6 +65,69 @@ pub fn classify_native_preview_pack_config(
         Compiler::Manual => "manual",
         Compiler::Classic => "classic",
         Compiler::Other => "none",
+    }
+}
+
+/// Select the classic `tsc` generator where a config selects `tsgo`, for a
+/// project that keeps TypeScript 6 or older. Legacy selectors become
+/// `generator` first. Returns `None` unless every selection changes.
+pub fn rewrite_native_preview_pack_config_to_tsc(
+    source: &str,
+    standalone: bool,
+    tsdown_config: Option<&str>,
+) -> Option<String> {
+    let normalized = rewrite_pack_dts_generators(source, standalone);
+    let parsed = SupportLang::TypeScript.ast_grep(&normalized);
+    let root = parsed.root();
+    let mut edits = Vec::new();
+    for node in root.dfs() {
+        if node.kind() != "pair"
+            || !node.field("key").is_some_and(|key| pair_key_matches(&key, "generator"))
+        {
+            continue;
+        }
+        let Some(value) = node.field("value") else { continue };
+        let quote = match value.text().as_ref() {
+            "'tsgo'" => '\'',
+            "\"tsgo\"" => '"',
+            _ => continue,
+        };
+        if node
+            .parent()
+            .and_then(|options| dts_owner(&options))
+            .is_some_and(|config| is_pack_object(&config, standalone))
+        {
+            edits.push((value.range(), format!("{quote}tsc{quote}")));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut result = normalized;
+    for (range, replacement) in edits {
+        result.replace_range(range, &replacement);
+    }
+    (classify_native_preview_pack_config(&result, standalone, tsdown_config) == "classic")
+        .then_some(result)
+}
+
+/// Returns the config object whose `dts` option holds `options`.
+fn dts_owner<'a, D: Doc>(options: &Node<'a, D>) -> Option<Node<'a, D>> {
+    let mut value = options.clone();
+    loop {
+        let parent = value.parent()?;
+        match parent.kind().as_ref() {
+            "ternary_expression"
+            | "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => value = parent,
+            "pair" if parent.field("key").is_some_and(|key| pair_key_matches(&key, "dts")) => {
+                return parent.parent();
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -221,7 +284,41 @@ fn classify_dts<D: Doc>(options: &Node<'_, D>) -> Compiler {
 
 #[cfg(test)]
 mod tests {
-    use super::classify_native_preview_pack_config;
+    use super::{classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc};
+
+    #[test]
+    fn selects_the_classic_generator_for_every_tsgo_selection() {
+        for (source, standalone, expected) in [
+            (
+                "export default defineConfig({ pack: { dts: { generator: 'tsgo' } } });",
+                false,
+                "export default defineConfig({ pack: { dts: { generator: 'tsc' } } });",
+            ),
+            (
+                "export default { pack: [{ dts: { tsgo: true } }, { dts: enabled ? { generator: \"tsgo\" } : true }] };",
+                false,
+                "export default { pack: [{ dts: { generator: 'tsc' } }, { dts: enabled ? { generator: \"tsc\" } : true }] };",
+            ),
+            (
+                "export default { dts: { tsgo: {} } };",
+                true,
+                "export default { dts: { generator: 'tsc', tsgo: {} } };",
+            ),
+        ] {
+            assert_eq!(
+                rewrite_native_preview_pack_config_to_tsc(source, standalone, None).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+        // A selection outside the pack config cannot change, so nothing changes.
+        for source in [
+            "export default { pack: { dts: { generator: 'oxc' } } };",
+            "export default { plugins: [plugin({ dts: { generator: 'tsgo' } })] };",
+        ] {
+            assert_eq!(rewrite_native_preview_pack_config_to_tsc(source, false, None), None);
+        }
+    }
 
     #[test]
     fn recognizes_compilers_without_running_user_code() {

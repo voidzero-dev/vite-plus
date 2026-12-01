@@ -13,6 +13,7 @@ import { createMigrationReport } from '../report.ts';
 
 const preview = { '@typescript/native-preview': '7.0.0-dev.20260707.2' };
 const nativeConfig = "export default { pack: { dts: { generator: 'tsgo' } } };";
+const classicConfig = "export default { pack: { dts: { generator: 'tsc' } } };";
 const upgraded = NATIVE_DTS_TYPESCRIPT_VERSION;
 
 describe('native-preview declaration migration', () => {
@@ -127,15 +128,29 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(contents);
   });
 
+  it('builds declarations with tsc for a package with a classic compiler peer contract', () => {
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '6.0.3', ...preview },
+      peerDependencies: { typescript: '^5 || ^6' },
+    });
+    const config = write('vite.config.ts', nativeConfig);
+
+    expect(migrate()).toEqual({
+      changed: true,
+      warnings: [
+        expect.stringContaining(
+          'Changed vite.config.ts to build declarations with the classic tsc generator, because package.json declares',
+        ),
+      ],
+    });
+    expect(readJsonFile(manifest)).toEqual({
+      devDependencies: { typescript: '6.0.3' },
+      peerDependencies: { typescript: '^5 || ^6' },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
   it.each([
-    [
-      'a classic compiler peer contract',
-      {
-        devDependencies: { typescript: '6.0.3', ...preview },
-        peerDependencies: { typescript: '^5 || ^6' },
-      },
-      'package.json',
-    ],
     [
       'a public preview peer',
       { devDependencies: { typescript: '6.0.3' }, peerDependencies: preview },
@@ -158,25 +173,28 @@ describe('native-preview declaration migration', () => {
   });
 
   it('respects the peer contract of a library that inherits the workspace compiler', () => {
-    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
-    const manifest = write('package.json', pkg);
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '6.0.3', ...preview },
+    });
     const plugin = { name: 'compiler-plugin', peerDependencies: { typescript: '^5 || ^6' } };
     const member = write('packages/compiler-plugin/package.json', plugin);
-    write('packages/compiler-plugin/vite.config.ts', nativeConfig);
+    const config = write('packages/compiler-plugin/vite.config.ts', nativeConfig);
 
     expect(migrate('compiler-plugin')).toEqual({
-      changed: false,
-      warnings: [expect.stringContaining('packages/compiler-plugin/package.json')],
+      changed: true,
+      warnings: [expect.stringContaining('because packages/compiler-plugin/package.json declares')],
     });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: '6.0.3' } });
     expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(plugin));
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
   it('preserves the shared compiler when a sibling uses its code generation API', () => {
-    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
-    const manifest = write('package.json', pkg);
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '6.0.3', ...preview },
+    });
     write('packages/library/package.json', { name: 'library' });
-    write('packages/library/vite.config.ts', nativeConfig);
+    const config = write('packages/library/vite.config.ts', nativeConfig);
     write('packages/codegen/package.json', {
       name: 'codegen',
       scripts: { build: 'node build.mjs' },
@@ -187,10 +205,15 @@ describe('native-preview declaration migration', () => {
     );
 
     expect(migrate('library', 'codegen')).toEqual({
-      changed: false,
-      warnings: [expect.stringContaining('packages/codegen/package.json')],
+      changed: true,
+      warnings: [
+        expect.stringContaining(
+          'because the package of packages/codegen/package.json imports the classic TypeScript API',
+        ),
+      ],
     });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: '6.0.3' } });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
   it('upgrades the compiler that the root toolchain loads instead of a member copy', () => {
@@ -209,10 +232,11 @@ describe('native-preview declaration migration', () => {
   });
 
   it('preserves a shared compiler that a sibling loads with the classic generator', () => {
-    const pkg = { devDependencies: { typescript: '5.9.3', 'vite-plus': '^1.6.0', ...preview } };
-    const manifest = write('package.json', pkg);
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '5.9.3', 'vite-plus': '^1.6.0', ...preview },
+    });
     write('packages/library/package.json', { name: 'library' });
-    write('packages/library/vite.config.ts', nativeConfig);
+    const config = write('packages/library/vite.config.ts', nativeConfig);
     write('packages/classic/package.json', { name: 'classic' });
     write(
       'packages/classic/vite.config.ts',
@@ -220,10 +244,44 @@ describe('native-preview declaration migration', () => {
     );
 
     expect(migrate('library', 'classic')).toEqual({
-      changed: false,
-      warnings: [expect.stringContaining('packages/classic/vite.config.ts')],
+      changed: true,
+      warnings: [expect.stringContaining('because packages/classic/vite.config.ts selects')],
     });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(readJsonFile(manifest)).toEqual({
+      devDependencies: { typescript: '5.9.3', 'vite-plus': '^1.6.0' },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
+  it.each([
+    [
+      'keeps the compiler for',
+      '5.0.x || 5.9.x',
+      [expect.stringContaining('because typedoc in package.json declares')],
+      { typescript: '5.9.3', typedoc: '0.28.19' },
+      classicConfig,
+    ],
+    [
+      'upgrades the compiler for',
+      '^5.0.0 || ~7.1.0-0',
+      [],
+      { typescript: upgraded, typedoc: '0.28.19' },
+      nativeConfig,
+    ],
+  ])('%s a direct tool with the TypeScript peer %s', (_, peer, warnings, deps, contents) => {
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '5.9.3', typedoc: '0.28.19', ...preview },
+    });
+    write('node_modules/typedoc/package.json', {
+      name: 'typedoc',
+      version: '0.28.19',
+      peerDependencies: { typescript: peer },
+    });
+    const config = write('vite.config.ts', nativeConfig);
+
+    expect(migrate()).toEqual({ changed: true, warnings });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: deps });
+    expect(fs.readFileSync(config, 'utf8')).toBe(contents);
   });
 
   it('follows the Vite config that a member inherits from the workspace root', () => {
