@@ -113,8 +113,6 @@ async fn remove_unlocked_staging_dirs(runtime_dir: &AbsolutePath) -> Result<usiz
     Ok(removed)
 }
 
-/// `None` when the dir is already gone, for example because another process
-/// finished or cleaned it up after it was listed.
 async fn read_dir_if_exists(path: &AbsolutePath) -> Result<Option<tokio::fs::ReadDir>, Error> {
     match tokio::fs::read_dir(path).await {
         Ok(entries) => Ok(Some(entries)),

@@ -79,9 +79,13 @@ pub async fn download_file(
                 .send()
                 .await?;
 
-            // The partial file persists across runs, so a refused Range request
-            // must not fail for good. That includes `416` on an already-complete
-            // file and a mirror that rejects Range with `403`.
+            let status = ranged.status();
+            let ranged =
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                    ranged.error_for_status()?
+                } else {
+                    ranged
+                };
             match classify_range_response(&ranged, resume_from) {
                 RangeOutcome::Resume { total } => (ranged, Some(total), true),
                 RangeOutcome::Restart => {
@@ -89,8 +93,6 @@ pub async fn download_file(
                     (ranged, total, false)
                 }
                 RangeOutcome::Reject => {
-                    // Never consume a refused or inconsistent partial response.
-                    // Retry once without Range so the outer retry loop can progress.
                     drop(ranged);
                     let plain = full_response(client.get(url).timeout(timeout).send().await?)?;
                     let total = plain.content_length();
@@ -424,7 +426,6 @@ fn extract_zip(archive_path: &AbsolutePath, target_dir: &AbsolutePath) -> Result
     Ok(())
 }
 
-/// Lock file that guards installing `version` into `runtime_dir`.
 pub(crate) fn installation_lock_path(runtime_dir: &AbsolutePath, version: &str) -> AbsolutePathBuf {
     runtime_dir.join(vt_str::format!("{version}.lock"))
 }

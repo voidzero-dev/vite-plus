@@ -232,11 +232,9 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // Get download info from provider
     let download_info = provider.get_download_info(version, platform);
 
-    // A fixed path under the lock lets the next attempt resume a killed download.
     // Staying beside the install dir keeps the final rename on one filesystem.
-    let temp_path = crate::cache::staging_dir(&runtime_dir, version);
-    tokio::fs::create_dir_all(&temp_path).await?;
-    let archive_path = temp_path.join(&download_info.archive_filename);
+    let staging_path = crate::cache::staging_dir(&runtime_dir, version);
+    let archive_path = staging_path.join(&download_info.archive_filename);
 
     // Resolve the expected hash once. The SHASUMS fetch/verify/parse is
     // deterministic (parse and signature failures are permanent and the fetch
@@ -252,7 +250,8 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         HashVerification::None => None,
     };
 
-    let extracted_path = temp_path.join(&download_info.extracted_dir_name);
+    let extracted_path = staging_path.join(&download_info.extracted_dir_name);
+    tokio::fs::create_dir_all(&staging_path).await?;
 
     // Retry the download → verify → extract pipeline on transient corruption.
     // `download_file` already retries the network layer (and surfaces an
@@ -261,16 +260,27 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // archive fails hash verification or extraction. Each attempt starts from a
     // clean extraction target so a partial prior attempt can't interfere.
     let pipeline = (|| async {
-        download_file(&download_info.archive_url, &archive_path, &download_message).await?;
+        let staged_archive_verified = match &expected_hash {
+            Some(expected_hash) => {
+                verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename)
+                    .await
+                    .is_ok()
+            }
+            None => false,
+        };
+        if !staged_archive_verified {
+            download_file(&download_info.archive_url, &archive_path, &download_message).await?;
 
-        if let Some(expected_hash) = &expected_hash {
-            verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename).await?;
+            if let Some(expected_hash) = &expected_hash {
+                verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename)
+                    .await?;
+            }
         }
 
         if tokio::fs::try_exists(&extracted_path).await.unwrap_or(false) {
             tokio::fs::remove_dir_all(&extracted_path).await?;
         }
-        extract_archive(&archive_path, &temp_path, download_info.archive_format).await?;
+        extract_archive(&archive_path, &staging_path, download_info.archive_format).await?;
 
         Ok::<(), Error>(())
     })
@@ -283,19 +293,17 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .when(is_retryable_runtime_error)
     .await;
     if let Err(error) = pipeline {
-        // Only an archive cut short mid-download can be resumed. A complete one
-        // is fetched again in full, so keeping it only wastes disk.
         if matches!(error, Error::DownloadFailed { .. }) {
             remove_dir_best_effort(&extracted_path).await;
         } else {
-            remove_dir_best_effort(&temp_path).await;
+            remove_dir_best_effort(&staging_path).await;
         }
         return Err(error);
     }
 
     // Move extracted directory to cache location
     let published = move_to_cache(&extracted_path, install_dir, &binary_path).await;
-    remove_dir_best_effort(&temp_path).await;
+    remove_dir_best_effort(&staging_path).await;
     published?;
 
     tracing::info!("{} {version} installed at {install_dir:?}", provider.name());
@@ -1403,6 +1411,113 @@ mod tests {
         .await;
     }
 
+    /// Shared setup for tests that stage an archive before installing 20.17.0.
+    async fn mock_staged_install(
+        server: &httpmock::MockServer,
+        staged: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> (AbsolutePathBuf, crate::provider::DownloadInfo, Vec<u8>) {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha256};
+
+        let info = NodeProvider::new().get_download_info("20.17.0", Platform::current());
+        let archive = mock_runtime_archive(&info);
+        let hash = hex::encode(Sha256::digest(&archive));
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/v20.17.0/SHASUMS256.txt");
+                then.status(200).body(format!("{hash}  {}\n", info.archive_filename));
+            })
+            .await;
+        let staging = crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        tokio::fs::write(staging.join(&info.archive_filename), staged(&archive)).await.unwrap();
+        (staging, info, archive)
+    }
+
+    /// An attempt killed during extraction leaves a complete archive, which the
+    /// next attempt must install without downloading it again.
+    #[tokio::test]
+    async fn test_verified_staged_archive_is_not_downloaded_again() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let (staging, info, _) = mock_staged_install(&server, <[u8]>::to_vec).await;
+                let archive_requests = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v20.17.0/{}", info.archive_filename));
+                        then.status(500);
+                    })
+                    .await;
+
+                let runtime = download_runtime(JsRuntimeType::Node, "20.17.0").await.unwrap();
+
+                assert_eq!(
+                    tokio::fs::read(runtime.get_binary_path()).await.unwrap(),
+                    b"mock node binary"
+                );
+                archive_requests.assert_hits_async(0).await;
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
+            },
+        )
+        .await;
+    }
+
+    /// A mirror that stays busy fails the install but keeps the partial archive
+    /// for the next attempt, instead of restarting the download from zero.
+    #[tokio::test]
+    async fn test_busy_mirror_keeps_the_partial_archive() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let (staging, info, archive) =
+                    mock_staged_install(&server, |archive| archive[..archive.len() / 2].to_vec())
+                        .await;
+                let archive_path = format!("/v20.17.0/{}", info.archive_filename);
+                let ranged = server
+                    .mock_async(|when, then| {
+                        when.method(GET)
+                            .path(&archive_path)
+                            .header("range", format!("bytes={}-", archive.len() / 2));
+                        then.status(503);
+                    })
+                    .await;
+                let restarted = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(&archive_path);
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let result = download_runtime(JsRuntimeType::Node, "20.17.0").await;
+
+                assert!(matches!(result, Err(Error::DownloadFailed { .. })), "{result:?}");
+                assert!(ranged.hits_async().await > 1, "the busy mirror is retried");
+                restarted.assert_hits_async(0).await;
+                assert_eq!(
+                    tokio::fs::read(staging.join(&info.archive_filename)).await.unwrap(),
+                    archive[..archive.len() / 2]
+                );
+            },
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn test_failed_verification_removes_staging() {
         use httpmock::prelude::*;
@@ -1627,6 +1742,9 @@ mod tests {
                     assert!(matches!(result, Err(Error::HashNotFound { .. })));
                 }
                 checksums.assert_hits_async(2).await;
+                let staging =
+                    crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
             },
         )
         .await;
