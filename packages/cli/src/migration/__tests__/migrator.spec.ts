@@ -2530,9 +2530,14 @@ describe('ensureVitePlusBootstrap', () => {
     expect(pkg.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
   });
 
-  it.each([true, false])(
-    'reconciles a provisional pnpm Vitest on retry (import retained: %s)',
-    (retained) => {
+  it.each([
+    { initialImport: true, retained: true, requiredPeer: false },
+    { initialImport: true, retained: false, requiredPeer: false },
+    { initialImport: false, retained: false, requiredPeer: false },
+    { initialImport: false, retained: false, requiredPeer: true },
+  ])(
+    'reconciles provisional pnpm Vitest (initial import: $initialImport, retained: $retained, installed peer: $requiredPeer)',
+    ({ initialImport, retained, requiredPeer }) => {
       const manifest = path.join(tmpDir, 'package.json');
       const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
       fs.writeFileSync(
@@ -2542,8 +2547,16 @@ describe('ensureVitePlusBootstrap', () => {
           devDependencies: { 'vite-plus': 'latest', vitest: '^5', library: '1.0.0' },
         }),
       );
-      const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
-      ensureVitePlusBootstrap(workspace, undefined, imports, true);
+      const imports = {
+        vitest: new Set(initialImport ? [tmpDir] : []),
+        browser: new Map<string, Set<string>>(),
+      };
+      ensureVitePlusBootstrap(
+        workspace,
+        undefined,
+        imports,
+        initialImport ? 'imports-and-metadata' : 'metadata',
+      );
       expect(readJson(manifest).devDependencies).toEqual({
         library: '1.0.0',
         'vite-plus': 'catalog:',
@@ -2555,12 +2568,16 @@ describe('ensureVitePlusBootstrap', () => {
       fs.mkdirSync(libraryDir, { recursive: true });
       fs.writeFileSync(
         path.join(libraryDir, 'package.json'),
-        JSON.stringify({ name: 'library', version: '1.0.0' }),
+        JSON.stringify({
+          name: 'library',
+          version: '1.0.0',
+          peerDependencies: requiredPeer ? { vitest: '^5' } : {},
+        }),
       );
       const resolved = { ...imports, vitest: retained ? new Set([tmpDir]) : new Set<string>() };
       ensureVitePlusBootstrap(workspace, undefined, resolved);
       expect(readJson(manifest).devDependencies).toEqual(
-        retained
+        retained || requiredPeer
           ? { library: '1.0.0', vite: 'catalog:', 'vite-plus': 'catalog:', vitest: 'catalog:' }
           : { library: '1.0.0', 'vite-plus': 'catalog:' },
       );
@@ -2579,7 +2596,7 @@ describe('ensureVitePlusBootstrap', () => {
       }),
     );
     const imports = { vitest: new Set([tmpDir]), browser: new Map<string, Set<string>>() };
-    ensureVitePlusBootstrap(workspace, undefined, imports, true);
+    ensureVitePlusBootstrap(workspace, undefined, imports, 'imports-and-metadata');
     expect(readJson(manifest).devDependencies).toMatchObject({
       vite: 'catalog:',
       vitest: 'catalog:',

@@ -100,6 +100,8 @@ export type BootstrapPackageJson = {
   devEngines?: JsonObject;
 };
 
+export type VitePeerDeferral = 'metadata' | 'imports-and-metadata';
+
 export type VitePlusBootstrapResult = {
   changed: boolean;
   packageJson: boolean;
@@ -306,17 +308,18 @@ function reconcileVitePlusBootstrapPackage(
   // An installed provider references the shared catalog entry added for a sibling.
   browserCatalogAdditions: ReadonlySet<string> = new Set(),
   retainedImportDependencies?: RetainedImportDependencies,
-  deferRetainedImportVitePeers = false,
+  deferVitePeers?: VitePeerDeferral,
 ): boolean {
   const before = JSON.stringify(pkg);
   const retainedVitestImport = retainedImportDependencies?.vitest.has(projectPath);
   const usesVitest = retainedVitestImport || projectUsesVitestDirectly(projectPath, pkg);
-  // An unresolved import rule can only affect ordinary imports. Browser mode,
-  // required peers and always-preserved references already require local Vitest.
+  // Keep a provisional Vitest until install reveals dependency peers and import
+  // rules. Only a confirmed Vitest consumer needs its Vite peer before install.
   const deferVitePeer =
     packageManager === PackageManager.pnpm &&
-    deferRetainedImportVitePeers &&
-    retainedVitestImport &&
+    deferVitePeers !== undefined &&
+    usesVitest &&
+    (!retainedVitestImport || deferVitePeers === 'imports-and-metadata') &&
     !projectUsesVitestDirectly(
       projectPath,
       pkg,
@@ -985,7 +988,7 @@ export function ensureVitePlusBootstrap(
   workspaceInfo: WorkspaceInfo,
   report?: MigrationReport,
   retainedImportDependencies?: RetainedImportDependencies,
-  deferRetainedImportVitePeers = false,
+  deferVitePeers?: VitePeerDeferral,
 ): VitePlusBootstrapResult {
   const projectPath = workspaceInfo.rootDir;
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -1101,7 +1104,7 @@ export function ensureVitePlusBootstrap(
       catalogDependencyResolver,
       browserCatalogAdditions,
       retainedImportDependencies,
-      deferRetainedImportVitePeers,
+      deferVitePeers,
     );
 
     if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -1202,7 +1205,7 @@ export function ensureVitePlusBootstrap(
           catalogDependencyResolver,
           browserCatalogAdditions,
           retainedImportDependencies,
-          deferRetainedImportVitePeers,
+          deferVitePeers,
         );
         if (
           yarnHoisting &&

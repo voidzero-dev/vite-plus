@@ -408,7 +408,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
   ([upstream issue](https://github.com/oxc-project/tsrs/issues/945)).
   Existing exceptions are preserved. Other packages and other `tsrs` versions
   remain subject to the policy. Run `vp migrate` if this policy blocks an upgrade.
-- Packages that use `vite-plus` without a direct `vite` declaration keep that layout (see [Vite and Overrides](#vite-and-overrides)).
+- Packages that use `vite-plus` without a direct `vite` declaration keep that layout unless they directly install Vite+-managed Vitest (see [Vite and Overrides](#vite-and-overrides)).
 - Unrelated selector-shaped and object-valued overrides are preserved.
 
 ### npm

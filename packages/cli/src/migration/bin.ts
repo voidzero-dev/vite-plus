@@ -49,6 +49,7 @@ import type {
   NodeVersionManagerDetection,
   VitestV5MigrationPlan,
   RetainedImportDependencies,
+  VitePeerDeferral,
 } from './migrator.ts';
 import {
   addFrameworkShim,
@@ -1367,7 +1368,7 @@ async function main() {
     let needsInstall = coreMigrationResult.dependencies || nodeUpgrades > 0;
     async function reconcileBootstrap(
       dependencies: RetainedImportDependencies,
-      deferRetainedImportVitePeers = false,
+      deferVitePeers?: VitePeerDeferral,
     ): Promise<boolean> {
       const resolved = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring package manager');
@@ -1375,17 +1376,21 @@ async function main() {
         { ...workspaceInfoOptional, ...resolved },
         report,
         dependencies,
-        deferRetainedImportVitePeers,
+        deferVitePeers,
       ).changed;
     }
     if (vitePlusBootstrapPending) {
       const changed = await reconcileBootstrap(
         retainedImportDependencies,
-        importRuleConfig === null,
+        importRuleConfig === null ? 'imports-and-metadata' : 'metadata',
       );
       didMigrate ||= changed;
-      // Even if the only pending change was deferred, install to load the config.
-      needsInstall ||= changed || importRuleConfig === null;
+      // A deferred peer can be the only pending change, including on a retry
+      // after an interrupted install. Install to read its dependency metadata.
+      needsInstall ||=
+        changed ||
+        importRuleConfig === null ||
+        (packageManager === PackageManager.pnpm && bootstrapPending(retainedImportDependencies));
     }
 
     let fixBaseUrl = false;
@@ -1711,6 +1716,8 @@ async function main() {
       await installExistingDependencies();
     }
 
+    let resolvedDependencies = retainedImportDependencies;
+    let recheckBootstrap = packageManager === PackageManager.pnpm;
     if (importRuleConfig === null) {
       let resolvedImportRuleConfig: string | null = null;
       if (needsInstall && finalInstallOk) {
@@ -1719,29 +1726,31 @@ async function main() {
       }
       if (resolvedImportRuleConfig === null) {
         warnUnresolvedImportRuleConfig(report);
+      } else {
+        resolvedDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          resolvedImportRuleConfig,
+        );
+        recheckBootstrap = true;
       }
-      const resolvedDependencies =
-        resolvedImportRuleConfig === null
-          ? retainedImportDependencies
-          : collectRetainedImportDependencies(workspaceInfoOptional, resolvedImportRuleConfig);
       updateMigrationProgress('Rewriting toolchain imports across the workspace');
       didMigrate =
         rewriteAllImports(workspaceInfoOptional.rootDir, true, report, {
           oxlintOwnerDirs: deferredOxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
-      // A skipped install still needs a complete manifest for the caller's next
-      // pnpm install. Only an install failure should leave these peers deferred.
-      if (
-        needsInstall &&
-        finalInstallOk &&
-        (resolvedImportRuleConfig !== null || packageManager === PackageManager.pnpm) &&
-        bootstrapPending(resolvedDependencies) &&
-        (await reconcileBootstrap(resolvedDependencies))
-      ) {
-        didMigrate = true;
-        await installExistingDependencies('Installing dependencies for retained imports');
-      }
+    }
+    // A skipped install still needs a complete manifest for the caller's next
+    // pnpm install. Only an install failure should leave these peers deferred.
+    if (
+      needsInstall &&
+      finalInstallOk &&
+      recheckBootstrap &&
+      bootstrapPending(resolvedDependencies) &&
+      (await reconcileBootstrap(resolvedDependencies))
+    ) {
+      didMigrate = true;
+      await installExistingDependencies('Installing reconciled dependencies');
     }
 
     if (plan.selectedAgentTargetPaths && plan.selectedAgentTargetPaths.length > 0) {
