@@ -135,15 +135,17 @@ if (scenario === 'managed-node-later') {
     assert.match(result.stdout, /system-npm-ran/);
   }
 } else if (scenario === 'other-managed-npm') {
-  // A parent can put another managed Node.js first on PATH. Its npm must not
-  // move that runtime ahead of the Node.js that this project selects.
+  // A parent can put another Vite+-managed installation first on PATH. Its npm
+  // must not move that directory ahead of the Node.js that this project selects.
+  // `js_runtime` links to the shared seed, so the fake lives in the case-owned
+  // `package_manager` directory, which is also a managed install.
   writeFileSync(
     'package.json',
     JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
   );
   writeFileSync('.nvmrc', `${process.versions.node}\n`);
   run(['env', 'on', 'node']);
-  const otherRuntime = join(process.env.VP_HOME, 'js_runtime/node/0.0.1/bin');
+  const otherRuntime = join(process.env.VP_HOME, 'package_manager/npm/0.0.1/npm/bin');
   mkdirSync(otherRuntime, { recursive: true });
   executable(
     join(otherRuntime, 'npm'),
