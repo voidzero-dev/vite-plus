@@ -374,7 +374,7 @@ async function bundleRolldown() {
     throw new Error('Missing Rolldown package version');
   }
   const webContainerVersionLookup =
-    'JSON.parse(fs.readFileSync(__require.resolve("rolldown/package.json"), "utf-8")).version';
+    'JSON.parse(fs.readFileSync((/* @__PURE__ */ __require()).resolve("rolldown/package.json"), "utf-8")).version';
   let webContainerVersionRewrites = 0;
   const rolldownFiles = new Set<string>();
 
@@ -485,16 +485,15 @@ async function bundleTsdown() {
   // in and they cannot be bundled. Both are core `dependencies`, so they resolve
   // at runtime and CSS bundling works without users installing anything.
   //
-  // `yuku-parser` (used by `rolldown-plugin-dts`) loads native bindings through
-  // `yuku-core`. Keep it external and declare it as a core dependency so the
-  // native loader resolves its platform package at runtime. Pin its version
-  // to the one resolved by the bundled plugin. `yuku-ast` and
-  // `yuku-codegen` are pure JavaScript in Yuku 0.19 and are bundled into core.
+  // `yuku` (used by `rolldown-plugin-dts`) loads native bindings through its
+  // optional platform packages. Keep it external and declare it as a core
+  // dependency so the native loader resolves its platform package at runtime.
+  // Pin its version to the one resolved by the bundled plugin.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
-    'yuku-parser',
+    'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
 
@@ -798,6 +797,12 @@ async function mergePackageJson() {
     delete destPkg.peerDependencies[bundled];
     delete destPkg.peerDependenciesMeta[bundled];
   }
+
+  // `vp pack` keeps supporting explicit tsgo configs that pair TypeScript <=6
+  // with the legacy native-preview CLI. Strict installs still need this peer
+  // even though rolldown-plugin-dts 0.30 no longer declares it upstream.
+  destPkg.peerDependencies['@typescript/native-preview'] ??= '*';
+  destPkg.peerDependenciesMeta['@typescript/native-preview'] ??= { optional: true };
 
   destPkg.bundledVersions = {
     ...destPkg.bundledVersions,

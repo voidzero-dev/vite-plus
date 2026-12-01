@@ -92,6 +92,26 @@ describe('rewriteRolldownBindingRequires', () => {
     expect(rewritten.guardRewrites).toBe(0);
   });
 
+  it('handles parenthesized lazy __require loader output', () => {
+    const source = [
+      `const binding = (/* @__PURE__ */ __require())('@rolldown/binding-linux-x64-gnu');`,
+      `const bindingPackageVersion = (/* @__PURE__ */ __require())('@rolldown/binding-linux-x64-gnu/package.json').version;`,
+      `if (bindingPackageVersion !== '1.3.4' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') throw new Error(\`Native binding package version mismatch, expected 1.3.4 but got \${bindingPackageVersion}. You can reinstall dependencies to fix this issue.\`);`,
+    ].join('\n');
+    const rewritten = rewriteRolldownBindingRequires(source, {
+      packageName: PACKAGE_NAME,
+      platformSuffixes,
+      version: VERSION,
+    });
+    expect(rewritten.source).toContain(
+      `(/* @__PURE__ */ __require())('@voidzero-dev/vite-plus-linux-x64-gnu')`,
+    );
+    expect(rewritten.source).toContain(`bindingPackageVersion !== '9.9.9'`);
+    expect(rewritten.source).toContain('expected 9.9.9 but got');
+    expect(rewritten.specifierRewrites).toBe(2);
+    expect(rewritten.guardRewrites).toBe(1);
+  });
+
   it('handles single-quoted loader output', () => {
     const source = [
       `const binding = require('@rolldown/binding-darwin-arm64');`,

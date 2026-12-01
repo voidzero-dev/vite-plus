@@ -1,12 +1,18 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import module from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { styleText } from 'node:util';
 
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
 import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
 
 import { resolveViteConfig } from './resolve-vite-config.ts';
+import { parseJsonObject } from './utils/json-value.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -64,6 +70,166 @@ function externalDtsTypeOnlyPlugin() {
         return undefined;
       },
     },
+  };
+}
+
+interface InstalledPackage {
+  manifestPath: string;
+  version: string;
+}
+
+type DtsOptions = Exclude<ResolvedConfig['dts'], false>;
+type DtsGenerator = Exclude<DtsOptions['generator'], string | undefined>;
+type DtsGeneratorResult = Awaited<ReturnType<DtsGenerator['emit']>>;
+
+function resolveInstalledPackage(require: NodeRequire, name: string): InstalledPackage | undefined {
+  try {
+    const manifestPath = require.resolve(`${name}/package.json`);
+    const manifest = parseJsonObject(readFileSync(manifestPath, 'utf8'));
+    if (typeof manifest.version !== 'string') {
+      return undefined;
+    }
+    return { manifestPath, version: manifest.version };
+  } catch {
+    return undefined;
+  }
+}
+
+function declarationFileName(fileName: string): string | undefined {
+  const extension = path.extname(fileName);
+  let declarationExtension: string;
+  switch (extension) {
+    case '.ts':
+    case '.tsx':
+    case '.js':
+    case '.jsx':
+      declarationExtension = '.d.ts';
+      break;
+    case '.mts':
+    case '.mjs':
+      declarationExtension = '.d.mts';
+      break;
+    case '.cts':
+    case '.cjs':
+      declarationExtension = '.d.cts';
+      break;
+    default:
+      return undefined;
+  }
+  return fileName.slice(0, -extension.length) + declarationExtension;
+}
+
+async function runNativePreview(bin: string, args: Array<string>): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { stdio: 'inherit' });
+    child.on('error', reject);
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else if (signal) {
+        reject(new Error(`tsgo process terminated by signal ${signal}`));
+      } else {
+        reject(new Error(`tsgo process exited with code ${code}`));
+      }
+    });
+  });
+}
+
+/**
+ * rolldown-plugin-dts 0.30 removed its legacy native-preview CLI backend.
+ * Preserve explicit `tsgo` configs that still use TypeScript <=6 together with
+ * `@typescript/native-preview`; TypeScript 7.x stays on the upstream backend.
+ */
+function createNativePreviewGenerator(config: ResolvedConfig): DtsGenerator | undefined {
+  const dts = config.dts;
+  if (dts === false || dts.generator !== 'tsgo' || config.tsconfig === false) {
+    return undefined;
+  }
+
+  const projectRequire = module.createRequire(
+    path.join(config.cwd ?? process.cwd(), 'package.json'),
+  );
+  const typescript = resolveInstalledPackage(projectRequire, 'typescript');
+  if (typescript && Number.parseInt(typescript.version, 10) >= 7) {
+    return undefined;
+  }
+  const nativePreview = resolveInstalledPackage(projectRequire, '@typescript/native-preview');
+  if (!nativePreview) {
+    return undefined;
+  }
+
+  const bin = path.join(path.dirname(nativePreview.manifestPath), 'bin/tsgo');
+  const tsconfig = config.tsconfig;
+  const rootDir = path.dirname(tsconfig);
+  const sourcemap = dts.sourcemap;
+  const typecheck = dts.typecheck;
+  let outputDir: string | undefined;
+
+  const dispose = async () => {
+    if (outputDir) {
+      await rm(outputDir, { recursive: true, force: true });
+      outputDir = undefined;
+    }
+  };
+
+  return {
+    async init() {
+      await dispose();
+      config.logger.warn(
+        'TypeScript 7.0 does not yet have a stable API and is experimental. Some options will be unavailable.',
+      );
+      config.logger.info(
+        `Emit types with ${styleText('underline', `@typescript/native-preview@${nativePreview.version}`)}`,
+      );
+      outputDir = await mkdtemp(path.join(tmpdir(), 'vite-plus-native-preview-dts-'));
+      const args = [
+        '--noEmit',
+        'false',
+        '--declaration',
+        '--emitDeclarationOnly',
+        '-p',
+        tsconfig,
+        '--outDir',
+        outputDir,
+        '--rootDir',
+        rootDir,
+        ...(typecheck ? [] : ['--noCheck']),
+        ...(sourcemap ? ['--declarationMap'] : []),
+      ];
+      try {
+        await runNativePreview(bin, args);
+      } catch (error) {
+        await dispose();
+        throw error;
+      }
+    },
+    async emit(_code, fileName): Promise<DtsGeneratorResult> {
+      const declarationName = declarationFileName(fileName);
+      if (!declarationName) {
+        return { error: `tsgo does not support ${path.extname(fileName)} files.` };
+      }
+      if (!outputDir) {
+        throw new Error('Native preview declaration generator has not been initialized.');
+      }
+      const dtsPath = path.resolve(outputDir, path.relative(rootDir, declarationName));
+      if (!existsSync(dtsPath)) {
+        return {
+          error: `tsgo did not generate dts file for ${fileName}, please check your tsconfig.`,
+        };
+      }
+      const code = await readFile(dtsPath, 'utf8');
+      let map: DtsGeneratorResult['map'];
+      const mapPath = `${dtsPath}.map`;
+      if (existsSync(mapPath)) {
+        const mapData = parseJsonObject(await readFile(mapPath, 'utf8'));
+        if (typeof mapData.mappings !== 'string') {
+          throw new Error(`Invalid declaration map at ${mapPath}`);
+        }
+        map = { ...mapData, mappings: mapData.mappings, sources: [fileName] };
+      }
+      return { code, map };
+    },
+    dispose,
   };
 }
 
@@ -161,7 +327,15 @@ cli
           merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
         }
         const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
-        resolvedConfig.forEach((config) => config.configDeps.forEach((dep) => configDeps.add(dep)));
+        for (const config of resolvedConfig) {
+          if (config.dts !== false) {
+            const nativePreviewGenerator = createNativePreviewGenerator(config);
+            if (nativePreviewGenerator) {
+              config.dts.generator = nativePreviewGenerator;
+            }
+          }
+          config.configDeps.forEach((dep) => configDeps.add(dep));
+        }
         configs.push(...resolvedConfig);
       }
 
