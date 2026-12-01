@@ -54,11 +54,82 @@ If no tsconfig exists, do not select `tsrs`, because native generators require o
 
 In every other case, leave the config unchanged. An explicit generator string or a custom `Generator` object stays as it is. Do not retry a failed check or emit with another compiler, because that can change published types and hide errors.
 
+### Decision flow
+
+`selectDtsGenerator()` in `packages/cli/src/pack-dts.ts` checks one resolved config in this order:
+
+```mermaid
+flowchart TD
+  start["vp pack: one resolved tsdown config"] --> dts{"Declarations enabled?"}
+  dts -- no --> noDts["No declarations"]
+  dts -- yes --> generator{"dts.generator"}
+  generator -- "'tsrs'" --> url{"dts.tsrs.moduleUrl set?"}
+  url -- yes --> userTsrs["The user's tsrs.<br/>The upstream warning stays."]
+  url -- no --> explicitTsrs["Vite+ sets moduleUrl to its own tsrs.<br/>An info line replaces the warning."]
+  generator -- "another value" --> upstream["Upstream generator, unchanged"]
+  generator -- "not set" --> languages{"Vue or custom languages?"}
+  languages -- yes --> upstream
+  languages -- no --> typescript{"Does typescript resolve<br/>from core's vite/pack?"}
+  typescript -- yes --> upstreamSelect["Upstream selection: Oxc with isolatedDeclarations,<br/>tsgo with TypeScript 7, or tsc with TypeScript 5 or 6"]
+  typescript -- no --> tsconfig{"tsconfig found?"}
+  tsconfig -- no --> missing["Upstream error:<br/>TypeScript is not installed"]
+  tsconfig -- yes --> isolated{"isolatedDeclarations<br/>in the tsconfig chain?"}
+  isolated -- "true, or the chain cannot be read" --> oxc["Upstream: Oxc, or the upstream error"]
+  isolated -- false --> overrides{"dts.compilerOptions or<br/>dts.tsconfigRaw set?"}
+  overrides -- yes --> overrideError["Vite+ error: move the options<br/>into the tsconfig, or install typescript"]
+  overrides -- no --> selected["Vite+ selects tsrs and sets moduleUrl<br/>to its own tsrs. An info line names the reason."]
+```
+
+Before `resolveUserConfig()`, Vite+ also adds the experimental warning to `suppressWarnings` when `dts.generator` is not set, or is `'tsrs'` without `dts.tsrs.moduleUrl`. See [Experimental warning](#experimental-warning).
+
 ### Compiler location
 
 Pass `dts.tsrs.moduleUrl` as the file URL of the CLI's own `tsrs`, from `resolveBundled('tsrs')` in `packages/cli/src/utils/constants.ts`. Do this when Vite+ selects `tsrs`, and also when the user selects `generator: 'tsrs'` without a `moduleUrl`. A user value for `dts.tsrs.moduleUrl` stays as it is.
 
-The plugin loads `tsrs/async` relative to that URL. Lint and pack then use the same binary, and `@voidzero-dev/vite-plus-core` needs no new dependency. Without this URL, the plugin's default `import.meta.resolve('tsrs')` from core can fail in strict layouts, because core does not depend on `tsrs`.
+The plugin loads `tsrs/async` relative to that URL. Lint and pack then use the same binary, and `@voidzero-dev/vite-plus-core` needs no new dependency. Without this URL, the plugin's default `import.meta.resolve('tsrs')` from core can fail in strict layouts, because core declares `tsrs` only as an optional peer.
+
+### Resolution in a project
+
+Three packages take part. The project installs `vite-plus`, the CLI. The CLI depends on core and on `tsrs`. Core contains tsdown and the declaration plugin, bundled into `vite/pack`.
+
+```mermaid
+flowchart LR
+  project["Project package.json:<br/>vite-plus, and typescript if installed"] --> cli
+  subgraph cli["vite-plus (CLI)"]
+    packBin["pack-bin.ts: selection rule"]
+    tsrs["tsrs: a dependency of the CLI,<br/>also used by vp lint and vp check"]
+  end
+  subgraph core["@voidzero-dev/vite-plus-core"]
+    plugin["tsdown and rolldown-plugin-dts,<br/>bundled into vite/pack"]
+  end
+  typescript["typescript, as the package manager<br/>makes it visible from core"]
+  cli --> core
+  packBin -- "1. createRequire(vite/pack)<br/>resolves typescript" --> typescript
+  plugin -- "the same lookup:<br/>import.meta.resolve('typescript')" --> typescript
+  packBin -- "2. resolveBundled('tsrs')<br/>gives dts.tsrs.moduleUrl" --> tsrs
+  plugin -- "3. loads tsrs/async<br/>from dts.tsrs.moduleUrl" --> tsrs
+```
+
+1. Vite+ looks for `typescript` from core's `vite/pack`, where the plugin looks too. Both lookups give the same result, so Vite+ never selects `tsrs` when the plugin can load `typescript`.
+2. When Vite+ supplies `tsrs`, `resolveBundled('tsrs')` resolves it from the CLI's `dist` directory first and from the working directory second. This finds the CLI's own `tsrs`.
+3. The plugin receives the file URL of that `tsrs` as `dts.tsrs.moduleUrl` and loads `tsrs/async` relative to it. Core does not resolve `tsrs` by name. Its optional `tsrs` peer is linked or missing depending on the layout, and the URL makes the result the same in every layout.
+
+For example, pnpm installs a project without `typescript` like this:
+
+```text
+node_modules/
+  vite-plus -> .pnpm/vite-plus@<version>/node_modules/vite-plus
+  .pnpm/
+    vite-plus@<version>/node_modules/
+      vite-plus/dist/pack-bin.js      resolveBundled('tsrs') starts here
+      tsrs/                           the CLI's tsrs, passed as dts.tsrs.moduleUrl
+    @voidzero-dev+vite-plus-core@<version>/node_modules/
+      @voidzero-dev/vite-plus-core/   the plugin looks for typescript from here
+                                      no typescript next to core, so Vite+ selects tsrs
+    node_modules/                     pnpm's hidden hoisting directory, see Hoisting
+```
+
+When the project installs `typescript`, pnpm links it next to core as core's peer dependency. Then the lookup in step 1 finds it, and upstream selects the generator. With an explicit `generator: 'tsrs'`, steps 2 and 3 still apply, but step 1 does not decide anything.
 
 ### Hoisting
 
