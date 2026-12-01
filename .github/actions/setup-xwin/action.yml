@@ -34,38 +34,25 @@ runs:
     - run: rustup target add x86_64-pc-windows-msvc
       shell: bash
 
-    - name: Install pinned cargo-xwin
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      env:
-        CARGO_XWIN_VERSION: 'v0.24.1'
-        CARGO_XWIN_SHA256: 207ec5436db138b60d90cb41513ce2e3db4893a9c4e25da6209790c1a2db88cf
-      run: |
-        archive="cargo-xwin-${CARGO_XWIN_VERSION}.x86_64-unknown-linux-musl.tar.gz"
-        # Request a fresh signed redirect so a later run cannot reuse an expired one.
-        curl --fail --location --retry 3 --retry-all-errors \
-          "https://github.com/rust-cross/cargo-xwin/releases/download/$CARGO_XWIN_VERSION/$archive?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-          --output "$archive"
-        echo "$CARGO_XWIN_SHA256  $archive" | sha256sum --check
-        tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-xwin
-
-    - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
-      if: inputs.tools != ''
-      with:
-        tool: ${{ inputs.tools }}
-
-    - name: Set Windows SDK version
+    - name: Set Windows build versions
       id: versions
       shell: bash
       run: |
         {
+          echo "tools=${EXTRA_TOOLS:+$EXTRA_TOOLS,}cargo-xwin@$CARGO_XWIN_VERSION"
           echo "sysroot-version=$SYSROOT_VERSION"
           echo "sysroot-sha256=$SYSROOT_SHA256"
         } >> "$GITHUB_OUTPUT"
       env:
+        EXTRA_TOOLS: ${{ inputs.tools }}
         # Renovate updates these pins. Keep the SDK version and checksum together.
+        CARGO_XWIN_VERSION: '0.24.2'
         SYSROOT_VERSION: '2026-09-15'
         SYSROOT_SHA256: 6aeecd2d25bcc90c72af09dc525dfdf7143c374d476dc4296692d42efb27a9b9
+
+    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: ${{ steps.versions.outputs.tools }}
 
     # A packaged sysroot avoids unpacking Microsoft's installer archives
     # on every cache miss. Keep the clang-cl compiler driver.

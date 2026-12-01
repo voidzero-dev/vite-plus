@@ -33,14 +33,12 @@
       "versioningTemplate": "semver-coerced"
     },
     {
-      "description": "Update the cargo-xwin release and its Linux x64 archive checksum together.",
+      "description": "Update the cargo-xwin version used for Windows builds.",
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/actions/setup-xwin/action\\.yml$/"],
-      "matchStrings": [
-        "CARGO_XWIN_VERSION: '(?<currentValue>v[^']+)'\\s+CARGO_XWIN_SHA256: (?<currentDigest>[a-f0-9]{64})"
-      ],
-      "depNameTemplate": "rust-cross/cargo-xwin",
-      "datasourceTemplate": "github-release-attachments",
+      "matchStrings": ["CARGO_XWIN_VERSION: '(?<currentValue>[^']+)'"],
+      "depNameTemplate": "cargo-xwin",
+      "datasourceTemplate": "crate",
       "versioningTemplate": "semver"
     },
     {
@@ -65,7 +63,7 @@
       "description": "Require review for Windows SDK and cargo-xwin updates.",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/actions/setup-xwin/action.yml"],
-      "matchPackageNames": ["rust-cross/cargo-xwin", "trcrsired/windows-msvc-sysroot"],
+      "matchPackageNames": ["cargo-xwin", "trcrsired/windows-msvc-sysroot"],
       "groupName": "Windows build toolchain",
       "automerge": false
     },
