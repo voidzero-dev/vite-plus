@@ -1,11 +1,8 @@
 //! Cache directory utilities for JavaScript runtimes.
 
-use std::fs::{OpenOptions, TryLockError};
-
 use vt_path::{AbsolutePath, AbsolutePathBuf};
-use vt_str::Str;
 
-use crate::Error;
+use crate::{Error, download::installation_lock_path};
 
 const STAGING_SUFFIX: &str = ".staging";
 
@@ -16,11 +13,8 @@ pub fn get_cache_dir() -> Result<AbsolutePathBuf, Error> {
     Ok(vp_shared::EnvConfig::get().dirs.data.join("js_runtime"))
 }
 
-/// Name of the directory that stages a download beside `<runtime>/<version>`.
-///
-/// The leading dot keeps it out of installed-version listings.
-pub(crate) fn staging_dir_name(version: &str) -> Str {
-    vt_str::format!(".{version}{STAGING_SUFFIX}")
+pub(crate) fn staging_dir(runtime_dir: &AbsolutePath, version: &str) -> AbsolutePathBuf {
+    runtime_dir.join(vt_str::format!(".{version}{STAGING_SUFFIX}"))
 }
 
 /// Remove download staging left behind by interrupted runtime installs.
@@ -49,7 +43,7 @@ pub async fn remove_abandoned_downloads() -> Result<usize, Error> {
         let Some(name) = file_name.to_str() else { continue };
         let path = cache_dir.join(name);
         if name.starts_with(".tmp") {
-            removed += usize::from(remove_dir(&path).await);
+            removed += usize::from(remove_dir_best_effort(&path).await);
         } else if !name.starts_with('.') {
             removed += remove_unlocked_staging_dirs(&path).await?;
         }
@@ -69,25 +63,16 @@ async fn remove_unlocked_staging_dirs(runtime_dir: &AbsolutePath) -> Result<usiz
             continue;
         };
 
-        // Same lock file as `download::lock_installation`.
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(runtime_dir.join(vt_str::format!("{version}.lock")))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => continue,
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        removed += usize::from(remove_dir(&runtime_dir.join(name)).await);
+        let lock_path = installation_lock_path(runtime_dir, version);
+        let Some(_lock) = vp_shared::file_lock::try_lock_exclusive(&lock_path).await? else {
+            continue;
+        };
+        removed += usize::from(remove_dir_best_effort(&runtime_dir.join(name)).await);
     }
     Ok(removed)
 }
 
-/// Remove a directory, warning instead of failing so one stuck entry does not stop the sweep.
-async fn remove_dir(path: &AbsolutePath) -> bool {
+pub(crate) async fn remove_dir_best_effort(path: &AbsolutePath) -> bool {
     match tokio::fs::remove_dir_all(path).await {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,

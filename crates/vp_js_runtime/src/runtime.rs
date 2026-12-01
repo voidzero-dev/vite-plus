@@ -8,6 +8,7 @@ use vt_str::Str;
 
 use crate::{
     Error, Platform,
+    cache::remove_dir_best_effort,
     dev_engines::{PackageJson, read_node_version_file, read_nvmrc_file},
     download::{
         download_file, download_text, extract_archive, lock_installation, move_to_cache,
@@ -200,13 +201,13 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         JsRuntimeType::Node => ensure_managed_node_allowed()?,
     }
     let platform = Platform::current();
-    let cache_dir = crate::cache::get_cache_dir()?;
+    let runtime_dir = crate::cache::get_cache_dir()?.join(provider.name());
 
     // Cache path: <DATA>/js_runtime/{runtime}/{version}/
     let runtime = JsRuntime {
         runtime_type,
         version: version.into(),
-        install_dir: cache_dir.join(provider.name()).join(version),
+        install_dir: runtime_dir.join(version),
         binary_relative_path: provider.binary_relative_path(platform),
         bin_dir_relative_path: provider.bin_dir_relative_path(platform),
     };
@@ -231,11 +232,9 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // Get download info from provider
     let download_info = provider.get_download_info(version, platform);
 
-    // Stage beside the install dir (same filesystem, so the final rename works)
-    // at a fixed path guarded by the lock above. A killed attempt cannot run a
-    // destructor, so the next attempt resumes its partial archive instead of
-    // leaking a fresh temp directory every time.
-    let temp_path = cache_dir.join(provider.name()).join(crate::cache::staging_dir_name(version));
+    // A fixed path under the lock lets the next attempt resume a killed download.
+    // Staying beside the install dir keeps the final rename on one filesystem.
+    let temp_path = crate::cache::staging_dir(&runtime_dir, version);
     tokio::fs::create_dir_all(&temp_path).await?;
     let archive_path = temp_path.join(&download_info.archive_filename);
 
@@ -261,7 +260,7 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // excludes), so this layer only re-downloads when a complete-but-corrupt
     // archive fails hash verification or extraction. Each attempt starts from a
     // clean extraction target so a partial prior attempt can't interfere.
-    (|| async {
+    let pipeline = (|| async {
         download_file(&download_info.archive_url, &archive_path, &download_message).await?;
 
         if let Some(expected_hash) = &expected_hash {
@@ -282,14 +281,21 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
-    .await?;
+    .await;
+    if let Err(error) = pipeline {
+        // Only an archive cut short mid-download can be resumed. A complete one
+        // is fetched again in full, so keeping it only wastes disk.
+        if matches!(error, Error::DownloadFailed { .. }) {
+            remove_dir_best_effort(&extracted_path).await;
+        } else {
+            remove_dir_best_effort(&temp_path).await;
+        }
+        return Err(error);
+    }
 
     // Move extracted directory to cache location
     move_to_cache(&extracted_path, install_dir, &binary_path).await?;
-    // The runtime is installed, so a leftover staging dir must not fail the call.
-    if let Err(error) = tokio::fs::remove_dir_all(&temp_path).await {
-        tracing::warn!("Failed to remove staging directory {temp_path:?}: {error}");
-    }
+    remove_dir_best_effort(&temp_path).await;
 
     tracing::info!("{} {version} installed at {install_dir:?}", provider.name());
 
@@ -1391,6 +1397,50 @@ mod tests {
                 assert!(!tokio::fs::try_exists(&staging).await.unwrap());
                 resumed.assert_hits_async(1).await;
                 restarted.assert_hits_async(0).await;
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_failed_verification_removes_staging() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let version = "20.17.0";
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
+                let archive = mock_runtime_archive(&info);
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/SHASUMS256.txt"));
+                        then.status(200).body(format!(
+                            "{}  {}\n",
+                            "0".repeat(64),
+                            info.archive_filename
+                        ));
+                    })
+                    .await;
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/{}", info.archive_filename));
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let result = download_runtime(JsRuntimeType::Node, version).await;
+
+                assert!(matches!(result, Err(Error::HashMismatch { .. })), "{result:?}");
+                let staging =
+                    crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
             },
         )
         .await;

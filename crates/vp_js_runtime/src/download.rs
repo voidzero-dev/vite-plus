@@ -436,6 +436,11 @@ fn extract_zip(archive_path: &AbsolutePath, target_dir: &AbsolutePath) -> Result
     Ok(())
 }
 
+/// Lock file that guards installing `version` into `runtime_dir`.
+pub(crate) fn installation_lock_path(runtime_dir: &AbsolutePath, version: &str) -> AbsolutePathBuf {
+    runtime_dir.join(vt_str::format!("{version}.lock"))
+}
+
 /// Lock a runtime version until the returned file is dropped.
 pub async fn lock_installation(target: &AbsolutePath, version: &str) -> Result<File, Error> {
     let parent = target.parent().ok_or_else(|| Error::ExtractionFailed {
@@ -443,7 +448,7 @@ pub async fn lock_installation(target: &AbsolutePath, version: &str) -> Result<F
     })?;
     fs::create_dir_all(&parent).await?;
 
-    let lock_path = parent.join(vt_str::format!("{version}.lock"));
+    let lock_path = installation_lock_path(&parent, version);
     tracing::debug!("Acquiring lock file: {lock_path:?}");
 
     let lock_guard = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
