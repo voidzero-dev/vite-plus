@@ -354,6 +354,8 @@ jobs:
               vp run verify
           - name: varlet
             node-version: 22
+            # Installing libvips-dev from a slow Ubuntu mirror can take over 10 minutes.
+            timeout: 20
             command: |
               node scripts/bootstrap.mjs
               # Report-only: oxlint 1.68.0 surfaces ts1038 ("A 'declare' modifier
