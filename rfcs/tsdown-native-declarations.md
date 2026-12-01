@@ -18,7 +18,7 @@ The change does not replace `tsc` tasks, the editor's compiler, Vue/Volar integr
 | ----------------------------------------- | ----------------------------- | ------------------------------------------------------------------ |
 | `tsdown`, `@tsdown/css`, `@tsdown/exe`    | `0.23.4`                      | `0.23.7`                                                           |
 | Declaration plugin bundled through tsdown | `0.28.8`, no `tsrs` generator | `0.30.2`. The `tsrs` generator first ships in `0.29.0`.            |
-| `tsrs`, a CLI dependency used by lint     | `=7.1.0-beta.tsrs4`           | Unchanged, and also used by pack                                   |
+| `tsrs`, a CLI dependency used by lint     | `=7.1.0-beta.tsrs5`           | Unchanged, and also used by pack                                   |
 | Bundled Rolldown                          | `1.2.19`                      | `1.3.4`, which tsdown `0.23.7` requires (`~1.3.0`)                 |
 | Bundled Vite                              | `8.3.8`                       | `8.4.0`                                                            |
 
@@ -116,7 +116,7 @@ The experimental release does not need performance or memory benchmarks, parity 
 ## Out of scope
 
 - **Dependency upgrade.** [#3511](https://github.com/voidzero-dev/vite-plus/pull/3511) upgrades tsdown, the declaration plugin, Rolldown, and Vite. It handles these upstream changes:
-  - `@typescript/native-preview` is no longer supported ([plugin 0.29.0](https://github.com/sxzz/rolldown-plugin-dts/releases/tag/v0.29.0)). #3511 removes its core peer and development dependency. `vp migrate` moves TypeScript 5/6 packages that select it to `typescript@7.1.0-beta`, not to `tsrs`. The `command_pack_dts_native_preview` snapshot case becomes `command_pack_dts_typescript_5` and the `migration_pack_native_preview` regression.
+  - `@typescript/native-preview` is no longer supported ([plugin 0.29.0](https://github.com/sxzz/rolldown-plugin-dts/releases/tag/v0.29.0)). #3511 removes its core peer and development dependency. `vp migrate` moves TypeScript 5/6 packages that select it to the TypeScript release in `NATIVE_DTS_TYPESCRIPT_VERSION`, not to `tsrs`. That release is `7.1.0-beta` today, and the dependency upgrade keeps it current. The `command_pack_dts_native_preview` snapshot case becomes `command_pack_dts_typescript_5` and the `migration_pack_native_preview` regression.
   - `tsgo.path` selects an API server executable on TypeScript 7.1. `vp migrate` reports a custom `tsgo.path` for review.
   - The merged `typescript` peer range in `mergePackageJson()` admits the plugin's TypeScript 7.1 prereleases.
   - The plugin depends on `yuku` instead of `yuku-parser@0.19.0`. Core keeps `yuku@0.28.1` external as a dependency.
