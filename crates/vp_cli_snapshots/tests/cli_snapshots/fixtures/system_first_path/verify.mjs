@@ -134,6 +134,31 @@ if (scenario === 'managed-node-later') {
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /system-npm-ran/);
   }
+} else if (scenario === 'system-npx') {
+  // npm 6 runs `vp dlx` through npx. The npx must come from the selected
+  // system npm, not from the managed Node.js bin directory first on PATH.
+  writeFileSync(
+    'package.json',
+    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@6.14.18' }),
+  );
+  writeFileSync('.nvmrc', `${process.versions.node}\n`);
+  run(['env', 'on', 'node']);
+  const { node } = JSON.parse(run(['env', 'current', '--json']));
+  assert.ok(node.installed, `missing seeded runtime ${node.bin_path}`);
+  const managedNode = dirname(node.bin_path);
+  const systemNpm = join(root, 'system-npm-bin');
+  mkdirSync(systemNpm);
+  executable(
+    join(systemNpm, 'npm'),
+    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 6.14.18; else echo system-npm-ran; fi\n',
+  );
+  executable(join(systemNpm, 'npx'), '#!/bin/sh\necho system-npx-ran\n');
+  const result = spawnSync('vp', ['dlx', 'create-system-first-path'], {
+    env: { ...env, PATH: [systemNpm, managedNode, env.PATH].join(delimiter) },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /system-npx-ran/);
 } else if (scenario === 'system-pm') {
   assert.match(run(['install']), /selected Node and original PATH precedence preserved/);
   run(['env', 'on', 'node']);

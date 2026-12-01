@@ -102,9 +102,12 @@ async fn dispatch_with_manager(
     let why_hint_packages = command.why_hint_packages(package_manager).map(<[String]>::to_vec);
     let mut resolution = command.resolve_for_manager(&manager)?;
     if let CommandResolution::Run(command) = &mut resolution.outcome
-        && PackageManagerType::from_name(&command.program) == Some(package_manager)
+        && (PackageManagerType::from_name(&command.program) == Some(package_manager)
+            || manager.bin_names().contains(&command.program.as_str()))
     {
         // Run the manager used for version checks without changing its children's PATH.
+        // An alias such as npx comes from the same installation: npm 6 runs `vp dlx`
+        // through npx, and the npx first on PATH can belong to another npm.
         command.program = manager.bin_prefix.join(&command.program).to_string();
     }
     let status = run_resolution(cwd, resolution, render_diagnostics).await?;
