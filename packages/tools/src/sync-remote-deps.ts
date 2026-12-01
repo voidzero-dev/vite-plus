@@ -14,8 +14,7 @@ import upstreamVersions from '../.upstream-versions.json' with { type: 'json' };
 import { parseCargoOxcVersions, replaceCargoCrateVersion } from './cargo-toml.ts';
 import type { PackageManifest as PackageJson } from './package-manifest.ts';
 import { dependencyFields, readPackageManifest } from './package-manifest.ts';
-import { OXC_NODE_DIR } from './patch-oxc-node.ts';
-import { patchVendoredSources } from './patch-vendored-sources.ts';
+import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
 import {
   alignVendoredVitestDependencies,
   REMOVED_VITEST_PACKAGES,
@@ -958,7 +957,7 @@ export async function syncRemote() {
 
   // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
   syncCargoOxcWithRolldown(rootDir);
-  patchVendoredSources(rootDir);
+  patchOxcNode(rootDir);
 
   const { yaml, verkit } = await loadWorkspaceTools().catch(() => {
     log('Dependencies not found, running pnpm install...');
