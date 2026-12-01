@@ -81,6 +81,38 @@ Migration keeps TypeScript 6 or older when something needs the classic TypeScrip
 
 Migration reports configs with a dynamic compiler selection or a custom `tsgo.path` for review. On TypeScript 7.1, that path identifies the API server executable. When declarations use source maps, set `compilerOptions.declarationMap: true` in the tsconfig. With TypeScript 7, `vp pack` needs it to write declaration maps that point to the TypeScript sources. [Upstream migration notes](https://github.com/rolldown/tsdown/releases/tag/v0.23.5)
 
+#### Without `vp migrate`
+
+If you upgrade Vite+ without `vp migrate`, `vp pack` stops with an error such as this one for a package that still uses `@typescript/native-preview`:
+
+```
+The selected TypeScript version does not support tsgo. Install `typescript@7.1.0-beta` or newer, or set `tsgo.moduleUrl` to a compatible version.
+```
+
+Make the same changes as the migration:
+
+1. In the pack config, replace `dts.tsgo: true` with `dts.generator: 'tsgo'`.
+2. Find the package that declares `vite-plus`, usually the workspace root. `vp pack` loads the `typescript` installed by that package.
+3. If nothing needs the classic TypeScript API, upgrade `typescript` in that package to 7.1 or later and keep `generator: 'tsgo'`.
+4. If code that imports `typescript`, a tool such as `knip` or TypeDoc, or a library peer range needs TypeScript 6 or older, keep that version and change `generator: 'tsgo'` to `generator: 'tsc'`.
+5. Remove `@typescript/native-preview` when no script runs `tsgo` and no code imports the package.
+6. When declarations use source maps with `generator: 'tsgo'`, set `compilerOptions.declarationMap: true` in the tsconfig.
+
+To keep TypeScript 6 and still build declarations with `tsgo`, install TypeScript 7.1 or later under a second package name, for example `typescript-next` as an `npm:typescript` alias. Then point `pack.dts.tsgo.moduleUrl` at it:
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    dts: {
+      generator: 'tsgo',
+      tsgo: { moduleUrl: import.meta.resolve('typescript-next') },
+    },
+  },
+});
+```
+
 ## Task Cache Configuration
 
 `vp migrate` moves `env`, `untrackedEnv`, `input`, and `output` from the top level of each task into the task's [`cache`](/config/run#cache) object. It updates static `run.tasks` objects in `vite.config.*`. This also runs on existing Vite+ projects without `--full`, including workspace packages.
