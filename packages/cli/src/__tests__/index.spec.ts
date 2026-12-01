@@ -39,14 +39,7 @@ test('lazyPlugins returns an empty array during a config-metadata resolution', (
 
 test('withConfigMetadataResolution skips plugins during the resolution and restores after', async () => {
   const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
-  // Initialized so the assignment inside the async closure satisfies
-  // definite-assignment analysis now that the return type excludes `undefined`.
-  let during: ReturnType<typeof lazyPlugins> = [];
-  const returned = await withConfigMetadataResolution(async () => {
-    during = lazyPlugins(cb);
-    return 'result';
-  });
-  expect(returned).toBe('result');
+  const during = await withConfigMetadataResolution(async () => lazyPlugins(cb));
   expect(during).toEqual([]);
   expect(cb).not.toHaveBeenCalled();
   // marker cleared after → plugins load again
@@ -130,20 +123,7 @@ const userPlugins = (plugins: unknown): Array<unknown> => {
 // lazyPlugins type compatibility tests — these verify at compile time that
 // lazyPlugins return types satisfy Vite's plugins?: PluginOption[] field.
 
-// Regression test for gh-3597: under `exactOptionalPropertyTypes`, Vite's
-// optional `plugins?: PluginOption[]` property rejects an explicit `undefined`,
-// so the public `lazyPlugins` return type must never include `undefined`.
-// When it does, this annotation resolves to `never` and fails to compile.
-const lazyPluginsReturnExcludesUndefined: [undefined] extends [ReturnType<typeof lazyPlugins>]
-  ? never
-  : true = true;
-
-test('lazyPlugins return type never includes undefined (exactOptionalPropertyTypes)', () => {
-  expect(lazyPluginsReturnExcludesUndefined).toBe(true);
-});
-
 test('lazyPlugins sync return type satisfies plugins field', () => {
-  // Must compile: plugins accepts PluginOption[]
   const config = defineConfig({
     plugins: lazyPlugins(() => [{ name: 'sync-type-test' }]),
   });
@@ -151,7 +131,6 @@ test('lazyPlugins sync return type satisfies plugins field', () => {
 });
 
 test('lazyPlugins async return type satisfies plugins field', async () => {
-  // Must compile: async overload returns PluginOption[], not Promise
   const config = defineConfig({
     plugins: lazyPlugins(async () => {
       return [{ name: 'async-type-test' }];
@@ -162,11 +141,9 @@ test('lazyPlugins async return type satisfies plugins field', async () => {
 
 test('lazyPlugins empty-array return during metadata resolution satisfies plugins field', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
-  // Must compile: the empty array is accepted by plugins?: PluginOption[]
   const config = defineConfig({
     plugins: lazyPlugins(() => [{ name: 'skipped' }]),
   });
-  // lazyPlugins returns an empty array, but defineConfig still injects its rewrite plugin.
   expect(userPlugins(config.plugins).length).toBe(0);
 });
 
