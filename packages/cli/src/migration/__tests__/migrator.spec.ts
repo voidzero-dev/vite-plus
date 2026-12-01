@@ -4,9 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { OxlintConfig } from 'oxlint';
-import tsrsPkg from 'tsrs/package.json' with { type: 'json' };
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseAllDocuments, parse as parseYaml } from 'yaml';
+import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 import { rewriteScripts } from '../../../binding/index.js';
 import type { WorkspaceInfo } from '../../types/index.ts';
@@ -22,9 +21,6 @@ import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
 import { createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
-
-// A different bundled version verifies that migration follows dependency updates.
-vi.mock('tsrs/package.json', () => ({ default: { version: '99.0.0-test' } }));
 
 // Mock VITE_PLUS_VERSION to a stable value for snapshot tests.
 // When tests run via `vp test`, the env var is injected with the actual version,
@@ -4964,78 +4960,33 @@ describe('ensureVitePlusBootstrap', () => {
     expect(workspace.minimumReleaseAgeExclude).toBeUndefined();
   });
 
-  it.each(['example@1.0.0', 'tsrs@0.25.0-ts7.1.0-beta'])(
-    'reconciles the bundled tsrs exception while preserving %s and pnpm trust checks',
-    (existingException) => {
-      fs.writeFileSync(
-        path.join(tmpDir, 'package.json'),
-        JSON.stringify({
-          name: 'test',
-          devDependencies: { 'vite-plus': 'latest' },
-          packageManager: 'pnpm@11.22.0',
-        }),
-      );
-      const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
-      ensureVitePlusBootstrap(workspaceInfo);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+  it.each([
+    { name: 'no exceptions', excludes: undefined },
+    { name: 'existing exceptions', excludes: ['example@1.0.0', 'tsrs@7.1.0-beta.tsrs5'] },
+  ])('preserves pnpm no-downgrade with $name', ({ excludes }) => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        name: 'test',
+        devDependencies: { 'vite-plus': 'latest' },
+        packageManager: 'pnpm@11.22.0',
+      }),
+    );
+    const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
+    fs.writeFileSync(
+      workspacePath,
+      stringifyYaml({ trustPolicy: 'no-downgrade', trustPolicyExclude: excludes }),
+    );
 
-      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
-      fs.appendFileSync(
-        workspacePath,
-        `\ntrustPolicy: no-downgrade\ntrustPolicyExclude:\n  # Keep the project exception.\n  - ${existingException}\n`,
-      );
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(true);
-      expect(ensureVitePlusBootstrap(workspaceInfo).changed).toBe(true);
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    ensureVitePlusBootstrap(workspaceInfo);
 
-      const workspace = readYamlObject(workspacePath);
-      expect(workspace.trustPolicy).toBe('no-downgrade');
-      expect(workspace.trustPolicyExclude).toEqual([existingException, `tsrs@${tsrsPkg.version}`]);
-      expect(workspace.trustLockfile).toBeUndefined();
-      const after = fs.readFileSync(workspacePath, 'utf8');
-      expect(after).toContain('# Keep the project exception.');
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-      expect(ensureVitePlusBootstrap(workspaceInfo).changed).toBe(false);
-      expect(fs.readFileSync(workspacePath, 'utf8')).toBe(after);
-    },
-  );
-
-  it.each(['', 'trustPolicy: off\n'])(
-    'leaves trust exceptions unchanged without no-downgrade: %j',
-    (policy) => {
-      fs.writeFileSync(
-        path.join(tmpDir, 'package.json'),
-        JSON.stringify({ name: 'test', devDependencies: { 'vite-plus': 'latest' } }),
-      );
-      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
-      fs.writeFileSync(workspacePath, `${policy}trustPolicyExclude:\n  - example@1.0.0\n`);
-
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.pnpm));
-
-      const workspace = readYamlObject(workspacePath);
-      expect(workspace.trustPolicyExclude).toEqual(['example@1.0.0']);
-      expect(workspace.trustPolicy).toBe(policy ? 'off' : undefined);
-    },
-  );
-
-  it.each(['tsrs', `tsrs@${tsrsPkg.version}`])(
-    'preserves an existing tsrs trust exception: %s',
-    (exception) => {
-      fs.writeFileSync(
-        path.join(tmpDir, 'package.json'),
-        JSON.stringify({ name: 'test', devDependencies: { 'vite-plus': 'latest' } }),
-      );
-      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
-      fs.writeFileSync(
-        workspacePath,
-        `trustPolicy: no-downgrade\ntrustPolicyExclude:\n  - ${exception}\n`,
-      );
-
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.pnpm));
-
-      expect(readYamlObject(workspacePath).trustPolicyExclude).toEqual([exception]);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-    },
-  );
+    const workspace = readYamlObject(workspacePath);
+    expect(workspace.trustPolicy).toBe('no-downgrade');
+    expect(workspace.trustPolicyExclude).toEqual(excludes);
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+    expect(ensureVitePlusBootstrap(workspaceInfo).changed).toBe(false);
+  });
 
   it('merges the vitest family into an existing yarn npmPreapprovedPackages list', () => {
     fs.writeFileSync(

@@ -223,7 +223,6 @@
         "smallvec",
         "sugar_path",
         "supports-color",
-        "tempfile",
         "terminal_size",
         "tokio",
         "tracing",
