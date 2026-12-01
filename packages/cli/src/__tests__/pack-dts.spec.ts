@@ -11,6 +11,7 @@ import {
   readIsolatedDeclarations,
   selectDtsGenerator,
   TSRS_EXPERIMENTAL_WARNING,
+  usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from '../pack-dts.js';
 
@@ -119,6 +120,7 @@ describe('selectDtsGenerator', () => {
     ).toEqual({
       kind: 'explicit-tsrs',
       dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
+      bundled: true,
     });
   });
 
@@ -126,7 +128,20 @@ describe('selectDtsGenerator', () => {
     const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
     const dts: DtsOptions = { generator: 'tsrs', tsrs: { moduleUrl: 'file:///custom/tsrs.cjs' } };
 
-    expect(selectDtsGenerator(config(cwd, dts), noTypeScript).dts).toBe(dts);
+    const selection = selectDtsGenerator(config(cwd, dts), noTypeScript);
+    expect(selection).toEqual({ kind: 'explicit-tsrs', dts, bundled: false });
+    expect(selection.dts).toBe(dts);
+  });
+
+  it.each([
+    [{ generator: 'tsrs' }, true],
+    [{ generator: 'tsrs', tsrs: { moduleUrl: 'file:///custom/tsrs.cjs' } }, false],
+    [{ generator: 'tsgo' }, false],
+    [{}, false],
+    [true, false],
+    [undefined, false],
+  ] as const)('reports whether %j leaves tsrs to Vite+', (dts, expected) => {
+    expect(usesBundledTsrs(dts)).toBe(expected);
   });
 
   it.each([

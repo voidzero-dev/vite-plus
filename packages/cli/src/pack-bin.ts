@@ -11,6 +11,7 @@ import {
   createDtsGeneratorEnvironment,
   hasExplicitDtsGenerator,
   selectDtsGenerator,
+  usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
 import { resolveViteConfig } from './resolve-vite-config.ts';
@@ -159,17 +160,19 @@ cli
         ? viteConfig.pack
         : [viteConfig?.pack ?? {}];
       const dtsEnvironment = createDtsGeneratorEnvironment();
-      // The first config that uses bundled tsrs, and the `typescript` path that kept upstream selection.
-      let tsrsConfig: ResolvedConfig | undefined;
+      // The first config that uses bundled tsrs with the reason, and the `typescript`
+      // path that kept upstream selection.
+      let tsrsNotice: { config: ResolvedConfig; reason: string } | undefined;
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
         const merged = { ...packConfig, ...flags };
         // Default after merging so `pack.envPrefix` from the config file is kept.
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
-        // Vite+ can select tsrs below. Its experimental notice must not fail a
-        // `failOnWarn` build, and an info line replaces it. tsdown builds its
-        // logger during resolution, so add the entry before resolution.
-        if (!hasExplicitDtsGenerator(merged.dts)) {
+        // Vite+ can select tsrs below, or supply it to an explicit tsrs generator.
+        // Its experimental notice must not fail a `failOnWarn` build, and an info
+        // line replaces it. tsdown builds its logger during resolution, so add the
+        // entry before resolution.
+        if (!hasExplicitDtsGenerator(merged.dts) || usesBundledTsrs(merged.dts)) {
           merged.suppressWarnings = withTsrsWarningSuppressed(merged.suppressWarnings);
         }
         // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
@@ -184,16 +187,18 @@ cli
           const selection = selectDtsGenerator(config, dtsEnvironment);
           config.dts = selection.dts;
           if (selection.kind === 'tsrs') {
-            tsrsConfig ??= config;
+            tsrsNotice ??= { config, reason: ' because `typescript` is not installed' };
+          } else if (selection.kind === 'explicit-tsrs' && selection.bundled) {
+            tsrsNotice ??= { config, reason: '' };
           } else if (selection.kind === 'unchanged') {
             typescriptPath ??= selection.typescriptPath;
           }
         }
         configs.push(...resolvedConfig);
       }
-      if (tsrsConfig) {
-        tsrsConfig.logger.info(
-          `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental) because \`typescript\` is not installed`,
+      if (tsrsNotice) {
+        tsrsNotice.config.logger.info(
+          `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${tsrsNotice.reason}`,
         );
       } else if (typescriptPath && cli.options.debug) {
         globalLogger.info(

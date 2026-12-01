@@ -65,8 +65,8 @@ export interface DtsGeneratorEnvironment {
 export type DtsGeneratorSelection<T extends DtsGeneratorOptions> =
   /** Declarations are off, or upstream keeps its selection. */
   | { kind: 'unchanged'; dts: false | T; typescriptPath?: string }
-  /** The user selected `tsrs`. Only a missing `moduleUrl` was filled. */
-  | { kind: 'explicit-tsrs'; dts: T }
+  /** The user selected `tsrs`. `bundled` means that Vite+ filled the missing `moduleUrl`. */
+  | { kind: 'explicit-tsrs'; dts: T; bundled: boolean }
   /** Vite+ selected `tsrs` because `typescript` did not resolve. */
   | { kind: 'tsrs'; dts: T };
 
@@ -111,6 +111,11 @@ export function hasExplicitDtsGenerator(
   return typeof dts === 'object' && dts.generator !== undefined;
 }
 
+/** Whether a `pack.dts` value selects `tsrs` and leaves its `moduleUrl` to Vite+. */
+export function usesBundledTsrs(dts: boolean | string | DtsGeneratorOptions | undefined): boolean {
+  return typeof dts === 'object' && dts.generator === 'tsrs' && dts.tsrs?.moduleUrl === undefined;
+}
+
 /** Adds {@link TSRS_EXPERIMENTAL_WARNING} to a `suppressWarnings` value and keeps its entries. */
 export function withTsrsWarningSuppressed(
   suppressWarnings: SuppressWarnings | undefined,
@@ -149,7 +154,11 @@ export function selectDtsGenerator<T extends DtsGeneratorOptions>(
     return { kind: 'unchanged', dts };
   }
   if (dts.generator === 'tsrs') {
-    return { kind: 'explicit-tsrs', dts: withTsrsModuleUrl(dts, env) };
+    return {
+      kind: 'explicit-tsrs',
+      dts: withTsrsModuleUrl(dts, env),
+      bundled: dts.tsrs?.moduleUrl === undefined,
+    };
   }
   if (dts.generator !== undefined || usesCustomLanguages(dts)) {
     return { kind: 'unchanged', dts };

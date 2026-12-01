@@ -64,7 +64,7 @@ The plugin loads `tsrs/async` relative to that URL. Lint and pack then use the s
 
 Condition 5 depends on the install layout. A transitive `typescript` that resolves from core, for example through npm's flat layout or pnpm's hidden hoisting, makes upstream select `tsc` or `tsgo`. That is unchanged upstream behavior, but the generator for one project can change when its dependency tree changes. This pnpm behavior is expected, not tested.
 
-- When Vite+ selects `tsrs`, print one info line per build with the generator, the `tsrs` version, and the reason.
+- When Vite+ selects `tsrs`, print one info line per build with the generator, the `tsrs` version, and the reason. When Vite+ supplies `tsrs` to an explicit `generator: 'tsrs'`, print the same line without a reason.
 - Print the `typescript` path that was found in debug output.
 - Document explicit `generator: 'tsrs'` for projects that need a fixed generator.
 
@@ -74,7 +74,7 @@ The declaration plugin warns one time per process: "tsrs support is highly exper
 
 `vp pack` itself defaults to `failOnWarn: false`, the tsdown default. The `--fail-on-warn` help text says `default: true`, which is a separate bug. The CLI command sets `ignoreOptionDefaultValue`, so that default is not applied.
 
-When the user did not set `dts.generator`, add the exact warning to `suppressWarnings` before `resolveUserConfig()`. Keep the user's entries. tsdown builds its logger during resolution, so the entry cannot be added later. The warning fires only when `tsrs` runs, so the entry has no effect when Vite+ does not select `tsrs`. The info line above replaces the warning. When the user selects `tsrs` explicitly, keep the upstream warning. [tsdown suppressWarnings](https://github.com/rolldown/tsdown/blob/v0.23.7/src/config/types.ts#L495-L507)
+When the user did not set `dts.generator`, or selects `generator: 'tsrs'` without `dts.tsrs.moduleUrl`, add the exact warning to `suppressWarnings` before `resolveUserConfig()`. In both cases Vite+ supplies the compiler. Keep the user's entries. tsdown builds its logger during resolution, so the entry cannot be added later. The warning fires only when `tsrs` runs, so the entry has no effect when Vite+ does not select `tsrs`. The info line above replaces the warning. A user value for `dts.tsrs.moduleUrl` keeps the upstream warning, because that compiler is not the one Vite+ ships. [tsdown suppressWarnings](https://github.com/rolldown/tsdown/blob/v0.23.7/src/config/types.ts#L495-L507)
 
 ## Packaging
 
@@ -98,7 +98,7 @@ The local `vite-plus` package owns this behavior. The global CLI continues to de
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No project compiler | Packed CLI and core tarballs emit inferred and explicit declarations with no `typescript` and no project `tsrs`. Check npm, pnpm with default hoisting and `hoist: false`, Yarn PnP, and Bun.                                         |
 | Selection           | No TypeScript selects `tsrs`. TypeScript 5.9 and 6.0 keep `tsc`. TypeScript 7.1 beta keeps `tsgo`. `isolatedDeclarations` keeps Oxc. An explicit generator stays. `dts.compilerOptions` without TypeScript fails with the diagnostic. |
-| Exit codes          | Automatic `tsrs` with `failOnWarn: true` exits 0. Explicit `tsrs` keeps the upstream warning. Type errors with `typecheck: true` still fail.                                                                                          |
+| Exit codes          | Automatic `tsrs`, and an explicit `tsrs` without `dts.tsrs.moduleUrl`, exit 0 with `failOnWarn: true`. A user `dts.tsrs.moduleUrl` keeps the upstream warning. Type errors with `typecheck: true` still fail.                         |
 | Lifecycle           | Watch rebuilds after edits and config changes. No `tsrs` process remains after exit or cancellation.                                                                                                                                  |
 | Platforms           | macOS x64/ARM64, Linux x64/ARM64 glibc and musl, Windows x64/ARM64. `tsrs` ships a package for each of these eight targets. Check `yuku` on musl.                                                                                     |
 | Updates             | The upgrade-deps PR runs the declaration fixtures for each `tsrs` or declaration-plugin update.                                                                                                                                       |
@@ -125,7 +125,7 @@ The experimental release does not need performance or memory benchmarks, parity 
   - Top-level `dts.vue`, `build`, `incremental`, `parallel`, `eager`, and `newContext` are deprecated. The plugin moves them under `dts.tsc` at runtime with a warning, so migration only needs to remove warnings. [Plugin deprecations](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/options.ts#L411-L435)
   - `@yuku-toolchain/*` publishes no musl package, so check `yuku` loading on musl.
 - **Migration.** Rewrites that change the output layout, such as a separate declaration-only pack config or a generated pack tsconfig, start as report-only findings.
-- **Templates.** [sxzz/tsdown-templates#20](https://github.com/sxzz/tsdown-templates/pull/20) moves the `vite:library` template that `vp create` downloads to the bundled `tsrs`. It removes `typescript` and sets `dts: true`, and it waits for a Vite+ release that includes this change. Other templates keep `typescript` until the gates pass and their scripts, editor setup, and framework dependencies permit its removal.
+- **Templates.** [sxzz/tsdown-templates#20](https://github.com/sxzz/tsdown-templates/pull/20) moves the `vite:library` template that `vp create` downloads to the bundled `tsrs`. It keeps `typescript` and selects `generator: 'tsrs'`, and it waits for a Vite+ release that includes this change. Other templates keep their generator selection until the gates pass.
 - **Programmatic default** for `build()` from `vite-plus/pack`, until upstream request 1 lands.
 - **Several TypeScript versions in one process.** The plugin caches one classic compiler per process.
 
