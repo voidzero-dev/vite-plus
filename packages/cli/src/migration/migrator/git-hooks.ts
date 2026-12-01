@@ -25,6 +25,7 @@ import {
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import type { DependencyBag } from './shared.ts';
 import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,

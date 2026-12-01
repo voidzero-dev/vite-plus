@@ -80,9 +80,9 @@ export function scriptRulesYamlForPackage(
   skipStagedMigration?: boolean,
 ): string {
   const yaml = getScriptRulesYaml(skipStagedMigration);
-  const keptRules = RUNTIME_TOOL_SCRIPT_RULES.filter(([name]) =>
-    declaresRuntimeDependency(pkg, name),
-  ).map(([, rule]) => rule);
+  const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
+    declaresRuntimeDependency(pkg, name) ? [rule] : [],
+  );
   if (keptRules.length === 0) {
     return yaml;
   }
