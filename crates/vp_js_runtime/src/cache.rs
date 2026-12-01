@@ -52,9 +52,13 @@ pub async fn remove_abandoned_downloads() -> Result<usize, Error> {
     Ok(removed)
 }
 
-/// Older releases staged each download in an unnamed `.tmp*` dir while holding
-/// the version lock, so the version is read from the `node-v<version>-<platform>`
-/// archive or extracted dir inside it. Dirs without one are left alone.
+/// Older releases staged each download in an unnamed `.tmp*` dir, so the version
+/// is read from the `node-v<version>-<platform>` archive or extracted dir inside
+/// it. Dirs without one are left alone.
+///
+/// shortcut: only releases since 1.2.0 hold the version lock while staging. A
+/// download still running under 1.1.0 or earlier is not detected and fails if
+/// removed, which only matters when both versions share one `VP_HOME` at once.
 async fn remove_unlocked_legacy_staging_dir(
     cache_dir: &AbsolutePath,
     dir: &AbsolutePath,
