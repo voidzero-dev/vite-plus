@@ -27,9 +27,19 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     let node_dir = data_dir.join("js_runtime").join("node");
     let package_manager_dir = data_dir.join("package_manager");
     if scope.includes_node() {
+        // Staging cleanup is lock-guarded and needs no version lookup, so it
+        // still runs when resolving the protected versions fails offline.
+        let downloads = vp_js_runtime::remove_abandoned_downloads().await;
         let protected_versions = protected_node_versions(&cwd).await?;
         let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
         output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
+        let downloads = downloads?;
+        if downloads > 0 {
+            output::success(&format!(
+                "Removed {downloads} interrupted Node.js download{}",
+                plural(downloads)
+            ));
+        }
     }
 
     if scope.includes_package_managers() {
