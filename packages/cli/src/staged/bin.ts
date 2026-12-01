@@ -20,6 +20,11 @@ import { createStagedLogger } from './logger.ts';
 
 const args = unwrapCliParseOutcome(parseStagedArgs(process.argv.slice(3)));
 const options: Options = {};
+if (process.platform === 'win32') {
+  // lint-staged counts unquoted paths. Leave half of cmd.exe's 8191-character
+  // limit for argument quoting and the commands expanded by package-manager shims.
+  options.maxArgLength = Math.floor(8191 / 2);
+}
 
 // Leave unspecified flags to lint-staged's defaults, and preserve explicit false.
 for (const flag of [
