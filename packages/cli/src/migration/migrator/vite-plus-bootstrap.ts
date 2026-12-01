@@ -75,9 +75,10 @@ import {
   hasProviderPeerDependency,
   resolveProviderPeerSpec,
   OPT_IN_BROWSER_PROVIDERS,
-  OXLINT_PLUGIN_API_PACKAGES,
-  packageOwnsOxlintApi,
   bundledPackagesToRemove,
+  declaresRuntimeDependency,
+  REMOVE_PACKAGES,
+  removeBundledDevDependencies,
   VITEST_IS_MANAGED_OVERRIDE,
   managedOverrideKey,
   pinnedPackageManagerVersion,
@@ -301,8 +302,8 @@ function reconcileVitePlusBootstrapPackage(
   supportCatalog: boolean,
   ensureVitePlus: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
-  // An installed provider references the shared catalog entry added for a sibling.
-  browserCatalogAdditions: ReadonlySet<string> = new Set(),
+  // Catalog entries that migration keeps or adds. An installed provider references one added for a sibling.
+  catalogAdditions: ReadonlySet<string> = new Set(),
   retainedImportDependencies?: RetainedImportDependencies,
 ): boolean {
   const before = JSON.stringify(pkg);
@@ -366,7 +367,7 @@ function reconcileVitePlusBootstrapPackage(
           provider,
           installGroupEntry.dependencyField,
           packageManager,
-          browserCatalogAdditions.has(provider)
+          catalogAdditions.has(provider)
             ? supportCatalog && packageManager !== PackageManager.bun
             : supportCatalog,
           catalogDependencyResolver,
@@ -394,34 +395,10 @@ function reconcileVitePlusBootstrapPackage(
 
   // Match the fresh migration and catalog cleanup. A preserved browser import
   // still needs its declared browser dependency in this package.
-  const ownsOxlintApi = packageOwnsOxlintApi(pkg);
-  for (const bundledPackage of bundledPackagesToRemove(
-    retainedImportDependencies?.browser.get(projectPath),
-  )) {
-    for (const dependencies of installGroups) {
-      if (
-        ownsOxlintApi &&
-        dependencies !== undefined &&
-        dependencies === pkg.dependencies &&
-        (OXLINT_PLUGIN_API_PACKAGES as ReadonlyArray<string>).includes(bundledPackage)
-      ) {
-        // A published plugin keeps the runtime dependency that supplies its
-        // upstream imports, as the fresh path does. Its `catalog:` reference
-        // becomes the concrete range because the catalog entry is deleted.
-        const current = dependencies[bundledPackage];
-        if (current?.startsWith('catalog:')) {
-          const resolved = catalogDependencyResolver?.(current, bundledPackage);
-          if (resolved) {
-            dependencies[bundledPackage] = resolved;
-          }
-        }
-        continue;
-      }
-      if (dependencies?.[bundledPackage] !== undefined) {
-        delete dependencies[bundledPackage];
-      }
-    }
-  }
+  removeBundledDevDependencies(
+    pkg,
+    bundledPackagesToRemove(retainedImportDependencies?.browser.get(projectPath)),
+  );
 
   if (usesAnyOptInProvider && packageManager === PackageManager.npm) {
     const viteAlreadyDirect = installGroups.some(
@@ -505,8 +482,11 @@ export function bootstrapProjectPaths(
   return getWorkspaceProjectPaths({ rootDir, packages });
 }
 
-/** Catalog entries needed for retained browser imports and newly installed providers. */
-export function collectBrowserCatalogAdditions(
+/**
+ * Catalog entries needed for retained browser imports, newly installed
+ * providers, and bundled packages that a package declares at runtime.
+ */
+export function collectCatalogAdditions(
   rootDir: string,
   packages?: Array<WorkspacePackage>,
   retainedBrowserPackages?: RetainedImportDependencies['browser'],
@@ -525,6 +505,12 @@ export function collectBrowserCatalogAdditions(
       continue;
     }
     const pkg = readJsonFile(packageJsonPath) as BootstrapPackageJson;
+    // Migration keeps these declarations, and a `catalog:` reference among them still needs its entry.
+    for (const name of REMOVE_PACKAGES) {
+      if (declaresRuntimeDependency(pkg, name)) {
+        names.add(name);
+      }
+    }
     const sourceModes =
       precomputedSourceModes?.get(packagePath) ?? collectProviderSourceModes(packagePath);
     const installGroups = [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies];
@@ -689,7 +675,7 @@ export function detectVitePlusBootstrapPending(
   // Match the actual reconcile so an already-installed provider whose catalog
   // entry the migration will add is reported pending (its spec must become
   // `catalog:`). See #2005.
-  const browserCatalogAdditions = collectBrowserCatalogAdditions(
+  const catalogAdditions = collectCatalogAdditions(
     projectPath,
     packages,
     retainedImportDependencies?.browser,
@@ -710,7 +696,7 @@ export function detectVitePlusBootstrapPending(
         supportCatalog,
         index === 0,
         catalogDependencyResolver,
-        browserCatalogAdditions,
+        catalogAdditions,
         retainedImportDependencies,
       )
     ) {
@@ -1035,7 +1021,7 @@ export function ensureVitePlusBootstrap(
     projectPath,
     workspaceInfo.packages,
   );
-  const browserCatalogAdditions = collectBrowserCatalogAdditions(
+  const catalogAdditions = collectCatalogAdditions(
     projectPath,
     workspaceInfo.packages,
     retainedImportDependencies?.browser,
@@ -1066,7 +1052,7 @@ export function ensureVitePlusBootstrap(
         usesVitest,
         vitestEcosystemPackages,
         false,
-        browserCatalogAdditions,
+        catalogAdditions,
         usesWebdriverio,
         workspaceInfo.downloadPackageManager.version,
       );
@@ -1082,7 +1068,7 @@ export function ensureVitePlusBootstrap(
       supportCatalog,
       true,
       catalogDependencyResolver,
-      browserCatalogAdditions,
+      catalogAdditions,
       retainedImportDependencies,
     );
 
@@ -1182,7 +1168,7 @@ export function ensureVitePlusBootstrap(
           supportCatalog,
           false,
           catalogDependencyResolver,
-          browserCatalogAdditions,
+          catalogAdditions,
           retainedImportDependencies,
         );
         if (
@@ -1241,7 +1227,7 @@ export function ensureVitePlusBootstrap(
           usesVitest,
           vitestEcosystemPackages,
           true,
-          browserCatalogAdditions,
+          catalogAdditions,
           usesWebdriverio,
           workspaceInfo.downloadPackageManager.version,
         );
@@ -1269,7 +1255,7 @@ export function ensureVitePlusBootstrap(
       projectPath,
       usesVitest,
       vitestEcosystemPackages,
-      browserCatalogAdditions,
+      catalogAdditions,
       supportCatalog,
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
@@ -1283,7 +1269,7 @@ export function ensureVitePlusBootstrap(
       vitestEcosystemPackages,
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
-      browserCatalogAdditions,
+      catalogAdditions,
     );
     const after = fs.readFileSync(packageJsonPath, 'utf8');
     result.packageJson = result.packageJson || before !== after;
