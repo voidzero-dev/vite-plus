@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  writeFileSync,
+  symlinkSync,
+} from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 
 const scenario = process.argv[2];
@@ -69,6 +76,34 @@ if (scenario === 'managed-node-later') {
   });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /selected Node and original PATH precedence preserved/);
+} else if (scenario === 'no-system-npm') {
+  // Without a system npm, system-first mode keeps the npm of the managed Node.js
+  // instead of downloading the pinned npm.
+  writeFileSync(
+    'package.json',
+    JSON.stringify({
+      name: 'system-first-path',
+      private: true,
+      packageManager: 'npm@10.9.0',
+      scripts: { preinstall: 'node -p "\'npm-execpath:\' + process.env.npm_execpath"' },
+    }),
+  );
+  writeFileSync('.nvmrc', `${process.versions.node}\n`);
+  run(['env', 'on', 'node']);
+  const { node } = JSON.parse(run(['env', 'current', '--json']));
+  assert.ok(node.installed, `missing seeded runtime ${node.bin_path}`);
+  const managedRuntime = realpathSync(dirname(dirname(node.bin_path)));
+  const path = env.PATH.split(delimiter)
+    .filter((dir) => !existsSync(join(dir, 'npm')))
+    .join(delimiter);
+  const result = spawnSync('vp', ['install'], { env: { ...env, PATH: path }, encoding: 'utf8' });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const execpath = /^npm-execpath:(.+)$/m.exec(result.stdout)?.[1];
+  assert.ok(execpath, result.stdout);
+  assert.ok(
+    realpathSync(execpath).startsWith(managedRuntime),
+    `${execpath} is not the npm of ${managedRuntime}`,
+  );
 } else if (scenario === 'system-pm') {
   assert.match(run(['install']), /selected Node and original PATH precedence preserved/);
   run(['env', 'on', 'node']);
