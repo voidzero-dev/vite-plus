@@ -8,8 +8,12 @@ import {
   rewriteNativePreviewPackConfigToTsc,
 } from '../../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
-import { NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT } from '../../utils/constants.ts';
+import {
+  NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT,
+  VITE_PLUS_CORE_NAME,
+} from '../../utils/constants.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import { writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -20,7 +24,7 @@ import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { createCatalogDependencyResolver } from './catalog.ts';
 import type { DependencyBag } from './shared.ts';
-import { readPackageJsonIfExists } from './shared.ts';
+import { readPackageJsonIfExists, REMOVE_PACKAGES } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 
 const PREVIEW = '@typescript/native-preview';
@@ -158,6 +162,37 @@ function hasOtherPreviewUses(dir: string): boolean {
   );
 }
 
+function realpath(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
+// The declaration plugin in core loads the TypeScript that resolves from core.
+// After an install, return the package whose `typescript` is that installation.
+// Hoisting can make it differ from the package that declares `vite-plus`.
+function installedCompiler(
+  project: Project,
+  root: Project,
+  projects: ReadonlyArray<Project>,
+): Project | undefined {
+  const vitePlus = detectPackageMetadata(project.dir, 'vite-plus');
+  const core = vitePlus ? detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME) : undefined;
+  const typescript = core ? detectPackageMetadata(core.path, 'typescript') : undefined;
+  if (!typescript) {
+    return undefined;
+  }
+  const target = realpath(typescript.path);
+  return [project, root, ...projects].find((candidate) => {
+    const installed =
+      installField(candidate.pkg, 'typescript') &&
+      detectPackageMetadata(candidate.dir, 'typescript');
+    return installed && realpath(installed.path) === target;
+  });
+}
+
 type ClassicCheck = { reason?: string; unchecked: boolean };
 type ToolCheck = { tool?: string; unchecked: boolean };
 // `deferred` means that migration changed nothing and needs installed dependencies.
@@ -169,8 +204,9 @@ function classicCompilerTool(project: Project): ToolCheck {
   let unchecked = false;
   for (const field of INSTALL_FIELDS) {
     for (const name of Object.keys(project.pkg[field] ?? {})) {
-      // Vite+ and its core alias accept the target version.
-      if (['typescript', PREVIEW, 'vite', 'vite-plus'].includes(name)) {
+      // Vite+ and its core alias accept the target version. Migration removes the
+      // standalone tools that Vite+ replaces, such as tsdown.
+      if (['typescript', PREVIEW, 'vite', 'vite-plus', ...REMOVE_PACKAGES].includes(name)) {
         continue;
       }
       const installed = detectPackageMetadata(project.dir, name);
@@ -278,6 +314,7 @@ export function migrateNativePreviewPack(
   // Native configs that need manual review. Migration must not change them.
   const reviewFiles = new Set<string>();
   const nativePacks: Array<{ project: Project; compiler: Project; pack: PackGenerator }> = [];
+  let unresolvedCompiler = false;
 
   for (const project of projects) {
     const { dir, pkg } = project;
@@ -285,10 +322,14 @@ export function migrateNativePreviewPack(
     if (!pack) {
       continue;
     }
-    // The declaration plugin loads the TypeScript that resolves from core, which the
-    // package that declares `vite-plus` installs. A member's own `typescript` does
-    // not change it unless the member also declares `vite-plus`.
-    const compiler: Project = installField(pkg, 'vite-plus') ? project : root;
+    // Without an install, assume the package that declares `vite-plus` installs
+    // core. pnpm resolves core's peers per importer. Other package managers can
+    // hoist a member's core to the root, so the member's decision waits.
+    const declared: Project = installField(pkg, 'vite-plus') ? project : root;
+    const installed: Project | undefined = installedCompiler(project, root, projects);
+    unresolvedCompiler ||=
+      !installed && declared !== root && workspace.packageManager !== PackageManager.pnpm;
+    const compiler: Project = installed ?? declared;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
@@ -352,8 +393,9 @@ export function migrateNativePreviewPack(
       unchecked ||= check.unchecked;
     }
   }
-  // An upgrade could break a tool whose manifest is not installed yet.
-  if (unchecked && options.deferUnchecked) {
+  // An upgrade could break a tool whose manifest is not installed yet, or change
+  // a compiler that core does not load.
+  if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
   }
   // One config builds every package that loads it, so they must use one generator.

@@ -45,6 +45,23 @@ describe('native-preview declaration migration', () => {
     );
   }
 
+  function migrateWith(
+    packageManager: PackageManager,
+    options: { deferUnchecked?: boolean },
+    ...members: Array<string>
+  ) {
+    return migrateNativePreviewPack(
+      {
+        rootDir: root,
+        packages: members.map((name) => ({ name, path: `packages/${name}` })),
+        packageManager,
+        packageManagerVersion: '11.19.1',
+      },
+      createMigrationReport(),
+      options,
+    );
+  }
+
   // The existing-project flow runs before the install and can defer the decision.
   function migrateBeforeInstall() {
     return migrateNativePreviewPack(
@@ -318,6 +335,64 @@ describe('native-preview declaration migration', () => {
       warnings: [expect.stringContaining('because typedoc in package.json declares')],
     });
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
+  it('upgrades the compiler that a hoisted core loads', () => {
+    const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    const library = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.6.0', ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    // npm hoists the library's toolchain next to the root's compiler.
+    write('node_modules/typescript/package.json', { name: 'typescript', version: '5.9.3' });
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.6.0' });
+    write('node_modules/@voidzero-dev/vite-plus-core/package.json', {
+      name: '@voidzero-dev/vite-plus-core',
+      version: '8.4.0',
+    });
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+    expect(readJsonFile(library)).toEqual({
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.6.0' },
+    });
+  });
+
+  it('defers the decision for a member toolchain that npm can hoist', () => {
+    const pkg = { name: 'library', devDependencies: { 'vite-plus': '^1.6.0', ...preview } };
+    write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    const library = write('packages/library/package.json', pkg);
+    write('packages/library/vite.config.ts', nativeConfig);
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+      changed: false,
+      warnings: [],
+      deferred: true,
+    });
+    expect(readJsonFile(library)).toEqual(pkg);
+  });
+
+  it('ignores the peer range of a standalone tsdown that migration removes', () => {
+    const manifest = write('package.json', {
+      devDependencies: { tsdown: '0.23.4', typescript: '5.9.3', ...preview },
+    });
+    write('node_modules/tsdown/package.json', {
+      name: 'tsdown',
+      version: '0.23.4',
+      peerDependencies: { typescript: '^5.0.0 || ^6.0.0 || ~7.0.0' },
+    });
+    const config = write('vite.config.ts', nativeConfig);
+
+    expect(migrate()).toEqual({ changed: true, warnings: [] });
+    expect(readJsonFile(manifest)).toEqual({
+      devDependencies: { tsdown: '0.23.4', typescript: upgraded },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
   });
 
   it('follows the Vite config that a member inherits from the workspace root', () => {
