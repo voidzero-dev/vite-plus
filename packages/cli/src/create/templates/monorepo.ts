@@ -137,6 +137,8 @@ export async function executeMonorepoTemplate(
     workspaceInfo.packageManager,
     undefined,
     options?.silent ?? false,
+    undefined,
+    workspaceInfo.downloadPackageManager.version,
   );
   // Drop the migrator's aliased vite/vitest devDeps for npm/yarn/bun (pnpm
   // keeps them so its workspace override stays effective; see the helper).
@@ -172,6 +174,8 @@ export async function executeMonorepoTemplate(
     workspaceInfo.packageManager,
     undefined,
     options?.silent ?? false,
+    undefined,
+    workspaceInfo.downloadPackageManager.version,
   );
 
   alignMonorepoTypeScriptVersion(

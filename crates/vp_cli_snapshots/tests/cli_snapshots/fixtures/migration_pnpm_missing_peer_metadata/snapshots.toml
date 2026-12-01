@@ -48,3 +48,17 @@ steps = [
   ["node", "-e", "const { createRequire } = require('node:module'); const fromVitePlus = createRequire(require.resolve('vite-plus/package.json')); require('node:assert/strict').equal(require.resolve('vitest'), fromVitePlus.resolve('vitest'));"],
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "modern_pnpm_resolves_vitest_peer"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "pnpm 11.24 resolves the required Vitest peer to the same instance as Vite+ without a direct Vite dependency."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "library/package.json", "peerDependencies.vitest", "^5"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+  ["node", "check-modern-peer.mjs"],
+]

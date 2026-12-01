@@ -1359,6 +1359,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       skipStagedMigration,
       compactOutput,
       undefined,
+      workspaceInfo.downloadPackageManager.version,
       createCatalogDependencyResolver(
         workspaceInfo.rootDir,
         workspaceInfo.packageManager,

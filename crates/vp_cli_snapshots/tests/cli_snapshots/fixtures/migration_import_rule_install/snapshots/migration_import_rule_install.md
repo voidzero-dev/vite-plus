@@ -65,7 +65,6 @@ test("template", () => {});
   "private": true,
   "type": "module",
   "devDependencies": {
-    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }
@@ -85,9 +84,7 @@ test("application", () => {});
   "name": "app",
   "private": true,
   "type": "module",
-  "devDependencies": {
-    "vite": "catalog:"
-  }
+  "devDependencies": {}
 }
 ```
 

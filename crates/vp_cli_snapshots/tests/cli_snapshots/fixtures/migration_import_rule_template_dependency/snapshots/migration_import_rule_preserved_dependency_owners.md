@@ -53,7 +53,6 @@ import { test } from 'vitest';
 test('starter', () => {});
 {
   "devDependencies": {
-    "vite": "catalog:",
     "vitest": "catalog:",
     "vite-plus": "catalog:"
   },
@@ -74,7 +73,6 @@ export { page };
   "devDependencies": {
     "@vitest/browser": "catalog:",
     "@vitest/browser-preview": "catalog:",
-    "vite": "catalog:",
     "vitest": "catalog:",
     "vite-plus": "catalog:"
   },
@@ -95,7 +93,6 @@ import 'vite-plus/test/browser-preview';
 export { page };
 {
   "devDependencies": {
-    "vite": "catalog:",
     "vitest": "catalog:",
     "vite-plus": "catalog:"
   },

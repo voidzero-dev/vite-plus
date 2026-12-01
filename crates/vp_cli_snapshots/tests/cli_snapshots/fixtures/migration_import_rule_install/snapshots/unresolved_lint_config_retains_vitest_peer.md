@@ -23,7 +23,6 @@ module.exports = {};
 {
   "devDependencies": {
     "lint-policy": "file:./lint-policy",
-    "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   },

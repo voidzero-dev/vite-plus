@@ -42,6 +42,7 @@ vi.mock(import('../../utils/constants.ts'), async (importOriginal) => {
 });
 
 const {
+  ensurePnpmVitestVitePeer,
   rewritePackageJson,
   createCatalogDependencyResolver,
   rewriteStandaloneProject,
@@ -360,6 +361,19 @@ describe('rewritePackageJson', () => {
   // Vite+ now supplies its own Vite alias. The #1932 install-layout and cache
   // regression is covered by the migration_pnpm_vite_identity CLI fixture.
   describe('pnpm Vite dependencies', () => {
+    it.each([
+      [undefined, true],
+      ['latest', true],
+      ['11.17.0', true],
+      ['11.18.0-rc.0', true],
+      ['11.18.0', false],
+      ['12.11.2+sha512.abc', false],
+    ] as const)('supplies the Vitest peer on pnpm %s: %s', (version, needsPeer) => {
+      const pkg = { devDependencies: { vitest: 'catalog:' } };
+      ensurePnpmVitestVitePeer(pkg, PackageManager.pnpm, version, true);
+      expect('vite' in pkg.devDependencies).toBe(needsPeer);
+    });
+
     it.each([
       [true, 'catalog:'],
       [false, VITE_PLUS_OVERRIDE_PACKAGES.vite],
@@ -9380,7 +9394,7 @@ export default defineConfig({
     }
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(appDir, PackageManager.pnpm, true, true, report, undefined, {
+    rewriteMonorepoProject(appDir, PackageManager.pnpm, true, true, report, undefined, undefined, {
       rootDir: tmpDir,
       packages: [
         { name: 'web', path: 'apps/web' },
@@ -9441,6 +9455,7 @@ export default defineConfig({ plugins: [react()] });
       true,
       true,
       report,
+      undefined,
       undefined,
       undefined,
       true,

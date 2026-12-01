@@ -53,6 +53,7 @@ function integrate(
     true,
     true,
     undefined,
+    undefined,
     createCatalogDependencyResolver(root, pm),
   );
   ensureCreateCatalogEntries(root, project, pm);

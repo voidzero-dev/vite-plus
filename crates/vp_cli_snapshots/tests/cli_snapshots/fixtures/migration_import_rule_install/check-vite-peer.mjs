@@ -6,8 +6,8 @@ const cli = createRequire(project.resolve('vite-plus/package.json'));
 const runner = createRequire(project.resolve('vitest'));
 const core = cli.resolve('vite/package.json');
 
-assert.equal(project('vite/package.json').name, '@voidzero-dev/vite-plus-core');
-assert.equal(project.resolve('vite/package.json'), core);
+assert.equal(project('./package.json').devDependencies.vite, undefined);
+assert.equal(cli('vite/package.json').name, '@voidzero-dev/vite-plus-core');
 assert.equal(runner.resolve('vite/package.json'), core);
 assert.equal(project.resolve('vitest'), cli.resolve('vitest'));
 console.log('The project and Vite+ share Vitest and Vite+ core');

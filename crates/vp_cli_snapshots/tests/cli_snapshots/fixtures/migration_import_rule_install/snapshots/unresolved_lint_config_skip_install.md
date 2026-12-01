@@ -24,7 +24,6 @@ node_modules: missing
 {
   "devDependencies": {
     "lint-policy": "file:./lint-policy",
-    "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   },

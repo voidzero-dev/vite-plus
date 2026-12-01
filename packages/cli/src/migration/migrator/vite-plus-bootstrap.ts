@@ -300,6 +300,7 @@ function reconcileVitePlusBootstrapPackage(
   pkg: BootstrapPackageJson,
   vitePlusVersion: string,
   packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
   supportCatalog: boolean,
   ensureVitePlus: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
@@ -473,7 +474,13 @@ function reconcileVitePlusBootstrapPackage(
     }
   }
 
-  ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
+  ensurePnpmVitestVitePeer(
+    pkg,
+    packageManager,
+    packageManagerVersion,
+    supportCatalog,
+    catalogDependencyResolver,
+  );
   return before !== JSON.stringify(pkg);
 }
 
@@ -695,6 +702,7 @@ export function detectVitePlusBootstrapPending(
         candidate,
         canonicalVitePlusSpec,
         packageManager,
+        detectedPackageManagerVersion,
         supportCatalog,
         index === 0,
         catalogDependencyResolver,
@@ -1067,6 +1075,7 @@ export function ensureVitePlusBootstrap(
       pkg,
       canonicalVitePlusSpec,
       workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
       supportCatalog,
       true,
       catalogDependencyResolver,
@@ -1167,6 +1176,7 @@ export function ensureVitePlusBootstrap(
           pkg,
           canonicalVitePlusSpec,
           workspaceInfo.packageManager,
+          workspaceInfo.downloadPackageManager.version,
           supportCatalog,
           false,
           catalogDependencyResolver,

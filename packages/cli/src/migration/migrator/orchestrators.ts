@@ -276,6 +276,7 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedImportDependencies.browser.get(projectPath),
+      workspaceInfo.downloadPackageManager.version,
     );
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -520,6 +521,7 @@ export function rewriteMonorepo(
       skipStagedMigration,
       silent,
       report,
+      workspaceInfo.downloadPackageManager.version,
       catalogDependencyResolver,
       workspaceContext,
       true,
@@ -577,6 +579,7 @@ export function rewriteMonorepoProject(
   skipStagedMigration?: boolean,
   silent = false,
   report?: MigrationReport,
+  packageManagerVersion?: string,
   catalogDependencyResolver?: CatalogDependencyResolver,
   workspaceContext?: {
     rootDir: string;
@@ -654,6 +657,7 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
+      packageManagerVersion,
     );
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own

@@ -28,7 +28,6 @@ test('starter', () => {});
   "private": true,
   "type": "module",
   "devDependencies": {
-    "vite": "catalog:",
     "vitest": "catalog:",
     "vite-plus": "catalog:"
   }
@@ -103,7 +102,6 @@ This project is already using Vite+! Happy coding!
   "private": true,
   "type": "module",
   "devDependencies": {
-    "vite": "catalog:",
     "vitest": "catalog:",
     "vite-plus": "catalog:"
   }

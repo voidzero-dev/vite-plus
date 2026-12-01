@@ -71,6 +71,7 @@ export function rewritePackageJson(
   catalogAdditions: ReadonlySet<string> = new Set(),
   // Bundled browser packages that this package still imports.
   retainedBrowserPackages?: ReadonlySet<string>,
+  packageManagerVersion?: string,
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
@@ -401,7 +402,13 @@ export function rewritePackageJson(
       );
     }
   }
-  ensurePnpmVitestVitePeer(pkg, packageManager, supportCatalog, catalogDependencyResolver);
+  ensurePnpmVitestVitePeer(
+    pkg,
+    packageManager,
+    packageManagerVersion,
+    supportCatalog,
+    catalogDependencyResolver,
+  );
   return extractedStagedConfig;
 }
 

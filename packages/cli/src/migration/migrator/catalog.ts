@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import tsrsPkg from 'tsrs/package.json' with { type: 'json' };
-import { coerce, isLessThan } from 'verkit';
+import { coerce, isLessThan, tryParse } from 'verkit';
 import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -746,17 +746,22 @@ export function setDirectViteEdge(
   Object.assign(target, Object.fromEntries(entries));
 }
 
-// pnpm can auto-install upstream Vite for a package-local Vitest despite the
-// workspace override. Supply the same Vite peer as vite-plus so both resolve
-// to one Vitest instance (#3619).
+// pnpm 11.18.0 started applying overrides to auto-installed peers
+// (https://github.com/pnpm/pnpm/pull/13369). Older or unknown versions need
+// a direct Vite provider to keep a package-local Vitest on the same core as vite-plus (#3619).
 export function ensurePnpmVitestVitePeer(
   pkg: DependencyBag,
   packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
   supportCatalog: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
 ): void {
+  if (packageManager !== PackageManager.pnpm) {
+    return;
+  }
+  const version = packageManagerVersion && tryParse(packageManagerVersion);
   if (
-    packageManager === PackageManager.pnpm &&
+    (!version || isLessThan(version, '11.18.0')) &&
     VITEST_IS_MANAGED_OVERRIDE &&
     VITE_PLUS_OVERRIDE_PACKAGES.vite &&
     findDeclaredSpec(pkg, 'vite') === undefined &&
@@ -1375,6 +1380,7 @@ export function rewriteRootWorkspacePackageJson(
     skipStagedMigration,
     undefined,
     undefined,
+    pnpmVersion,
     catalogDependencyResolver,
     packages
       ? {

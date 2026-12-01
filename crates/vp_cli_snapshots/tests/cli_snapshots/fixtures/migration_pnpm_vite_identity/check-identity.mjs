@@ -24,7 +24,7 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
     assert.equal(manifest.peerDependencies.vite, '^7');
     assert.equal(manifest.devDependencies.vite, undefined);
     assert.equal(project.resolve('vite/package.json'), vitePath);
-  } else if (directory === 'packages/app' || usesVitestUi) {
+  } else if (directory === 'packages/app') {
     assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {
