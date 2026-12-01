@@ -14,12 +14,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import type { ParseError } from 'jsonc-parser';
-import { parse as parseJsonc } from 'jsonc-parser';
-
 import { resolveBundled } from './utils/constants.ts';
-import type { JsonValue } from './utils/json-value.ts';
-import { isJsonObject, isObjectValue, parseJsonObject } from './utils/json-value.ts';
+import { parseJsonObject } from './utils/json-value.ts';
+import { findNearestTsconfig, readTsconfigBooleanOption } from './utils/tsconfig.ts';
 
 /**
  * The declaration plugin prints this notice the first time it runs `tsrs`.
@@ -213,22 +210,7 @@ function resolveDtsTsconfig(
     const file = path.resolve(cwd, tsconfig);
     return fs.existsSync(file) ? file : undefined;
   }
-  return findTsconfig(cwd);
-}
-
-function findTsconfig(dir: string): string | undefined {
-  let current = path.resolve(dir);
-  while (true) {
-    const file = path.join(current, 'tsconfig.json');
-    if (fs.existsSync(file)) {
-      return file;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
+  return findNearestTsconfig(cwd);
 }
 
 /**
@@ -237,85 +219,5 @@ function findTsconfig(dir: string): string | undefined {
  * read or resolved, or when the chain has a cycle.
  */
 export function readIsolatedDeclarations(tsconfigPath: string): boolean | undefined {
-  const value = readOption(tsconfigPath, new Set());
-  return value === UNREADABLE ? undefined : value === true;
-}
-
-const UNREADABLE = Symbol('unreadable');
-
-type OptionValue = boolean | undefined | typeof UNREADABLE;
-
-/** `ancestors` holds the files on the current `extends` path, so a shared base is not a cycle. */
-function readOption(file: string, ancestors: Set<string>): OptionValue {
-  if (ancestors.has(file)) {
-    return UNREADABLE;
-  }
-  ancestors.add(file);
-  const value = readOwnOrInheritedOption(file, ancestors);
-  ancestors.delete(file);
-  return value;
-}
-
-function readOwnOrInheritedOption(file: string, ancestors: Set<string>): OptionValue {
-  const errors: Array<ParseError> = [];
-  let tsconfig: unknown;
-  try {
-    tsconfig = parseJsonc(fs.readFileSync(file, 'utf8'), errors, { allowTrailingComma: true });
-  } catch {
-    return UNREADABLE;
-  }
-  if (errors.length > 0 || !isJsonObject(tsconfig)) {
-    return UNREADABLE;
-  }
-
-  const { compilerOptions } = tsconfig;
-  if (isObjectValue(compilerOptions)) {
-    const value = compilerOptions.isolatedDeclarations;
-    // `null` resets an inherited value to the default, which is `false`.
-    if (typeof value === 'boolean' || value === null) {
-      return value === true;
-    }
-  }
-
-  const extendsValue = tsconfig.extends;
-  const parents: Array<JsonValue> =
-    typeof extendsValue === 'string'
-      ? [extendsValue]
-      : Array.isArray(extendsValue)
-        ? extendsValue
-        : [];
-  // Later entries in an `extends` array override earlier ones.
-  for (const specifier of parents.toReversed()) {
-    const parent = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
-    if (parent === undefined) {
-      return UNREADABLE;
-    }
-    const value = readOption(parent, ancestors);
-    if (value !== undefined) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-function resolveExtends(specifier: string, fromFile: string): string | undefined {
-  const dir = path.dirname(fromFile);
-  if (path.isAbsolute(specifier) || specifier.startsWith('.')) {
-    const file = path.resolve(dir, specifier);
-    for (const candidate of [file, `${file}.json`]) {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
-      }
-    }
-    return undefined;
-  }
-  const require = createRequire(fromFile);
-  for (const candidate of [specifier, `${specifier}.json`, `${specifier}/tsconfig.json`]) {
-    try {
-      return require.resolve(candidate);
-    } catch {
-      // Try the next form. TypeScript resolves these forms for package `extends`.
-    }
-  }
-  return undefined;
+  return readTsconfigBooleanOption(tsconfigPath, 'isolatedDeclarations');
 }
