@@ -45,7 +45,10 @@ pub fn load_rules(yaml: &str) -> Result<Vec<RuleConfig<SupportLang>>, Error> {
 /// # Returns
 ///
 /// The transformed content (always returns a new string, even if unchanged)
-pub fn apply_loaded_rules(content: &str, rules: &[RuleConfig<SupportLang>]) -> String {
+pub fn apply_loaded_rules<'a>(
+    content: &str,
+    rules: impl IntoIterator<Item = &'a RuleConfig<SupportLang>>,
+) -> String {
     let mut current = content.to_string();
     let mut parsed: Option<AstGrep<StrDoc<SupportLang>>> = None;
 
