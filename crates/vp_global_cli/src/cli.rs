@@ -727,15 +727,31 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
     let selected = commands::env::package_manager::resolve_current_spec(&cwd).await?;
-    let result = if let Some(selected) = selected.as_ref()
+    let system_first = if let Some(selected) = selected.as_ref()
         && commands::env::config::load_config()
             .await?
             .package_manager_shim_mode_for(selected.package_manager_type)
             == commands::env::config::ShimMode::SystemFirst
-        && let Some(system_path) =
+    {
+        Some(selected)
+    } else {
+        None
+    };
+    // The managed Node.js bin directory also contains npm. Look up the system
+    // package manager before that directory is prepended, so its npm does not
+    // replace the system one.
+    let system_path_before_prepend = system_first.and_then(|selected| {
+        crate::shim::dispatch::find_system_tool(&selected.package_manager_type.to_string())
+    });
+    // Read the version after the prepend, so a JS-based manager runs on the selected Node.js.
+    commands::prepend_js_runtime_to_path_env(&cwd).await?;
+    // Without a system package manager, keep the one that the prepended
+    // directory supplies, such as the npm of the managed Node.js.
+    let result = if let Some(selected) = system_first
+        && let Some(system_path) = system_path_before_prepend.or_else(|| {
             crate::shim::dispatch::find_system_tool(&selected.package_manager_type.to_string())
+        })
         && let Some(manager) = vp_pm_cli::PackageManager::from_system_executable(
             selected.package_manager_type,
             &system_path,

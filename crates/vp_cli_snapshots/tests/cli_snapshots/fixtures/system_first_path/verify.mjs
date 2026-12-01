@@ -104,6 +104,36 @@ if (scenario === 'managed-node-later') {
     realpathSync(execpath).startsWith(managedRuntime),
     `${execpath} is not the npm of ${managedRuntime}`,
   );
+} else if (scenario === 'system-npm') {
+  // The managed Node.js bin directory also contains npm. Adding it to PATH
+  // must not replace the system npm that system-first mode selects.
+  writeFileSync(
+    'package.json',
+    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
+  );
+  writeFileSync('.nvmrc', `${process.versions.node}\n`);
+  run(['env', 'on', 'node']);
+  const { node } = JSON.parse(run(['env', 'current', '--json']));
+  assert.ok(node.installed, `missing seeded runtime ${node.bin_path}`);
+  const managedNode = dirname(node.bin_path);
+  const systemNpm = join(root, 'system-npm-bin');
+  mkdirSync(systemNpm);
+  executable(
+    join(systemNpm, 'npm'),
+    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.9.0; else echo system-npm-ran; fi\n',
+  );
+  // The managed Node.js bin directory is not on PATH, or is on PATH after the system npm.
+  for (const path of [
+    [systemNpm, env.PATH],
+    [systemNpm, managedNode, env.PATH],
+  ]) {
+    const result = spawnSync('vp', ['install'], {
+      env: { ...env, PATH: path.join(delimiter) },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /system-npm-ran/);
+  }
 } else if (scenario === 'system-pm') {
   assert.match(run(['install']), /selected Node and original PATH precedence preserved/);
   run(['env', 'on', 'node']);

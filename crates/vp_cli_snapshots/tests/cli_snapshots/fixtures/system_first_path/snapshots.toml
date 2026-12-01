@@ -13,6 +13,13 @@ prewarm-package-managers = false
 steps = [["node", "verify.mjs", "managed-node-later"]]
 
 [[case]]
+name = "system_npm_precedes_managed_node_npm"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "system-npm"]]
+
+[[case]]
 name = "managed_node_npm_without_system_npm"
 vp = "global"
 skip-platforms = ["windows"]
