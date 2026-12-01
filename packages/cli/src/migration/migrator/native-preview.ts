@@ -11,6 +11,8 @@ import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import { writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
+import { findNearestTsconfig, readTsconfigBooleanOption } from '../../utils/tsconfig.ts';
+import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
 import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { createCatalogDependencyResolver } from './catalog.ts';
@@ -26,8 +28,23 @@ function installField(pkg: DependencyBag, name: string) {
   return INSTALL_FIELDS.find((field) => pkg[field]?.[name] !== undefined);
 }
 
-function packGenerator(dir: string) {
-  const { viteConfig, tsdownConfig } = detectConfigs(dir);
+type PackGenerator = { file: string; kind: 'tsgo' | 'manual' | 'classic'; source: string };
+
+// `vp pack` loads the package's Vite config, or else the nearest one in a parent
+// directory up to the workspace root. Migration moves a package's standalone
+// tsdown config into its own Vite config.
+function packGenerator(dir: string, rootDir: string): PackGenerator | undefined {
+  let configDir = dir;
+  let configs = detectConfigs(dir);
+  if (!configs.viteConfig && !configs.tsdownConfig && dir !== rootDir) {
+    const inherited = findViteConfigUp(path.dirname(dir), rootDir);
+    if (!inherited) {
+      return undefined;
+    }
+    configDir = path.dirname(inherited);
+    configs = detectConfigs(configDir);
+  }
+  const { viteConfig, tsdownConfig } = configs;
   for (const [file, standalone] of [
     [viteConfig, false],
     [tsdownConfig, true],
@@ -35,14 +52,48 @@ function packGenerator(dir: string) {
     if (!file) {
       continue;
     }
-    const source = fs.readFileSync(path.join(dir, file), 'utf8');
+    const source = fs.readFileSync(path.join(configDir, file), 'utf8');
     const config = file.endsWith('.json') ? `export default ${source}` : source;
     const kind = classifyNativePreviewPackConfig(config, standalone, tsdownConfig);
     if (kind === 'none') {
       return undefined;
     }
     if (kind !== 'standalone') {
-      return { file: path.join(dir, file), kind };
+      return { file: path.join(configDir, file), kind, source };
+    }
+  }
+  return undefined;
+}
+
+// `pack.sourcemap`, `pack.dts.sourcemap`, or `vp pack --sourcemap` requests declaration maps.
+function usesSourcemaps(project: Project, source: string): boolean {
+  if (/\bsourcemap\b(?!\s*:\s*false\b)/.test(source)) {
+    return true;
+  }
+  const { scripts } = parseJsonObject(fs.readFileSync(project.file, 'utf8'));
+  return (
+    isObjectValue(scripts) &&
+    Object.values(scripts).some(
+      (script) => typeof script === 'string' && /\bvp\s+pack\b.*\s--sourcemap\b/.test(script),
+    )
+  );
+}
+
+// A tool such as TypeDoc loads the TypeScript installation that satisfies its peer.
+function classicCompilerTool(project: Project): string | undefined {
+  for (const field of INSTALL_FIELDS) {
+    for (const name of Object.keys(project.pkg[field] ?? {})) {
+      if (name === 'typescript' || name === PREVIEW) {
+        continue;
+      }
+      const installed = detectPackageMetadata(project.dir, name);
+      const manifest = installed
+        ? readPackageJsonIfExists(path.join(installed.path, 'package.json'))
+        : undefined;
+      const peer = manifest?.peerDependencies?.typescript;
+      if (peer && normalizeRange(peer) && !satisfies(TYPESCRIPT, peer)) {
+        return name;
+      }
     }
   }
   return undefined;
@@ -124,21 +175,35 @@ function classicCompilerConsumer(
   compiler: Project,
   root: Project,
   projects: ReadonlyArray<Project>,
-) {
-  return projects.find(({ dir, pkg }) => {
+): { file: string; reason: string } | undefined {
+  for (const project of projects) {
+    const { dir, file, pkg } = project;
     if (dir !== compiler.dir && (compiler !== root || installField(pkg, 'typescript'))) {
-      return false;
+      continue;
     }
     const peer = pkg.peerDependencies?.typescript;
-    return (
+    if (
       (peer && !satisfies(TYPESCRIPT, peer)) ||
       sourceTreeMatches(dir, (source) =>
         /\b(?:from\s*|(?:import|require)\s*\(\s*)['"]typescript(?:\/lib\/typescript(?:\.js)?)?['"]/.test(
           source,
         ),
       )
-    );
-  });
+    ) {
+      return {
+        file,
+        reason: `This package needs classic TypeScript or declares a peer range that excludes ${TYPESCRIPT}.`,
+      };
+    }
+    const tool = classicCompilerTool(project);
+    if (tool) {
+      return {
+        file,
+        reason: `Its dependency ${tool} declares a TypeScript peer range that excludes ${TYPESCRIPT}.`,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** Migrate only packages that selected the preview compiler for declaration emit. */
@@ -167,24 +232,31 @@ export function migrateNativePreviewPack(
   const candidates = new Map<Project, Set<Project>>();
   const reviewCompiler = new Set<Project>();
   const retainPreview = new Set<Project>();
+  // Compilers that a config with a classic declaration generator also loads.
+  const classicPacks = new Map<Project, string>();
+  const nativePacks: Array<{ project: Project; compiler: Project; pack: PackGenerator }> = [];
 
   for (const project of projects) {
     const { dir, pkg } = project;
+    const pack = packGenerator(dir, workspace.rootDir);
+    if (!pack) {
+      continue;
+    }
+    // The declaration plugin loads the TypeScript that resolves from core, which the
+    // package that declares `vite-plus` installs. A member's own `typescript` does
+    // not change it unless the member also declares `vite-plus`.
+    const compiler: Project = installField(pkg, 'vite-plus') ? project : root;
+    if (pack.kind === 'classic') {
+      if (!classicPacks.has(compiler)) {
+        classicPacks.set(compiler, pack.file);
+      }
+      continue;
+    }
     const owner: Project | undefined =
       installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW] ? project : rootProvider;
     if (!owner) {
       continue;
     }
-    const pack = packGenerator(dir);
-    if (!pack) {
-      continue;
-    }
-    // A member with its own compiler or toolchain gets its own version. A member
-    // that inherits both from the root must upgrade the shared compiler there.
-    const compiler: Project =
-      owner === project || installField(pkg, 'typescript') || installField(pkg, 'vite-plus')
-        ? project
-        : owner;
     const tsField = installField(compiler.pkg, 'typescript') ?? 'devDependencies';
     const spec = compiler.pkg[tsField]?.typescript;
     const effective = spec ?? rootTypeScript;
@@ -210,6 +282,7 @@ export function migrateNativePreviewPack(
     const owners = candidates.get(compiler) ?? new Set<Project>();
     owners.add(owner);
     candidates.set(compiler, owners);
+    nativePacks.push({ project, compiler, pack });
   }
 
   const upgrades = new Set<Project>();
@@ -219,7 +292,14 @@ export function migrateNativePreviewPack(
     if (consumer) {
       reviewCompiler.add(compiler);
       warnings.push(
-        `Review ${displayRelative(consumer.file, workspace.rootDir)}. This package needs classic TypeScript or declares a peer range that excludes ${TYPESCRIPT}. Keep its compiler and point pack.dts.tsgo.moduleUrl at a separate TypeScript 7.1+ installation.`,
+        `Review ${displayRelative(consumer.file, workspace.rootDir)}. ${consumer.reason} Keep its compiler and point pack.dts.tsgo.moduleUrl at a separate TypeScript 7.1+ installation.`,
+      );
+    }
+    const classicPack = classicPacks.get(compiler);
+    if (classicPack) {
+      reviewCompiler.add(compiler);
+      warnings.push(
+        `Review ${displayRelative(classicPack, workspace.rootDir)}. It selects a declaration generator that needs the classic TypeScript API from the same compiler, and TypeScript 7 does not provide it. Keep that compiler and point pack.dts.tsgo.moduleUrl at a separate TypeScript 7.1+ installation.`,
       );
     }
     if (!reviewCompiler.has(compiler)) {
@@ -228,6 +308,25 @@ export function migrateNativePreviewPack(
     for (const owner of owners) {
       (upgrades.has(compiler) ? removePreview : retainPreview).add(owner);
     }
+  }
+  // The TypeScript 7 generator maps declarations to the TypeScript sources only when
+  // the tsconfig enables declaration maps. Otherwise the maps point to intermediate files.
+  const tsconfigs = new Set<string>();
+  for (const { project, compiler, pack } of nativePacks) {
+    const tsconfig = findNearestTsconfig(project.dir);
+    if (
+      !upgrades.has(compiler) ||
+      !tsconfig ||
+      tsconfigs.has(tsconfig) ||
+      !usesSourcemaps(project, pack.source) ||
+      readTsconfigBooleanOption(tsconfig, 'declarationMap')
+    ) {
+      continue;
+    }
+    tsconfigs.add(tsconfig);
+    warnings.push(
+      `Set compilerOptions.declarationMap: true in ${displayRelative(tsconfig, workspace.rootDir)}. With TypeScript 7, vp pack needs it to write declaration maps that point to the TypeScript sources.`,
+    );
   }
   for (const project of projects) {
     const { dir, file, pkg } = project;
@@ -262,5 +361,6 @@ export function migrateNativePreviewPack(
     writeJsonFile(file, pkg);
     changed = true;
   }
-  return { changed, warnings };
+  // Members that inherit one config can report the same review.
+  return { changed, warnings: [...new Set(warnings)] };
 }

@@ -40,6 +40,8 @@ impl Compiler {
 
 /// Check whether replacing a project's native-preview compiler with TypeScript 7
 /// can preserve its pack config. An indirect or conflicting selection needs review.
+/// `classic` marks a config that needs the classic TypeScript API, so a compiler
+/// that it shares must stay below TypeScript 7.
 pub fn classify_native_preview_pack_config(
     source: &str,
     standalone: bool,
@@ -61,7 +63,8 @@ pub fn classify_native_preview_pack_config(
         Compiler::Tsgo => "tsgo",
         Compiler::Standalone => "standalone",
         Compiler::Manual => "manual",
-        Compiler::Other | Compiler::Classic => "none",
+        Compiler::Classic => "classic",
+        Compiler::Other => "none",
     }
 }
 
@@ -229,7 +232,10 @@ mod tests {
             ("{ tsgo: true, oxc: true }", "tsgo"),
             ("{ tsgo: {} }", "tsgo"),
             ("{ tsgo: false, oxc: true }", "none"),
-            ("{ tsgo: true, generator: 'tsc' }", "none"),
+            ("{ tsgo: true, generator: 'tsc' }", "classic"),
+            ("{ generator: 'tsc' }", "classic"),
+            ("{ vue: true }", "classic"),
+            ("{ generator: 'oxc' }", "none"),
             ("enabled ? { generator: 'tsgo' } : true", "tsgo"),
             ("{ enabled: false, generator: 'tsgo' }", "none"),
             ("{ generator: choice }", "manual"),

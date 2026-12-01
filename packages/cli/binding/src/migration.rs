@@ -5,7 +5,7 @@ use napi_derive::napi;
 use vp_migration::ImportRuleConfig;
 
 /// Classify the declaration compiler used by a Vite or standalone tsdown config.
-#[napi(ts_return_type = "'tsgo' | 'standalone' | 'manual' | 'none'")]
+#[napi(ts_return_type = "'tsgo' | 'standalone' | 'manual' | 'classic' | 'none'")]
 pub fn classify_native_preview_pack_config(
     source: String,
     standalone: bool,

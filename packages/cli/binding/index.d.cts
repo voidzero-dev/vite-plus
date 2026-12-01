@@ -3795,7 +3795,7 @@ export declare function classifyNativePreviewPackConfig(
   source: string,
   standalone: boolean,
   tsdownConfig?: string | undefined | null,
-): 'tsgo' | 'standalone' | 'manual' | 'none';
+): 'tsgo' | 'standalone' | 'manual' | 'classic' | 'none';
 
 /** Configuration options passed from JavaScript to Rust. */
 export interface CliOptions {
