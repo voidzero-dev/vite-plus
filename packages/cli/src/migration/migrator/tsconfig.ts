@@ -8,7 +8,13 @@ import {
   rewriteTypesInTsconfig,
 } from '../../utils/tsconfig.ts';
 import type { MigrationReport } from '../report.ts';
-import { warnMigration } from './shared.ts';
+import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
+
+// A package that declares tsdown at runtime keeps its tsdown imports, so its
+// tsconfig keeps the `tsdown/client` types too.
+function keepsTsdown(projectPath: string): boolean {
+  return packageDeclaresRuntimeDependency(projectPath, 'tsdown');
+}
 
 export function cleanupDeprecatedTsconfigOptions(
   projectPath: string,
@@ -41,9 +47,10 @@ export function rewriteTsconfigTypes(
   report?: MigrationReport,
 ): boolean {
   let changed = false;
+  const keepTsdown = keepsTsdown(projectPath);
   const files = findTsconfigFiles(projectPath);
   for (const filePath of files) {
-    if (rewriteTypesInTsconfig(filePath)) {
+    if (rewriteTypesInTsconfig(filePath, keepTsdown)) {
       changed = true;
       if (report) {
         report.removedConfigCount++;
@@ -57,5 +64,8 @@ export function rewriteTsconfigTypes(
 }
 
 export function hasTsconfigTypesToRewrite(projectPath: string): boolean {
-  return findTsconfigFiles(projectPath).some((filePath) => hasTypesToRewriteInTsconfig(filePath));
+  const keepTsdown = keepsTsdown(projectPath);
+  return findTsconfigFiles(projectPath).some((filePath) =>
+    hasTypesToRewriteInTsconfig(filePath, keepTsdown),
+  );
 }
