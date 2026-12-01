@@ -297,6 +297,24 @@ describe('rewriteTypesInTsconfig', () => {
     expect(rewriteTypesInTsconfig(filePath)).toBe(false);
   });
 
+  it('keeps tsdown/client and migrates other entries when tsdown is kept', () => {
+    const filePath = path.join(tmpDir, 'tsconfig.json');
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        compilerOptions: { types: ['tsdown/client', 'vite-plus/test/coverage'] },
+      }),
+    );
+    expect(hasTypesToRewriteInTsconfig(filePath, true)).toBe(true);
+    expect(rewriteTypesInTsconfig(filePath, true)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).compilerOptions.types).toEqual([
+      'tsdown/client',
+      'vite-plus/test/node',
+    ]);
+    expect(hasTypesToRewriteInTsconfig(filePath, true)).toBe(false);
+    expect(rewriteTypesInTsconfig(filePath, true)).toBe(false);
+  });
+
   it('preserves vite/client (issue #2004: vite refs stay outside config files)', () => {
     const filePath = path.join(tmpDir, 'tsconfig.json');
     const original = `{

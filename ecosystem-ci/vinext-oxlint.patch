@@ -1,0 +1,44 @@
+diff --git a/packages/vinext/src/plugins/import-meta-url.ts b/packages/vinext/src/plugins/import-meta-url.ts
+index a339b70..5d63d6b 100644
+--- a/packages/vinext/src/plugins/import-meta-url.ts
++++ b/packages/vinext/src/plugins/import-meta-url.ts
+@@ -549,9 +549,7 @@ function rewriteModuleIdentity(
+   if (options.importMetaUrlReplacement !== undefined) {
+     const importMetaRanges = collectImportMetaUrlRanges(ast);
+-    if (importMetaRanges.length > 0) {
+-      for (const range of importMetaRanges) {
+-        output.overwrite(range.start, range.end, options.importMetaUrlReplacement);
+-        changed = true;
+-      }
++    for (const range of importMetaRanges) {
++      output.overwrite(range.start, range.end, options.importMetaUrlReplacement);
++      changed = true;
+     }
+   }
+diff --git a/packages/vinext/src/shims/document.tsx b/packages/vinext/src/shims/document.tsx
+index 280d334..18457dc 100644
+--- a/packages/vinext/src/shims/document.tsx
++++ b/packages/vinext/src/shims/document.tsx
+@@ -57,4 +57,5 @@ export interface Head {
+ }
+
++// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- React supplies context via contextType
+ export class Head extends React.Component<HeadProps> {
+   static contextType = HtmlContext;
+@@ -133,4 +134,5 @@ export interface NextScript {
+ }
+
++// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- React supplies context via contextType
+ export class NextScript extends React.Component<OriginProps> {
+   static contextType = HtmlContext;
+diff --git a/tests/cloudflare-cdn-cache.test.ts b/tests/cloudflare-cdn-cache.test.ts
+index d513759..0742f78 100644
+--- a/tests/cloudflare-cdn-cache.test.ts
++++ b/tests/cloudflare-cdn-cache.test.ts
+@@ -325,5 +325,5 @@ describe("CloudflareCdnCacheAdapter", () => {
+     'foo="a,s-maxage=5,stale-while-revalidate=10"',
+     'foo="a,public,b"',
+-    'foo="a\\\",max-age=5"',
++    'foo="a\\",max-age=5"',
+   ])("preserves the quoted cache extension %s", (extension) => {
+     const policy = `${extension}, max-age=10, s-maxage=60, stale-while-revalidate`;
