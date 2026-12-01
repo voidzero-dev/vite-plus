@@ -131,7 +131,7 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
     // package manager before that directory is prepended, so its npm does not
     // replace the system one.
     let system_path_before_prepend =
-        system_first_tool.as_deref().and_then(crate::shim::dispatch::find_system_tool);
+        system_first_tool.as_deref().and_then(crate::shim::dispatch::find_tool_outside_vite_plus);
 
     let (node_bin_prefix, system_runtime) = if config.node_shim_mode
         == env::config::ShimMode::SystemFirst

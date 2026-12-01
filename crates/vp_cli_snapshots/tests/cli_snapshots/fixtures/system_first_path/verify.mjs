@@ -134,6 +134,28 @@ if (scenario === 'managed-node-later') {
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /system-npm-ran/);
   }
+} else if (scenario === 'other-managed-npm') {
+  // A parent can put another managed Node.js first on PATH. Its npm must not
+  // move that runtime ahead of the Node.js that this project selects.
+  writeFileSync(
+    'package.json',
+    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
+  );
+  writeFileSync('.nvmrc', `${process.versions.node}\n`);
+  run(['env', 'on', 'node']);
+  const otherRuntime = join(process.env.VP_HOME, 'js_runtime/node/0.0.1/bin');
+  mkdirSync(otherRuntime, { recursive: true });
+  executable(
+    join(otherRuntime, 'npm'),
+    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.9.0; else node -p "\'npm-node:\' + process.version"; fi\n',
+  );
+  executable(join(otherRuntime, 'node'), '#!/bin/sh\necho shadowed-by-other-runtime\nexit 1\n');
+  const result = spawnSync('vp', ['install'], {
+    env: { ...env, PATH: [otherRuntime, env.PATH].join(delimiter) },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.doesNotMatch(result.stdout, /shadowed-by-other-runtime/);
 } else if (scenario === 'relative-system-npm') {
   // A system npm found through a relative PATH entry must not move that entry,
   // and its node, ahead of the selected managed Node.js.

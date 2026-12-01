@@ -742,7 +742,9 @@ async fn run_package_manager_command(
     // package manager before that directory is prepended, so its npm does not
     // replace the system one.
     let system_path_before_prepend = system_first.and_then(|selected| {
-        crate::shim::dispatch::find_system_tool(&selected.package_manager_type.to_string())
+        crate::shim::dispatch::find_tool_outside_vite_plus(
+            &selected.package_manager_type.to_string(),
+        )
     });
     // Read the version after the prepend, so a JS-based manager runs on the selected Node.js.
     commands::prepend_js_runtime_to_path_env(&cwd).await?;
