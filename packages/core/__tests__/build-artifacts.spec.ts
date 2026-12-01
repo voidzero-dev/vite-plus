@@ -154,6 +154,24 @@ describe('build artifacts', () => {
     );
   });
 
+  it('ships every file that the package exports', () => {
+    // An upstream release can remove an entry, such as Rolldown's parallel plugin.
+    const targets: Array<string> = [];
+    const collect = (value: unknown) => {
+      if (typeof value === 'string') {
+        if (!value.includes('*')) {
+          targets.push(value);
+        }
+      } else if (typeof value === 'object' && value !== null) {
+        for (const nested of Object.values(value)) {
+          collect(nested);
+        }
+      }
+    };
+    collect(corePkg.exports);
+    expect(targets.filter((target) => !fs.existsSync(path.join(coreDir, target)))).toEqual([]);
+  });
+
   it('should include the Vite bin script pointing at the bundled CLI', () => {
     const binPath = path.join(distDir, 'vite/bin/vite.js');
     expect(fs.existsSync(binPath), `${binPath} should exist`).toBe(true);
