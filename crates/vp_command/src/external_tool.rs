@@ -141,7 +141,7 @@ pub fn is_managed_install(path: &Path) -> bool {
 /// `<DATA>/packages` (the directory of `get_packages_dir` in
 /// `vp_global_cli`). An old `corepack enable` can leave links from the bin
 /// directory into a Corepack installed there.
-fn is_global_package(path: &Path) -> bool {
+pub fn is_global_package(path: &Path) -> bool {
     resolves_under_data(path, &[Path::new("packages")])
 }
 
