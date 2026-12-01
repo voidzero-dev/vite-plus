@@ -802,9 +802,6 @@ importers:
       publint:
         specifier: ^0.3.21
         version: 0.3.24
-      remove-unused-vars:
-        specifier: ^0.0.16
-        version: 0.0.16
       rolldown:
         specifier: workspace:rolldown@*
         version: link:packages/rolldown
@@ -6229,10 +6226,6 @@ packages:
   remeda@2.62.0:
     resolution: {integrity: sha512-Ss0wQVit+PcoNejP4gEwbUV3Qsy8n1Lhf62Hi8Txjf5YLkO3Pj0bhr8vj+BwbWS4hEfPjnveMHQEOY2EgBcQQQ==}
     engines: {node: '>=18.0.0'}
-
-  remove-unused-vars@0.0.16:
-    resolution: {integrity: sha512-O6fcjBMeg6XfAc0AuRvMUT/Fi0D3W6pXjLVWil4HbLuAznGLLOpmsWZs+tBj0Auy7w2XJtGliv26E4PUNjtS9w==}
-    hasBin: true
 
   require-directory@2.1.1:
     resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
@@ -11819,10 +11812,6 @@ snapshots:
       refa: 0.12.1
 
   remeda@2.62.0: {}
-
-  remove-unused-vars@0.0.16:
-    dependencies:
-      typescript: 6.0.3
 
   require-directory@2.1.1: {}
 
