@@ -118,8 +118,11 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
     let config = env::config::load_config().await?;
     let mut executor = JsExecutor::new(None);
 
-    let system_first_tool = match env::package_manager::resolve_current_spec(project_path).await? {
-        Some(package_manager)
+    // Report a spec error after the runtime selection, as before. For an
+    // invalid package.json, the runtime selection gives the parse position.
+    let spec = env::package_manager::resolve_current_spec(project_path).await;
+    let system_first_tool = match &spec {
+        Ok(Some(package_manager))
             if config.package_manager_shim_mode_for(package_manager.package_manager_type)
                 == env::config::ShimMode::SystemFirst =>
         {
@@ -159,6 +162,7 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         &["node"],
         PrependOptions { dedupe_anywhere: system_runtime },
     )?;
+    spec?;
     // Without a system package manager, keep the one that the prepended
     // directory supplies, such as the npm of the managed Node.js.
     if let Some(tool) = &system_first_tool
