@@ -201,13 +201,24 @@ fn classify<D: Doc>(node: &Node<'_, D>, config: Config<'_>) -> Compiler {
             if body.kind() != "statement_block" {
                 return classify(&body, config);
             }
-            // Follow a simple return, without executing a function with other control flow.
-            let mut statements = body.children().filter(|n| n.is_named() && n.kind() != "comment");
-            match (statements.next(), statements.next()) {
-                (Some(ret), None) if ret.kind() == "return_statement" => ret
-                    .children()
-                    .find(|n| n.is_named() && n.kind() != "comment")
-                    .map_or(Compiler::Manual, |value| classify(&value, config)),
+            // Follow the final return after variable declarations, without executing a
+            // function with other control flow.
+            let statements: Vec<_> =
+                body.children().filter(|n| n.is_named() && n.kind() != "comment").collect();
+            match statements.split_last() {
+                Some((ret, declarations))
+                    if ret.kind() == "return_statement"
+                        && declarations.iter().all(|n| {
+                            matches!(
+                                n.kind().as_ref(),
+                                "lexical_declaration" | "variable_declaration"
+                            )
+                        }) =>
+                {
+                    ret.children()
+                        .find(|n| n.is_named() && n.kind() != "comment")
+                        .map_or(Compiler::Manual, |value| classify(&value, config))
+                }
                 _ => Compiler::Manual,
             }
         }
@@ -417,5 +428,58 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn follows_the_return_after_variable_declarations() {
+        for (source, expected) in [
+            (
+                "export default defineConfig(({ mode }) => { const dev = mode === 'development'; return { build: { minify: !dev } }; })",
+                "none",
+            ),
+            (
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { tsgo: true } } }; })",
+                "tsgo",
+            ),
+            (
+                "export default defineConfig(function () { var dev = false; let minify = !dev; return { pack: { minify, dts: { generator: 'tsc' } } }; })",
+                "classic",
+            ),
+            // The returned value must be the config itself.
+            (
+                "export default defineConfig(() => { const config = { pack: { dts: { tsgo: true } } }; return config; })",
+                "manual",
+            ),
+            // Other statements can select another config or change the returned one.
+            (
+                "export default defineConfig(({ mode }) => { if (mode === 'lib') return { pack: { dts: { tsgo: true } } }; return {}; })",
+                "manual",
+            ),
+            (
+                "export default defineConfig(() => { setup(); return { pack: { dts: { tsgo: true } } }; })",
+                "manual",
+            ),
+            (
+                "export default defineConfig(() => { const dev = true; return {}; console.log(dev); })",
+                "manual",
+            ),
+        ] {
+            assert_eq!(
+                classify_native_preview_pack_config(source, false, None),
+                expected,
+                "{source}"
+            );
+        }
+        assert_eq!(
+            rewrite_native_preview_pack_config_to_tsc(
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { tsgo: true } } }; });",
+                false,
+                None,
+            )
+            .as_deref(),
+            Some(
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { generator: 'tsc' } } }; });"
+            ),
+        );
     }
 }

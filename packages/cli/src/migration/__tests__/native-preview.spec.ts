@@ -433,6 +433,45 @@ describe('native-preview declaration migration', () => {
     });
   });
 
+  it('upgrades a shared compiler next to a function config that builds no declarations', () => {
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '6.0.3', ...preview },
+    });
+    write('packages/library/package.json', { name: 'library' });
+    write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    const app =
+      "export default defineConfig(({ mode }) => { const dev = mode === 'development'; return { build: { minify: !dev } }; });";
+    write('packages/app/vite.config.ts', app);
+
+    expect(migrate('library', 'app')).toEqual({ changed: true, warnings: [] });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+  });
+
+  it('names each config that shares a compiler with a config under review', () => {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    write('packages/library/package.json', { name: 'library' });
+    const library = write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    write(
+      'packages/app/vite.config.ts',
+      'export default { pack: { dts: { generator: choice } } };',
+    );
+
+    expect(migrate('library', 'app')).toEqual({
+      changed: false,
+      warnings: [
+        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        expect.stringMatching(
+          /^Review packages\/library\/vite\.config\.ts\. It loads the same TypeScript compiler as packages\/app\/vite\.config\.ts/,
+        ),
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(library, 'utf8')).toBe(nativeConfig);
+  });
+
   it.each([
     [
       'reports a tsconfig without declaration maps',

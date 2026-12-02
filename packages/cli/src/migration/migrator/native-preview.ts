@@ -320,6 +320,8 @@ export function migrateNativePreviewPack(
     root.pkg[installField(root.pkg, 'typescript') ?? 'devDependencies']?.typescript;
   const candidates = new Map<Project, Set<Project>>();
   const reviewCompiler = new Set<Project>();
+  // The first config that put each reviewed compiler under review.
+  const reviewedBy = new Map<Project, string>();
   const retainPreview = new Set<Project>();
   // Compilers that a config with a classic declaration generator also loads.
   const classicPacks = new Map<Project, string>();
@@ -370,6 +372,9 @@ export function migrateNativePreviewPack(
     if (pack.kind === 'manual' || classic === undefined || owner.pkg.peerDependencies?.[PREVIEW]) {
       retainPreview.add(owner);
       reviewCompiler.add(compiler);
+      if (!reviewedBy.has(compiler)) {
+        reviewedBy.set(compiler, pack.file);
+      }
       reviewFiles.add(pack.file);
       warnings.push(
         `Review ${displayRelative(pack.file, workspace.rootDir)}. For native declaration emit, install typescript@${TYPESCRIPT} or set dts.tsgo.moduleUrl to a compatible compiler. Check custom tsgo.path and other uses of ${PREVIEW} before removing it.`,
@@ -409,6 +414,16 @@ export function migrateNativePreviewPack(
   // a compiler that core does not load.
   if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
+  }
+  // A reviewed compiler keeps its version, so the other configs that load it keep
+  // the preview and can fail to build declarations. Name each of them.
+  for (const { compiler, pack } of nativePacks) {
+    const reviewed = reviewedBy.get(compiler);
+    if (reviewed !== undefined && !reviewFiles.has(pack.file)) {
+      warnings.push(
+        `Review ${displayRelative(pack.file, workspace.rootDir)}. It loads the same TypeScript compiler as ${displayRelative(reviewed, workspace.rootDir)}, which needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT}, or keep TypeScript 6 or older and select generator: 'tsc'.`,
+      );
+    }
   }
   // One config builds every package that loads it, so they must use one generator.
   for (let selectionChanged = true; selectionChanged;) {
