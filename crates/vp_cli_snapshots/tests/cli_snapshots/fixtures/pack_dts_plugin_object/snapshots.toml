@@ -1,0 +1,9 @@
+[[case]]
+name = "pack_dts_plugin_object"
+vp = "local"
+comment = "With dts enabled, a single pack.plugins object still runs alongside the declaration build."
+steps = [
+  { argv = ["vp", "pack"], snapshot = false },
+  { argv = ["vpt", "print-file", "dist/index.mjs"], comment = "the plugin replaced the marker" },
+  ["vpt", "stat-file", "dist/index.d.mts", "--assert", "file"],
+]
