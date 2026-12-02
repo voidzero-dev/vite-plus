@@ -36,8 +36,7 @@ The project's `typescript` dependency and standalone `tsc` tasks are unchanged.
   This matches tsgolint; other program files still provide type information.
 - tsrs provides native packages for all Vite+ targets, including Windows ARM64.
   The same backend runs on every supported platform.
-- pnpm's `trustPolicy: no-downgrade` rejects tsrs because its bootstrap release
-  used staged publishing ([upstream issue](https://github.com/oxc-project/tsrs/issues/945)).
-  `vp migrate` adds an exception for the exact bundled `tsrs` version to
-  `trustPolicyExclude` when that policy is enabled in `pnpm-workspace.yaml`.
-  Other packages and versions remain subject to the policy.
+- Early tsrs releases required a pnpm trust exception because the bootstrap
+  release had a higher trust level. Starting with `7.1.0-beta.tsrs7`, tsrs
+  uses staged publishing and satisfies `trustPolicy: no-downgrade`.
+  See the [upstream publishing change](https://github.com/oxc-project/tsrs/pull/1151).

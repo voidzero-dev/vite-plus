@@ -13,6 +13,7 @@
  * 5. plugins/reporter.ts: Suppress redundant "vite v<version>" native reporter line
  * 6. config.ts: Suppress the native-loader notice and support an explicit root base
  * 7. rolldown.dts.config.ts: Keep Rolldown's runtime chunk out of declaration output
+ * 8. rolldown.dts.config.ts: Accept the renamed declaration of Vite's WebSocketServer
  */
 
 import { execFileSync } from 'node:child_process';
@@ -248,6 +249,20 @@ export function brandVite(rootDir: string = process.cwd()): void {
         ? 'chunks/[name].js'
         : 'chunks/[name].d.ts'
     },`,
+    ),
+  );
+
+  // 8. rolldown.dts.config.ts: rolldown-plugin-dts 0.30.3 renames Vite's own
+  // `WebSocketServer` interface to `WebSocketServer$1`, because the bundled `ws`
+  // types declare a `WebSocketServer` member in `namespace WebSocket`. The public
+  // export keeps its name, so accept it like Vite's other declared names.
+  logPatch(
+    'rolldown.dts.config.ts',
+    'Accepted the renamed WebSocketServer declaration',
+    replaceInFile(
+      dtsConfigFile,
+      "  'MinimalPluginContext',\n  'ServerOptions',\n",
+      "  'MinimalPluginContext',\n  'ServerOptions',\n  'WebSocketServer',\n",
     ),
   );
 

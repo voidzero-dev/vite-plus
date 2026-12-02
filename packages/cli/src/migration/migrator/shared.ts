@@ -498,6 +498,24 @@ export function packageDeclaresRuntimeDependency(projectPath: string, name: stri
 }
 
 /**
+ * Remove a devDependency that Vite+ replaces. Returns whether it was removed.
+ * `@types/<X>` is kept while `<X>` is declared at runtime, since the package
+ * still type-checks against it.
+ */
+export function removeReplacedDevDependency(pkg: DependencyBag, name: string): boolean {
+  const typedName = name.startsWith('@types/') ? name.slice('@types/'.length) : undefined;
+  if (
+    pkg.devDependencies?.[name] === undefined ||
+    declaresRuntimeDependency(pkg, name) ||
+    (typedName !== undefined && declaresRuntimeDependency(pkg, typedName))
+  ) {
+    return false;
+  }
+  delete pkg.devDependencies[name];
+  return true;
+}
+
+/**
  * Remove the bundled packages that Vite+ replaces. Returns whether the package
  * lists any of them as a devDependency, kept or not.
  */

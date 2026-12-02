@@ -77,9 +77,9 @@ The transform does not evaluate configuration code. Objects with spreads, comput
 
 If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command. Projects already building declarations with `typescript@7.0` can keep using it.
 
-Migration keeps TypeScript 6 or older when something needs the classic TypeScript API. This applies to a package that imports that API, a package or direct dependency whose `typescript` peer range excludes the new version, and a config that selects `generator: 'tsc'` with the same compiler. Migration then changes `generator: 'tsgo'` to `generator: 'tsc'`, which builds declarations with the existing compiler, and reports the change. To use `tsgo` later, upgrade `typescript` to 7.1 or later and select `generator: 'tsgo'` again.
+Migration keeps TypeScript 6 or older when something needs the classic TypeScript API. This applies to a package that imports that API, a package or direct dependency whose `typescript` peer range excludes the new version, and a config that selects `generator: 'tsc'` with the same compiler. Migration then changes `generator: 'tsgo'` to `generator: 'tsc'`, which builds declarations with the existing compiler, and reports the change. When another package already builds the same config with TypeScript 7, which cannot run `tsc`, migration keeps the config and `@typescript/native-preview` unchanged and reports the conflict. To use `tsgo` later, upgrade `typescript` to 7.1 or later and select `generator: 'tsgo'` again.
 
-Migration reports configs with a dynamic compiler selection or a custom `tsgo.path` for review. On TypeScript 7.1, that path identifies the API server executable. When declarations use source maps, set `compilerOptions.declarationMap: true` in the tsconfig. With TypeScript 7, `vp pack` needs it to write declaration maps that point to the TypeScript sources. [Upstream migration notes](https://github.com/rolldown/tsdown/releases/tag/v0.23.5)
+Migration reports these configs for review: a config with a dynamic compiler selection or a custom `tsgo.path`, and a config function with statements other than variable declarations and one final `return`. After variable declarations, a returned `defineConfig` call counts as the config helper only when the file imports `defineConfig` from `vite-plus`, `vite`, `vitest/config`, `vite-plus/pack`, or `tsdown`, and no local declaration replaces it. Otherwise, migration reports the config for review. On TypeScript 7.1, `tsgo.path` identifies the API server executable. Migration does not change the compiler of a config that it reports for review, and it also reports each other config that loads the same compiler. When another package builds that config with TypeScript 7, after an upgrade or already before migration, the report asks for TypeScript 7.1 for the reviewed compiler and keeps `generator: 'tsgo'`. When declarations use source maps, set `compilerOptions.declarationMap: true` in the tsconfig. With TypeScript 7, `vp pack` needs it to write declaration maps that point to the TypeScript sources. [Upstream migration notes](https://github.com/rolldown/tsdown/releases/tag/v0.23.5)
 
 #### Without `vp migrate`
 
@@ -179,6 +179,8 @@ What happens to each toolchain dependency, at a glance:
 
 Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves.
 
+The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier and `prettier-plugin-*`, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
+
 ### Version Selection
 
 - `vite-plus` is pinned to the concrete version of the CLI running the migration, never the `latest` dist-tag.
@@ -190,6 +192,12 @@ Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-pre
 ### Vite and Overrides
 
 You can use `vite-plus` in a pnpm package without declaring `vite`. The `vite-plus` package includes a `vite` dependency aliased to its core, which provides Vitest's required peer. Migration keeps the workspace override for other Vite consumers but does not add `vite` to a package solely because it uses `vite-plus`.
+
+When a package directly installs Vite+-managed `vitest`, pnpm 11.18.0 and later apply the workspace override to Vitest's auto-installed Vite peer. On older pnpm, migration adds the core alias to `devDependencies.vite` if the package has no `vite` declaration. This lets plugins such as `@cloudflare/vitest-plugin` register tests with the same Vitest runner that `vp test` uses.
+
+Migration uses the resolved pnpm version when available. Otherwise, it uses the same workaround if the declared range allows an older release or the version is unknown. If a later migration removes `vitest`, you can remove `vite` manually once the package no longer uses it.
+
+Migration preserves the package's public `peerDependencies.vite` range. If this is the package's only Vite declaration, pnpm 8 and 9 can leave Vitest without its Vite peer when `auto-install-peers=false`. With automatic peer installation enabled, pnpm 8 can install upstream Vite. In either case, add the workspace's Vite+ core alias to the package's `devDependencies.vite` and keep its public peer range.
 
 Related rules:
 
@@ -433,7 +441,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 - Migration does not add `vite` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`.
 - Migration removes `vite` from `allowAny` and removes `allowedVersions.vite` when its value is `'*'`, also when you wrote the entry. Those entries accepted the `1.x` core alias. Another `allowedVersions.vite` range, such as `'7 || 8'`, stays. Migration removes a field, or `peerDependencyRules`, when no entry remains. Other entries stay. The migrate summary names the removed rule.
 - For a preview build (`0.0.0-commit.<sha>`) or a Vite+ prerelease core (such as `8.4.0-vp.0`), migration keeps writing the `vite` rule. Package managers do not accept these versions for ranges such as `^8.0.0`.
-- On pnpm before 10.2.0, migration also keeps writing the `vite` rule. These versions apply the `vite@*` alias override to peer ranges, so every `vite` peer fails against the core without the rule.
+- On pnpm before 10.2.0, migration also keeps writing the `vite` rule because these versions apply the `vite@*` alias override to peer ranges. pnpm 10.0 and 10.1 can reject the resulting `npm:` peer spec with `ERR_PNPM_INVALID_PEER_DEPENDENCY_SPECIFICATION` before peer rules take effect. Upgrade to [pnpm 10.2.0](https://github.com/pnpm/pnpm/releases/tag/v10.2.0) or later to use the alias.
 - After migration, a plugin whose `vite` peer range excludes the bundled Vite (for example `^7.0.0`) produces a peer warning. With `strictPeerDependencies`, the install fails. Update the plugin, or widen the peer range of that plugin only:
   - pnpm 12.17.0 and later: add the override `'vite-plugin-foo>vite:peer': '*'`. pnpm deprecated `peerDependencyRules` in this version.
   - Earlier pnpm versions: add the rule `allowedVersions: { 'vite-plugin-foo>vite': '*' }`.
@@ -442,13 +450,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 
 **Other rules.**
 
-- If `pnpm-workspace.yaml` enables `trustPolicy: no-downgrade`, migration adds
-  an exception to `trustPolicyExclude` for the exact `tsrs` version bundled with
-  Vite+. This handles pnpm's trust ranking of the staged bootstrap release
-  ([upstream issue](https://github.com/oxc-project/tsrs/issues/945)).
-  Existing exceptions are preserved. Other packages and other `tsrs` versions
-  remain subject to the policy. Run `vp migrate` if this policy blocks an upgrade.
-- Packages that use `vite-plus` without a direct `vite` declaration keep that layout (see [Vite and Overrides](#vite-and-overrides)).
+- Packages without a `vite` declaration keep that layout unless their pnpm version needs a direct Vite peer for Vite+-managed Vitest. See [Vite and Overrides](#vite-and-overrides).
 - Unrelated selector-shaped and object-valued overrides are preserved.
 
 ### npm
