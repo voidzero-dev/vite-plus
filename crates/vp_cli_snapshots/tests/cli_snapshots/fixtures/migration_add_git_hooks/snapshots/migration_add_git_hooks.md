@@ -105,7 +105,7 @@ i="${XDG_CONFIG_HOME:-$HOME/.config}/vite-plus/hooks-init.sh"
 d="$(dirname "$(dirname "$(dirname "$0")")")"
 # Root hooks follow cd. Only prefix relative subdirectories that fit in PATH.
 case "$d" in
-  [A-Za-z]:/*|[A-Za-z]:\\*)
+  [A-Za-z]:*)
     # Git for Windows can pass a drive-letter hook path. Its colon would split PATH.
     d=$(CDPATH= cd "$d" && pwd -P) || exit 1
     ;;
