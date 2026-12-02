@@ -233,7 +233,7 @@ describe('vendored Vitest dependency alignment', () => {
     expect(workspace.catalog.vitest).toBe(VITEST_VERSION);
   });
 
-  test.each(['4.1.10', '^5.0.0', '5.1.0-beta.1'])(
+  test.each(['4.1.10', '^5.0.0', '6.0.0-beta.1'])(
     'rejects an unsupported bootstrap runtime pin %s before changing manifests',
     (version) => {
       const root = mkdtempSync(join(tmpdir(), 'vp-vendored-vitest-bootstrap-'));
@@ -248,14 +248,14 @@ describe('vendored Vitest dependency alignment', () => {
         copyFileSync(new URL('../vendored-vitest.ts', import.meta.url), script);
         const result = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain('VITEST_VERSION must declare an exact stable v5 version');
+        expect(result.stderr).toContain('VITEST_VERSION must declare an exact v5 version');
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
     },
   );
 
-  test.each(['5.0.0', '5.1.2'])(
+  test.each(['5.0.0', '5.1.2', '5.2.0-beta.1'])(
     'runs before dependency installation with the selected %s runtime pin',
     (version) => {
       const root = mkdtempSync(join(tmpdir(), 'vp-vendored-vitest-bootstrap-'));
@@ -312,6 +312,18 @@ describe('vendored Vitest dependency alignment', () => {
     },
   );
 
+  test('aligns official catalog entries to an exact prerelease runner', () => {
+    const merged = mergePnpmWorkspaces(
+      { catalog: { vitest: '5.2.0-beta.1' } },
+      { catalog: { vitest: '^5.1.0', '@vitest/browser': '5.1.2' } },
+      {},
+      VITE_PACKAGE,
+      verkit,
+    );
+    expect(merged.catalog?.vitest).toBe('5.2.0-beta.1');
+    expect(merged.catalog?.['@vitest/browser']).toBe('5.2.0-beta.1');
+  });
+
   test('aligns official catalog entries to the selected runner and preserves the community provider', () => {
     const merged = mergePnpmWorkspaces(
       {
@@ -357,19 +369,19 @@ describe('vendored Vitest dependency alignment', () => {
     });
   });
 
-  test.each(['^5.0.0', '=5.0.0', '4.1.11', '6.0.0', '5.1.0-beta.1'])(
+  test.each(['^5.0.0', '=5.0.0', '4.1.11', '6.0.0', '6.0.0-beta.1', '5.2.0-beta.01'])(
     'rejects an unreviewed root runner version %s',
     (vitest) => {
       expect(() =>
         mergePnpmWorkspaces({ catalog: { vitest } }, {}, {}, VITE_PACKAGE, verkit),
-      ).toThrow('The root Vitest catalog entry must be an exact stable v5 version');
+      ).toThrow('The root Vitest catalog entry must be an exact v5 version');
     },
   );
 
   test('does not infer a missing root pin from an upstream catalog', () => {
     expect(() =>
       mergePnpmWorkspaces({}, { catalog: { vitest: '^4.1.6' } }, {}, VITE_PACKAGE, verkit),
-    ).toThrow('The root Vitest catalog entry must be an exact stable v5 version');
+    ).toThrow('The root Vitest catalog entry must be an exact v5 version');
   });
 
   test('still resolves tinybench to the higher major version', () => {
