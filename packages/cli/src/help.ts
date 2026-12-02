@@ -1018,6 +1018,10 @@ const commandHelpDocs = {
           { label: '--cache', description: 'Force caching on for all tasks and scripts' },
           { label: '--no-cache', description: 'Force caching off for all tasks and scripts' },
           {
+            label: '--remote-cache <MODE>',
+            description: 'Set remote cache mode: off, read, or read-write',
+          },
+          {
             label: '--log <MODE>',
             description: 'Set output mode: interleaved (default), labeled, or grouped',
           },

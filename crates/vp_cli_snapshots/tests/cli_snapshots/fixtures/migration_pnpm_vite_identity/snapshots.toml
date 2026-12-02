@@ -2,8 +2,9 @@
 name = "pnpm_peer_identity_and_test_cache"
 vp = "global"
 local-registry = true
-comment = "Regression for #1932: a root and utility package without direct Vite must share the app's core and Vitest instances, and test tasks must cache."
+comment = "The root's direct Vitest and the utility package's bundled Vitest must share the app's core and runner, and test tasks must cache."
 steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-identity.mjs"],
@@ -17,14 +18,37 @@ vp = "global"
 # Dependency installation is slow on Linux CI.
 skip-platforms = ["linux"]
 local-registry = true
-comment = "The existing-Vite+ upgrade path must also preserve dependency identity and caching without injecting Vite, including on pnpm 10."
+comment = "The pnpm 10 upgrade preserves the utility package's public Vite peer range and runs its direct Vitest with the same core and runner as Vite+."
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-identity.mjs"],
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "First run populates the test cache." },
   { argv = ["vp", "run", "test"], cwd = "packages/utils", comment = "Second run must hit the cache." },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
-  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration must not inject Vite either." },
+  { argv = ["node", "check-identity.mjs"], comment = "Repeated migration preserves the public peer range and the installed runner identity." },
+]
+
+[[case]]
+name = "pnpm_optional_vite_peer_without_auto_install"
+vp = "global"
+local-registry = true
+comment = "A workspace member with an optional public Vite peer resolves the same Vite and Vitest as Vite+ with automatic peer installation disabled."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
+  { argv = ["vpt", "replace-file-content", "pnpm-workspace.yaml", "autoInstallPeers: true", "autoInstallPeers: false\nresolvePeersFromWorkspaceRoot: false"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependenciesMeta.vite.optional", "true"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
+  # Core has an optional tsrs peer. Match the version supplied by vite-plus so
+  # this case isolates the effect of the workspace member's optional Vite peer.
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-beta.tsrs7"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vpt", "grep-file", "pnpm-lock.yaml", "autoInstallPeers: false"],
+  ["vpt", "print-file", "packages/utils/package.json"],
+  ["node", "check-identity.mjs"],
 ]

@@ -1353,27 +1353,24 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       workspaceInfo.packageManager,
       workspaceInfo.packageManagerVersion,
     );
-    rewriteMonorepoProject(
-      fullPath,
-      workspaceInfo.packageManager,
+    rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
+      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
-      compactOutput,
-      undefined,
-      createCatalogDependencyResolver(
+      silent: compactOutput,
+      catalogDependencyResolver: createCatalogDependencyResolver(
         workspaceInfo.rootDir,
         workspaceInfo.packageManager,
         workspaceInfo.packageManagerVersion,
       ),
-      {
+      workspaceContext: {
         rootDir: workspaceInfo.rootDir,
         packages: discoverWorkspacePackages(
           [...workspaceInfo.workspacePatterns, projectDir],
           workspaceInfo.rootDir,
         ),
       },
-      false,
       supportCatalog,
-    );
+    });
     if (supportCatalog) {
       ensureCreateCatalogEntries(
         workspaceInfo.rootDir,
