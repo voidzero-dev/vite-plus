@@ -25,7 +25,7 @@ use crate::{
     commands::{
         env::{bin_config::BinConfig, package_metadata::PackageMetadata},
         global::{LEGACY_PACKAGE_MANAGER_PACKAGES, install::uninstall},
-        shell::{ALL_SHELL_PROFILES, Shell, ShellProfileRoot, resolve_profile_path},
+        shell::{ALL_SHELL_PROFILES, Shell, ShellProfileRoot, resolve_profile_path, sources_env},
     },
     error::Error,
     help,
@@ -1338,7 +1338,10 @@ pub(crate) fn escape_fish_double_quoted_string(value: &str) -> String {
 
 /// Escape only the literal suffix of a `$HOME`-relative path. Keep `$HOME`
 /// available for expansion when the POSIX or Fish environment file runs.
-fn escape_home_relative_double_quoted_path(path_ref: &str, escape: fn(&str) -> String) -> String {
+pub(crate) fn escape_home_relative_double_quoted_path(
+    path_ref: &str,
+    escape: fn(&str) -> String,
+) -> String {
     path_ref
         .strip_prefix("$HOME")
         .map_or_else(|| escape(path_ref), |suffix| format!("$HOME{}", escape(suffix)))
@@ -1536,38 +1539,20 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
             "env.nu" => escape_nu_double_quoted_string,
             _ => escape_posix_double_quoted_string,
         };
-        let escaped_relative = if profile.env_file == "env.nu" {
-            escape(&render_nu_path_ref(&home_relative))
-        } else {
-            escape_home_relative_double_quoted_path(&home_relative, escape)
-        };
-        let mut arguments = vec![
-            format!("\"{}\"", escape(&absolute)),
-            format!("'{absolute}'"),
-            absolute,
-            format!("\"{escaped_relative}\""),
-            format!("\"{}\"", escaped_relative.replacen("$HOME", "${HOME}", 1)),
-            render_nu_path_ref(&escaped_relative),
+        // Raw and escaped spellings of the absolute and home-relative path, plus
+        // the `~` form Nushell prefers. `sources_env` normalizes quoting that
+        // splits `$HOME` from the path and skips commented-out lines.
+        let relative_escaped = escape_home_relative_double_quoted_path(&home_relative, escape);
+        let mut accepted = vec![
+            absolute.clone(),
+            escape(&absolute),
+            home_relative.clone(),
+            relative_escaped.clone(),
         ];
-        if profile.env_file == "env.nu" {
-            arguments.push(format!("'{}'", render_nu_path_ref(&home_relative)));
-        }
-        for line in content.lines() {
-            let line = line.trim_start();
-            let Some(argument) = line.strip_prefix(". ").or_else(|| line.strip_prefix("source "))
-            else {
-                continue;
-            };
-            let argument = argument.trim_start();
-            if arguments.iter().any(|expected| {
-                argument.strip_prefix(expected).is_some_and(|rest| {
-                    rest.is_empty()
-                        || rest.starts_with(char::is_whitespace)
-                        || rest.starts_with(';')
-                })
-            }) {
-                return true;
-            }
+        accepted.push(render_nu_path_ref(&home_relative));
+        accepted.push(render_nu_path_ref(&relative_escaped));
+        if sources_env(&content, &accepted) {
+            return true;
         }
     }
     false
@@ -1798,9 +1783,22 @@ mod tests {
                     ". \"$HOME/.vite-plus/env\"",
                     "source \"${HOME}/.vite-plus/env\" # existing setup",
                     ". ~/.vite-plus/env",
+                    // Quoting that closes around $HOME still sources the env file.
+                    "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
+                    ". ${HOME}/.vite-plus/env",
+                    ". \"${HOME}/.vite-plus/env\"",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(has_configured_profile(&config), "{line}");
+                }
+                // Mentions without a sourcing command never configure the profile.
+                for line in [
+                    "# . \"$HOME\"/.vite-plus/env",
+                    "[ -f \"$HOME/.vite-plus/env\" ]",
+                    "echo . \"$HOME/.vite-plus/env\"",
+                ] {
+                    std::fs::write(&profile, line).unwrap();
+                    assert!(!has_configured_profile(&config), "{line}");
                 }
                 std::fs::remove_file(&profile).unwrap();
                 assert!(!has_configured_profile(&config), "Do not cache profile state");

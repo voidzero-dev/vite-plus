@@ -237,10 +237,12 @@ set_config_dir_refs() {
     CONFIG_DIR_REF_POSIX="\$HOME$(escape_posix_double_quoted "$suffix")"
     CONFIG_DIR_REF_FISH="\$HOME$(escape_fish_double_quoted "$suffix")"
     CONFIG_DIR_REF_NU="~$(escape_nu_double_quoted "$suffix")"
+    CONFIG_DIR_REF_TILDE="~$suffix"
   else
     CONFIG_DIR_REF_POSIX="$(escape_posix_double_quoted "$dir")"
     CONFIG_DIR_REF_FISH="$(escape_fish_double_quoted "$dir")"
     CONFIG_DIR_REF_NU="$(escape_nu_double_quoted "$dir")"
+    CONFIG_DIR_REF_TILDE=""
   fi
 }
 
@@ -511,6 +513,72 @@ record_shell_summary() {
   SHELL_CONFIG_SUMMARY+=("    - ${shell_name}: ${status}")
 }
 
+# Truncate a line at an unquoted comment: outside quotes, `#` starts a comment
+# at a word boundary.
+truncate_profile_comment() {
+  local line="$1" index=0 previous="" current quote=""
+  local length="${#1}"
+  while [ "$index" -lt "$length" ]; do
+    current="${line:index:1}"
+    if [ -n "$quote" ]; then
+      if [ "$current" = "$quote" ]; then
+        quote=""
+      fi
+    elif [ "$current" = '"' ] || [ "$current" = "'" ]; then
+      quote="$current"
+    elif [ "$current" = "#" ] && {
+      case "$previous" in
+        "" | *[[:space:]]* | ";" | "&" | "|" | "(" | ")" | "{" | "}" | "!") true ;;
+        *) false ;;
+      esac
+    }; then
+      printf '%s' "${line:0:index}"
+      return 0
+    fi
+    previous="$current"
+    index=$((index + 1))
+  done
+  printf '%s' "$line"
+}
+
+# Whether the config file has an uncommented line that sources one of the given
+# env path spellings. Quotes and ${HOME} are normalized first, so lines like
+# `. "$HOME"/.config/vite-plus/env` and `. ${HOME}/.config/vite-plus/env` count;
+# commented-out lines never do.
+file_sources_env() {
+  local shell_config="$1"
+  shift
+  local line normalized pattern
+  local search_patterns=("$@")
+
+  [ -r "$shell_config" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="$(truncate_profile_comment "$line")"
+    [ -n "$line" ] || continue
+    normalized="${line//\"/}"
+    normalized="${normalized//\'/}"
+    normalized="${normalized//\$\{HOME\}/\$HOME}"
+    for pattern in "${search_patterns[@]}"; do
+      [ -n "$pattern" ] || continue
+      # A sourcing command in command position must precede the path on the line.
+      # shellcheck disable=SC2254
+      case "$normalized" in
+        ". $pattern"* | "source $pattern"* | \
+        *" ; . $pattern"* | *" ; source $pattern"* | \
+        *" && . $pattern"* | *" && source $pattern"* | \
+        *" || . $pattern"* | *" || source $pattern"* | \
+        *" & . $pattern"* | *" & source $pattern"* | \
+        *" then . $pattern"* | *" then source $pattern"* | \
+        *" else . $pattern"* | *" else source $pattern"* | \
+        *" do . $pattern"* | *" do source $pattern"*)
+          return 0
+          ;;
+      esac
+    done
+  done < "$shell_config"
+  return 1
+}
+
 # Add a sourcing line to an existing shell config file.
 # Returns: 0 = line added, 1 = file missing, 2 = already configured, 3 = failed
 append_source_to_file() {
@@ -518,7 +586,6 @@ append_source_to_file() {
   local source_line="$2"
   shift 2
   local search_patterns=("$@")
-  local pattern
 
   if [ ! -f "$shell_config" ]; then
     return 1
@@ -529,11 +596,9 @@ append_source_to_file() {
     return 3
   fi
 
-  for pattern in "${search_patterns[@]}"; do
-    if grep -Fq "$pattern" "$shell_config" 2>/dev/null; then
-      return 2
-    fi
-  done
+  if file_sources_env "$shell_config" "${search_patterns[@]}"; then
+    return 2
+  fi
 
   {
     printf '\n'
@@ -617,7 +682,7 @@ configure_zsh_path() {
   fi
 
   result=0
-  append_source_to_file "$zshenv" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" || result=$?
+  append_source_to_file "$zshenv" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" "$CONFIG_DIR_REF_TILDE/env" || result=$?
   case "$result" in
     0) updated+=("$(abbreviate_path "$zshenv")") ;;
     2) already+=("$(abbreviate_path "$zshenv")") ;;
@@ -626,7 +691,7 @@ configure_zsh_path() {
 
   if [ -f "$zshrc" ]; then
     result=0
-    append_source_to_file "$zshrc" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" || result=$?
+    append_source_to_file "$zshrc" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" "$CONFIG_DIR_REF_TILDE/env" || result=$?
     case "$result" in
       0) updated+=("$(abbreviate_path "$zshrc")") ;;
       2) already+=("$(abbreviate_path "$zshrc")") ;;
@@ -670,7 +735,7 @@ configure_bash_path() {
     fi
     existing=1
     result=0
-    append_source_to_file "$file" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" || result=$?
+    append_source_to_file "$file" ". \"$CONFIG_DIR_REF_POSIX/env\"" "$CONFIG_DIR/env" "$CONFIG_DIR_REF_POSIX/env" "$CONFIG_DIR_REF_TILDE/env" || result=$?
     case "$result" in
       0) updated+=("$(abbreviate_path "$file")") ;;
       2) already+=("$(abbreviate_path "$file")") ;;

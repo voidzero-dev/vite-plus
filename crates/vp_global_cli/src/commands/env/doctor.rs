@@ -17,7 +17,9 @@ use super::{
     spec::EnvScope,
 };
 use crate::{
-    commands::shell::{ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path},
+    commands::shell::{
+        ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path, sources_env,
+    },
     error::Error,
     shim,
 };
@@ -750,7 +752,7 @@ fn check_profile_files(env_dir: &str, profile_files: &[ShellProfile]) -> Option<
                 search_strings.push(format!("~{suffix}/{}", profile.env_file));
             }
 
-            if search_strings.iter().any(|s| content.contains(s)) {
+            if sources_env(&content, &search_strings) {
                 return Some(abbreviate_home(&full_path.as_path().display().to_string()));
             }
         }
@@ -2038,6 +2040,58 @@ mod tests {
                 assert!(result.unwrap().contains("vite-plus.nu"));
             },
         );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn test_check_profile_files_matches_alternate_quotes_and_skips_comments() {
+        let temp = TempDir::new().unwrap();
+        let fake_home = temp.path().join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        let profile = fake_home.join(".profile");
+
+        // (profile content, whether the env sourcing must be reported)
+        let cases = [
+            // Any line that sources the env file counts, however the path is quoted.
+            (". \"$HOME\"/.vite-plus/env\n", true),
+            (". ${HOME}/.vite-plus/env\n", true),
+            (". \"${HOME}/.vite-plus/env\"\n", true),
+            ("[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env\n", true),
+            // A commented-out line does not configure the profile.
+            ("# . \"$HOME/.vite-plus/env\"\n", false),
+            // A mention without a sourcing command does not configure it either.
+            ("[ -f \"$HOME/.vite-plus/env\" ]\n", false),
+            ("echo . \"$HOME/.vite-plus/env\"\n", false),
+        ];
+
+        for (content, expected) in cases {
+            std::fs::write(&profile, content).unwrap();
+            temp_env::with_vars(
+                [
+                    ("HOME", Some(fake_home.as_os_str())),
+                    ("ZDOTDIR", None),
+                    ("XDG_CONFIG_HOME", None),
+                    ("XDG_DATA_HOME", None),
+                ],
+                || {
+                    let result = check_profile_files(
+                        "$HOME/.vite-plus",
+                        &[ShellProfile {
+                            root: ShellProfileRoot::Home,
+                            path: ".profile",
+                            env_file: "env",
+                            kind: ShellProfileKind::Main,
+                        }],
+                    );
+                    assert_eq!(
+                        result.is_some(),
+                        expected,
+                        "content {content:?} reported {:?}",
+                        result
+                    );
+                },
+            );
+        }
     }
 
     #[test]

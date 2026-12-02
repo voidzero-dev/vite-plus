@@ -215,6 +215,152 @@ pub enum ShellProfileKind {
     Snippet,
 }
 
+/// Whether the profile content contains an uncommented line that sources one of
+/// the accepted env path spellings.
+///
+/// `accepted` holds normalized spellings of the env file: the absolute path and
+/// every home-relative form (`$HOME/…`, `~…`). Shells expand `$HOME`, `${HOME}`
+/// and `~` identically, and quoting may close around the variable, so the
+/// sourcing argument is normalized before comparison. That way
+/// `. "$HOME"/.config/vite-plus/env` and `. ${HOME}/.config/vite-plus/env`
+/// count, while `# . "$HOME/.config/vite-plus/env"` and lines that only mention
+/// the path do not.
+pub(crate) fn sources_env(content: &str, accepted: &[String]) -> bool {
+    // Accepted spellings go through the same normalization as the sourcing
+    // argument, so backslash escapes written by the installer keep matching.
+    let accepted: Vec<String> =
+        accepted.iter().map(|accepted| normalize_sourcing_argument(accepted)).collect();
+    content.lines().any(|line| line_sources_env(line, &accepted))
+}
+
+/// Whether a single line sources one of the accepted spellings.
+fn line_sources_env(line: &str, accepted: &[String]) -> bool {
+    let line = strip_comment(line.trim_start());
+    for command in [". ", "source "] {
+        let mut search = 0;
+        while let Some(offset) = line[search..].find(command) {
+            let start = search + offset;
+            if starts_command(&line[..start])
+                && command_argument(line, start + command.len()).is_some_and(|argument| {
+                    accepted
+                        .iter()
+                        .any(|accepted| normalize_sourcing_argument(argument) == *accepted)
+                })
+            {
+                return true;
+            }
+            search = start + 1;
+        }
+    }
+    false
+}
+
+/// Whether a sourcing command at the end of `prefix` starts a shell command.
+///
+/// Commands begin at the start of a line and after list or group operators
+/// (`;`, `&`, `|`, `(`, `{`), after `!`, and after the `then`, `else` and `do`
+/// keywords, so `[ -f … ] && . …` and `if …; then . …; fi` count while prose
+/// that merely mentions `. ` does not.
+fn starts_command(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    prefix.is_empty()
+        || prefix.ends_with([';', '&', '|', '(', '{', '!'])
+        || prefix.ends_with(" then")
+        || prefix.ends_with(" else")
+        || prefix.ends_with(" do")
+}
+
+/// Read the first argument of the command whose source line continues after
+/// `after_command`. Returns `None` for a missing argument or word-position comment.
+fn command_argument(line: &str, after_command: usize) -> Option<&str> {
+    let start = line[after_command..]
+        .find(|character: char| !character.is_whitespace())
+        .map_or(line.len(), |offset| after_command + offset);
+    let bytes = line.as_bytes();
+    let mut end = start;
+    let mut quote = None;
+    let mut seen = false;
+    while end < bytes.len() {
+        let byte = bytes[end];
+        if let Some(open) = quote {
+            // Inside double quotes, `\` escapes the next character; single quotes
+            // keep every character literal.
+            if byte == b'\\' && open == b'"' && end + 1 < bytes.len() {
+                end += 2;
+                continue;
+            }
+            if byte == open {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => {
+                    quote = Some(byte);
+                    seen = true;
+                }
+                b' ' | b'\t' | b';' | b'&' | b'|' => break,
+                b'#' if end == start => return None,
+                b'\\' if end + 1 < bytes.len() => {
+                    end += 2;
+                    seen = true;
+                    continue;
+                }
+                _ => seen = true,
+            }
+        }
+        end += 1;
+    }
+    seen.then(|| &line[start..end])
+}
+
+/// Truncate a line at an unquoted comment: outside quotes, `#` starts a comment
+/// at a word boundary.
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote = None;
+    let mut word_start = true;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(open) = quote {
+            // Inside double quotes, `\` escapes the next character; single quotes
+            // keep every character literal.
+            if byte == b'\\' && open == b'"' && index + 1 < bytes.len() {
+                index += 2;
+                continue;
+            }
+            if byte == open {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => {
+                    quote = Some(byte);
+                    word_start = false;
+                }
+                b'#' if word_start => return &line[..index],
+                b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')' | b'{' | b'}' | b'!' => {
+                    word_start = true;
+                }
+                b'\\' if index + 1 < bytes.len() => {
+                    index += 2;
+                    word_start = false;
+                    continue;
+                }
+                _ => word_start = false,
+            }
+        }
+        index += 1;
+    }
+    line
+}
+
+/// Normalize a sourcing argument for comparison with accepted spellings: unify
+/// `${HOME}` with `$HOME` and drop quotes, which may close around the variable.
+fn normalize_sourcing_argument(argument: &str) -> String {
+    argument.replace("${HOME}", "$HOME").replace(['"', '\''], "")
+}
+
 /// Abbreviate a path for display: replace `$HOME` prefix with `~`.
 pub(crate) fn abbreviate_home_path(path: &AbsolutePath, user_home: &AbsolutePath) -> Str {
     match path.strip_prefix(user_home) {
@@ -253,6 +399,61 @@ mod tests {
     use vp_shared::env_vars;
 
     use super::*;
+
+    #[test]
+    fn test_sources_env_matches_every_valid_spelling() {
+        let accepted = &[
+            "/home/user/.config/vite-plus/env".to_string(),
+            "$HOME/.config/vite-plus/env".to_string(),
+            "~/.config/vite-plus/env".to_string(),
+        ];
+        for content in [
+            // Canonical spellings.
+            ". \"/home/user/.config/vite-plus/env\"\n",
+            ". $HOME/.config/vite-plus/env\n",
+            "source \"$HOME/.config/vite-plus/env\"\n",
+            "source '~/.config/vite-plus/env'\n",
+            // The issue's spelling: the quote closes around $HOME.
+            "[ -f \"$HOME\"/.config/vite-plus/env ] && . \"$HOME\"/.config/vite-plus/env\n",
+            ". \"$HOME\"/.config/vite-plus/env\n",
+            // Brace expansion and compound commands.
+            ". ${HOME}/.config/vite-plus/env\n",
+            "source \"${HOME}/.config/vite-plus/env\"\n",
+            "[ -f ~/.config/vite-plus/env ] || . ~/.config/vite-plus/env\n",
+            "if [ -f x ]; then . \"$HOME/.config/vite-plus/env\"; fi\n",
+            // Inline comments and redirects after the path still count.
+            ". \"$HOME/.config/vite-plus/env\" # existing setup\n",
+            ". \"$HOME/.config/vite-plus/env\" >/dev/null 2>&1\n",
+        ] {
+            assert!(sources_env(content, accepted), "missed: {content:?}");
+        }
+    }
+
+    #[test]
+    fn test_sources_env_rejects_comments_and_mentions() {
+        let accepted = &[
+            "/home/user/.config/vite-plus/env".to_string(),
+            "$HOME/.config/vite-plus/env".to_string(),
+            "~/.config/vite-plus/env".to_string(),
+        ];
+        for content in [
+            // Commented-out sourcing never counts.
+            "# . \"$HOME/.config/vite-plus/env\"\n",
+            "  # source \"$HOME/.config/vite-plus/env\"\n",
+            "echo done # && . \"$HOME/.config/vite-plus/env\"\n",
+            // Mentions without a sourcing command do not count.
+            "echo . \"$HOME/.config/vite-plus/env\"\n",
+            "[ -f \"$HOME/.config/vite-plus/env\" ]\n",
+            "export VP_ENV=\"$HOME/.config/vite-plus/env\"\n",
+            "echo \"run: . $HOME/.config/vite-plus/env\" yourself\n",
+            // Related but different paths do not count.
+            ". \"$HOME/.config/vite-plus/env.fish\"\n",
+            ". \"$HOME/other-install/env\"\n",
+            "",
+        ] {
+            assert!(!sources_env(content, accepted), "accepted: {content:?}");
+        }
+    }
 
     #[test]
     fn test_shell_from_str() {
