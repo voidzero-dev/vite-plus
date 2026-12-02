@@ -30,9 +30,10 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         // Staging cleanup is lock-guarded and needs no version lookup, so it
         // still runs when resolving the protected versions fails offline.
         let downloads = vp_js_runtime::remove_abandoned_downloads().await;
-        let protected_versions = protected_node_versions(&cwd).await?;
-        let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
-        output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
+        if let Some(protected_versions) = protected_node_versions(&cwd).await? {
+            let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
+            output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
+        }
         let downloads = downloads?;
         if downloads > 0 {
             output::success(&format!(
@@ -86,18 +87,25 @@ async fn protected_package_manager(
     Ok(protected)
 }
 
-async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Vec<String>, Error> {
+/// Returns `None` when the default version cannot be resolved, so cleanup cannot remove it.
+async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String>>, Error> {
     let mut versions = Vec::new();
     push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
 
     if let Some(default_version) = config::load_config().await?.default_node_version {
         let provider = vp_js_runtime::NodeProvider::new();
-        if let Ok(version) = config::resolve_version_alias(&default_version, &provider).await {
-            push_unique_version(&mut versions, version);
+        match config::resolve_version_alias(&default_version, &provider).await {
+            Ok(version) => push_unique_version(&mut versions, version),
+            Err(error) => {
+                output::warn(&format!(
+                    "Could not resolve the default Node.js version; Node.js runtime cleanup was skipped: {error}"
+                ));
+                return Ok(None);
+            }
         }
     }
 
-    Ok(versions)
+    Ok(Some(versions))
 }
 
 async fn clean_node_runtimes(
@@ -191,6 +199,50 @@ mod tests {
         assert!(node_dir.join("20.18.0").as_path().exists());
         assert!(!node_dir.join("22.18.0").as_path().exists());
         assert!(node_dir.join("24.11.0").as_path().exists());
+    }
+
+    #[tokio::test]
+    async fn execute_keeps_node_runtimes_when_default_version_is_unresolved() {
+        use httpmock::prelude::*;
+        use vp_shared::env_vars;
+
+        // The index request fails and no cached index exists, as when offline.
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        let temp_dir = TempDir::new().unwrap();
+        let home = AbsolutePathBuf::new(temp_dir.path().join("home")).unwrap();
+        let project = AbsolutePathBuf::new(temp_dir.path().join("project")).unwrap();
+        tokio::fs::create_dir_all(&project).await.unwrap();
+        tokio::fs::write(project.join(".node-version"), "20.18.0\n").await.unwrap();
+
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.as_path().as_os_str().to_os_string()),
+                (env_vars::VP_NODE_DIST_MIRROR, server.base_url().into()),
+            ],
+            |config| async move {
+                config::save_config(&config::Config {
+                    default_node_version: Some("lts".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let node_dir = config.dirs.data.join("js_runtime").join("node");
+                tokio::fs::create_dir_all(node_dir.join("20.18.0")).await.unwrap();
+                tokio::fs::create_dir_all(node_dir.join("24.11.0")).await.unwrap();
+
+                execute(project, Some("node".into())).await.unwrap();
+
+                assert!(node_dir.join("20.18.0").as_path().exists());
+                assert!(node_dir.join("24.11.0").as_path().exists());
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
