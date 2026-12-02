@@ -1,8 +1,14 @@
 # pnpm10_upgrade_peer_identity_and_test_cache
 
-The existing-Vite+ upgrade path must also preserve dependency identity and caching without injecting Vite, including on pnpm 10.
+The pnpm 10 upgrade preserves the utility package's public Vite peer range and runs its direct Vitest with the same core and runner as Vite+.
 
 ## `vpt json-edit package.json packageManager pnpm@10.33.0`
+
+
+## `vpt json-edit packages/utils/package.json peerDependencies.vite ^7`
+
+
+## `vpt json-edit packages/utils/package.json devDependencies.@vitest/ui 5.1.2`
 
 
 ## `vp migrate --no-interactive`
@@ -14,7 +20,6 @@ The existing-Vite+ upgrade path must also preserve dependency identity and cachi
 ## `node check-identity.mjs`
 
 ```
-Root and utils have no direct Vite; app keeps its declared Vite
 All packages share one Vite+, bundled Vite, and Vitest instance
 ```
 
@@ -64,9 +69,8 @@ vp run: cache hit, <duration> saved.
 
 ## `node check-identity.mjs`
 
-Repeated migration must not inject Vite either.
+Repeated migration preserves the public peer range and the installed runner identity.
 
 ```
-Root and utils have no direct Vite; app keeps its declared Vite
 All packages share one Vite+, bundled Vite, and Vitest instance
 ```
