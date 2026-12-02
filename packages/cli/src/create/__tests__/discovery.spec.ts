@@ -287,11 +287,21 @@ describe('GitHub template helpers', () => {
   it('should parse GitHub https URLs', () => {
     expect(parseGitHubUrl('https://github.com/user/repo')).toBe('user/repo');
     expect(parseGitHubUrl('https://github.com/user/repo.git')).toBe('user/repo');
+    expect(parseGitHubUrl('https://github.com/user/repo#v2.0.0')).toBe('user/repo#v2.0.0');
+    expect(parseGitHubUrl('https://github.com/user/repo.git#feat/auth')).toBe(
+      'user/repo#feat/auth',
+    );
   });
 
   it('should infer the repository name from GitHub templates', () => {
     expect(inferGitHubRepoName('github:nkzw-tech/fate-template')).toBe('fate-template');
     expect(inferGitHubRepoName('https://github.com/nkzw-tech/fate-template')).toBe('fate-template');
+    expect(inferGitHubRepoName('github:nkzw-tech/fate-template#v2.0.0')).toBe('fate-template');
+    expect(inferGitHubRepoName('github:nkzw-tech/fate-template#feat/auth')).toBe('fate-template');
+    expect(inferGitHubRepoName('github:sxzz/tsdown-templates/vite-plus#main')).toBe('vite-plus');
+    expect(inferGitHubRepoName('https://github.com/nkzw-tech/fate-template.git#feat/auth')).toBe(
+      'fate-template',
+    );
   });
 
   it('should resolve GitHub templates to degit without reusing the original URL as destination', () => {

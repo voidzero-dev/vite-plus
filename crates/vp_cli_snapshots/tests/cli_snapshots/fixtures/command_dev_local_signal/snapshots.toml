@@ -16,5 +16,8 @@ steps = [{ argv = ["node", "probe.mjs", "--worker"], tty = false, timeout = 2500
 name = "command_dev_local_signal_in_process"
 vp = "local"
 skip-platforms = ["windows"]
+# This probe uses HTTP. Skip Node 22's background CA loading, which can
+# deadlock with crypto.getHashes() during profiled Vite startup on macOS.
+env = { NODE_OPTIONS = "--use-openssl-ca" }
 comment = "Node.js options, a preload, --debug, and an IPC channel of the launcher apply once, to Vite in the launcher process."
 steps = [{ argv = ["node", "probe-in-process.mjs"], tty = false, timeout = 60000 }]
