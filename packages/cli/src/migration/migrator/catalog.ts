@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { coerce, isLessThan } from 'verkit';
+import { coerce, isLessThan, isRangeSubset, tryParseRange } from 'verkit';
 import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -54,6 +54,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
+  DependencyBag,
   PreparedOxlintConfigs,
   RetainedImportDependencies,
   PackageJsonDependencyField,
@@ -65,6 +66,7 @@ import {
   PROVIDER_OVERRIDE_DROP_NAMES,
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
+  findDeclaredSpec,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
   pinnedPackageManagerVersion,
@@ -720,6 +722,37 @@ export function setDirectViteEdge(
   Object.assign(target, Object.fromEntries(entries));
 }
 
+export function ensurePnpmVitestVitePeer(
+  pkg: DependencyBag,
+  packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
+  supportCatalog: boolean,
+  catalogDependencyResolver?: CatalogDependencyResolver,
+): void {
+  if (
+    packageManager !== PackageManager.pnpm ||
+    !VITEST_IS_MANAGED_OVERRIDE ||
+    !VITE_PLUS_OVERRIDE_PACKAGES.vite ||
+    findDeclaredSpec(pkg, 'vite') !== undefined
+  ) {
+    return;
+  }
+  const installsVitest = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+    (deps) => deps?.vitest !== undefined,
+  );
+  if (!installsVitest) {
+    return;
+  }
+
+  // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
+  // devEngines can specify a range. Skip the workaround only if every version has the fix.
+  const range = packageManagerVersion && tryParseRange(packageManagerVersion);
+  if (range && isRangeSubset(range, '>=11.18.0')) {
+    return;
+  }
+  setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
+}
+
 // A peer declaration does not install Vitest and therefore must not keep a
 // workspace-wide managed Vitest catalog alive. Resolve its catalog reference to
 // the public peer range before that catalog is pruned, so the surviving peer
@@ -1321,14 +1354,11 @@ export function rewriteRootWorkspacePackageJson(
   // rewrite package.json — `projectPath` IS the workspace root here, so
   // `workspaceContext.rootDir` matches it; sanitizer resolves
   // sibling-package paths against `projectPath`.
-  rewriteMonorepoProject(
-    projectPath,
-    packageManager,
+  rewriteMonorepoProject(projectPath, packageManager, {
+    packageManagerVersion: pnpmVersion,
     skipStagedMigration,
-    undefined,
-    undefined,
     catalogDependencyResolver,
-    packages
+    workspaceContext: packages
       ? {
           rootDir: projectPath,
           packages,
@@ -1336,9 +1366,9 @@ export function rewriteRootWorkspacePackageJson(
           retainedImportDependencies,
         }
       : undefined,
-    true,
+    deferLazyPluginWrapping: true,
     supportCatalog,
-  );
+  });
 }
 
 export function readPnpmWorkspaceCatalogDependencyResolver(
