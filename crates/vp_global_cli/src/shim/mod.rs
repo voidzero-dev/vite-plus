@@ -39,6 +39,11 @@ pub fn extract_tool_name(argv0: &str) -> String {
     // Handle Windows: strip .exe, .cmd extensions if present in stem
     // (file_stem already strips the extension)
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    // Shims created by `vp env setup` and `vp` itself are always lowercase,
+    // so their real file name needs no case-insensitive lookup.
+    if stem == "vp" || DEFAULT_SHIM_TOOLS.contains(&stem.as_str()) {
+        return stem;
+    }
     if cfg!(target_os = "linux") {
         stem
     } else {
@@ -215,6 +220,19 @@ mod tests {
         {
             assert_eq!(extract_tool_name("C:\\Users\\user\\.vite-plus\\bin\\node.exe"), "node");
         }
+    }
+
+    /// A package binary keeps its real file-name casing on case-insensitive
+    /// file systems, so dispatch can find it in the package metadata (#1963).
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn test_extract_tool_name_restores_package_binary_case() {
+        let temp = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path())], |config| {
+            std::fs::create_dir_all(&config.dirs.bin).unwrap();
+            std::fs::write(config.dirs.bin.join("vitePlus"), "").unwrap();
+            assert_eq!(extract_tool_name("viteplus"), "vitePlus");
+        });
     }
 
     /// Test that is_potential_package_binary checks the configured bin directory.
