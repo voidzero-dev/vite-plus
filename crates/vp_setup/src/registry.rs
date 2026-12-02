@@ -135,6 +135,14 @@ async fn fetch_main_metadata(
         Error::Setup(format!("Failed to fetch package metadata from {main_url}: {e}").into())
     })?;
 
+    // The version becomes an install directory name, so it must not be a path.
+    if js_semver::Version::parse(&main_meta.version).is_err() {
+        return Err(Error::Setup(
+            format!("Invalid version {:?} in package metadata from {main_url}", main_meta.version)
+                .into(),
+        ));
+    }
+
     Ok(main_meta)
 }
 
@@ -480,6 +488,31 @@ mod tests {
             resolve_version("preview", "darwin-arm64", Some(&server.base_url())).await.unwrap();
 
         assert_eq!(resolved.node_engines.as_deref(), Some("^22.18.0 || >=24.11.0"));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_version_rejects_a_version_that_is_not_semver() {
+        for version in ["../escape", "/tmp/escape", "current", "", "1.2.3/../.."] {
+            let server = MockServer::start();
+            server.mock(|when, then| {
+                when.method(GET).path("/vite-plus/latest");
+                then.status(200).json_body(serde_json::json!({
+                    "version": version,
+                    "dist": { "tarball": "", "integrity": "" },
+                }));
+            });
+            let platform_mock = server.mock(|when, then| {
+                when.method(GET).path_includes("/@voidzero-dev/");
+                then.status(200);
+            });
+
+            let error = resolve_version("latest", "darwin-arm64", Some(&server.base_url()))
+                .await
+                .unwrap_err();
+
+            assert_eq!(platform_mock.hits(), 0, "{version:?}");
+            assert!(error.to_string().contains("Invalid version"), "{version:?}: {error}");
+        }
     }
 
     #[tokio::test]

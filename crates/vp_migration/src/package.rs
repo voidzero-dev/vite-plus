@@ -234,7 +234,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn migrate_vite_root_and_serve() {
+        let rules =
+            ast_grep::load_rules(include_str!("../../../packages/cli/rules/vite-tools.yml"))
+                .unwrap();
+        for (input, expected) in [
+            // `vite [root]`: a path is the project root, not a subcommand
+            ("vite .", "vp dev ."),
+            ("vite ./site --open", "vp dev ./site --open"),
+            ("vite ../shared --port 3000", "vp dev ../shared --port 3000"),
+            ("vite src/app", "vp dev src/app"),
+            ("vite /srv/app", "vp dev /srv/app"),
+            ("FOO=bar vite ./site", "FOO=bar vp dev ./site"),
+            // `vite serve` is Vite's alias of `vite dev`
+            ("vite serve", "vp dev"),
+            ("vite serve --port 3000", "vp dev --port 3000"),
+            ("vite serve ./site", "vp dev ./site"),
+            ("NODE_ENV=development vite serve", "NODE_ENV=development vp dev"),
+            ("vite build && vite serve", "vp build && vp dev"),
+            // unchanged behavior
+            ("vite", "vp dev"),
+            ("vite --port 3000", "vp dev --port 3000"),
+            ("vite build", "vp build"),
+            ("vite build ./site", "vp build ./site"),
+            ("vite preview --port 4173", "vp preview --port 4173"),
+            ("vite test", "vp test"),
+            ("vite --version", "vp --version"),
+            ("vite build && serve dist", "vp build && serve dist"),
+            ("npx vite serve", "npx vite serve"),
+        ] {
+            let actual = rewrite_script(input, &rules);
+            assert_eq!(actual, expected, "{input}");
+            assert_eq!(rewrite_script(&actual, &rules), actual, "{input} (idempotent)");
+        }
+    }
+
     const RULES_YAML: &str = r#"
+# vite serve => vp dev (`serve` is Vite's alias of `dev`; vp has no `serve` command)
+---
+id: replace-vite-serve
+language: bash
+rule:
+  kind: word
+  regex: '^serve$'
+  follows:
+    kind: command_name
+    regex: '^vite$'
+fix: dev
+
 # vite --version / vite -v => vp --version / vp -v (global flags, not dev-specific)
 ---
 id: replace-vite-version
@@ -259,8 +307,9 @@ rule:
   inside:
     kind: command
     not:
-      # ignore non-flag arguments (subcommands like build, test, etc.)
-      regex: 'vite\s+[^-]'
+      # ignore subcommands like build, test, etc. A first argument that is a path
+      # (`.`, `./site`, `src/app`) is Vite's `[root]`, so it stays on `vp dev`.
+      regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp dev
 
 # vite <subcommand> => vp <subcommand> (handles vite build, vite test, vite dev, etc.)
@@ -273,7 +322,7 @@ rule:
   regex: '^vite$'
   inside:
     kind: command
-    regex: 'vite\s+[^-]'
+    regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp
 
 # oxlint => vp lint (handles all cases: with/without env var prefix and args)
