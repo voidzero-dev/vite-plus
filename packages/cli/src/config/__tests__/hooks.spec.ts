@@ -1506,6 +1506,48 @@ describe('hookScript', () => {
     expect(countDirnameCalls(withWindowsSeparators)).toBe(4);
   });
 
+  it.skipIf(process.platform !== 'win32')(
+    'puts the project bin directory first for absolute hook paths',
+    () => {
+      const tmp = mkdtempSync(join(tmpdir(), 'absolute hooks-'));
+      try {
+        execFileSync('git', ['init', '--quiet'], { cwd: tmp });
+        const dir = join(tmp, '.vite-hooks');
+        const dispatcher = join(dir, '_');
+        mkdirSync(dispatcher, { recursive: true });
+        mkdirSync(join(tmp, 'node_modules', '.bin'), { recursive: true });
+        writeFileSync(join(dispatcher, 'h'), hookScript('.vite-hooks'));
+        writeFileSync(join(dispatcher, 'pre-commit'), HOOK_STUB_SCRIPT);
+        writeFileSync(
+          join(dir, 'pre-commit'),
+          'test "${PATH%%:*}" -ef node_modules/.bin && echo project-bin\n',
+        );
+
+        for (const hooksPath of [dispatcher, dispatcher.replaceAll('\\', '/')]) {
+          const result = spawnSync(
+            'git',
+            ['-c', `core.hooksPath=${hooksPath}`, 'hook', 'run', 'pre-commit'],
+            {
+              cwd: tmp,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                XDG_CONFIG_HOME: join(tmp, '.config'),
+                HUSKY: undefined,
+                VP_GIT_HOOKS: undefined,
+                VITE_GIT_HOOKS: undefined,
+              },
+            },
+          );
+          expect(result.status).toBe(0);
+          expect(result.stderr).toContain('project-bin');
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(process.platform === 'win32')('treats a backslash as a literal POSIX filename', () => {
     expect(countDirnameCalls(hookScript(String.raw`.config\husky`))).toBe(3);
   });

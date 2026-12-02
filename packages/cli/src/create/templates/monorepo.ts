@@ -131,13 +131,11 @@ export async function executeMonorepoTemplate(
     : 'website';
   const appProjectPath = path.join(fullPath, InitialMonorepoAppDir);
   setPackageName(appProjectPath, appPackageName);
-  // Perform auto-migration on the created app
-  rewriteMonorepoProject(
-    appProjectPath,
-    workspaceInfo.packageManager,
-    undefined,
-    options?.silent ?? false,
-  );
+  const migrationOptions = {
+    packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+    silent: options?.silent,
+  };
+  rewriteMonorepoProject(appProjectPath, workspaceInfo.packageManager, migrationOptions);
   // Drop the migrator's aliased vite/vitest devDeps for npm/yarn/bun (pnpm
   // keeps them so its workspace override stays effective; see the helper).
   dropAliasedRuntimeDevDeps(appProjectPath, workspaceInfo.packageManager);
@@ -166,13 +164,7 @@ export async function executeMonorepoTemplate(
   const libraryProjectPath = path.join(fullPath, libraryDir);
   setPackageName(libraryProjectPath, libraryPackageName);
   removeNestedLibraryToolConfig(libraryProjectPath);
-  // Perform auto-migration on the created library
-  rewriteMonorepoProject(
-    libraryProjectPath,
-    workspaceInfo.packageManager,
-    undefined,
-    options?.silent ?? false,
-  );
+  rewriteMonorepoProject(libraryProjectPath, workspaceInfo.packageManager, migrationOptions);
 
   alignMonorepoTypeScriptVersion(
     fullPath,

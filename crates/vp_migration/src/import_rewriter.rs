@@ -56,6 +56,7 @@ rule:
   regex: ^['"]vite['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -134,6 +135,7 @@ rule:
     regex: ^['"]vite/rolldown(/.*)?['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -295,6 +297,7 @@ rule:
   regex: ^['"]vitest/config['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -372,6 +375,7 @@ rule:
   regex: ^['"]vitest['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -448,6 +452,7 @@ rule:
   regex: ^['"]@vitest/browser['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -522,6 +527,7 @@ rule:
   regex: ^['"]@vitest/browser/context['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -596,6 +602,7 @@ rule:
   regex: ^['"]@vitest/browser/(client|locators|matchers|utils)['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -670,6 +677,7 @@ rule:
   regex: ^['"]@vitest/browser-playwright['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -744,6 +752,7 @@ rule:
   regex: ^['"]@vitest/browser-playwright/context['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -818,6 +827,7 @@ rule:
   regex: ^['"]@vitest/browser-playwright/provider['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -892,6 +902,7 @@ rule:
   regex: ^['"]@vitest/browser-preview['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -966,6 +977,7 @@ rule:
   regex: ^['"]@vitest/browser-preview/context['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -1040,6 +1052,7 @@ rule:
   regex: ^['"]@vitest/browser-preview/provider['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -1118,6 +1131,7 @@ rule:
     regex: ^['"]vitest/(package\.json|config)['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -1203,6 +1217,7 @@ rule:
   regex: ^['"]tsdown['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -1293,6 +1308,7 @@ rule:
   regex: ^['"]tsdown/client['"]$
   inside:
     kind: export_statement
+    field: source
 transform:
   NEW_IMPORT:
     replace:
@@ -2201,12 +2217,6 @@ fn collect_retained_vitest_dependencies(content: &str, dependencies: &mut BTreeS
     let root = parsed.root();
     for rule in &*RETAINED_VITEST_IMPORT_RULES {
         for matched in root.find_all(&rule.matcher) {
-            // A string in `export default 'vitest'` is a value, not a module source.
-            if rule.id == "rewrite-vitest-export"
-                && matched.parent().and_then(|export| export.field("source")).is_none()
-            {
-                continue;
-            }
             dependencies
                 .extend(retained_vitest_dependency(matched.text().trim_matches(['\'', '"'])));
             if dependencies.len() == RETAINED_VITEST_DEPENDENCIES.len() {
@@ -4734,6 +4744,17 @@ export * from 'oxlint';"#;
         // DATA VALUE. The rules match the `source` field only.
         let data = r#"export default '@oxlint/plugins';
 export = 'oxlint/plugins-dev';"#;
+
+        let result = rewrite_import_content(data, &SkipPackages::default()).unwrap();
+        assert!(!result.updated);
+        assert_eq!(result.content, data);
+    }
+
+    #[test]
+    fn test_rewrite_import_content_export_default_literal_is_data() {
+        // The exported value is data, so only the `source` field of a re-export is a module path.
+        let data = r#"export default 'vitest';
+export = 'vite';"#;
 
         let result = rewrite_import_content(data, &SkipPackages::default()).unwrap();
         assert!(!result.updated);

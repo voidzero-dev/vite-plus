@@ -11,6 +11,7 @@ import {
 import {
   VITEST_DIRECT_USAGE_EXCLUDED,
   alignVitestEcosystemPackages,
+  ensurePnpmVitestVitePeer,
   getAlignedVitestEcosystemDependencySpec,
   getCatalogDependencySpec,
   hasNuxtTestUtilsDependency,
@@ -21,7 +22,7 @@ import {
   scriptRulesYamlForPackage,
   setDirectViteEdge,
 } from '../migrator.ts';
-import type { PackageJsonDependencyField } from './shared.ts';
+import type { DependencyBag, PackageJsonDependencyField } from './shared.ts';
 import { rewriteScriptMap } from './shared.ts';
 import {
   BROWSER_PROVIDER_PEER_DEPS,
@@ -36,40 +37,42 @@ import {
   VITEST_IS_MANAGED_OVERRIDE,
 } from './shared.ts';
 
+interface PackageJsonRewriteOptions {
+  packageManagerVersion?: string;
+  skipStagedMigration?: boolean;
+  catalogDependencyResolver?: CatalogDependencyResolver;
+  vitestBrowserMode?: boolean;
+  // Providers imported in source may need installing even without a declaration.
+  providerSourceModes?: Partial<Record<string, boolean>>;
+  // Direct usage includes required peers, upstream module references, and browser mode.
+  usesVitestDirectly?: boolean;
+  retainedVitestModule?: boolean;
+  // Installed package metadata can reveal Vitest peers with unrelated package names.
+  requiredVitestPeer?: boolean;
+  // Includes catalog entries added for sibling packages.
+  catalogAdditions?: ReadonlySet<string>;
+  retainedBrowserPackages?: ReadonlySet<string>;
+}
+
 export function rewritePackageJson(
-  pkg: {
+  pkg: DependencyBag & {
     scripts?: Record<string, string>;
     'lint-staged'?: Record<string, string | Array<string>>;
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-    peerDependencies?: Record<string, string>;
-    optionalDependencies?: Record<string, string>;
   },
   packageManager: PackageManager,
-  isMonorepo?: boolean,
-  skipStagedMigration?: boolean,
-  catalogDependencyResolver?: CatalogDependencyResolver,
-  vitestBrowserMode?: boolean,
-  // Source-scan signal per managed opt-in browser provider name (e.g.
-  // `@vitest/browser-playwright` → true). A provider with no dep declared but
-  // imported in source still gets kept/injected.
-  providerSourceModes?: Partial<Record<string, boolean>>,
-  // Whether the project uses vitest DIRECTLY (a required-peer consumer, an
-  // upstream module reference, or browser mode). `vitest` is managed only
-  // when true; in the common case (`false`) a lingering managed `vitest` entry
-  // is REMOVED so it arrives transitively through vite-plus. Defaults to true to
-  // preserve legacy behavior for callers that don't compute the signal.
-  usesVitestDirectly = true,
-  // An import preserved by the lint rule, a module augmentation, or a reference
-  // to Vitest types or package metadata needs the upstream package locally.
-  retainedVitestModule = false,
-  // Installed dependency metadata can reveal required Vitest peers whose
-  // package names do not include "vitest".
-  requiredVitestPeer = false,
-  // Catalog entries that migration keeps or adds. An installed provider references one added for a sibling.
-  catalogAdditions: ReadonlySet<string> = new Set(),
-  // Bundled browser packages that this package still imports.
-  retainedBrowserPackages?: ReadonlySet<string>,
+  useCatalog = false,
+  {
+    packageManagerVersion,
+    skipStagedMigration,
+    catalogDependencyResolver,
+    vitestBrowserMode,
+    providerSourceModes,
+    usesVitestDirectly = true,
+    retainedVitestModule = false,
+    requiredVitestPeer = false,
+    catalogAdditions = new Set(),
+    retainedBrowserPackages,
+  }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
@@ -90,7 +93,7 @@ export function rewritePackageJson(
     );
     extractedStagedConfig = updated ?? config;
   }
-  const supportCatalog = !!isMonorepo && packageManager !== PackageManager.npm;
+  const supportCatalog = useCatalog && packageManager !== PackageManager.npm;
   let needVitePlus = false;
   const dependencyGroups: Array<{
     dependencyField: PackageJsonDependencyField;
@@ -364,9 +367,6 @@ export function rewritePackageJson(
       [VITE_PLUS_NAME]: canonicalVitePlusSpec,
     };
   }
-  // Vite+ supplies its own `vite` alias for Vitest's peer dependency. Unlike
-  // the pre-#2617 package layout, pnpm consumers do not need an extra direct
-  // Vite dependency just to use Vite+. Keep existing declarations above.
   // Add `vitest` as a direct devDependency when:
   //  - a remaining dependency likely peer-depends on vitest (e.g.
   //    vitest-browser-svelte), OR
@@ -375,9 +375,7 @@ export function rewritePackageJson(
   // Vite-plus already bundles upstream vitest as a direct dep, but a strict
   // pnpm / yarn Plug'n'Play layout will not expose that transitive `vitest`
   // to the package. Pinning it here points the dep at the same upstream
-  // version vite-plus ships with. Gated by needDirectVitest (browser-mode /
-  // vitest-adjacent, or some other change) — a pure normalize pass must not
-  // mutate the project beyond the vite-plus spec.
+  // version vite-plus ships with.
   if (needDirectVitest) {
     const installableDeps = {
       ...pkg.dependencies,
@@ -405,6 +403,13 @@ export function rewritePackageJson(
       );
     }
   }
+  ensurePnpmVitestVitePeer(
+    pkg,
+    packageManager,
+    packageManagerVersion,
+    supportCatalog,
+    catalogDependencyResolver,
+  );
   return extractedStagedConfig;
 }
 
