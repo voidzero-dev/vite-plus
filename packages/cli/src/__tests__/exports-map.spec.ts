@@ -61,6 +61,7 @@ function withTypeProject<T>(
       compilerOptions: {
         noEmit: true,
         strict: true,
+        exactOptionalPropertyTypes: true,
         skipLibCheck: true,
         types: [],
         module: 'nodenext',
@@ -143,6 +144,19 @@ alias({ contextOptions: { reducedMotion: 'bogus' } });
       fs.rmSync(directory, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('accepts lazyPlugins in a config with exactOptionalPropertyTypes', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, lazyPlugins } from 'vite-plus';
+const plugins = [{ name: 'demo' }];
+declare const cached: boolean;
+defineConfig({ plugins: lazyPlugins(() => plugins) });
+defineConfig({ plugins: lazyPlugins(async () => plugins) });
+defineConfig({ plugins: lazyPlugins(() => (cached ? plugins : Promise.resolve(plugins))) });
+`),
+    ).toEqual([]);
+  });
 
   it('provides the bundled Vitest Vite peer without relying on project dependencies', () => {
     const pkg = JSON.parse(fs.readFileSync(cliPkgJsonPath, 'utf8'));

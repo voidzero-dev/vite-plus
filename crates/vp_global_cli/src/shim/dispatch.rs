@@ -1476,6 +1476,19 @@ pub(crate) fn find_system_tool(tool: &str) -> Option<AbsolutePathBuf> {
     find_system_tool_in(tool, &cwd)
 }
 
+/// Like [`find_system_tool`], but only for a tool outside Vite+.
+///
+/// Call it before Vite+ adds a Node.js bin directory to PATH. A managed install
+/// first on PATH can belong to another managed Node.js, and reusing it would
+/// move that runtime ahead of the selected one. Look such a tool up again after
+/// the change, as before.
+pub(crate) fn find_tool_outside_vite_plus(tool: &str) -> Option<AbsolutePathBuf> {
+    find_system_tool(tool).filter(|path| {
+        !vp_command::is_managed_install(path.as_path())
+            && !vp_command::is_global_package(path.as_path())
+    })
+}
+
 /// `cwd` only resolves relative PATH entries; it is a parameter so tests can
 /// exercise them without mutating the process-wide working directory.
 fn find_system_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
