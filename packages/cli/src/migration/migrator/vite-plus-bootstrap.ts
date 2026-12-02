@@ -19,6 +19,7 @@ import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
+  ensurePnpmVitestVitePeer,
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   collectProviderSourceModes,
@@ -43,7 +44,6 @@ import {
   supportsCatalog,
   bunSupportsCatalog,
   pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
-  pnpmWorkspaceTsrsTrustPolicyExceptionPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   readPnpmWorkspaceCatalogDependencyResolver,
@@ -288,6 +288,16 @@ export function ensurePnpmWorkspaceExoticSubdepsSetting(projectPath: string): bo
   return changed;
 }
 
+interface BootstrapPackageOptions {
+  packageManager: PackageManager;
+  packageManagerVersion?: string;
+  supportCatalog: boolean;
+  ensureVitePlus: boolean;
+  catalogDependencyResolver?: CatalogDependencyResolver;
+  catalogAdditions: ReadonlySet<string>;
+  retainedImportDependencies?: RetainedImportDependencies;
+}
+
 /**
  * Reconcile the install dependencies in one package during an existing-Vite+
  * bootstrap. Package-manager overrides are intentionally handled separately at
@@ -297,20 +307,24 @@ export function ensurePnpmWorkspaceExoticSubdepsSetting(projectPath: string): bo
 function reconcileVitePlusBootstrapPackage(
   projectPath: string,
   pkg: BootstrapPackageJson,
-  vitePlusVersion: string,
-  packageManager: PackageManager,
-  supportCatalog: boolean,
-  ensureVitePlus: boolean,
-  catalogDependencyResolver?: CatalogDependencyResolver,
-  // Catalog entries that migration keeps or adds. An installed provider references one added for a sibling.
-  catalogAdditions: ReadonlySet<string> = new Set(),
-  retainedImportDependencies?: RetainedImportDependencies,
+  {
+    packageManager,
+    packageManagerVersion,
+    supportCatalog,
+    ensureVitePlus,
+    catalogDependencyResolver,
+    catalogAdditions,
+    retainedImportDependencies,
+  }: BootstrapPackageOptions,
 ): boolean {
   const before = JSON.stringify(pkg);
   const usesVitest =
     retainedImportDependencies?.vitest.has(projectPath) ||
     projectUsesVitestDirectly(projectPath, pkg);
-  ensureVitePlusDependencySpecs(pkg, vitePlusVersion, ensureVitePlus);
+  const canonicalVitePlusSpec = supportCatalog
+    ? (catalogDependencyResolver?.preferredCatalogSpec ?? 'catalog:')
+    : VITE_PLUS_VERSION;
+  ensureVitePlusDependencySpecs(pkg, canonicalVitePlusSpec, ensureVitePlus);
 
   const installGroups = [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies];
   const dependencyGroups = [...installGroups, pkg.peerDependencies];
@@ -472,6 +486,13 @@ function reconcileVitePlusBootstrapPackage(
     }
   }
 
+  ensurePnpmVitestVitePeer(
+    pkg,
+    packageManager,
+    packageManagerVersion,
+    supportCatalog,
+    catalogDependencyResolver,
+  );
   return before !== JSON.stringify(pkg);
 }
 
@@ -660,9 +681,6 @@ export function detectVitePlusBootstrapPending(
     packageManager,
     resolvedPackageManagerVersion,
   );
-  const canonicalVitePlusSpec = supportCatalog
-    ? (catalogDependencyResolver?.preferredCatalogSpec ?? 'catalog:')
-    : VITE_PLUS_VERSION;
   if (
     workspaceVitestEcosystemCatalogReferencesPending(
       projectPath,
@@ -688,17 +706,15 @@ export function detectVitePlusBootstrapPending(
     const childPkg = readJsonFile(childPackageJsonPath) as BootstrapPackageJson;
     const candidate = structuredClone(childPkg);
     if (
-      reconcileVitePlusBootstrapPackage(
-        packagePath,
-        candidate,
-        canonicalVitePlusSpec,
+      reconcileVitePlusBootstrapPackage(packagePath, candidate, {
         packageManager,
+        packageManagerVersion: detectedPackageManagerVersion,
         supportCatalog,
-        index === 0,
+        ensureVitePlus: index === 0,
         catalogDependencyResolver,
         catalogAdditions,
         retainedImportDependencies,
-      )
+      })
     ) {
       return true;
     }
@@ -809,8 +825,7 @@ export function detectVitePlusBootstrapPending(
         readPnpmWorkspacePeerDependencyRules(projectPath),
         pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
       ) ||
-      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
-      pnpmWorkspaceTsrsTrustPolicyExceptionPending(projectPath)
+      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
     );
   }
 
@@ -1009,9 +1024,6 @@ export function ensureVitePlusBootstrap(
     workspaceInfo.packageManager,
     workspaceInfo.downloadPackageManager.version,
   );
-  const canonicalVitePlusSpec = supportCatalog
-    ? (catalogDependencyResolver?.preferredCatalogSpec ?? 'catalog:')
-    : VITE_PLUS_VERSION;
   const ecosystemCatalogReferencesPending = workspaceVitestEcosystemCatalogReferencesPending(
     projectPath,
     workspaceInfo.packages,
@@ -1059,18 +1071,19 @@ export function ensureVitePlusBootstrap(
     }
   }
 
+  const bootstrapOptions = {
+    packageManager: workspaceInfo.packageManager,
+    packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+    supportCatalog,
+    catalogDependencyResolver,
+    catalogAdditions,
+    retainedImportDependencies,
+  };
   editJsonFile<BootstrapPackageJson>(packageJsonPath, (pkg) => {
-    let packageJsonChanged = reconcileVitePlusBootstrapPackage(
-      projectPath,
-      pkg,
-      canonicalVitePlusSpec,
-      workspaceInfo.packageManager,
-      supportCatalog,
-      true,
-      catalogDependencyResolver,
-      catalogAdditions,
-      retainedImportDependencies,
-    );
+    let packageJsonChanged = reconcileVitePlusBootstrapPackage(projectPath, pkg, {
+      ...bootstrapOptions,
+      ensureVitePlus: true,
+    });
 
     if (workspaceInfo.packageManager === PackageManager.yarn) {
       const ensured = ensureOverrideEntries(
@@ -1160,17 +1173,10 @@ export function ensureVitePlusBootstrap(
       childPackageJsonPath,
       (pkg) => {
         const before = JSON.stringify(pkg);
-        reconcileVitePlusBootstrapPackage(
-          packagePath,
-          pkg,
-          canonicalVitePlusSpec,
-          workspaceInfo.packageManager,
-          supportCatalog,
-          false,
-          catalogDependencyResolver,
-          catalogAdditions,
-          retainedImportDependencies,
-        );
+        reconcileVitePlusBootstrapPackage(packagePath, pkg, {
+          ...bootstrapOptions,
+          ensureVitePlus: false,
+        });
         if (
           yarnHoisting &&
           path.resolve(packagePath) !== yarnHoisting.rootDir &&
@@ -1202,7 +1208,6 @@ export function ensureVitePlusBootstrap(
         ecosystemCatalogReferencesPending ||
         !pnpmWorkspaceExoticSubdepsSettingSatisfied(projectPath) ||
         pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
-        pnpmWorkspaceTsrsTrustPolicyExceptionPending(projectPath) ||
         workspaceCatalogVitePlusDependencyPending(
           projectPath,
           workspaceInfo.packages,

@@ -1,0 +1,65 @@
+[[case]]
+name = "migration_pnpm_missing_peer_metadata"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A clean checkout supplies Vite immediately. A subsequent migration drops redundant Vitest, keeps Vite, and then leaves the lockfile and installation alone."
+steps = [
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+  { argv = ["vpt", "cp", "pnpm-lock.yaml", "lockfile.before"], snapshot = false },
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  { argv = ["vpt", "write-file", ".pnpmfile.cjs", "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'install-requested'), 'install');\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "stat-file", "install-requested", "--assert", "missing"],
+  ["node", "-e", "const fs = require('node:fs'); require('node:assert/strict').deepEqual(fs.readFileSync('pnpm-lock.yaml'), fs.readFileSync('lockfile.before'));"],
+]
+
+[[case]]
+name = "retry_after_failed_install"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "After an install fails, the manifest already provides Vite for a manual install. Vitest then resolves to the runner used by Vite+."
+steps = [
+  { argv = ["vpt", "write-file", ".pnpmfile.cjs", "throw new Error('intentional install failure');\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json"],
+  { argv = ["vpt", "rm", ".pnpmfile.cjs"], snapshot = false },
+  { argv = ["vp", "install", "--no-frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["node", "-e", "const { createRequire } = require('node:module'); const cli = createRequire(require.resolve('vite-plus/package.json')); require('node:assert/strict').equal(require.resolve('vitest'), cli.resolve('vitest'));"],
+]
+
+[[case]]
+name = "strict_peers_without_auto_install"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A library with a required Vitest peer can bootstrap with strict peers and automatic peer installation disabled."
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "strictPeerDependencies: true\nautoInstallPeers: false\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "library/package.json", "peerDependencies.vitest", "^5"], snapshot = false },
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["node", "-e", "const { createRequire } = require('node:module'); const fromVitePlus = createRequire(require.resolve('vite-plus/package.json')); require('node:assert/strict').equal(require.resolve('vitest'), fromVitePlus.resolve('vitest'));"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "modern_pnpm_resolves_vitest_peer"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "pnpm 11.24 resolves the required Vitest peer to the same instance as Vite+ without a direct Vite dependency."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "library/package.json", "peerDependencies.vitest", "^5"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+  ["node", "check-modern-peer.mjs"],
+  ["node", "check-range-retry.mjs"],
+]

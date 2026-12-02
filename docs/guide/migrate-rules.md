@@ -193,6 +193,12 @@ The same rule applies to the tools that migration replaces: ESLint and its plugi
 
 You can use `vite-plus` in a pnpm package without declaring `vite`. The `vite-plus` package includes a `vite` dependency aliased to its core, which provides Vitest's required peer. Migration keeps the workspace override for other Vite consumers but does not add `vite` to a package solely because it uses `vite-plus`.
 
+When a package directly installs Vite+-managed `vitest`, pnpm 11.18.0 and later apply the workspace override to Vitest's auto-installed Vite peer. On older pnpm, migration adds the core alias to `devDependencies.vite` if the package has no `vite` declaration. This lets plugins such as `@cloudflare/vitest-plugin` register tests with the same Vitest runner that `vp test` uses.
+
+Migration uses the resolved pnpm version when available. Otherwise, it uses the same workaround if the declared range allows an older release or the version is unknown. If a later migration removes `vitest`, you can remove `vite` manually once the package no longer uses it.
+
+Migration preserves the package's public `peerDependencies.vite` range. If this is the package's only Vite declaration, pnpm 8 and 9 can leave Vitest without its Vite peer when `auto-install-peers=false`. With automatic peer installation enabled, pnpm 8 can install upstream Vite. In either case, add the workspace's Vite+ core alias to the package's `devDependencies.vite` and keep its public peer range.
+
 Related rules:
 
 - A direct `vite` declaration is never removed merely because a root override exists.
@@ -435,7 +441,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 - Migration does not add `vite` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`.
 - Migration removes `vite` from `allowAny` and removes `allowedVersions.vite` when its value is `'*'`, also when you wrote the entry. Those entries accepted the `1.x` core alias. Another `allowedVersions.vite` range, such as `'7 || 8'`, stays. Migration removes a field, or `peerDependencyRules`, when no entry remains. Other entries stay. The migrate summary names the removed rule.
 - For a preview build (`0.0.0-commit.<sha>`) or a Vite+ prerelease core (such as `8.4.0-vp.0`), migration keeps writing the `vite` rule. Package managers do not accept these versions for ranges such as `^8.0.0`.
-- On pnpm before 10.2.0, migration also keeps writing the `vite` rule. These versions apply the `vite@*` alias override to peer ranges, so every `vite` peer fails against the core without the rule.
+- On pnpm before 10.2.0, migration also keeps writing the `vite` rule because these versions apply the `vite@*` alias override to peer ranges. pnpm 10.0 and 10.1 can reject the resulting `npm:` peer spec with `ERR_PNPM_INVALID_PEER_DEPENDENCY_SPECIFICATION` before peer rules take effect. Upgrade to [pnpm 10.2.0](https://github.com/pnpm/pnpm/releases/tag/v10.2.0) or later to use the alias.
 - After migration, a plugin whose `vite` peer range excludes the bundled Vite (for example `^7.0.0`) produces a peer warning. With `strictPeerDependencies`, the install fails. Update the plugin, or widen the peer range of that plugin only:
   - pnpm 12.17.0 and later: add the override `'vite-plugin-foo>vite:peer': '*'`. pnpm deprecated `peerDependencyRules` in this version.
   - Earlier pnpm versions: add the rule `allowedVersions: { 'vite-plugin-foo>vite': '*' }`.
@@ -444,13 +450,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 
 **Other rules.**
 
-- If `pnpm-workspace.yaml` enables `trustPolicy: no-downgrade`, migration adds
-  an exception to `trustPolicyExclude` for the exact `tsrs` version bundled with
-  Vite+. This handles pnpm's trust ranking of the staged bootstrap release
-  ([upstream issue](https://github.com/oxc-project/tsrs/issues/945)).
-  Existing exceptions are preserved. Other packages and other `tsrs` versions
-  remain subject to the policy. Run `vp migrate` if this policy blocks an upgrade.
-- Packages that use `vite-plus` without a direct `vite` declaration keep that layout (see [Vite and Overrides](#vite-and-overrides)).
+- Packages without a `vite` declaration keep that layout unless their pnpm version needs a direct Vite peer for Vite+-managed Vitest. See [Vite and Overrides](#vite-and-overrides).
 - Unrelated selector-shaped and object-valued overrides are preserved.
 
 ### npm
