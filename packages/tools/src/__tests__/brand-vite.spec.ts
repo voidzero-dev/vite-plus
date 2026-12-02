@@ -61,7 +61,16 @@ const upstreamSources = {
   ].join('\n'),
 };
 
-const upstreamDtsConfig = `export default defineConfig({
+const upstreamDtsConfig = `const ignoreConfusingTypeNames = [
+  // type names that are declared
+  'MinimalPluginContext',
+  'ServerOptions',
+  // temporary variables for types
+  'parseAst',
+  'parseAstAsync',
+]
+
+export default defineConfig({
   output: {
     dir: './dist/node',
     chunkFileNames: 'chunks/[name].d.ts',
@@ -134,6 +143,8 @@ test('branding preserves aligned dependencies and unrelated changes across repea
       );
       expect(dtsConfig).toContain("chunk.name === 'rolldown-runtime'");
       expect(dtsConfig).toContain("? 'chunks/[name].js'");
+      expect(dtsConfig.match(/'WebSocketServer',/g)).toHaveLength(1);
+      expect(dtsConfig).toContain("  'ServerOptions',\n  'WebSocketServer',\n");
       const configSource = readFileSync(join(nodeDir, 'config.ts'), 'utf8');
       expect(() => assertViteConfigPatched(configSource)).not.toThrow();
       expect(configSource).toContain('false &&\n        createNativeConfigCompatPlugin');
