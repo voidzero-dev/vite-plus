@@ -38,7 +38,7 @@ This option can only be set in the workspace root's `vite.config.ts`. Setting it
 
 ## `run.cache`
 
-- **Type:** `boolean | { scripts?: boolean, tasks?: boolean }`
+- **Type:** `boolean | { scripts?: boolean, tasks?: boolean, remote?: { url?: string, headers?: Record<string, string | undefined> } }`
 - **Default:** `{ scripts: false, tasks: true }`
 
 Controls whether task results are cached and replayed on subsequent runs.
@@ -49,6 +49,9 @@ export default defineConfig({
     cache: {
       scripts: true, // Cache package.json scripts (default: false)
       tasks: true, // Cache task definitions (default: true)
+      remote: {
+        url: 'https://cache.example.com/projects/my-app',
+      },
     },
   },
 });
@@ -59,6 +62,64 @@ export default defineConfig({
 ::: warning
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
 :::
+
+### `run.cache.remote`
+
+- **Type:** `{ url?: string, headers?: Record<string, string | undefined> }`
+
+::: warning Experimental
+Remote caching is experimental and currently intended for sharing task outputs across CI runs (sharing with developer machines is not supported yet). Configuration options, runtime behavior, and HTTP APIs are subject to change.
+:::
+
+Configures [remote caching](/guide/remote-caching) so `vp run` can share cached task outputs across CI runs.
+
+When a remote endpoint is configured (via `run.cache.remote.url` or `VP_REMOTE_CACHE_URL`), `vp run` defaults to `read` mode (downloads cache hits without uploading). Enable uploads in trusted CI with `VP_REMOTE_CACHE=read-write` or `--remote-cache read-write`, or disable remote caching with `off`. Remote cache errors are non-fatal; inspect details with `vp run --last-details`.
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    cache: {
+      remote: {
+        url: 'https://cache.example.com/projects/my-app',
+        headers: {
+          'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID,
+          'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET,
+        },
+      },
+    },
+  },
+});
+```
+
+### `run.cache.remote.url`
+
+- **Type:** `string`
+
+HTTP or HTTPS namespace endpoint for the remote cache (for example, `https://cache.example.com/projects/my-app`).
+
+Optional if `VP_REMOTE_CACHE_URL` is set in the environment. When both are set, `VP_REMOTE_CACHE_URL` overrides `run.cache.remote.url`.
+
+### `run.cache.remote.headers`
+
+- **Type:** `Record<string, string | undefined>`
+
+Extra HTTP headers sent on all remote cache requests (both reads and writes). Entries with `undefined` values are omitted, while empty strings (`''`) are preserved.
+
+Never hardcode secrets in `vite.config.ts`. For credentials, either pass `VP_REMOTE_CACHE_HEADER_<NAME>` environment variables directly, or read `process.env` in `vite.config.ts` (unset variables evaluate to `undefined` and are automatically omitted):
+
+```ts [vite.config.ts]
+headers: {
+  'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID,
+  'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET,
+  Authorization: process.env.REMOTE_CACHE_TOKEN
+    ? `Bearer ${process.env.REMOTE_CACHE_TOKEN}`
+    : undefined,
+}
+```
+
+Headers can also be set or overridden via `VP_REMOTE_CACHE_HEADER_<NAME>` environment variables, where underscores map to hyphens (for example, `VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_ID` sends `CF-Access-Client-Id`). Environment headers override matching entries in `run.cache.remote.headers`.
+
+Setting an `Authorization` header disables automatic GitHub Actions OIDC authentication. Setting HTTP transport or framing headers (such as `Host`, `Content-Type`, `Content-Length`, or `Transfer-Encoding`) fails with a configuration error because they are managed by the HTTP client.
 
 ## `run.tasks`
 
@@ -164,12 +225,12 @@ See [Task Dependencies](/guide/run#task-dependencies) for details on how explici
 
 ### `cache`
 
-- **Type:** `boolean | { env?: string[], untrackedEnv?: string[], input?: Array<...>, output?: Array<...> }`
+- **Type:** `boolean | { env?: string[], untrackedEnv?: string[], input?: Array<...>, output?: Array<...>, remote?: boolean }`
 - **Default:** `true`
 
 Whether and how to cache this task. Caching is enabled with default settings when `cache` is omitted, `true`, or `{}`.
 
-Use an object to configure how the task is cached with [`cache.env`](#cache-env), [`cache.untrackedEnv`](#cache-untrackedenv), [`cache.input`](#cache-input), and [`cache.output`](#cache-output):
+Use an object to configure how the task is cached with [`cache.env`](#cache-env), [`cache.untrackedEnv`](#cache-untrackedenv), [`cache.input`](#cache-input), [`cache.output`](#cache-output), and [`cache.remote`](#cache-remote):
 
 ```ts [vite.config.ts]
 tasks: {
@@ -243,14 +304,7 @@ tasks: {
 
 Do not put a variable in `untrackedEnv` if its value changes the task result. If a cache-reporting tool covers the variable through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking), leave it out of both `env` and `untrackedEnv`.
 
-Vite Task includes default untracked patterns for system variables and common tools. Examples include:
-
-- **System:** `HOME`, `USER`, `PATH`, `SHELL`, `LANG`, `TZ`, `TMP`, `TEMP`
-- **Node.js and package managers:** `NODE_OPTIONS`, `COREPACK_*`, `NPM_CONFIG_STORE_DIR`, `PNPM_HOME`
-- **CI:** `CI`, `RUNNER_*`
-- **Windows:** `APPDATA`, `LOCALAPPDATA`, `SYSTEMROOT`, `USERPROFILE`
-- **Development tools:** `VSCODE_*`, `JB_IDE_*`, `PLAYWRIGHT_*`
-- **Vite+:** runtime and directory settings such as `VP_HOME` and `VP_NODE_VERSION`
+Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9/crates/vt_graph/src/config/mod.rs#L469) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
 
 The defaults do not include platform, container, or credential variables such as `GITHUB_*`, `VERCEL_*`, `NEXT_*`, `DOCKER_*`, or `*_TOKEN`. Add each one that a task reads to `env` if its value changes the task result, or to `untrackedEnv` if it does not.
 
@@ -394,6 +448,26 @@ tasks: {
 ```
 
 Unlike `cache: false`, `output: []` still lets Vite Task fingerprint the task. On a cache hit, Vite Task skips the command and replays its terminal output. Use this for local caches when the task's output files are already there and do not need to be restored.
+
+### `cache.remote`
+
+- **Type:** `boolean`
+- **Default:** `true`
+
+Whether this task participates in experimental [remote caching](/guide/remote-caching) when a remote cache is configured.
+
+Set `remote: false` to keep a task cached locally without reading from or writing to the remote cache:
+
+```ts [vite.config.ts]
+tasks: {
+  'local-setup': {
+    command: 'node scripts/local-setup.mjs',
+    cache: {
+      remote: false,
+    },
+  },
+}
+```
 
 ### `cwd`
 
