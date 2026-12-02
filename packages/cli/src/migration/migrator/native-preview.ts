@@ -438,18 +438,23 @@ export function migrateNativePreviewPack(
       }
     }
   }
-  const classicConfigs = new Map<string, { pack: PackGenerator; reason: string }>();
+  const classicConfigs = new Map<
+    string,
+    { pack: PackGenerator; compiler: Project; reason: string }
+  >();
   for (const { compiler, pack } of nativePacks) {
     const reason = keepClassic.get(compiler);
     if (reason && !classicConfigs.has(pack.file)) {
-      classicConfigs.set(pack.file, { pack, reason });
+      classicConfigs.set(pack.file, { pack, compiler, reason });
     }
   }
-  for (const [file, { pack, reason }] of classicConfigs) {
+  for (const [file, { pack, compiler, reason }] of classicConfigs) {
     const config = displayRelative(file, workspace.rootDir);
+    // A package that builds the config with TypeScript 7 cannot run `tsc`.
+    const typescript7User = typescript7Users.get(file);
     // JSON configs cannot keep the rewritten JavaScript syntax.
     const source =
-      file.endsWith('.json') || reviewFiles.has(file)
+      typescript7User || file.endsWith('.json') || reviewFiles.has(file)
         ? null
         : rewriteNativePreviewPackConfigToTsc(pack.source, pack.standalone, pack.tsdownConfig);
     if (source) {
@@ -464,6 +469,12 @@ export function migrateNativePreviewPack(
       if (entry.pack.file === file && keepClassic.delete(entry.compiler)) {
         reviewCompiler.add(entry.compiler);
       }
+    }
+    if (typescript7User) {
+      warnings.push(
+        `Review ${config}. ${displayRelative(typescript7User.file, workspace.rootDir)} builds it with TypeScript 7, which needs generator: 'tsgo'. The TypeScript compiler of ${displayRelative(compiler.file, workspace.rootDir)} also builds it and must keep classic TypeScript, because ${reason}. Migration kept ${config} and ${PREVIEW} unchanged. Give these packages separate configs, or keep generator: 'tsgo' and set dts.tsgo.moduleUrl to a compatible compiler.`,
+      );
+      continue;
     }
     warnings.push(
       `Review ${config}. Keep TypeScript 6 or older and select generator: 'tsc', because ${reason}.`,

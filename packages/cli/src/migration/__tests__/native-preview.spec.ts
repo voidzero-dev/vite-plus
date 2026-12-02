@@ -573,6 +573,40 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(isolated));
   });
 
+  it('keeps a shared config that classic TypeScript and TypeScript 7 both build', () => {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    const config = write('vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    // The app selects `tsc` with the root compiler, so that compiler keeps TypeScript 6.
+    write(
+      'packages/app/vite.config.ts',
+      [
+        "import { defineConfig } from 'vite-plus';",
+        'export default defineConfig(({ mode }) => {',
+        "  const dev = mode === 'development';",
+        "  return { build: { minify: !dev }, pack: { dts: { generator: 'tsc' } } };",
+        '});',
+      ].join('\n'),
+    );
+    // The member inherits the root config and builds it with TypeScript 7.
+    const isolated = {
+      name: 'isolated',
+      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
+    };
+    const member = write('packages/isolated/package.json', isolated);
+
+    expect(migrate('app', 'isolated')).toEqual({
+      changed: false,
+      warnings: [
+        "Review vite.config.ts. packages/isolated/package.json builds it with TypeScript 7, which needs generator: 'tsgo'. The TypeScript compiler of package.json also builds it and must keep classic TypeScript, because packages/app/vite.config.ts selects a declaration generator that needs the classic TypeScript API from the same compiler. Migration kept vite.config.ts and @typescript/native-preview unchanged. Give these packages separate configs, or keep generator: 'tsgo' and set dts.tsgo.moduleUrl to a compatible compiler.",
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+    expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(isolated));
+  });
+
   it.each([
     [
       'reports a tsconfig without declaration maps',
