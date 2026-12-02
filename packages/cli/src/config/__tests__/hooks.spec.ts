@@ -1527,7 +1527,17 @@ describe('hookScript', () => {
           const result = spawnSync(
             'git',
             ['-c', `core.hooksPath=${hooksPath}`, 'hook', 'run', 'pre-commit'],
-            { cwd: tmp, encoding: 'utf8' },
+            {
+              cwd: tmp,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                XDG_CONFIG_HOME: join(tmp, '.config'),
+                HUSKY: undefined,
+                VP_GIT_HOOKS: undefined,
+                VITE_GIT_HOOKS: undefined,
+              },
+            },
           );
           expect(result.status).toBe(0);
           expect(result.stderr).toContain('project-bin');
