@@ -74,7 +74,7 @@ it('appends the external dts plugin to an existing plugins array', async () => {
 
   expect(packMocks.resolveUserConfig).toHaveBeenCalledOnce();
   expect(packMocks.resolveUserConfig.mock.calls[0]?.[0].plugins).toEqual([
-    userPlugin,
+    [userPlugin],
     expect.objectContaining({ name: 'vite-plus:external-dts-type-only' }),
   ]);
 });
