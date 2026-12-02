@@ -57,3 +57,15 @@ steps = [
   ["vp", "pack", "--fail-on-warn"],
   ["vpt", "print-file", "dist/index.d.mts"],
 ]
+
+[[case]]
+name = "command_pack_dts_only_extension"
+vp = "global"
+local-registry = true
+comment = "A declaration-only build keeps the declaration extension that outExtensions sets."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  pack: {\n    entry: ['src/index.ts'],\n    dts: { dtsOnly: true },\n    outExtensions: () => ({ dts: '.d.ts' }),\n  },\n});\n"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "pack"],
+  ["vpt", "list-dir", "dist"],
+]
