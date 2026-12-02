@@ -364,6 +364,10 @@ describe('rewritePackageJson', () => {
       ['11.18.0-rc.0', true],
       ['11.18.0', false],
       ['12.11.2+sha512.abc', false],
+      ['^12.0.0', false],
+      ['^11.18.0 || ^12.0.0', false],
+      ['^11.17.0', true],
+      ['^10 || ^12', true],
     ] as const)('supplies the Vitest peer on pnpm %s: %s', (version, needsPeer) => {
       const pkg = { devDependencies: { vitest: 'catalog:' } };
       ensurePnpmVitestVitePeer(pkg, PackageManager.pnpm, version, true);

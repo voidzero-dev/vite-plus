@@ -32,3 +32,11 @@ pnpm 11.24 resolves the required Vitest peer to the same instance as Vite+ witho
 ```
 One Vitest instance uses the bundled Vite without a direct Vite dependency
 ```
+
+## `node check-range-retry.mjs`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+This project is already using Vite+! Happy coding!
+```

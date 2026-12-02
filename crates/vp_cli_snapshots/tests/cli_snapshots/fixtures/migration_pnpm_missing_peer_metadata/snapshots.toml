@@ -61,4 +61,5 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
   ["vpt", "print-file", "package.json"],
   ["node", "check-modern-peer.mjs"],
+  ["node", "check-range-retry.mjs"],
 ]

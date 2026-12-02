@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { coerce, isLessThan, tryParse } from 'verkit';
+import { coerce, isLessThan, isRangeSubset, tryParseRange } from 'verkit';
 import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -735,9 +735,12 @@ export function ensurePnpmVitestVitePeer(
   if (packageManager !== PackageManager.pnpm) {
     return;
   }
-  const version = packageManagerVersion && tryParse(packageManagerVersion);
+  // devEngines.packageManager may specify a range before pnpm is resolved.
+  const range = packageManagerVersion && tryParseRange(packageManagerVersion);
+  if (range && isRangeSubset(range, '>=11.18.0')) {
+    return;
+  }
   if (
-    (!version || isLessThan(version, '11.18.0')) &&
     VITEST_IS_MANAGED_OVERRIDE &&
     VITE_PLUS_OVERRIDE_PACKAGES.vite &&
     findDeclaredSpec(pkg, 'vite') === undefined &&
