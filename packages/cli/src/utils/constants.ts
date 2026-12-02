@@ -32,7 +32,7 @@ export const VITE_CONFIG_FILES = [
   'vite.config.cts',
 ] as const;
 
-export const VITEST_VERSION = '5.1.2';
+export const VITEST_VERSION = '5.2.0-beta.1';
 
 // The TypeScript release that `vp migrate` installs for native declaration emit.
 // The dependency upgrade keeps it at the stable release that the bundled

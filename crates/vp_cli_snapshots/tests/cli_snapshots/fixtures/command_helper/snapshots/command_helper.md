@@ -340,6 +340,8 @@ Options:
   --sinceLastRun                      Run tests with dependencies modified since their last run, plus tests that failed (default: false)
   --lastFailed                        Run only the tests that failed in the last run (default: false)
   --sequence <options>                Options for how tests should be sorted. Use '--help --sequence' for more info.
+  --seed <seed>                       Seed for the order of shuffled files and tests, and for context.random. Accepts any string. random generates a new seed (default: a new random seed on every run)
+  --replaySeed <seed>                 Runs the selected tests 1 time with this seed of context.random. Vitest prints the seed of a failed test
   --inspect [[host:]port]             Enable Node.js inspector (default: 127.0.0.1:9229)
   --inspectBrk [[host:]port]          Enable Node.js inspector and break before the test starts
   --testTimeout <timeout>             Default timeout of a test in milliseconds (default: 5000). Use 0 to disable timeout completely.

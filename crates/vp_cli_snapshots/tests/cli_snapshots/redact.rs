@@ -33,6 +33,11 @@ static YARN_STEP_TIMING_RE: LazyLock<regex::Regex> =
 static VITEST_TIMING_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?m)(Duration\s+<duration>) \((?:[a-z]+ \d+%(?:, )?)+\)").unwrap()
 });
+// Vitest 5.2 prints the run seed in the summary. Without a `seed` option, the
+// seed is a new random integer on every run. Mask only that generated form, so
+// a seed that a fixture sets as a string stays assertable.
+static VITEST_SEED_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^( +Seed  )\d+$").unwrap());
 // Vitest conditionally prints this advisory based on measured transform time.
 // Remove the complete known block, not arbitrary Transform lines or failures.
 static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -609,6 +614,7 @@ pub fn redact_output(
     output = YARN_ELAPSED_RE.replace_all(&output, "${1}<duration>").into_owned();
     output = DURATION_RE.replace_all(&output, "<duration>").into_owned();
     output = VITEST_TIMING_RE.replace_all(&output, "$1 (<timing>)").into_owned();
+    output = VITEST_SEED_RE.replace_all(&output, "${1}<seed>").into_owned();
     output = VITEST_TRANSFORM_CACHE_HINT_RE.replace_all(&output, "").into_owned();
 
     // Redact semver-shaped versions (bundled tool versions, Node versions).
