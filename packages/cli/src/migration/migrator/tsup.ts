@@ -21,6 +21,12 @@ import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { detectConfigs, TSUP_CONFIG_FILES, TSUP_PACKAGE_JSON_CONFIG } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
+import type { DependencyBag } from './shared.ts';
+import {
+  declaresRuntimeDependency,
+  readPackageJsonIfExists,
+  removeReplacedDevDependency,
+} from './shared.ts';
 
 function showTsdownMigrationOptions(
   targetLabel = 'the project root',
@@ -50,36 +56,31 @@ function showTsdownMigrationSkillGuidance(instructions: Array<string>): void {
   );
 }
 
+// A package that declares tsup at runtime publishes or runs it, so it keeps its
+// tsup setup. tsdown-migrate would rewrite those declarations to tsdown.
+function keepsTsup(packagePath: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(packagePath, 'package.json'));
+  return !!pkg && declaresRuntimeDependency(pkg, 'tsup');
+}
+
+function hasReplaceableTsup(packagePath: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(packagePath, 'package.json'));
+  return pkg?.devDependencies?.tsup !== undefined && !declaresRuntimeDependency(pkg, 'tsup');
+}
+
+function hasMigratableTsupConfig(packagePath: string): boolean {
+  return !!detectConfigs(packagePath).tsupConfig && !keepsTsup(packagePath);
+}
+
 export function detectTsupProject(projectPath: string, packages?: Array<WorkspacePackage>) {
-  const packageJsonPath = path.join(projectPath, 'package.json');
-  let hasDependency = false;
-  if (fs.existsSync(packageJsonPath)) {
-    const pkg = readJsonFile(packageJsonPath) as {
-      devDependencies?: Record<string, string>;
-      dependencies?: Record<string, string>;
-    };
-    hasDependency = !!(pkg.devDependencies?.tsup || pkg.dependencies?.tsup);
-  }
-  const configs = detectConfigs(projectPath);
-  const configFile = configs.tsupConfig;
+  let hasDependency = hasReplaceableTsup(projectPath);
+  const configFile = keepsTsup(projectPath) ? undefined : detectConfigs(projectPath).tsupConfig;
   let hasConfig = !!configFile;
 
   for (const wp of packages ?? []) {
     const workspacePath = path.join(projectPath, wp.path);
-    hasConfig ||= !!detectConfigs(workspacePath).tsupConfig;
-
-    if (!hasDependency) {
-      const workspacePackageJsonPath = path.join(workspacePath, 'package.json');
-      if (fs.existsSync(workspacePackageJsonPath)) {
-        const workspacePackageJson = readJsonFile(workspacePackageJsonPath) as {
-          devDependencies?: Record<string, string>;
-          dependencies?: Record<string, string>;
-        };
-        hasDependency = !!(
-          workspacePackageJson.devDependencies?.tsup || workspacePackageJson.dependencies?.tsup
-        );
-      }
-    }
+    hasConfig ||= hasMigratableTsupConfig(workspacePath);
+    hasDependency ||= hasReplaceableTsup(workspacePath);
   }
 
   return { hasDependency, hasConfig, configFile };
@@ -425,7 +426,7 @@ export async function migrateTsupToTsdown(
   const rootPath = path.resolve(projectPath);
   const targets = [rootPath, ...(packages ?? []).map((p) => path.resolve(rootPath, p.path))];
   const tsupTargets = targets.filter((target) =>
-    target === rootPath ? !!tsupConfigFile : !!detectConfigs(target).tsupConfig,
+    target === rootPath ? !!tsupConfigFile && !keepsTsup(target) : hasMigratableTsupConfig(target),
   );
   const configCollisions = collectTsupConfigCollisions(tsupTargets);
   if (configCollisions.length > 0) {
@@ -614,11 +615,7 @@ function rewriteTsupPackageJson(packageJsonPath: string, preserveTsupDependency 
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
-  editJsonFile<{
-    scripts?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-  }>(packageJsonPath, (pkg) => {
+  editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
     let changed = false;
     // tsdown-migrate rewrites the command to tsdown. Vite+ Pack automatically
     // loads standard tsdown config files and does not accept `--config`, so
@@ -633,13 +630,8 @@ function rewriteTsupPackageJson(packageJsonPath: string, preserveTsupDependency 
 
     // Remove any tsup dependency left by the external migrator. The tsdown
     // dependency is removed later because vite-plus bundles it.
-    if (!preserveTsupDependency) {
-      for (const field of ['devDependencies', 'dependencies'] as const) {
-        if (pkg[field]?.tsup) {
-          delete pkg[field].tsup;
-          changed = true;
-        }
-      }
+    if (!preserveTsupDependency && removeReplacedDevDependency(pkg, 'tsup')) {
+      changed = true;
     }
     return changed ? pkg : undefined;
   });

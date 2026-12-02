@@ -25,10 +25,14 @@ export function parseGitHubUrl(url: string): string | null {
     return url.slice(7);
   }
 
+  const hashIndex = url.indexOf('#');
+  const ref = hashIndex === -1 || hashIndex === url.length - 1 ? '' : url.slice(hashIndex);
+  const urlWithoutRef = hashIndex === -1 ? url : url.slice(0, hashIndex);
+
   // https://github.com/user/repo → user/repo
-  const match = url.match(/github\.com\/([^/]+\/[^/]+)/);
+  const match = urlWithoutRef.match(/github\.com\/([^/]+\/[^/]+)/);
   if (match) {
-    return match[1].replace(/\.git$/, '');
+    return `${match[1].replace(/\.git$/, '')}${ref}`;
   }
 
   return null;
@@ -40,7 +44,11 @@ export function inferGitHubRepoName(templateName: string): string | null {
     return null;
   }
 
-  const repoName = degitPath.split('/').pop();
+  const pathWithoutRef = degitPath
+    .split('#')[0]
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '');
+  const repoName = pathWithoutRef.split('/').pop();
   return repoName || null;
 }
 

@@ -262,26 +262,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-channel"
-version = "2.5.0"
+name = "async-lock"
+version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "924ed96dd52d1b75e9c1a3e6275715fd320f5f9439fb5a4a11fa51f4221158d2"
+checksum = "0876700b0d007ad25d5508865a4259c3af9af6d296bf663a0d586d0bc3369f6f"
 dependencies = [
- "concurrent-queue",
+ "event-listener",
  "event-listener-strategy",
- "futures-core",
  "pin-project-lite",
-]
-
-[[package]]
-name = "async-scoped"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4042078ea593edffc452eef14e99fdb2b120caa4ad9618bcdeabc4a023b98740"
-dependencies = [
- "futures",
- "pin-project",
- "tokio",
 ]
 
 [[package]]
@@ -951,15 +939,6 @@ dependencies = [
  "serde",
  "static_assertions",
  "zmij",
-]
-
-[[package]]
-name = "concurrent-queue"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
-dependencies = [
- "crossbeam-utils",
 ]
 
 [[package]]
@@ -1668,12 +1647,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
-name = "dragonbox_ecma"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd8e701084c37e7ef62d3f9e453b618130cbc0ef3573847785952a3ac3f746bf"
-
-[[package]]
 name = "dsa"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1950,9 +1923,9 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fancy-regex"
-version = "0.19.2"
+version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
 dependencies = [
  "bit-set 0.8.0",
  "regex-automata",
@@ -2110,7 +2083,7 @@ dependencies = [
 [[package]]
 name = "fspy"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -2146,7 +2119,7 @@ dependencies = [
 [[package]]
 name = "fspy_client_unix"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -2163,7 +2136,7 @@ dependencies = [
 [[package]]
 name = "fspy_detours_sys"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "cc",
  "winapi",
@@ -2172,7 +2145,7 @@ dependencies = [
 [[package]]
 name = "fspy_nostd"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "atoi",
  "bitflags 2.13.2",
@@ -2186,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "fspy_nostd_alloc"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "bump-scope",
@@ -2196,7 +2169,7 @@ dependencies = [
 [[package]]
 name = "fspy_preload_unix"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "ctor",
@@ -2214,7 +2187,7 @@ dependencies = [
 [[package]]
 name = "fspy_preload_windows"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "constcat",
@@ -2234,7 +2207,7 @@ dependencies = [
 [[package]]
 name = "fspy_seccomp_unotify"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "futures-util",
  "libc",
@@ -2251,10 +2224,9 @@ dependencies = [
 [[package]]
 name = "fspy_shared"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
- "bstr",
  "bumpalo",
  "bytemuck",
  "fspy_nostd",
@@ -2272,7 +2244,7 @@ dependencies = [
 [[package]]
 name = "fspy_shared_unix"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -2292,7 +2264,7 @@ dependencies = [
 [[package]]
 name = "fspy_shm"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "fspy_nostd",
  "windows-sys 0.61.2",
@@ -2514,25 +2486,6 @@ dependencies = [
  "ff",
  "rand_core 0.6.4",
  "subtle",
-]
-
-[[package]]
-name = "h2"
-version = "0.4.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
-dependencies = [
- "atomic-waker",
- "bytes",
- "fnv",
- "futures-core",
- "futures-sink",
- "http",
- "indexmap",
- "slab",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -2761,9 +2714,7 @@ checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
 dependencies = [
  "atomic-waker",
  "bytes",
- "futures-channel",
  "futures-core",
- "h2",
  "http",
  "http-body",
  "httparse",
@@ -3277,9 +3228,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.60.2"
+version = "0.63.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a42a11b47492e6a2cc76e9c7bcc8077776cb31dac444e0795d7f61bcc6441c08"
+checksum = "b0802aebc749a4ef12e76aee083622b100249be0dc6d2103d84bbb2f7936a1ae"
 dependencies = [
  "ahash",
  "bytecount",
@@ -3305,18 +3256,18 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-regex"
-version = "0.60.2"
+version = "0.63.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107aeb6ff14b8deb5610096a8ce5c554ec89806b521147eaeb3cae05b07edb7a"
+checksum = "ba1527289dfcb1400df61b5c591218e8e30031376671f611faecb5b9a1ff4987"
 dependencies = [
  "regex-syntax",
 ]
 
 [[package]]
 name = "jsonschema-value"
-version = "0.60.2"
+version = "0.63.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e281d6b177bb4834f2ffd6f92aa0443cffe29c996b251c8d94eb6f456186feba"
+checksum = "a95285ab129d630f01cf2f1345c28662116340fac1a35eb0795e5dbbf0ef990d"
 dependencies = [
  "ahash",
  "bytecount",
@@ -3453,9 +3404,9 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmimalloc-sys2"
-version = "0.1.66"
+version = "0.1.67"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dba4922950d581f24b14e2331e64777f6800a6155877cb2e2b5b8ea7749b4b5"
+checksum = "a5f8772c54b32a4cdea52a5a1ceb389452909a2f8b3fc25a9639dc111a5f8750"
 dependencies = [
  "cc",
  "cmake",
@@ -3599,9 +3550,9 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 
 [[package]]
 name = "mimalloc-safe"
-version = "0.1.70"
+version = "0.1.71"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "deca8fbcd65d382e64050604b1e608e99d6c0bdcf3ff0d36c20ca852e847c458"
+checksum = "915a7731eae8d29959b7e97d15a430e556339966d5430b586bddfced749e4a23"
 dependencies = [
  "libmimalloc-sys2",
 ]
@@ -4190,9 +4141,9 @@ dependencies = [
 
 [[package]]
 name = "oxc"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99bd5a2e64e8f688c96d7534d6bf53324b4bf6fcb78d678800d45a485a41d93d"
+checksum = "4a1e2fe979dc22e5e9ecf47af23cc2a5370110d32b4316c113d69c35af2ee698"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -4249,9 +4200,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_allocator"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11eaca3827c60c9da743111a49dff9a8e274e558e0e725e9a717f31ea173da0f"
+checksum = "fff8d79a61ccac3b777cc79317a3f1b8afdaa86489532d427c7eb42e1370790a"
 dependencies = [
  "allocator-api2",
  "hashbrown 0.17.1",
@@ -4263,9 +4214,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_ast"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f68bed0e97be9c9450a85f7fe0b1d62f85bf23f0a2d4f5c665bf4b848be1632"
+checksum = "a343abb24d332d5b4cb71cb73ebec6844bb52e18d35e7e96395a09cbd55e27bc"
 dependencies = [
  "bitflags 2.13.2",
  "oxc_allocator",
@@ -4281,9 +4232,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_ast_macros"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94f8bdc02323a201e5a3b29bb87bac855ea642ee26a630c5b05e5f463fa71b77"
+checksum = "19676b79dfb20271f963e1e66becb6532e7ba87b888d0542a7e20a79cf037fbe"
 dependencies = [
  "phf 0.14.0",
  "proc-macro2",
@@ -4293,9 +4244,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_ast_visit"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db583366340d5221fe2129e0240e0413cb58e6c6e926740a493d6e82f5c5e40f"
+checksum = "28c94c27823c5f321eb4e9bf51bec581cf0d22522b6ac6e42276cb5cda0729d0"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -4305,9 +4256,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_cfg"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "691a74647781d5a73dfda685c3939e4ac994da7649aa0b6d53f2453397f1634a"
+checksum = "0660a5096fd449d17d848349cc69e074c9649db1099ed233be4c85b12d23a9b1"
 dependencies = [
  "bitflags 2.13.2",
  "itertools 0.15.0",
@@ -4319,9 +4270,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_codegen"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88c1b6d7d9f1f5386534d88294903dadf00e72536e9fea6198e43450a52c41a5"
+checksum = "bfd23bfa766e8f74bdd02783a09bc6bc8ad22bb11cb69b44969473cc40606576"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
@@ -4341,9 +4292,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_compat"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d913fd9474d53400cc5584ca4b476fee577acf44606a251107f1d98cc2ff4ae"
+checksum = "87fee33b02c0aac10d95e82528d83a18de80b36eb3089735553fc46e9a02f6cc"
 dependencies = [
  "cow-utils",
  "oxc-browserslist",
@@ -4354,18 +4305,18 @@ dependencies = [
 
 [[package]]
 name = "oxc_data_structures"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d8e8e829b37d1654ed3fb4b4d554eac80da790a2dcea333b5f4ca3209bca795"
+checksum = "829101f9ff612a0a01f66bd0d92ae42841c124317b2cd067e00e358588e2380f"
 dependencies = [
  "ropey",
 ]
 
 [[package]]
 name = "oxc_diagnostics"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "433f690c5235d132aebde47e385d3e21ef244b28b1f0d1ad3d479b9679bc7be2"
+checksum = "867139409477751e9bb583922d335357948a3797ed425db7ed76a3f314f1e5b4"
 dependencies = [
  "bytecount",
  "cow-utils",
@@ -4381,12 +4332,11 @@ dependencies = [
 
 [[package]]
 name = "oxc_ecmascript"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3e6e129f51055adb903e0fd5d0d412e1adf2244c7f592596850fc1a3ae33c2b"
+checksum = "dbccdfc89f27c4121dcd58bde8065fc786e044adb02bf72e3597eff3eb12eab4"
 dependencies = [
  "cow-utils",
- "dragonbox_ecma",
  "itoa",
  "memchr",
  "num-bigint 0.5.1",
@@ -4400,17 +4350,18 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "smallvec 1.16.3",
+ "zmij_ecma",
 ]
 
 [[package]]
 name = "oxc_estree"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d20e8ab103436f676b4f2e67838de0f658fe06409804d8f5741ac6ec09b3d539"
+checksum = "50a08e107a7d8406ed92b6c6b5fe52091486797e9c403c28a8ecc9f656ff070e"
 dependencies = [
- "dragonbox_ecma",
  "itoa",
  "oxc_data_structures",
+ "zmij_ecma",
 ]
 
 [[package]]
@@ -4426,9 +4377,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_isolated_declarations"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11656ce8f42ac2fd4fee2c3dfed468921077c53674bbe2ba4daf46319b5ffbc5"
+checksum = "6931123e86e9c0cb8878c13e2ebcbc771f142cec1a795d116986b869e15c9a5f"
 dependencies = [
  "bitflags 2.13.2",
  "oxc_allocator",
@@ -4444,9 +4395,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_mangler"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c87d740af4bee684d0e2638c448645c021f44fed7b0282e037e113d2893ef17a"
+checksum = "fd5a21e15c95a79675edb895f1c8bb6cb5ef87abd8a81741a912c8904bc53726"
 dependencies = [
  "itertools 0.15.0",
  "oxc_allocator",
@@ -4463,9 +4414,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_minifier"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c518969f00beccce27bbc2479c0977ee58b9c1a3eb73bea17796c365ce699b61"
+checksum = "c393240ee9c38a6ff73bc68afb6dde94d8e909fcc3ceda1989d7e343cb5f5a7b"
 dependencies = [
  "cow-utils",
  "itoa",
@@ -4489,9 +4440,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_minify_napi"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae34b4ed3b364f72d3a10ddb38c8b845de31c79fc85f3f1ff9eb9e9e780861c5"
+checksum = "90e0938f6485ec7bb8763d0ae0b002d71ab14eb20b9bd2ee4f3e61736aef55ca"
 dependencies = [
  "lazy-regex",
  "napi",
@@ -4512,9 +4463,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_napi"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cf048e1586e11ff31814a0ec8af54a4a70b4258b16e2f8d9069197c3b75b4dd"
+checksum = "bbe778ee6075fcae13c3a01c8d3c557529164bad04faacd3d309b0fca4c868b7"
 dependencies = [
  "napi",
  "napi-build",
@@ -4528,9 +4479,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_parser"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b33d6f23016689c207ecf7ccf62656bbb4b453808e3915dbe562b330f7bf53a0"
+checksum = "2bba04afea1b900540dd4e2cd75d86ffff57f9e4c1dcfe68702314c9a81841da"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
@@ -4552,9 +4503,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_parser_napi"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "245ca8b956a423f592b70c5f71f9afc39c1ff746ba034e74694bc7cd0c46236e"
+checksum = "8cb195a4f0d163d89c68397a63f34edd4282b34daa34def32a63d1e67bbc3fcd"
 dependencies = [
  "napi",
  "napi-build",
@@ -4569,13 +4520,14 @@ dependencies = [
 
 [[package]]
 name = "oxc_regular_expression"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d105b439894681c19d35b9b42e4daac6425f0753ce1a289232502f2d55347468"
+checksum = "6418c95b350802b0696d4ce7aa498c5b6be62ee15d1668956d1d350eff095d49"
 dependencies = [
  "bitflags 2.13.2",
  "oxc_allocator",
  "oxc_ast_macros",
+ "oxc_data_structures",
  "oxc_diagnostics",
  "oxc_span",
  "oxc_str",
@@ -4627,9 +4579,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_semantic"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a6aad2cce0be6fe0967e003927128eff196ba1baec0a8fdf9bafe8908543875"
+checksum = "7faadf1ec0cc8f88f04a7a79d80cfeeeb7e550e3fef50449680b185aa98b478a"
 dependencies = [
  "itertools 0.15.0",
  "memchr",
@@ -4651,9 +4603,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_sourcemap"
-version = "9.0.0"
+version = "10.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1133371a5fadc14b9f66a8fec14be3564a77647c7ab21b1ef0ec973bd82613ce"
+checksum = "1ca9998ccb8eabb05099c5827ce983cca9f5dfc008c6c47d7dcc034cee301e91"
 dependencies = [
  "base64-simd",
  "json-escape-simd",
@@ -4667,41 +4619,39 @@ dependencies = [
 
 [[package]]
 name = "oxc_span"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "982988d6278f598e8a38ea4ab03b4883b673ac2cb5d96f588a42d8e868eed002"
+checksum = "109cc73d34598dd5f93f5cfcbca2c4ab139b78aec59cece5ff65212ece878f92"
 dependencies = [
- "compact_str 0.10.0",
  "oxc_allocator",
  "oxc_ast_macros",
  "oxc_estree",
- "oxc_str",
  "serde",
 ]
 
 [[package]]
 name = "oxc_str"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c0b6c6915f8fc8a395db7065b5b764067a9694c1e88320d095c9e88ce30d28f"
+checksum = "d4f292499ebd8bfdd7259a34e8156b8d00a4f555718d527f4858eb5db8847ec2"
 dependencies = [
  "compact_str 0.10.0",
  "hashbrown 0.17.1",
  "memchr",
  "oxc_allocator",
  "oxc_estree",
+ "oxc_span",
  "serde",
 ]
 
 [[package]]
 name = "oxc_syntax"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0e64bb2b43d48a43636ceaafaed251e98ee79daca32558bfe99664064ff1923"
+checksum = "9af4778625a495c0460feb876b5f206436405e5acb5831b7a77c6a5317c547d3"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
- "dragonbox_ecma",
  "nonmax",
  "oxc_allocator",
  "oxc_ast_macros",
@@ -4712,13 +4662,14 @@ dependencies = [
  "phf 0.14.0",
  "serde",
  "unicode-id-start",
+ "zmij_ecma",
 ]
 
 [[package]]
 name = "oxc_transform_napi"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e67fcaafeceeef484edd8fddea405a29d1f4aaab95796c16dd12d15c66389e7"
+checksum = "d57968704f8ef36f927fa39cdeee0c41afaa79f6cbc053b11837e713811c5131"
 dependencies = [
  "napi",
  "napi-build",
@@ -4731,9 +4682,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_transformer"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e30a2ba7cc85c085aff8464456f9da27d9d0418018a5c9a09bfd4647801c624f"
+checksum = "51c86f0003be3a4daa5bc917b383e4cbe2e6f4df054abda9392501215d09e7a1"
 dependencies = [
  "base64 0.23.1",
  "compact_str 0.10.0",
@@ -4757,13 +4708,14 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "smallvec 1.16.3",
 ]
 
 [[package]]
 name = "oxc_transformer_plugins"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89955277e83c2c416f7ce323843ed7d7cbeb2bf3a51ecc51c59967d5b2e485c9"
+checksum = "7d5f6af5cbf4e230637ed5195e8e622838933346272d2bca56cd5c7780d9b18f"
 dependencies = [
  "cow-utils",
  "itoa",
@@ -4784,9 +4736,9 @@ dependencies = [
 
 [[package]]
 name = "oxc_traverse"
-version = "0.156.0"
+version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91916516441681a16b0f66aa8e32e1cca5a945f305450c9ef064489b6f5997e9"
+checksum = "677f431956f85e2b471252642b38b820957b39ce074203287e3d2ea55a4c00fe"
 dependencies = [
  "itoa",
  "oxc_allocator",
@@ -5212,26 +5164,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pin-project"
-version = "1.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2466b2336ed02bcdca6b294417127b90ec92038d1d5c4fbeac971a922e0e0924"
-dependencies = [
- "pin-project-internal",
-]
-
-[[package]]
-name = "pin-project-internal"
-version = "1.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96395f0a926bc13b1c17622aaddda1ecb55d49c8f1bf9777e4d877800a43f8b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5624,9 +5556,9 @@ dependencies = [
 
 [[package]]
 name = "referencing"
-version = "0.60.2"
+version = "0.63.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f42818036d3b37cda6bd4c494543158a36e431cb717015ef7c93acc6ba214d3b"
+checksum = "858eb92e3a3c1d120695a04d5c6e8861915ee4394b8f77c90adbf686d6ddbf6e"
 dependencies = [
  "ahash",
  "fluent-uri",
@@ -5641,9 +5573,9 @@ dependencies = [
 
 [[package]]
 name = "regex"
-version = "1.13.1"
+version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -5653,9 +5585,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.18"
+version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -5664,9 +5596,9 @@ dependencies = [
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "regress"
@@ -5702,7 +5634,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -5771,7 +5702,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "append-only-vec",
@@ -5793,6 +5724,7 @@ dependencies = [
  "oxc_index",
  "oxc_str",
  "oxc_traverse",
+ "percent-encoding",
  "petgraph",
  "rayon",
  "regex",
@@ -5845,18 +5777,18 @@ dependencies = [
 
 [[package]]
 name = "rolldown-file-id"
-version = "0.2.11"
+version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76c1d1beeaaa4dc5da10a197d4826f83adec1f40ee6e79d90ccdcfd5bcfb41c3"
+checksum = "1e7cce888a0f3637d5c6e0c4d96cbbc5c3219726d33d5fc1397a6e8820ce13c1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rolldown-notify"
-version = "11.0.0"
+version = "11.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43c65ad424b3737dcd3f32b96820fb77fea1a942fc6c7c54a788c68d7ace872e"
+checksum = "36b5c1ce2e2b2b5856adddcfd8854c42bad23fc6de5feb9e3ea178dad8304818"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -5874,9 +5806,9 @@ dependencies = [
 
 [[package]]
 name = "rolldown-notify-debouncer-full"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32cc46781e5070fc3285f4a82d4a915afb27fb5f75ec53939739d7a04e03fc3f"
+checksum = "2bf8d16227c5316a68a0b5e6c4b935b0a19995ea00364382c6cc49e42f249f4f"
 dependencies = [
  "rolldown-file-id",
  "rolldown-notify",
@@ -5887,10 +5819,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "rolldown-notify-types"
-version = "2.0.3"
+name = "rolldown-notify-napi"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca46043afcb01d8dbb414ed52e863c62ebfecbefe370fdfe030983225c5ef7a"
+checksum = "d923808c282e221cd731343770ff928b1e70c1dc9f53ee18892deee043a08d53"
+dependencies = [
+ "dunce",
+ "globset",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "rolldown-notify",
+ "rolldown-notify-debouncer-full",
+]
+
+[[package]]
+name = "rolldown-notify-types"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4eca3ed5535d04e688c4518bcf36595b862967468e7f8f267d70820eab6edb9"
 
 [[package]]
 name = "rolldown_binding"
@@ -5898,7 +5845,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arcstr",
- "async-channel",
  "dashmap",
  "derive_more",
  "futures",
@@ -5917,8 +5863,10 @@ dependencies = [
  "oxc_resolver_napi",
  "oxc_sourcemap",
  "oxc_transform_napi",
+ "rayon",
  "regex",
  "rolldown",
+ "rolldown-notify-napi",
  "rolldown_common",
  "rolldown_dev",
  "rolldown_devtools",
@@ -5926,6 +5874,7 @@ dependencies = [
  "rolldown_plugin",
  "rolldown_plugin_bundle_analyzer",
  "rolldown_plugin_esm_external_require",
+ "rolldown_plugin_inject",
  "rolldown_plugin_isolated_declaration",
  "rolldown_plugin_oxc_runtime",
  "rolldown_plugin_replace",
@@ -5944,6 +5893,7 @@ dependencies = [
  "rolldown_plugin_vite_transform",
  "rolldown_plugin_vite_web_worker_post",
  "rolldown_sourcemap",
+ "rolldown_std_utils",
  "rolldown_tracing",
  "rolldown_tracking_allocator",
  "rolldown_utils",
@@ -5959,7 +5909,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_common"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -5967,6 +5917,7 @@ dependencies = [
  "dashmap",
  "derive_more",
  "fast-glob",
+ "futures",
  "insta",
  "itertools 0.15.0",
  "json-escape-simd",
@@ -5977,6 +5928,7 @@ dependencies = [
  "oxc_resolver",
  "oxc_sourcemap",
  "oxc_str",
+ "percent-encoding",
  "rolldown_ecmascript",
  "rolldown_error",
  "rolldown_fs",
@@ -5992,15 +5944,15 @@ dependencies = [
  "smallvec 1.16.3",
  "string_wizard",
  "sugar_path",
- "tokio",
 ]
 
 [[package]]
 name = "rolldown_dev"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
+ "async-lock",
  "dunce",
  "futures",
  "rolldown",
@@ -6018,7 +5970,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_dev_common"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "derive_more",
  "rolldown_common",
@@ -6030,7 +5982,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_devtools"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "blake3",
  "rolldown_devtools_action",
@@ -6044,7 +5996,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_devtools_action"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "serde",
  "ts-rs",
@@ -6052,7 +6004,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_devtools_metrics"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "insta",
  "rolldown_std_utils",
@@ -6063,7 +6015,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_ecmascript"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
  "oxc",
@@ -6075,7 +6027,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_ecmascript_utils"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "memchr",
  "oxc",
@@ -6085,7 +6037,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_error"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -6100,11 +6052,12 @@ dependencies = [
  "rustc-hash",
  "simd-utf16-len",
  "sugar_path",
+ "supports-color 3.0.2",
 ]
 
 [[package]]
 name = "rolldown_fs"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "oxc_resolver",
  "vfs",
@@ -6112,7 +6065,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_fs_watcher"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "globstar",
  "rolldown-notify",
@@ -6127,13 +6080,15 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
  "bitflags 2.13.2",
  "dashmap",
  "derive_more",
+ "event-listener",
+ "futures",
  "nodejs-built-in-modules",
  "oxc_index",
  "rolldown_common",
@@ -6145,18 +6100,16 @@ dependencies = [
  "rolldown_sourcemap",
  "rolldown_utils",
  "rustc-hash",
- "serde",
  "serde_json",
  "string_wizard",
  "sugar_path",
- "tokio",
  "tracing",
  "typedmap",
 ]
 
 [[package]]
 name = "rolldown_plugin_asset_module"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "rolldown_common",
@@ -6168,7 +6121,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_bundle_analyzer"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
  "rolldown_common",
@@ -6182,7 +6135,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_chunk_import_map"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
  "rolldown_common",
@@ -6195,7 +6148,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_copy_module"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -6208,7 +6161,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_data_url"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
  "base64-simd",
@@ -6221,7 +6174,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_esm_external_require"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "nodejs-built-in-modules",
  "rolldown_common",
@@ -6232,15 +6185,30 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_hmr"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "rolldown_common",
  "rolldown_plugin",
 ]
 
 [[package]]
+name = "rolldown_plugin_inject"
+version = "1.3.4"
+dependencies = [
+ "oxc",
+ "rolldown",
+ "rolldown_common",
+ "rolldown_ecmascript",
+ "rolldown_plugin",
+ "rolldown_testing",
+ "rolldown_utils",
+ "rustc-hash",
+ "tokio",
+]
+
+[[package]]
 name = "rolldown_plugin_isolated_declaration"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
  "oxc",
@@ -6255,11 +6223,9 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_lazy_compilation"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
- "anyhow",
  "arcstr",
- "oxc",
  "rolldown_common",
  "rolldown_plugin",
  "rolldown_utils",
@@ -6268,9 +6234,10 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_oxc_runtime"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "arcstr",
+ "flate2",
  "phf 0.14.0",
  "rolldown_common",
  "rolldown_plugin",
@@ -6279,7 +6246,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_replace"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "oxc",
@@ -6295,7 +6262,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_utils"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -6308,7 +6275,6 @@ dependencies = [
  "rolldown_utils",
  "serde_json",
  "string_wizard",
- "tokio",
 ]
 
 [[package]]
@@ -6330,6 +6296,7 @@ dependencies = [
  "rolldown_common",
  "rolldown_ecmascript_utils",
  "rolldown_plugin",
+ "rolldown_utils",
 ]
 
 [[package]]
@@ -6357,6 +6324,7 @@ dependencies = [
  "anyhow",
  "arcstr",
  "fast-glob",
+ "futures",
  "globstar",
  "itoa",
  "oxc",
@@ -6378,12 +6346,15 @@ version = "0.1.0"
 dependencies = [
  "json-escape-simd",
  "memchr",
+ "rolldown",
  "rolldown_common",
  "rolldown_plugin",
  "rolldown_plugin_utils",
  "rolldown_sourcemap",
  "rolldown_utils",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -6454,7 +6425,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_plugin_vite_resolve"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -6508,7 +6479,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_resolver"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -6523,17 +6494,18 @@ dependencies = [
 
 [[package]]
 name = "rolldown_sourcemap"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "criterion2",
  "memchr",
  "oxc",
  "oxc_sourcemap",
+ "sugar_path",
 ]
 
 [[package]]
 name = "rolldown_std_utils"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "regex",
  "sugar_path",
@@ -6579,7 +6551,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_tracing"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "tracing",
  "tracing-chrome",
@@ -6595,11 +6567,10 @@ dependencies = [
 
 [[package]]
 name = "rolldown_utils"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
- "async-scoped",
  "base-encode",
  "base64-simd",
  "cow-utils",
@@ -6633,10 +6604,12 @@ dependencies = [
 
 [[package]]
 name = "rolldown_watcher"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "anyhow",
  "arcstr",
+ "async-lock",
+ "event-listener",
  "futures",
  "oxc_index",
  "rolldown",
@@ -6652,7 +6625,7 @@ dependencies = [
 
 [[package]]
 name = "rolldown_workspace"
-version = "1.2.19"
+version = "1.3.4"
 
 [[package]]
 name = "ropey"
@@ -7313,9 +7286,9 @@ dependencies = [
 
 [[package]]
 name = "simd-utf16-len"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5bd2186ecc8a43c3e9d0114a554beeb5708cc3b7969a8a5866b0d3ec56e5347"
+checksum = "81f345b6e806b8bb12f2c0a8a6cf64eb9edff7a1d4c09d1e1d402955912396a2"
 
 [[package]]
 name = "simd_cesu8"
@@ -7488,7 +7461,7 @@ checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 
 [[package]]
 name = "string_wizard"
-version = "1.2.19"
+version = "1.3.4"
 dependencies = [
  "insta",
  "memchr",
@@ -7888,7 +7861,6 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "futures-util",
- "libc",
  "pin-project-lite",
  "tokio",
 ]
@@ -8761,7 +8733,7 @@ checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 [[package]]
 name = "vt"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anstream",
  "anyhow",
@@ -8773,6 +8745,7 @@ dependencies = [
  "derive_more",
  "fspy",
  "futures-util",
+ "getrandom 0.4.3",
  "nix 0.31.3",
  "once_cell",
  "owo-colors",
@@ -8824,7 +8797,7 @@ dependencies = [
 [[package]]
 name = "vt_casefold"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "ref-cast",
  "serde",
@@ -8833,7 +8806,7 @@ dependencies = [
 [[package]]
 name = "vt_client"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "rustc-hash",
  "vt_casefold",
@@ -8847,7 +8820,7 @@ dependencies = [
 [[package]]
 name = "vt_client_napi"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "napi",
  "napi-build",
@@ -8859,7 +8832,7 @@ dependencies = [
 [[package]]
 name = "vt_glob"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "globset",
  "thiserror 2.0.21",
@@ -8869,10 +8842,11 @@ dependencies = [
 [[package]]
 name = "vt_graph"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anyhow",
  "async-trait",
+ "cow-utils",
  "elsa",
  "hashbrown 0.16.1",
  "petgraph",
@@ -8883,6 +8857,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "vec1",
  "vt_path",
  "vt_str",
@@ -8894,7 +8869,7 @@ dependencies = [
 [[package]]
 name = "vt_graph_ser"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "petgraph",
  "serde",
@@ -8903,7 +8878,7 @@ dependencies = [
 [[package]]
 name = "vt_ipc_shared"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "rustc-hash",
  "vt_ipc_str",
@@ -8913,9 +8888,10 @@ dependencies = [
 [[package]]
 name = "vt_ipc_str"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "allocator-api2",
+ "bstr",
  "bumpalo",
  "bytemuck",
  "fspy_nostd",
@@ -8926,7 +8902,7 @@ dependencies = [
 [[package]]
 name = "vt_materialized_artifact"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "libc",
  "tempfile",
@@ -8936,7 +8912,7 @@ dependencies = [
 [[package]]
 name = "vt_materialized_artifact_macros"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8947,7 +8923,7 @@ dependencies = [
 [[package]]
 name = "vt_path"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "diff-struct",
  "os_str_bytes",
@@ -8962,7 +8938,7 @@ dependencies = [
 [[package]]
 name = "vt_plan"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8991,7 +8967,7 @@ dependencies = [
 [[package]]
 name = "vt_powershell"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "vt_path",
  "which",
@@ -9000,7 +8976,7 @@ dependencies = [
 [[package]]
 name = "vt_pty_terminal"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -9010,7 +8986,7 @@ dependencies = [
 [[package]]
 name = "vt_pty_terminal_test"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -9021,7 +8997,7 @@ dependencies = [
 [[package]]
 name = "vt_pty_terminal_test_client"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -9031,7 +9007,7 @@ dependencies = [
 [[package]]
 name = "vt_remote_cache"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -9052,7 +9028,7 @@ dependencies = [
 [[package]]
 name = "vt_select"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -9063,7 +9039,7 @@ dependencies = [
 [[package]]
 name = "vt_server"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "futures",
  "rustc-hash",
@@ -9083,7 +9059,7 @@ dependencies = [
 [[package]]
 name = "vt_shell"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "brush-parser",
  "serde",
@@ -9095,7 +9071,7 @@ dependencies = [
 [[package]]
 name = "vt_snapshot_test"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "serde",
  "serde_json",
@@ -9105,7 +9081,7 @@ dependencies = [
 [[package]]
 name = "vt_socket_ipc"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "nix 0.31.3",
  "tempfile",
@@ -9118,7 +9094,7 @@ dependencies = [
 [[package]]
 name = "vt_str"
 version = "0.1.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "compact_str 0.9.1",
  "diff-struct",
@@ -9129,7 +9105,7 @@ dependencies = [
 [[package]]
 name = "vt_workspace"
 version = "0.0.0"
-source = "git+https://github.com/voidzero-dev/vite-task.git?rev=6a23096aa2f04eb59225c6467b15c2965ee6ae33#6a23096aa2f04eb59225c6467b15c2965ee6ae33"
+source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
  "clap",
  "petgraph",
@@ -9809,6 +9785,12 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zmij_ecma"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "458b3e7a977f14499066b6bdb63d69da30ce337d6c160f077e6c575c82a44db9"
 
 [[package]]
 name = "zstd"

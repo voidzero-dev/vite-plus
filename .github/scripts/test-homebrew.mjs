@@ -381,7 +381,15 @@ try {
   ]) {
     await run(publicVp, args, first, project);
   }
-  assert.ok(!(await fs.readdir(project)).includes('node_modules'));
+  // Vite keeps its command lock directory in the cache directory, `node_modules/.vite`.
+  // The commands must not install packages into the project.
+  const projectModules = (await fs.readdir(project)).includes('node_modules')
+    ? await fs.readdir(path.join(project, 'node_modules'))
+    : [];
+  assert.deepEqual(
+    projectModules.filter((name) => name !== '.vite'),
+    [],
+  );
   await fs.access(path.join(project, 'dist/index.html'));
   console.log(
     'Public and authenticated setup install matching dependencies; fmt, lint, and build use the global package.',

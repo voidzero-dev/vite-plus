@@ -2,25 +2,32 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
+import { findMaxSatisfying, satisfies } from 'verkit';
+
 import { isJsonObject, isObjectValue } from '../../packages/cli/src/utils/json-value.ts';
 import { readJsonObject } from '../../scripts/json.ts';
 
 type DependencyField = 'dependencies' | 'optionalDependencies';
 
+// Core's direct rolldown-plugin-dts can differ from the copy bundled with tsdown.
+function resolveBundledDtsPlugin(root: string): string {
+  const coreRequire = createRequire(join(root, 'packages/core/package.json'));
+  const tsdownRequire = createRequire(coreRequire.resolve('tsdown/package.json'));
+  return tsdownRequire.resolve('rolldown-plugin-dts/package.json');
+}
+
 export function getBundledDependencyRanges(
   root: string,
 ): Array<{ name: string; field: DependencyField; range: string }> {
-  // Core's direct rolldown-plugin-dts can differ from the copy bundled with tsdown.
-  const coreRequire = createRequire(join(root, 'packages/core/package.json'));
-  const tsdownRequire = createRequire(coreRequire.resolve('tsdown/package.json'));
-  const pluginPath = tsdownRequire.resolve('rolldown-plugin-dts/package.json');
+  const pluginPath = resolveBundledDtsPlugin(root);
   const vitePath = join(root, 'vite/packages/vite/package.json');
   // These packages stay external in packages/core/build.ts. Follow their
   // bundled consumers rather than independently selecting the latest releases.
   const sources: Array<{ path: string; field: DependencyField; name: string }> = [
-    { path: pluginPath, field: 'dependencies', name: 'yuku-parser' },
+    { path: pluginPath, field: 'dependencies', name: 'yuku' },
     { path: vitePath, field: 'dependencies', name: 'postcss' },
     { path: vitePath, field: 'optionalDependencies', name: 'fsevents' },
+    { path: vitePath, field: 'optionalDependencies', name: 'napi-windows-process-start-time' },
   ];
   return sources.map(({ path, field, name }) => {
     const dependencies = readJsonObject(path)[field];
@@ -28,17 +35,56 @@ export function getBundledDependencyRanges(
     if (typeof range !== 'string' || range.trim() === '') {
       throw new Error(`Missing ${field}.${name} in ${path}; review core's externals`);
     }
-    if (name === 'yuku-parser') {
-      // Pin the runtime parser to the exact version resolved by the bundled plugin.
-      const parserPath = createRequire(path).resolve('yuku-parser/package.json');
-      const { version } = readJsonObject(parserPath);
+    if (name === 'yuku') {
+      // Pin the native compiler to the exact version resolved by the bundled plugin.
+      const yukuPath = createRequire(path).resolve('yuku/package.json');
+      const { version } = readJsonObject(yukuPath);
       if (typeof version !== 'string' || version.trim() === '') {
-        throw new Error(`Missing version in ${parserPath}; review core's externals`);
+        throw new Error(`Missing version in ${yukuPath}; review core's externals`);
       }
       range = version;
     }
     return { name, field, range };
   });
+}
+
+// Native declaration emit through the `typescript` package starts with TypeScript 7.1.
+const NATIVE_DTS_TYPESCRIPT_RANGE = '>=7.1.0-0';
+// Prefer the stable release. Daily `next` builds would change the migration
+// target on every run.
+const TYPESCRIPT_RELEASE_TAGS = [['latest'], ['rc', 'beta']];
+
+/**
+ * Selects the TypeScript release that `vp migrate` installs for native declaration
+ * emit: the stable release when the bundled rolldown-plugin-dts accepts it,
+ * otherwise the newest accepted rc or beta release.
+ */
+export function selectNativeDtsTypeScript(
+  root: string,
+  distTags: Readonly<Record<string, string>>,
+): string {
+  const pluginPath = resolveBundledDtsPlugin(root);
+  const peers = readJsonObject(pluginPath).peerDependencies;
+  const peerRange = isObjectValue(peers) ? peers.typescript : undefined;
+  if (typeof peerRange !== 'string' || peerRange.trim() === '') {
+    throw new Error(`Missing peerDependencies.typescript in ${pluginPath}`);
+  }
+  // Accept prereleases for the minimum only. The plugin's peer range must accept the
+  // release under standard semver matching, which npm applies to peer dependencies.
+  const options = { includePrerelease: true };
+  for (const tags of TYPESCRIPT_RELEASE_TAGS) {
+    const releases = tags
+      .flatMap((tag) => distTags[tag] ?? [])
+      .filter((version) => satisfies(version, NATIVE_DTS_TYPESCRIPT_RANGE, options));
+    const version = findMaxSatisfying(releases, peerRange);
+    if (version) {
+      return version;
+    }
+  }
+  throw new Error(
+    `No TypeScript ${TYPESCRIPT_RELEASE_TAGS.flat().join(', ')} release matches both ` +
+      `${NATIVE_DTS_TYPESCRIPT_RANGE} and the bundled plugin's range ${peerRange}`,
+  );
 }
 
 const STABLE_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

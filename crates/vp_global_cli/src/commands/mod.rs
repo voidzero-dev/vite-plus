@@ -118,12 +118,32 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
     let config = env::config::load_config().await?;
     let mut executor = JsExecutor::new(None);
 
-    let node_bin_prefix = if config.node_shim_mode == env::config::ShimMode::SystemFirst
+    // Report a spec error after the runtime selection, as before. For an
+    // invalid package.json, the runtime selection gives the parse position.
+    let spec = env::package_manager::resolve_current_spec(project_path).await;
+    let system_first_tool = match &spec {
+        Ok(Some(package_manager))
+            if config.package_manager_shim_mode_for(package_manager.package_manager_type)
+                == env::config::ShimMode::SystemFirst =>
+        {
+            Some(package_manager.package_manager_type.to_string())
+        }
+        _ => None,
+    };
+    // A managed Node.js bin directory also contains npm. Look up the system
+    // package manager before that directory is prepended, so its npm does not
+    // replace the system one.
+    let system_path_before_prepend =
+        system_first_tool.as_deref().and_then(crate::shim::dispatch::find_tool_outside_vite_plus);
+
+    let (node_bin_prefix, system_runtime) = if config.node_shim_mode
+        == env::config::ShimMode::SystemFirst
         && let Some(system_node) = crate::shim::dispatch::find_system_tool("node")
         && let Some(bin_dir) = system_node.parent()
     {
-        bin_dir.to_absolute_path_buf()
+        (bin_dir.to_absolute_path_buf(), true)
     } else {
+        // The else branch selects a managed runtime: a system-first system Node is handled above.
         // Use project runtime if package.json exists, otherwise use CLI runtime
         let package_json_path = project_path.join("package.json");
         let runtime = if package_json_path.as_path().exists() {
@@ -131,26 +151,31 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         } else {
             executor.ensure_cli_runtime().await?
         };
-        runtime.get_bin_prefix()
+        (runtime.get_bin_prefix(), false)
     };
 
+    // A later PATH entry for the selected runtime does not make it win the
+    // `node` lookup, so move it to the front. A system directory keeps its
+    // position because it can also contain unrelated tools.
     prepend_tools_to_path_env(
         &node_bin_prefix,
         &["node"],
-        PrependOptions { dedupe_anywhere: true },
+        PrependOptions { dedupe_anywhere: system_runtime },
     )?;
-    if let Some(package_manager) = env::package_manager::resolve_current_spec(project_path).await? {
-        if config.package_manager_shim_mode_for(package_manager.package_manager_type)
-            == env::config::ShimMode::SystemFirst
-            && let Some(system_path) = crate::shim::dispatch::find_system_tool(
-                &package_manager.package_manager_type.to_string(),
-            )
-            && let Some(bin_dir) = system_path.parent()
-        {
-            let tool = package_manager.package_manager_type.to_string();
-            prepend_tools_to_path_env(bin_dir, &[&tool], PrependOptions { dedupe_anywhere: true })?;
-            return Ok(());
-        }
+    spec?;
+    // Without a system package manager, keep the one that the prepended
+    // directory supplies, such as the npm of the managed Node.js.
+    if let Some(tool) = &system_first_tool
+        && let Some(system_path) =
+            system_path_before_prepend.or_else(|| crate::shim::dispatch::find_system_tool(tool))
+        && let Some(bin_dir) = system_path.parent()
+    {
+        prepend_tools_to_path_env(
+            bin_dir,
+            &[tool.as_str()],
+            PrependOptions { dedupe_anywhere: true },
+        )?;
+        return Ok(());
     }
     if let Some(package_manager) = env::package_manager::resolve_current(project_path).await? {
         let (install_dir, _, _) = vp_pm_cli::download_package_manager_for_cwd(
