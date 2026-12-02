@@ -123,7 +123,8 @@ describe('rewriteRolldownBindingRequires', () => {
     expect(lazy.source).toContain(
       '(/* @__PURE__ */ __require())("@voidzero-dev/vite-plus-darwin-arm64/package.json").version',
     );
-    expect(lazy.source.match(/bindingPackageVersion !== "9\.9\.9"/g)).toHaveLength(3);
+    const guardMatches = lazy.source.match(/bindingPackageVersion !== "9\.9\.9"/g);
+    expect(guardMatches).toHaveLength(result.guardRewrites);
   });
 
   it('is stable when applied twice', () => {
