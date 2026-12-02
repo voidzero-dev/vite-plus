@@ -17,6 +17,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  4 passed (4)
       Tests  6 passed (6)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 

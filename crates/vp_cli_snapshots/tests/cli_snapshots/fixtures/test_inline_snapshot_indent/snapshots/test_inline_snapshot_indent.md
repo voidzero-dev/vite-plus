@@ -15,6 +15,7 @@ write inline snapshot via --update (regression test for #1553)
   Snapshots  1 written
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
