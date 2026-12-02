@@ -264,6 +264,9 @@ pub(crate) fn package_manager_prepend(pm: &vp_pm_cli::PackageManager) -> Prepend
 /// Explicitly excludes runner-only and secret-bearing variables such as
 /// `VP_REMOTE_CACHE*`, `VP_RUN*`, and one-shot handoff markers like
 /// `VP_RAW_SUBCOMMAND` and `VP_DUMP_DIRS`.
+///
+/// Review this list whenever a variable is added to `vp_shared::env_vars`; see
+/// the "Adding a new variable" section in that module's docs.
 fn vp_untracked_env_vars() -> Vec<Str> {
     [
         env_vars::VP_HOME,
