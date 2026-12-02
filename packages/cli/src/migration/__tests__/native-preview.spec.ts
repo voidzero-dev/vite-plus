@@ -448,49 +448,31 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
   });
 
-  it('names each config that shares a compiler with a config under review', () => {
-    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
-    const manifest = write('package.json', pkg);
-    write('packages/library/package.json', { name: 'library' });
-    const library = write('packages/library/vite.config.ts', nativeConfig);
-    write('packages/app/package.json', { name: 'app' });
-    write(
-      'packages/app/vite.config.ts',
-      'export default { pack: { dts: { generator: choice } } };',
-    );
+  const appReview = expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/);
+  const dynamicApp = 'export default { pack: { dts: { generator: choice } } };';
 
-    expect(migrate('library', 'app')).toEqual({
-      changed: false,
-      warnings: [
-        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
-        expect.stringMatching(
-          /^Review packages\/library\/vite\.config\.ts\. It loads the same TypeScript compiler as packages\/app\/vite\.config\.ts/,
-        ),
-      ],
-    });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
-    expect(fs.readFileSync(library, 'utf8')).toBe(nativeConfig);
-  });
-
-  it('keeps a config function that returns a local defineConfig under review', () => {
-    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
-    const manifest = write('package.json', pkg);
-    write('packages/library/package.json', { name: 'library' });
-    const library = write('packages/library/vite.config.ts', nativeConfig);
-    write('packages/app/package.json', { name: 'app' });
+  it.each([
+    ['a dynamic app config', dynamicApp],
     // The local function selects the classic generator, which TypeScript 7 cannot run.
-    write(
-      'packages/app/vite.config.ts',
+    [
+      'an app config that returns a local defineConfig',
       [
         "const defineConfig = (config) => ({ ...config, pack: { dts: { generator: 'tsc' } } });",
         'export default () => { const dev = false; return defineConfig({ build: { minify: !dev } }); };',
       ].join('\n'),
-    );
+    ],
+  ])('names each config that shares a compiler with %s under review', (_, app) => {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    write('packages/library/package.json', { name: 'library' });
+    const library = write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    write('packages/app/vite.config.ts', app);
 
     expect(migrate('library', 'app')).toEqual({
       changed: false,
       warnings: [
-        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        appReview,
         expect.stringMatching(
           /^Review packages\/library\/vite\.config\.ts\. It loads the same TypeScript compiler as packages\/app\/vite\.config\.ts/,
         ),
@@ -501,16 +483,13 @@ describe('native-preview declaration migration', () => {
   });
 
   // The root config builds the root and an inheriting member with its own compiler.
-  // The root compiler needs review because of the app config.
-  function writeSharedRootConfig(isolated: JsonObject) {
+  // The app config shares the root compiler. By default, it puts that compiler under review.
+  function writeSharedRootConfig(isolated: JsonObject, app = dynamicApp) {
     const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
     const manifest = write('package.json', pkg);
     const config = write('vite.config.ts', nativeConfig);
     write('packages/app/package.json', { name: 'app' });
-    write(
-      'packages/app/vite.config.ts',
-      'export default { pack: { dts: { generator: choice } } };',
-    );
+    write('packages/app/vite.config.ts', app);
     const member = write('packages/isolated/package.json', {
       name: 'isolated',
       devDependencies: { typescript: '6.0.3', 'vite-plus': '^1.6.0' },
@@ -518,6 +497,7 @@ describe('native-preview declaration migration', () => {
     });
     return { pkg, manifest, config, member };
   }
+  const typescript7Member = { devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' } };
 
   it('reports only the classic rewrite of a shared config that a reviewed compiler loads', () => {
     const { pkg, manifest, config } = writeSharedRootConfig({
@@ -527,7 +507,7 @@ describe('native-preview declaration migration', () => {
     expect(migrate('app', 'isolated')).toEqual({
       changed: true,
       warnings: [
-        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        appReview,
         expect.stringMatching(/^Changed vite\.config\.ts to build declarations with the classic/),
       ],
     });
@@ -535,66 +515,39 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
-  it('asks for a TypeScript 7 upgrade when another user of the shared config upgrades', () => {
-    const { pkg, manifest, config, member } = writeSharedRootConfig({});
+  it.each([
+    ['upgrades', {}, true],
+    ['already uses it', typescript7Member, false],
+  ])(
+    'asks for a TypeScript 7 upgrade when another user of the shared config %s',
+    (_, isolated, changed) => {
+      const { pkg, manifest, config, member } = writeSharedRootConfig(isolated);
 
-    const result = migrate('app', 'isolated');
-    expect(result).toEqual({
-      changed: true,
-      warnings: [
-        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
-        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
-      ],
-    });
-    expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
-    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
-    expect(readJsonFile(member)).toMatchObject({ devDependencies: { typescript: upgraded } });
-  });
-
-  it('asks for a TypeScript 7 upgrade when another user of the shared config already uses it', () => {
-    const isolated = {
-      name: 'isolated',
-      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
-    };
-    const { pkg, manifest, config, member } = writeSharedRootConfig(isolated);
-
-    const result = migrate('app', 'isolated');
-    expect(result).toEqual({
-      changed: false,
-      warnings: [
-        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
-        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
-      ],
-    });
-    expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
-    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
-    expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(isolated));
-  });
+      const result = migrate('app', 'isolated');
+      expect(result).toEqual({
+        changed,
+        warnings: [
+          appReview,
+          `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
+        ],
+      });
+      expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
+      expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+      expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+      expect(readJsonFile(member)).toMatchObject(typescript7Member);
+    },
+  );
 
   it('keeps a shared config that classic TypeScript and TypeScript 7 both build', () => {
-    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
-    const manifest = write('package.json', pkg);
-    const config = write('vite.config.ts', nativeConfig);
-    write('packages/app/package.json', { name: 'app' });
     // The app selects `tsc` with the root compiler, so that compiler keeps TypeScript 6.
-    write(
-      'packages/app/vite.config.ts',
-      [
-        "import { defineConfig } from 'vite-plus';",
-        'export default defineConfig(({ mode }) => {',
-        "  const dev = mode === 'development';",
-        "  return { build: { minify: !dev }, pack: { dts: { generator: 'tsc' } } };",
-        '});',
-      ].join('\n'),
-    );
-    // The member inherits the root config and builds it with TypeScript 7.
-    const isolated = {
-      name: 'isolated',
-      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
-    };
-    const member = write('packages/isolated/package.json', isolated);
+    const app = [
+      "import { defineConfig } from 'vite-plus';",
+      'export default defineConfig(({ mode }) => {',
+      "  const dev = mode === 'development';",
+      "  return { build: { minify: !dev }, pack: { dts: { generator: 'tsc' } } };",
+      '});',
+    ].join('\n');
+    const { pkg, manifest, config, member } = writeSharedRootConfig(typescript7Member, app);
 
     expect(migrate('app', 'isolated')).toEqual({
       changed: false,
@@ -604,7 +557,7 @@ describe('native-preview declaration migration', () => {
     });
     expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
     expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
-    expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(isolated));
+    expect(readJsonFile(member)).toMatchObject(typescript7Member);
   });
 
   it.each([

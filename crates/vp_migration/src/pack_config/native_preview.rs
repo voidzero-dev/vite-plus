@@ -157,16 +157,20 @@ fn standalone_import<D: Doc>(root: &Node<'_, D>, filename: &str) -> Option<Strin
     let specifier = format!("./{filename}");
     let runtime_specifier = specifier.strip_suffix("ts").map(|prefix| format!("{prefix}js"));
     let import = root.children().find(|n| {
-        n.kind() == "import_statement"
-            && !n.children().any(|c| c.kind() == "type")
-            && n.field("source").is_some_and(|value| {
-                let source = value.text();
-                let source = source.trim_matches(['\'', '"']);
-                source == specifier || Some(source) == runtime_specifier.as_deref()
-            })
+        value_import_source(n).is_some_and(|source| {
+            source == specifier || Some(source.as_str()) == runtime_specifier.as_deref()
+        })
     })?;
     let clause = import.children().find(|n| n.kind() == "import_clause")?;
     clause.children().find(|n| n.kind() == "identifier").map(|n| n.text().into_owned())
+}
+
+/// The unquoted module source of an import statement. A type-only import has none.
+fn value_import_source<D: Doc>(node: &Node<'_, D>) -> Option<String> {
+    if node.kind() != "import_statement" || node.children().any(|c| c.kind() == "type") {
+        return None;
+    }
+    node.field("source").map(|source| source.text().trim_matches(['\'', '"']).to_owned())
 }
 
 fn classify<D: Doc>(node: &Node<'_, D>, config: Config<'_>) -> Compiler {
@@ -274,15 +278,12 @@ fn define_config_is_helper<D: Doc>(function: &Node<'_, D>) -> bool {
     for scope in std::iter::once(function.clone()).chain(function.ancestors()) {
         match scope.kind().as_ref() {
             "arrow_function" | "function_expression" => {
-                let params = ["parameter", "parameters"].into_iter().filter_map(|f| scope.field(f));
-                let body = scope.field("body").into_iter().flat_map(|body| {
-                    if body.kind() == "statement_block" {
-                        body.children().collect()
-                    } else {
-                        vec![]
-                    }
-                });
-                if params.chain(body).any(|n| binds_define_config(&n)) {
+                let mut params =
+                    ["parameter", "parameters"].into_iter().filter_map(|f| scope.field(f));
+                let body = scope.field("body").filter(|body| body.kind() == "statement_block");
+                if params.any(|n| binds_define_config(&n))
+                    || body.is_some_and(|body| body.children().any(|n| binds_define_config(&n)))
+                {
                     return false;
                 }
             }
@@ -334,14 +335,9 @@ fn binds_define_config<D: Doc>(node: &Node<'_, D>) -> bool {
 
 /// Whether `import { defineConfig } from '<config module>'` binds `defineConfig`.
 fn imports_define_config_helper<D: Doc>(import: &Node<'_, D>) -> bool {
-    if import.children().any(|n| n.kind() == "type") {
-        return false;
-    }
-    let from_helper_module = import.field("source").is_some_and(|source| {
-        let source = source.text();
-        CONFIG_HELPER_MODULES.contains(&source.trim_matches(['\'', '"']))
-    });
-    if !from_helper_module {
+    if !value_import_source(import)
+        .is_some_and(|source| CONFIG_HELPER_MODULES.contains(&source.as_str()))
+    {
         return false;
     }
     import.dfs().filter(|n| n.kind() == "import_specifier").any(|specifier| {
@@ -590,6 +586,8 @@ mod tests {
         let helper = "import { defineConfig } from 'vite-plus';\n";
         // `local` returns a classic config, so a call to it must not count as the helper.
         let local = "(config) => ({ ...config, pack: { dts: { generator: 'tsc' } } })";
+        // A config function that returns `defineConfig({})` after a declaration.
+        let returns_call = "export default () => { const dev = false; return defineConfig({}); };";
         for (source, expected) in [
             (
                 format!(
@@ -620,33 +618,18 @@ mod tests {
             // A module-level function is not the helper.
             (
                 format!(
-                    "function defineConfig(config) {{ return {local}(config); }}\nexport default () => {{ const dev = false; return defineConfig({{}}); }};"
+                    "function defineConfig(config) {{ return {local}(config); }}\n{returns_call}"
                 ),
                 "manual",
             ),
-            (
-                format!(
-                    "export const defineConfig = {local};\nexport default () => {{ const dev = false; return defineConfig({{}}); }};"
-                ),
-                "manual",
-            ),
+            (format!("export const defineConfig = {local};\n{returns_call}"), "manual"),
             // An import from another module, or no import, does not show the helper.
+            (format!("import {{ defineConfig }} from './config.ts';\n{returns_call}"), "manual"),
             (
-                format!(
-                    "import {{ defineConfig }} from './config.ts';\nexport default () => {{ const dev = false; return defineConfig({{}}); }};"
-                ),
+                format!("import {{ pack as defineConfig }} from 'vite-plus';\n{returns_call}"),
                 "manual",
             ),
-            (
-                format!(
-                    "import {{ pack as defineConfig }} from 'vite-plus';\nexport default () => {{ const dev = false; return defineConfig({{}}); }};"
-                ),
-                "manual",
-            ),
-            (
-                "export default () => { const dev = false; return defineConfig({}); };".to_owned(),
-                "manual",
-            ),
+            (returns_call.to_owned(), "manual"),
         ] {
             assert_eq!(
                 classify_native_preview_pack_config(&source, false, None),

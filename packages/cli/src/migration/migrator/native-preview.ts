@@ -319,9 +319,8 @@ export function migrateNativePreviewPack(
   const rootTypeScript =
     root.pkg[installField(root.pkg, 'typescript') ?? 'devDependencies']?.typescript;
   const candidates = new Map<Project, Set<Project>>();
-  const reviewCompiler = new Set<Project>();
-  // The first config that put each reviewed compiler under review.
-  const reviewedBy = new Map<Project, string>();
+  // Each compiler under review, and the first config that put it under review.
+  const reviewCompiler = new Map<Project, string>();
   const retainPreview = new Set<Project>();
   // Compilers that a config with a classic declaration generator also loads.
   const classicPacks = new Map<Project, string>();
@@ -377,9 +376,8 @@ export function migrateNativePreviewPack(
     }
     if (pack.kind === 'manual' || classic === undefined || owner.pkg.peerDependencies?.[PREVIEW]) {
       retainPreview.add(owner);
-      reviewCompiler.add(compiler);
-      if (!reviewedBy.has(compiler)) {
-        reviewedBy.set(compiler, pack.file);
+      if (!reviewCompiler.has(compiler)) {
+        reviewCompiler.set(compiler, pack.file);
       }
       reviewFiles.add(pack.file);
       warnings.push(
@@ -438,6 +436,11 @@ export function migrateNativePreviewPack(
       }
     }
   }
+  // A package that builds the config with TypeScript 7, after the upgrade or already
+  // before migration. The config must keep `tsgo` for that package.
+  const findTypescript7User = (file: string) =>
+    nativePacks.find((entry) => entry.pack.file === file && upgrades.has(entry.compiler))
+      ?.compiler ?? typescript7Users.get(file);
   const classicConfigs = new Map<
     string,
     { pack: PackGenerator; compiler: Project; reason: string }
@@ -451,7 +454,7 @@ export function migrateNativePreviewPack(
   for (const [file, { pack, compiler, reason }] of classicConfigs) {
     const config = displayRelative(file, workspace.rootDir);
     // A package that builds the config with TypeScript 7 cannot run `tsc`.
-    const typescript7User = typescript7Users.get(file);
+    const typescript7User = findTypescript7User(file);
     // JSON configs cannot keep the rewritten JavaScript syntax.
     const source =
       typescript7User || file.endsWith('.json') || reviewFiles.has(file)
@@ -466,8 +469,8 @@ export function migrateNativePreviewPack(
       continue;
     }
     for (const entry of nativePacks) {
-      if (entry.pack.file === file && keepClassic.delete(entry.compiler)) {
-        reviewCompiler.add(entry.compiler);
+      if (entry.pack.file === file) {
+        keepClassic.delete(entry.compiler);
       }
     }
     if (typescript7User) {
@@ -485,18 +488,14 @@ export function migrateNativePreviewPack(
   // final generator and compiler decisions. A config that migration changed to `tsc`,
   // or reported for classic TypeScript, already has its own message.
   for (const { compiler, pack } of nativePacks) {
-    const reviewed = reviewedBy.get(compiler);
+    const reviewed = reviewCompiler.get(compiler);
     if (reviewed === undefined || reviewFiles.has(pack.file) || classicConfigs.has(pack.file)) {
       continue;
     }
     const config = displayRelative(pack.file, workspace.rootDir);
     const reviewedConfig = displayRelative(reviewed, workspace.rootDir);
-    // Another package can build the same config with TypeScript 7, after an upgrade
-    // or already before migration. Then the config must keep `tsgo`, and only this
-    // compiler can change.
-    const typescript7User =
-      nativePacks.find((entry) => entry.pack.file === pack.file && upgrades.has(entry.compiler))
-        ?.compiler ?? typescript7Users.get(pack.file);
+    // Only this compiler can change when another package builds the config with TypeScript 7.
+    const typescript7User = findTypescript7User(pack.file);
     if (typescript7User) {
       const manifest = displayRelative(compiler.file, workspace.rootDir);
       warnings.push(
