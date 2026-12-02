@@ -19,13 +19,6 @@
   "type": "module",
   "main": "./dist/vite/node/index.js",
   "types": "./dist/vite/node/index.d.ts",
-  "typesVersions": {
-    "*": {
-      "module-runner": [
-        "dist/node/module-runner.d.ts"
-      ]
-    }
-  },
   "imports": {
     "#module-sync-enabled": {
       "module-sync": "./dist/vite/misc/true.js",
