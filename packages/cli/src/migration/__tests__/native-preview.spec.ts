@@ -543,13 +543,34 @@ describe('native-preview declaration migration', () => {
       changed: true,
       warnings: [
         expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
-        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json now builds vite.config.ts with typescript@${upgraded}.`,
+        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
       ],
     });
     expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
     expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
     expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
     expect(readJsonFile(member)).toMatchObject({ devDependencies: { typescript: upgraded } });
+  });
+
+  it('asks for a TypeScript 7 upgrade when another user of the shared config already uses it', () => {
+    const isolated = {
+      name: 'isolated',
+      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
+    };
+    const { pkg, manifest, config, member } = writeSharedRootConfig(isolated);
+
+    const result = migrate('app', 'isolated');
+    expect(result).toEqual({
+      changed: false,
+      warnings: [
+        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
+      ],
+    });
+    expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+    expect(fs.readFileSync(member, 'utf8')).toBe(JSON.stringify(isolated));
   });
 
   it.each([

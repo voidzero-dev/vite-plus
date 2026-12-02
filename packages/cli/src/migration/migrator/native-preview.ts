@@ -328,6 +328,8 @@ export function migrateNativePreviewPack(
   // Native configs that need manual review. Migration must not change them.
   const reviewFiles = new Set<string>();
   const nativePacks: Array<{ project: Project; compiler: Project; pack: PackGenerator }> = [];
+  // For each config, a compiler that already builds it with TypeScript 7.
+  const typescript7Users = new Map<string, Project>();
   let unresolvedCompiler = false;
 
   for (const project of projects) {
@@ -350,11 +352,6 @@ export function migrateNativePreviewPack(
       }
       continue;
     }
-    const owner: Project | undefined =
-      installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW] ? project : rootProvider;
-    if (!owner) {
-      continue;
-    }
     const tsField = installField(compiler.pkg, 'typescript') ?? 'devDependencies';
     const spec = compiler.pkg[tsField]?.typescript;
     const effective = spec ?? rootTypeScript;
@@ -367,6 +364,15 @@ export function migrateNativePreviewPack(
     }
     const classic = usesClassicCompiler(compiler.dir, effective, resolveCatalog);
     if (classic === false) {
+      // Migration does not change this package, but the config must keep `tsgo` for it.
+      if (!typescript7Users.has(pack.file)) {
+        typescript7Users.set(pack.file, compiler);
+      }
+      continue;
+    }
+    const owner: Project | undefined =
+      installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW] ? project : rootProvider;
+    if (!owner) {
       continue;
     }
     if (pack.kind === 'manual' || classic === undefined || owner.pkg.peerDependencies?.[PREVIEW]) {
@@ -474,15 +480,16 @@ export function migrateNativePreviewPack(
     }
     const config = displayRelative(pack.file, workspace.rootDir);
     const reviewedConfig = displayRelative(reviewed, workspace.rootDir);
-    // Another package can build the same config with an upgraded compiler. Then
-    // the config must keep `tsgo`, and only this compiler can change.
-    const upgradedUser = nativePacks.find(
-      (entry) => entry.pack.file === pack.file && upgrades.has(entry.compiler),
-    );
-    if (upgradedUser) {
+    // Another package can build the same config with TypeScript 7, after an upgrade
+    // or already before migration. Then the config must keep `tsgo`, and only this
+    // compiler can change.
+    const typescript7User =
+      nativePacks.find((entry) => entry.pack.file === pack.file && upgrades.has(entry.compiler))
+        ?.compiler ?? typescript7Users.get(pack.file);
+    if (typescript7User) {
       const manifest = displayRelative(compiler.file, workspace.rootDir);
       warnings.push(
-        `Review ${config}. It loads the TypeScript compiler of ${manifest}, which also builds ${reviewedConfig} and needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT} in ${manifest}. Keep generator: 'tsgo', because ${displayRelative(upgradedUser.compiler.file, workspace.rootDir)} now builds ${config} with typescript@${TYPESCRIPT}.`,
+        `Review ${config}. It loads the TypeScript compiler of ${manifest}, which also builds ${reviewedConfig} and needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT} in ${manifest}. Keep generator: 'tsgo', because ${displayRelative(typescript7User.file, workspace.rootDir)} builds ${config} with TypeScript 7.`,
       );
     } else {
       warnings.push(
