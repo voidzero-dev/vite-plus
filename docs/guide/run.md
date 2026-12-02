@@ -382,6 +382,36 @@ Add `-v` or `-vv` for more detail:
 
 Put these flags before the task name. Anything after the task name is passed to the task.
 
+## Inspect Tasks In DevTools
+
+[Vite DevTools](https://devtools.vite.dev/vite-task/) shows the task graph, the run plan of each task, and the reason for each cache miss. It builds the plan with `vp run --dry-run --json`, so you do not need a Vite dev server.
+
+Install the DevTools packages in your project:
+
+```bash
+vp add -D @vitejs/devtools @vitejs/devtools-vite-task
+```
+
+Then start DevTools:
+
+```bash
+vp exec vite-devtools
+```
+
+```
+⬢ Vite DevTools started at http://localhost:9999
+```
+
+Open the URL and select **Vite Task** in the dock.
+
+::: tip
+Add [`@vitejs/devtools-oxc`](https://devtools.vite.dev/oxc/) to inspect `vp lint` and `vp fmt` results in the same DevTools.
+:::
+
+::: info
+Install the packages as dependencies of your project. DevTools loads integrations from the project's `node_modules` and runs the project's local `vp`, so `vp dlx` cannot find `@vitejs/devtools-vite-task`. Use the same version for all `@vitejs/devtools*` packages.
+:::
+
 ## Concurrency
 
 By default, up to 4 tasks run at the same time. Use `--concurrency-limit` to change this:
