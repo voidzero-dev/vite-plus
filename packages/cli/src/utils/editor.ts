@@ -104,8 +104,9 @@ const JETBRAINS_EXTERNAL_DEPENDENCIES = `<?xml version="1.0" encoding="UTF-8"?>
 </project>
 `;
 
-function jetbrainsNodeInterpreterPath(): string {
-  return path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
+function jetbrainsNodeInterpreterPath(): string | undefined {
+  const nodeShim = path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
+  return fs.existsSync(nodeShim) ? nodeShim : undefined;
 }
 
 function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
@@ -116,6 +117,7 @@ function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
       {
         keyToString: {
           'javascript.preferred.runtime.type.id': 'node',
+          // Without the global CLI's shim, omit this key so the IDE detects Node.js itself.
           nodejs_interpreter_path: jetbrainsNodeInterpreterPath(),
           nodejs_package_manager_path: packageManager,
         },

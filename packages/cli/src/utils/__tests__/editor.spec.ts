@@ -18,6 +18,11 @@ import {
 import { isJsonObject } from '../json-value.ts';
 import { readJsonFile } from '../json.ts';
 
+vi.mock(import('../../../binding/index.js'), async (importOriginal) => {
+  const original = await importOriginal();
+  return { ...original, getVpDirs: vi.fn<typeof original.getVpDirs>(original.getVpDirs) };
+});
+
 function asSettings(value: unknown) {
   assert(isJsonObject(value));
   return value;
@@ -620,8 +625,6 @@ describe('writeEditorConfigs', () => {
     const workspaceXml = fs.readFileSync(path.join(projectRoot, '.idea', 'workspace.xml'), 'utf8');
     expect(workspaceXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(workspaceXml).toContain('"javascript.preferred.runtime.type.id": "node"');
-    const nodeShim = path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
-    expect(workspaceXml).toContain(`"nodejs_interpreter_path": ${JSON.stringify(nodeShim)}`);
     expect(workspaceXml).toContain('"nodejs_package_manager_path": "pnpm"');
 
     const oxfmtSettingsXml = fs.readFileSync(
@@ -634,6 +637,34 @@ describe('writeEditorConfigs', () => {
       '<option name="preferOxfmtCodeStyleSettings" value="true" />',
     );
   });
+
+  it.each([{ shimExists: true }, { shimExists: false }])(
+    'sets the jetbrains interpreter only when the node shim exists ($shimExists)',
+    async ({ shimExists }) => {
+      const projectRoot = createTempDir();
+      const bin = createTempDir();
+      vi.mocked(getVpDirs).mockReturnValue({ ...getVpDirs(), bin });
+      const nodeShim = path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node');
+      if (shimExists) {
+        fs.writeFileSync(nodeShim, '');
+      }
+
+      await writeEditorConfigs({
+        projectRoot,
+        editorId: 'jetbrains',
+        interactive: false,
+        silent: true,
+      });
+
+      const workspaceXml = fs.readFileSync(
+        path.join(projectRoot, '.idea', 'workspace.xml'),
+        'utf8',
+      );
+      const interpreterSetting = `"nodejs_interpreter_path": ${JSON.stringify(nodeShim)}`;
+      expect(workspaceXml.includes(interpreterSetting)).toBe(shimExists);
+      expect(workspaceXml.includes('nodejs_interpreter_path')).toBe(shimExists);
+    },
+  );
 
   it('writes workspace.xml with the resolved package manager', async () => {
     const projectRoot = createTempDir();

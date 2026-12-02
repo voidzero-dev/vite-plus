@@ -151,6 +151,8 @@ You can also manually set up the IDE configuration to match your Vite+ setup:
 </project>
 ```
 
+Vite+ only writes `nodejs_interpreter_path` when the global `vp` CLI's Node.js shim exists. Otherwise, the IDE keeps the Node.js interpreter it detects.
+
 This path assumes a new Unix installation using the default XDG directories. On Windows, use `%LOCALAPPDATA%\vite-plus\bin\node.exe`. Run `vp env current node` to check the resolved Node.js version and binary path. If you use a custom `VP_HOME` or XDG directories, or an older Vite+ installation, update `nodejs_interpreter_path` to the path of your Node.js shim.
 
 ```xml [.idea/OxfmtSettings.xml]
