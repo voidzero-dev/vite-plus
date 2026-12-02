@@ -50,6 +50,7 @@ impl BenchSessionConfig {
             command_handler: &mut self.command_handler,
             user_config_loader: &mut self.user_config_loader,
             program_name: Str::from("vp"),
+            extra_untracked_env: Vec::new(),
         }
     }
 }
