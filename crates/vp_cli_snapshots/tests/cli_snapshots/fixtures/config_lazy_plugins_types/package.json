@@ -1,0 +1,10 @@
+{
+  "name": "vp-lazyplugins-eopt-repro",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite-plus": "latest"
+  }
+}
