@@ -193,9 +193,11 @@ The same rule applies to the tools that migration replaces: ESLint and its plugi
 
 You can use `vite-plus` in a pnpm package without declaring `vite`. The `vite-plus` package includes a `vite` dependency aliased to its core, which provides Vitest's required peer. Migration keeps the workspace override for other Vite consumers but does not add `vite` to a package solely because it uses `vite-plus`.
 
-When a pnpm package directly installs the Vite+-managed `vitest` and has no `vite` declaration, pnpm 11.18.0 and later apply the workspace override to Vitest's auto-installed Vite peer. On earlier or unknown pnpm versions, migration adds the core alias to the package's `devDependencies` for local testing. This gives Vitest the same Vite peer in both the project and Vite+, so plugins such as `@cloudflare/vitest-plugin` register tests with the runner used by `vp test`. Packages that already declare `peerDependencies.vite` keep their public peer range. If a later migration removes Vitest, it keeps the existing Vite declaration. You can remove it manually after confirming that the package no longer uses Vite.
+When a package directly installs Vite+-managed `vitest`, pnpm 11.18.0 and later apply the workspace override to Vitest's auto-installed Vite peer. On older pnpm, migration adds the core alias to `devDependencies.vite` if the package has no `vite` declaration. This lets plugins such as `@cloudflare/vitest-plugin` register tests with the same Vitest runner that `vp test` uses.
 
-On pnpm 8 and 9 with `auto-install-peers=false`, a package that declares `vite` only in `peerDependencies` can be missing the core alias that its local Vitest needs. With automatic peer installation enabled, pnpm 8 can also install upstream Vite. In either case, keep the public peer range and add the workspace's Vite+ core alias to that package's `devDependencies.vite`.
+Migration uses the resolved pnpm version when available. Otherwise, it uses the same workaround if the declared range allows an older release or the version is unknown. If a later migration removes `vitest`, you can remove `vite` manually once the package no longer uses it.
+
+Migration preserves the package's public `peerDependencies.vite` range. If this is the package's only Vite declaration, pnpm 8 and 9 can leave Vitest without its Vite peer when `auto-install-peers=false`. With automatic peer installation enabled, pnpm 8 can install upstream Vite. In either case, add the workspace's Vite+ core alias to the package's `devDependencies.vite` and keep its public peer range.
 
 Related rules:
 
@@ -448,7 +450,7 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 
 **Other rules.**
 
-- Packages that use `vite-plus` without a direct `vite` declaration keep that layout unless they directly install Vite+-managed Vitest (see [Vite and Overrides](#vite-and-overrides)).
+- Packages without a `vite` declaration keep that layout unless their pnpm version needs a direct Vite peer for Vite+-managed Vitest. See [Vite and Overrides](#vite-and-overrides).
 - Unrelated selector-shaped and object-valued overrides are preserved.
 
 ### npm

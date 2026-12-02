@@ -3,11 +3,11 @@ import { createRequire } from 'node:module';
 
 const project = createRequire(import.meta.url);
 const cli = createRequire(project.resolve('vite-plus/package.json'));
-const runner = createRequire(project.resolve('vitest'));
-const core = cli.resolve('vite/package.json');
+const vitestPath = cli.resolve('vitest');
+const vitest = createRequire(vitestPath);
 
 assert.equal(project('./package.json').devDependencies.vite, undefined);
+assert.equal(project.resolve('vitest'), vitestPath);
+assert.equal(vitest.resolve('vite/package.json'), cli.resolve('vite/package.json'));
 assert.equal(cli('vite/package.json').name, '@voidzero-dev/vite-plus-core');
-assert.equal(runner.resolve('vite/package.json'), core);
-assert.equal(project.resolve('vitest'), cli.resolve('vitest'));
 console.log('The project and Vite+ share Vitest and Vite+ core');

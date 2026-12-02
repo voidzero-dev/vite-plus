@@ -47,15 +47,11 @@ function integrate(
     path.join(project, 'package.json'),
     JSON.stringify({ devDependencies: dependencies }),
   );
-  rewriteMonorepoProject(
-    project,
-    pm,
-    true,
-    true,
-    undefined,
-    undefined,
-    createCatalogDependencyResolver(root, pm),
-  );
+  rewriteMonorepoProject(project, pm, {
+    skipStagedMigration: true,
+    silent: true,
+    catalogDependencyResolver: createCatalogDependencyResolver(root, pm),
+  });
   ensureCreateCatalogEntries(root, project, pm);
   return readYamlFile(workspaceFile);
 }

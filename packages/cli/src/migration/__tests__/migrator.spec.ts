@@ -84,6 +84,8 @@ const {
 const PNPM_VITE_OVERRIDE_KEY = pnpmOverrideKey('vite');
 const PNPM_VITEST_OVERRIDE_KEY = pnpmOverrideKey('vitest');
 
+const PROJECT_REWRITE_OPTIONS = { skipStagedMigration: true, silent: true };
+
 const { collectMigrationSetupPlan } = await import('../setup-plan.ts');
 
 describe('pnpm workspace settings support', () => {
@@ -375,17 +377,14 @@ describe('rewritePackageJson', () => {
     });
 
     it.each([
-      [true, 'catalog:'],
-      [false, VITE_PLUS_OVERRIDE_PACKAGES.vite],
+      [true, { vite: 'catalog:', vitest: 'catalog:' }],
+      [false, { vite: VITE_PLUS_OVERRIDE_PACKAGES.vite, vitest: VITEST_VERSION }],
     ] as const)(
       'supplies the Vite peer for a direct Vitest install (catalogs: %s)',
-      (catalogs, vite) => {
+      (catalogs, expectedDependencies) => {
         const pkg = { devDependencies: { '@cloudflare/vitest-plugin': '1.8.4' } };
         rewritePackageJson(pkg, PackageManager.pnpm, catalogs);
-        expect(pkg.devDependencies).toMatchObject({
-          vite,
-          vitest: catalogs ? 'catalog:' : VITEST_VERSION,
-        });
+        expect(pkg.devDependencies).toMatchObject(expectedDependencies);
       },
     );
 
@@ -771,7 +770,7 @@ describe('rewritePackageJson', () => {
         playwright: '^1.58.0',
       },
     };
-    rewritePackageJson(pkg, PackageManager.pnpm, true, undefined, undefined, true);
+    rewritePackageJson(pkg, PackageManager.pnpm, true, { vitestBrowserMode: true });
     expect(pkg.devDependencies).toHaveProperty('vitest', 'catalog:');
     expect(pkg.devDependencies).toHaveProperty('vite-plus', 'catalog:');
   });
@@ -782,7 +781,7 @@ describe('rewritePackageJson', () => {
         playwright: '^1.58.0',
       },
     };
-    rewritePackageJson(pkg, PackageManager.npm, false, undefined, undefined, true);
+    rewritePackageJson(pkg, PackageManager.npm, false, { vitestBrowserMode: true });
     expect(pkg).toHaveProperty(['devDependencies', 'vitest'], VITEST_VERSION);
   });
 
@@ -792,7 +791,7 @@ describe('rewritePackageJson', () => {
         vitest: '^4.0.0',
       },
     };
-    rewritePackageJson(pkg, PackageManager.pnpm, true, undefined, undefined, true);
+    rewritePackageJson(pkg, PackageManager.pnpm, true, { vitestBrowserMode: true });
     // existing direct dep is normalized through the override path, not replaced
     expect(pkg.devDependencies.vitest).toBe('catalog:');
   });
@@ -803,7 +802,7 @@ describe('rewritePackageJson', () => {
         vite: '^7.0.0',
       },
     };
-    rewritePackageJson(pkg, PackageManager.pnpm, true, undefined, undefined, false);
+    rewritePackageJson(pkg, PackageManager.pnpm, true, { vitestBrowserMode: false });
     expect(pkg.devDependencies).not.toHaveProperty('vitest');
   });
 
@@ -821,7 +820,7 @@ describe('rewritePackageJson', () => {
         '@vitest/browser-playwright': '^4.1.7',
       },
     };
-    rewritePackageJson(pkg, PackageManager.pnpm, true, undefined, undefined, false);
+    rewritePackageJson(pkg, PackageManager.pnpm, true, { vitestBrowserMode: false });
     expect(pkg.devDependencies).toHaveProperty('vitest', 'catalog:');
     expect(pkg.devDependencies).toHaveProperty('vite-plus', 'catalog:');
     // The base `@vitest/browser` is still stripped (bundled by vite-plus).
@@ -2845,23 +2844,19 @@ describe('ensureVitePlusBootstrap', () => {
   });
 
   it('repairs a missing Vite peer on a previously migrated pnpm Vitest project', () => {
-    const manifest = path.join(tmpDir, 'package.json');
     const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm, '10.26.2');
-    fs.writeFileSync(
-      manifest,
-      JSON.stringify({
-        name: 'worker',
-        devDependencies: {
-          '@cloudflare/vitest-plugin': '1.8.4',
-          'vite-plus': 'catalog:',
-          vitest: 'catalog:',
-        },
-      }),
-    );
+    const manifest = writePkgAt(tmpDir, {
+      name: 'worker',
+      devDependencies: {
+        '@cloudflare/vitest-plugin': '1.8.4',
+        'vite-plus': 'catalog:',
+        vitest: 'catalog:',
+      },
+    });
     ensureVitePlusBootstrap(workspace);
     const pkg = readJson(manifest);
     delete fixtureObject(pkg, 'devDependencies').vite;
-    fs.writeFileSync(manifest, JSON.stringify(pkg));
+    writePkgAt(tmpDir, pkg);
 
     checkBootstrapPass(workspace, true);
     expect(readJson(manifest)).toHaveProperty(['devDependencies', 'vite'], 'catalog:');
@@ -7844,7 +7839,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
     );
 
     // Direct call: no workspaceContext, no root-limit arg.
-    rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+    rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
     const libPkg = readJson(path.join(libDir, 'package.json')) as {
       devDependencies?: Record<string, string>;
@@ -7879,7 +7874,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
 
     // Direct call (no workspaceContext): the lookup must walk past the child rc to
     // the workspace root.
-    rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+    rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
     const libPkg = readJson(path.join(libDir, 'package.json')) as {
       devDependencies?: Record<string, string>;
@@ -7919,7 +7914,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
 
     // Direct call (no workspaceContext): the lookup must walk past the root rc to the
     // ancestor rc to find the effective `workspaces` limit.
-    rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+    rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
     const libPkg = readJson(path.join(libDir, 'package.json')) as {
       devDependencies?: Record<string, string>;
@@ -7956,7 +7951,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
       JSON.stringify({ name: '@scope/lib', devDependencies: { vitest: '^4.0.0' } }),
     );
 
-    rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+    rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
     const libPkg = readJson(path.join(libDir, 'package.json')) as {
       devDependencies?: Record<string, string>;
@@ -7988,7 +7983,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
         JSON.stringify({ name: '@scope/lib', devDependencies: { vitest: '^4.0.0' } }),
       );
 
-      rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+      rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
       const libPkg = readJson(path.join(libDir, 'package.json')) as {
         devDependencies?: Record<string, string>;
@@ -8026,7 +8021,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
         JSON.stringify({ name: '@scope/lib', devDependencies: { vitest: '^4.0.0' } }),
       );
 
-      rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+      rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
       const libPkg = readJson(path.join(libDir, 'package.json')) as {
         installConfig?: { hoistingLimits?: string };
@@ -8063,7 +8058,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
         JSON.stringify({ name: '@scope/lib', devDependencies: { vitest: '^4.0.0' } }),
       );
 
-      rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+      rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
       const libPkg = readJson(path.join(libDir, 'package.json')) as {
         installConfig?: unknown;
@@ -8107,7 +8102,7 @@ describe('rewriteStandaloneProject pnpm workspace yaml', () => {
     // `USERPROFILE` on Windows, so set both; the describe-level afterEach restores them.
     process.env.HOME = homeDir;
     process.env.USERPROFILE = homeDir;
-    rewriteMonorepoProject(libDir, PackageManager.yarn, true, true);
+    rewriteMonorepoProject(libDir, PackageManager.yarn, PROJECT_REWRITE_OPTIONS);
 
     const libPkg = readJson(path.join(libDir, 'package.json')) as {
       devDependencies?: Record<string, string>;
@@ -9301,7 +9296,7 @@ export default defineConfig({
     );
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, true, true, report);
+    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, { ...PROJECT_REWRITE_OPTIONS, report });
 
     const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
     expect(viteConfig).toContain("import { defineConfig, lazyPlugins } from 'vite-plus'");
@@ -9325,7 +9320,7 @@ export default defineConfig({
     );
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, true, true, report);
+    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, { ...PROJECT_REWRITE_OPTIONS, report });
 
     const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
     expect(viteConfig).toContain("import { defineConfig, lazyPlugins } from 'vite-plus'");
@@ -9349,12 +9344,16 @@ export default defineConfig({
     }
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(appDir, PackageManager.pnpm, true, true, report, undefined, undefined, {
-      rootDir: tmpDir,
-      packages: [
-        { name: 'web', path: 'apps/web' },
-        { name: 'existing', path: 'apps/existing' },
-      ],
+    rewriteMonorepoProject(appDir, PackageManager.pnpm, {
+      ...PROJECT_REWRITE_OPTIONS,
+      report,
+      workspaceContext: {
+        rootDir: tmpDir,
+        packages: [
+          { name: 'web', path: 'apps/web' },
+          { name: 'existing', path: 'apps/existing' },
+        ],
+      },
     });
 
     expect(fs.readFileSync(path.join(appDir, 'test-utils.ts'), 'utf8')).toBe(
@@ -9386,7 +9385,7 @@ export default defineConfig({
     fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), "export { defineConfig } from 'vite';\n");
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, true, true, report);
+    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, { ...PROJECT_REWRITE_OPTIONS, report });
 
     expect(fs.readFileSync(path.join(tmpDir, 'plugin.ts'), 'utf8')).toBe(source);
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
@@ -9404,17 +9403,11 @@ export default defineConfig({ plugins: [react()] });
     fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), source);
     const report = createMigrationReport();
 
-    rewriteMonorepoProject(
-      tmpDir,
-      PackageManager.pnpm,
-      true,
-      true,
+    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, {
+      ...PROJECT_REWRITE_OPTIONS,
       report,
-      undefined,
-      undefined,
-      undefined,
-      true,
-    );
+      deferLazyPluginWrapping: true,
+    });
 
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(source);
     expect(report.rewrittenImportFileCount).toBe(0);
@@ -10498,7 +10491,7 @@ describe('Git hook setup policy', () => {
       false,
       PackageManager.pnpm,
     );
-    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, skipStagedMigration, true);
+    rewriteMonorepoProject(tmpDir, PackageManager.pnpm, { skipStagedMigration, silent: true });
 
     expect(skipStagedMigration).toBe(true);
     const pkg = readJson(path.join(tmpDir, 'package.json'));

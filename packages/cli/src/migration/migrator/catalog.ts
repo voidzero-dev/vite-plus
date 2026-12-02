@@ -722,9 +722,6 @@ export function setDirectViteEdge(
   Object.assign(target, Object.fromEntries(entries));
 }
 
-// pnpm 11.18.0 started applying overrides to auto-installed peers
-// (https://github.com/pnpm/pnpm/pull/13369). Older or unknown versions need
-// a direct Vite provider to keep a package-local Vitest on the same core as vite-plus (#3619).
 export function ensurePnpmVitestVitePeer(
   pkg: DependencyBag,
   packageManager: PackageManager,
@@ -732,24 +729,28 @@ export function ensurePnpmVitestVitePeer(
   supportCatalog: boolean,
   catalogDependencyResolver?: CatalogDependencyResolver,
 ): void {
-  if (packageManager !== PackageManager.pnpm) {
+  if (
+    packageManager !== PackageManager.pnpm ||
+    !VITEST_IS_MANAGED_OVERRIDE ||
+    !VITE_PLUS_OVERRIDE_PACKAGES.vite ||
+    findDeclaredSpec(pkg, 'vite') !== undefined
+  ) {
     return;
   }
-  // devEngines.packageManager may specify a range before pnpm is resolved.
+  const installsVitest = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+    (deps) => deps?.vitest !== undefined,
+  );
+  if (!installsVitest) {
+    return;
+  }
+
+  // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
+  // devEngines can specify a range. Skip the workaround only if every version has the fix.
   const range = packageManagerVersion && tryParseRange(packageManagerVersion);
   if (range && isRangeSubset(range, '>=11.18.0')) {
     return;
   }
-  if (
-    VITEST_IS_MANAGED_OVERRIDE &&
-    VITE_PLUS_OVERRIDE_PACKAGES.vite &&
-    findDeclaredSpec(pkg, 'vite') === undefined &&
-    [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
-      (deps) => deps?.vitest !== undefined,
-    )
-  ) {
-    setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
-  }
+  setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
 }
 
 // A peer declaration does not install Vitest and therefore must not keep a
@@ -1353,15 +1354,11 @@ export function rewriteRootWorkspacePackageJson(
   // rewrite package.json — `projectPath` IS the workspace root here, so
   // `workspaceContext.rootDir` matches it; sanitizer resolves
   // sibling-package paths against `projectPath`.
-  rewriteMonorepoProject(
-    projectPath,
-    packageManager,
+  rewriteMonorepoProject(projectPath, packageManager, {
+    packageManagerVersion: pnpmVersion,
     skipStagedMigration,
-    undefined,
-    undefined,
-    pnpmVersion,
     catalogDependencyResolver,
-    packages
+    workspaceContext: packages
       ? {
           rootDir: projectPath,
           packages,
@@ -1369,9 +1366,9 @@ export function rewriteRootWorkspacePackageJson(
           retainedImportDependencies,
         }
       : undefined,
-    true,
+    deferLazyPluginWrapping: true,
     supportCatalog,
-  );
+  });
 }
 
 export function readPnpmWorkspaceCatalogDependencyResolver(
