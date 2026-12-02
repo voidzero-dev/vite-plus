@@ -4,6 +4,10 @@
 Reusing Vite Task's cache across GitHub Actions runs is experimental. Test and measure it in your project before relying on it in CI.
 :::
 
+::: tip Remote Caching vs GitHub Actions Cache
+This guide snapshots the entire `node_modules/.vite/task-cache` directory once per job with `actions/cache`, which needs no external server. If that archive grows large, if jobs only need a subset of cached tasks, or if you run outside GitHub Actions, see [Remote Caching](/guide/remote-caching), which fetches and uploads individual task entries over HTTP.
+:::
+
 Vite Task stores task results in `node_modules/.vite/task-cache` at the workspace root. Restore that directory in later GitHub Actions runs so Vite Task can reuse previous task results.
 
 GitHub Actions cache and Vite Task make separate decisions:
