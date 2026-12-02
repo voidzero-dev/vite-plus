@@ -135,6 +135,14 @@ async fn fetch_main_metadata(
         Error::Setup(format!("Failed to fetch package metadata from {main_url}: {e}").into())
     })?;
 
+    // The version becomes an install directory name, so it must not be a path.
+    if js_semver::Version::parse(&main_meta.version).is_err() {
+        return Err(Error::Setup(
+            format!("Invalid version {:?} in package metadata from {main_url}", main_meta.version)
+                .into(),
+        ));
+    }
+
     Ok(main_meta)
 }
 
