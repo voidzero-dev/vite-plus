@@ -33,7 +33,7 @@ export const VITE_CONFIG_FILES = [
   'vite.config.cts',
 ] as const;
 
-export const VITEST_VERSION = '5.1.2';
+export const VITEST_VERSION = '5.2.0-beta.3';
 
 // `vp migrate` sets this variable for its installs and applies the agent choice
 // itself. A `vp config` call from a project lifecycle script then does nothing:

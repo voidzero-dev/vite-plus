@@ -19,6 +19,8 @@ $ vp test run
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  5 transformed · saved to .test-cache/injected
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -43,6 +45,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  5 transformed · saved to .test-cache/injected
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -70,6 +74,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  5 transformed · saved to .test-cache/injected
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -95,6 +101,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  5 transformed · saved to .test-cache/injected
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -126,6 +134,8 @@ $ vp test run ○ cache miss: 'src/value.ts' modified, executing
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  1 from disk, 4 transformed
    Start at  <time>
    Duration  <duration> (<timing>)
 ```

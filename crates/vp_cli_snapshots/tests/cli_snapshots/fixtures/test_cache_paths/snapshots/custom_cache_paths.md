@@ -14,11 +14,13 @@ $ vp test run
 
  RUN  <version> <workspace>
 
- ✓  project-cache  src/cache.test.ts (1 test) <duration>
- ✓  root-cache  src/cache.test.ts (1 test) <duration>
+ ✓  project-cache  custom/project-cache.test.ts (1 test) <duration>
+ ✓  root-cache  custom/root-cache.test.ts (1 test) <duration>
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  3 transformed · saved to .test-cache/project
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -40,11 +42,13 @@ $ vp test run ◉ cache hit, replaying
 
  RUN  <version> <workspace>
 
- ✓  project-cache  src/cache.test.ts (1 test) <duration>
- ✓  root-cache  src/cache.test.ts (1 test) <duration>
+ ✓  project-cache  custom/project-cache.test.ts (1 test) <duration>
+ ✓  root-cache  custom/root-cache.test.ts (1 test) <duration>
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  3 transformed · saved to .test-cache/project
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -69,11 +73,13 @@ $ vp test run ◉ cache hit, replaying
 
  RUN  <version> <workspace>
 
- ✓  project-cache  src/cache.test.ts (1 test) <duration>
- ✓  root-cache  src/cache.test.ts (1 test) <duration>
+ ✓  project-cache  custom/project-cache.test.ts (1 test) <duration>
+ ✓  root-cache  custom/root-cache.test.ts (1 test) <duration>
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  3 transformed · saved to .test-cache/project
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -98,11 +104,13 @@ $ vp test run ◉ cache hit, replaying
 
  RUN  <version> <workspace>
 
- ✓  project-cache  src/cache.test.ts (1 test) <duration>
- ✓  root-cache  src/cache.test.ts (1 test) <duration>
+ ✓  project-cache  custom/project-cache.test.ts (1 test) <duration>
+ ✓  root-cache  custom/root-cache.test.ts (1 test) <duration>
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  3 transformed · saved to .test-cache/project
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -131,11 +139,13 @@ $ vp test run ○ cache miss: 'src/value.ts' modified, executing
 
  RUN  <version> <workspace>
 
- ✓  project-cache  src/cache.test.ts (1 test) <duration>
- ✓  root-cache  src/cache.test.ts (1 test) <duration>
+ ✓  project-cache  custom/project-cache.test.ts (1 test) <duration>
+ ✓  root-cache  custom/root-cache.test.ts (1 test) <duration>
 
  Test Files  2 passed (2)
       Tests  2 passed (2)
+       Seed  <seed>
+      Cache  3 transformed
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
