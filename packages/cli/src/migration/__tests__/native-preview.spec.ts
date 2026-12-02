@@ -472,6 +472,86 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(library, 'utf8')).toBe(nativeConfig);
   });
 
+  it('keeps a config function that returns a local defineConfig under review', () => {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    write('packages/library/package.json', { name: 'library' });
+    const library = write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    // The local function selects the classic generator, which TypeScript 7 cannot run.
+    write(
+      'packages/app/vite.config.ts',
+      [
+        "const defineConfig = (config) => ({ ...config, pack: { dts: { generator: 'tsc' } } });",
+        'export default () => { const dev = false; return defineConfig({ build: { minify: !dev } }); };',
+      ].join('\n'),
+    );
+
+    expect(migrate('library', 'app')).toEqual({
+      changed: false,
+      warnings: [
+        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        expect.stringMatching(
+          /^Review packages\/library\/vite\.config\.ts\. It loads the same TypeScript compiler as packages\/app\/vite\.config\.ts/,
+        ),
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(library, 'utf8')).toBe(nativeConfig);
+  });
+
+  // The root config builds the root and an inheriting member with its own compiler.
+  // The root compiler needs review because of the app config.
+  function writeSharedRootConfig(isolated: JsonObject) {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    const config = write('vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    write(
+      'packages/app/vite.config.ts',
+      'export default { pack: { dts: { generator: choice } } };',
+    );
+    const member = write('packages/isolated/package.json', {
+      name: 'isolated',
+      devDependencies: { typescript: '6.0.3', 'vite-plus': '^1.6.0' },
+      ...isolated,
+    });
+    return { pkg, manifest, config, member };
+  }
+
+  it('reports only the classic rewrite of a shared config that a reviewed compiler loads', () => {
+    const { pkg, manifest, config } = writeSharedRootConfig({
+      peerDependencies: { typescript: '^5 || ^6' },
+    });
+
+    expect(migrate('app', 'isolated')).toEqual({
+      changed: true,
+      warnings: [
+        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        expect.stringMatching(/^Changed vite\.config\.ts to build declarations with the classic/),
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
+  it('asks for a TypeScript 7 upgrade when another user of the shared config upgrades', () => {
+    const { pkg, manifest, config, member } = writeSharedRootConfig({});
+
+    const result = migrate('app', 'isolated');
+    expect(result).toEqual({
+      changed: true,
+      warnings: [
+        expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/),
+        `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json now builds vite.config.ts with typescript@${upgraded}.`,
+      ],
+    });
+    expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+    expect(readJsonFile(member)).toMatchObject({ devDependencies: { typescript: upgraded } });
+  });
+
   it.each([
     [
       'reports a tsconfig without declaration maps',

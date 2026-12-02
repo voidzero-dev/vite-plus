@@ -415,16 +415,6 @@ export function migrateNativePreviewPack(
   if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
   }
-  // A reviewed compiler keeps its version, so the other configs that load it keep
-  // the preview and can fail to build declarations. Name each of them.
-  for (const { compiler, pack } of nativePacks) {
-    const reviewed = reviewedBy.get(compiler);
-    if (reviewed !== undefined && !reviewFiles.has(pack.file)) {
-      warnings.push(
-        `Review ${displayRelative(pack.file, workspace.rootDir)}. It loads the same TypeScript compiler as ${displayRelative(reviewed, workspace.rootDir)}, which needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT}, or keep TypeScript 6 or older and select generator: 'tsc'.`,
-      );
-    }
-  }
   // One config builds every package that loads it, so they must use one generator.
   for (let selectionChanged = true; selectionChanged;) {
     selectionChanged = false;
@@ -472,6 +462,33 @@ export function migrateNativePreviewPack(
     warnings.push(
       `Review ${config}. Keep TypeScript 6 or older and select generator: 'tsc', because ${reason}.`,
     );
+  }
+  // A reviewed compiler keeps its version, so the other `tsgo` configs that load it
+  // keep the preview and can fail to build declarations. Name each of them after the
+  // final generator and compiler decisions. A config that migration changed to `tsc`,
+  // or reported for classic TypeScript, already has its own message.
+  for (const { compiler, pack } of nativePacks) {
+    const reviewed = reviewedBy.get(compiler);
+    if (reviewed === undefined || reviewFiles.has(pack.file) || classicConfigs.has(pack.file)) {
+      continue;
+    }
+    const config = displayRelative(pack.file, workspace.rootDir);
+    const reviewedConfig = displayRelative(reviewed, workspace.rootDir);
+    // Another package can build the same config with an upgraded compiler. Then
+    // the config must keep `tsgo`, and only this compiler can change.
+    const upgradedUser = nativePacks.find(
+      (entry) => entry.pack.file === pack.file && upgrades.has(entry.compiler),
+    );
+    if (upgradedUser) {
+      const manifest = displayRelative(compiler.file, workspace.rootDir);
+      warnings.push(
+        `Review ${config}. It loads the TypeScript compiler of ${manifest}, which also builds ${reviewedConfig} and needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT} in ${manifest}. Keep generator: 'tsgo', because ${displayRelative(upgradedUser.compiler.file, workspace.rootDir)} now builds ${config} with typescript@${TYPESCRIPT}.`,
+      );
+    } else {
+      warnings.push(
+        `Review ${config}. It loads the same TypeScript compiler as ${reviewedConfig}, which needs review, so migration kept ${PREVIEW}. Install typescript@${TYPESCRIPT}, or keep TypeScript 6 or older and select generator: 'tsc'.`,
+      );
+    }
   }
   const removePreview = new Set<Project>();
   for (const [compiler, owners] of candidates) {
