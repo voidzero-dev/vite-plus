@@ -1279,36 +1279,15 @@ async fn env_forbidden_shim_error(tool: &str) -> Option<Error> {
 
 /// Resolve version with caching.
 pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveCacheEntry, String> {
-    // Fast-path: VP_NODE_VERSION env var set by `vp env use`
-    // Skip all disk I/O for cache when session override is active
-    if let Some(env_version) = vp_shared::EnvConfig::get().node_version.as_deref() {
-        let env_version = env_version.trim();
-        if !env_version.is_empty() {
-            let provider = vp_js_runtime::NodeProvider::new();
-            let version = config::resolve_version_alias(env_version, &provider)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(ResolveCacheEntry {
-                version,
-                source: config::VERSION_ENV_VAR.to_string(),
-                project_root: None,
-                resolved_at: cache::now_timestamp(),
-                version_file_mtime: 0,
-                source_path: None,
-                is_range: false,
-            });
-        }
-    }
-
-    // Fast-path: session version file written by `vp env use`
-    if let Some(session_version) = config::read_session_version().await {
+    // Fast-path: a session override from `vp env use` skips the cache entirely.
+    if let Some(session) = config::resolve_session_version().await.map_err(|e| e.to_string())? {
         return Ok(ResolveCacheEntry {
-            version: session_version,
-            source: config::SESSION_VERSION_FILE.to_string(),
+            version: session.version,
+            source: session.source.to_string(),
             project_root: None,
             resolved_at: cache::now_timestamp(),
             version_file_mtime: 0,
-            source_path: None,
+            source_path: session.source_path.map(|path| path.as_path().display().to_string()),
             is_range: false,
         });
     }
