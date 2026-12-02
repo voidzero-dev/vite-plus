@@ -1,0 +1,10 @@
+[[case]]
+name = "command_staged_long_paths"
+vp = "local"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["node", "generate.mjs"], snapshot = false },
+  { argv = ["git", "add", "--", "entry *.json"], snapshot = false },
+  { argv = ["vp", "staged", "--relative", "--quiet", "--no-stash"], comment = "Keep paths independent of the temporary checkout directory." },
+  { argv = ["git", "-c", "core.whitespace=trailing-space", "diff", "--cached", "--check"], comment = "The formatter removed trailing whitespace from every staged file." },
+]
