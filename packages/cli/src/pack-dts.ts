@@ -5,7 +5,10 @@
  * `typescript`, select the `tsrs` generator with the `tsrs` package that
  * `vite-plus` ships for `vp lint` and `vp check`. Upstream reports "TypeScript
  * is not installed" in that case, so builds that work today are unchanged.
- * Every other case keeps the upstream selection. See
+ * An explicit `tsgo` generator instead keeps upstream selection, but points
+ * `tsgo.moduleUrl` at the packed project's `typescript` when only that
+ * compiler supports native declarations and the plugin's own resolution does
+ * not. Every other case keeps the upstream selection. See
  * `rfcs/tsdown-native-declarations.md`.
  */
 
@@ -46,6 +49,7 @@ export interface DtsGeneratorOptions {
   /** Deprecated alias of `tsc.vue`. */
   vue?: unknown;
   tsrs?: { moduleUrl?: string };
+  tsgo?: { moduleUrl?: string };
 }
 
 /** The resolved tsdown config fields that the selection reads. */
@@ -58,6 +62,18 @@ export interface DtsGeneratorConfig<T extends DtsGeneratorOptions> {
 export interface DtsGeneratorEnvironment {
   /** Returns the path of `typescript` as the declaration plugin resolves it, if it resolves. */
   resolveTypeScript(): string | undefined;
+  /**
+   * Returns the path of `typescript` as the packed project resolves it from `cwd`, if it
+   * resolves. The project can resolve a different instance than the plugin: pnpm provisions
+   * one core peer instance per distinct `typescript` version in the workspace.
+   */
+  resolveProjectTypeScript(cwd: string): string | undefined;
+  /**
+   * Whether the `typescript` at `typescriptPath` exposes the declaration emit API that the
+   * `tsgo` generator loads, mirroring the plugin's `tryLoadTsgoApi` check. TypeScript 6 and
+   * the CLI-only 7.0 line do not.
+   */
+  supportsTsgoDeclarations(typescriptPath: string): boolean;
   /** Returns the `file://` URL of the `tsrs` package that `vite-plus` ships. */
   tsrsModuleUrl(): string;
 }
@@ -88,10 +104,60 @@ export function createDtsGeneratorEnvironment(): DtsGeneratorEnvironment {
       }
       return undefined;
     },
+    resolveProjectTypeScript(cwd: string) {
+      const require = createRequire(path.join(cwd, 'package.json'));
+      for (const specifier of ['typescript', 'typescript/package.json']) {
+        try {
+          return require.resolve(specifier);
+        } catch {
+          // Try the next specifier. TypeScript 7 may not export `package.json`.
+        }
+      }
+      return undefined;
+    },
+    supportsTsgoDeclarations(typescriptPath) {
+      return typeScriptSupportsTsgoDeclarations(typescriptPath);
+    },
     tsrsModuleUrl() {
       return pathToFileURL(resolveBundled('tsrs')).href;
     },
   };
+}
+
+/**
+ * Whether the `typescript` package that `typescriptPath` belongs to exposes the
+ * declaration emit API the `tsgo` generator needs. Mirrors the bundled
+ * plugin's `tryLoadTsgoApi`: resolve `typescript/async` from the compiler and
+ * check `Program.prototype.getDeclarationEmit`. TypeScript 6 does not export
+ * `typescript/async`; the CLI-only TypeScript 7.0 exports it without the API.
+ */
+export function typeScriptSupportsTsgoDeclarations(typescriptPath: string): boolean {
+  let apiPath: string | undefined;
+  try {
+    apiPath = createRequire(typescriptPath).resolve('typescript/async');
+  } catch {
+    return false;
+  }
+  const api: unknown = createRequire(import.meta.url)(apiPath);
+  if (typeof api !== 'object' || api === null || !('Program' in api)) {
+    return false;
+  }
+  // `Program` is a class, so `typeof` reports `function`, not `object`.
+  const program: unknown = api.Program;
+  if (
+    (typeof program !== 'object' && typeof program !== 'function') ||
+    program === null ||
+    !('prototype' in program)
+  ) {
+    return false;
+  }
+  const prototype: unknown = program.prototype;
+  return (
+    (typeof prototype === 'object' || typeof prototype === 'function') &&
+    prototype !== null &&
+    'getDeclarationEmit' in prototype &&
+    typeof prototype.getDeclarationEmit === 'function'
+  );
 }
 
 /** The version of the `tsrs` package that `vite-plus` ships. */
@@ -142,6 +208,40 @@ function withTsrsModuleUrl<T extends DtsGeneratorOptions>(dts: T, env: DtsGenera
 }
 
 /**
+ * Points an explicit `tsgo` generator at the packed project's `typescript` when only that
+ * compiler supports native declarations.
+ *
+ * The declaration plugin resolves `typescript` from its own core instance, so a task
+ * synthesized by `vp run` from the workspace root, or a root `vp pack` run inside a
+ * package, loads the root compiler while the package's own `vp pack` loads its own
+ * (pnpm provisions one core peer instance per `typescript` version). `vp migrate` upgrades
+ * the package that supplies the compiler, so follow the project when its compiler works
+ * and the plugin's does not. A user `tsgo.moduleUrl` and a compiler without the
+ * declaration API stay untouched.
+ */
+function withProjectTsgoModuleUrl<T extends DtsGeneratorOptions>(
+  config: DtsGeneratorConfig<T>,
+  dts: T,
+  env: DtsGeneratorEnvironment,
+): T {
+  if (dts.tsgo?.moduleUrl !== undefined) {
+    return dts;
+  }
+  const projectTypeScript = env.resolveProjectTypeScript(dts.cwd ?? config.cwd);
+  if (projectTypeScript === undefined) {
+    return dts;
+  }
+  const coreTypeScript = env.resolveTypeScript();
+  if (coreTypeScript === projectTypeScript || !env.supportsTsgoDeclarations(projectTypeScript)) {
+    return dts;
+  }
+  if (coreTypeScript !== undefined && env.supportsTsgoDeclarations(coreTypeScript)) {
+    return dts;
+  }
+  return { ...dts, tsgo: { ...dts.tsgo, moduleUrl: pathToFileURL(projectTypeScript).href } };
+}
+
+/**
  * Selects the declaration generator for one resolved tsdown config.
  *
  * Throws when Vite+ would select `tsrs` but the config sets compiler options
@@ -161,6 +261,9 @@ export function selectDtsGenerator<T extends DtsGeneratorOptions>(
       dts: withTsrsModuleUrl(dts, env),
       bundled: dts.tsrs?.moduleUrl === undefined,
     };
+  }
+  if (dts.generator === 'tsgo') {
+    return { kind: 'unchanged', dts: withProjectTsgoModuleUrl(config, dts, env) };
   }
   if (dts.generator !== undefined || usesCustomLanguages(dts)) {
     return { kind: 'unchanged', dts };
