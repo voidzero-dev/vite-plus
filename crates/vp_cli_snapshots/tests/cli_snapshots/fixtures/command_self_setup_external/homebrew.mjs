@@ -762,6 +762,13 @@ try {
     1,
   );
   assert.ok(diagnostic.stdout.includes('CLI dependencies'));
+  const configFile = path.join(unauthenticated.VP_HOME, 'config.json');
+  await run(publicVp, ['env', 'off'], unauthenticated);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).nodeShimMode, 'system_first');
+  await run(publicVp, ['env', 'on', 'pnpm'], unauthenticated);
+  const modes = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  assert.equal(modes.nodeShimMode, 'system_first');
+  assert.equal(modes.packageManagerShimModes.pnpm, 'managed');
   const checkAfterFailure = await run(publicVp, ['upgrade', '--check'], unauthenticated);
   assert.ok(
     (checkAfterFailure.stdout + checkAfterFailure.stderr).includes(

@@ -352,7 +352,11 @@ fn is_homebrew_recovery_command(args: &[String]) -> bool {
             args.command,
             Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. })
                 | Some(cli::Commands::Env(cli::EnvArgs {
-                    command: Some(cli::EnvSubcommands::Doctor { .. }),
+                    command: Some(
+                        cli::EnvSubcommands::Doctor { .. }
+                            | cli::EnvSubcommands::On { .. }
+                            | cli::EnvSubcommands::Off { .. },
+                    ),
                 }))
         )
 }
@@ -715,6 +719,8 @@ mod tests {
         for args in [
             s(&["vp", "env", "doctor"]),
             s(&["vp", "-C", "project", "env", "doctor", "node"]),
+            s(&["vp", "env", "off"]),
+            s(&["vp", "env", "on", "pnpm"]),
             s(&["vp", "-Cproject", "implode", "--yes"]),
             s(&["vp", "-C=project", "upgrade", "--check"]),
             s(&["/brew/bin/vp", "upgrade", "--rollback"]),
