@@ -41,6 +41,7 @@ Print the resolved values, with sensitive values masked
 
 Options:
   --env <name>       Environment to load, such as production (@currentEnv takes priority)
+  --mode <name>      Vite mode for viteMode() in .env.schema, as in vp build --mode
   --format <format>  Output format
   --reveal           Print sensitive values in plaintext
   -h, --help         Show this help message

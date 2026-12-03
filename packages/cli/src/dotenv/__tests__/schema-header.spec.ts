@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ModeCheck } from '../schema-header.ts';
 import {
+  addModeEnvironment,
   adoptVitePlusSchemaHeader,
   currentEnvVariable,
+  environmentNames,
+  followsViteMode,
   modeMismatchWarning,
 } from '../schema-header.ts';
 
@@ -67,49 +71,107 @@ describe('currentEnvVariable', () => {
   });
 });
 
-describe('modeMismatchWarning', () => {
-  const build = { defaultMode: 'production', command: 'build' };
+describe('addModeEnvironment', () => {
+  const adopted = adoptVitePlusSchemaHeader(INIT_SCHEMA);
 
-  it('stays quiet for the default mode and for a matching environment', () => {
-    expect(
-      modeMismatchWarning({
-        ...build,
-        mode: 'production',
-        currentEnvVariable: 'APP_ENV',
-        currentEnvValue: 'development',
-      }),
-    ).toBeUndefined();
-    expect(
-      modeMismatchWarning({
-        ...build,
-        mode: 'staging',
-        currentEnvVariable: 'APP_ENV',
-        currentEnvValue: 'staging',
-      }),
-    ).toBeUndefined();
+  it('adds @currentEnv and an APP_ENV item that follows the Vite mode', () => {
+    const schema = addModeEnvironment(adopted, ['development', 'production', 'test', 'staging']);
+
+    expect(currentEnvVariable(schema)).toBe('APP_ENV');
+    expect(followsViteMode(schema)).toBe(true);
+    expect(schema).toContain(
+      '# ----------\n\n# The environment, which selects the .env.[env] files to load.',
+    );
+    expect(schema).toContain(
+      '# @public @type=enum(development, production, test, staging)\nAPP_ENV=fallback(viteMode(), development)\n\n# @type=url\nAPI_URL=\n',
+    );
   });
 
-  it('names the variable to set when the mode and the environment differ', () => {
+  it('keeps a schema that selects its environment or cannot call viteMode()', () => {
+    const withCurrentEnv = adopted.replace('# ----------', '# @currentEnv=$NODE_ENV\n# ----------');
+    expect(addModeEnvironment(withCurrentEnv, ['development'])).toBe(withCurrentEnv);
+    const withItem = `${adopted}APP_ENV=development\n`;
+    expect(addModeEnvironment(withItem, ['development'])).toBe(withItem);
+    expect(addModeEnvironment(INIT_SCHEMA, ['development'])).toBe(INIT_SCHEMA);
+  });
+});
+
+describe('environmentNames', () => {
+  it('lists the default modes, then the environments of .env files', () => {
     expect(
-      modeMismatchWarning({
-        ...build,
-        mode: 'staging',
-        currentEnvVariable: 'APP_ENV',
-        currentEnvValue: 'development',
-      }),
-    ).toBe(
-      'Vite mode "staging" does not select the varlock environment: APP_ENV is "development", and the values varlock resolves override the ones Vite reads from .env.staging. Run `APP_ENV=staging vp build` to load .env.staging through the schema.',
+      environmentNames([
+        '.env',
+        '.env.local',
+        '.env.schema',
+        '.env.example',
+        '.env.staging',
+        '.env.qa.local',
+        '.env.production',
+        'package.json',
+      ]),
+    ).toEqual(['development', 'production', 'test', 'qa', 'staging']);
+  });
+});
+
+describe('modeMismatchWarning', () => {
+  const build: Pick<ModeCheck, 'defaultMode' | 'command'> = {
+    defaultMode: 'production',
+    command: 'build',
+  };
+  const check = (overrides: Partial<ModeCheck>): string | undefined =>
+    modeMismatchWarning({
+      ...build,
+      mode: 'production',
+      currentEnvVariable: 'APP_ENV',
+      currentEnvValue: 'development',
+      followsMode: false,
+      modeFileExists: false,
+      setInEnvironment: false,
+      viteModeValue: undefined,
+      ...overrides,
+    });
+
+  it('stays quiet when the environment matches the mode', () => {
+    expect(check({ mode: 'staging', currentEnvValue: 'staging' })).toBeUndefined();
+  });
+
+  it('checks the default mode only when Vite would read .env.[mode]', () => {
+    expect(check({})).toBeUndefined();
+    expect(check({ modeFileExists: true })).toContain(
+      'Vite mode "production" does not select the varlock environment: APP_ENV is "development", so varlock does not load .env.production',
+    );
+    // A variable set for this run chooses the environment on purpose.
+    expect(check({ modeFileExists: true, setInEnvironment: true })).toBeUndefined();
+  });
+
+  it('suggests viteMode() or a variable when the schema does not follow the mode', () => {
+    expect(check({ mode: 'staging' })).toBe(
+      'Vite mode "staging" does not select the varlock environment: APP_ENV is "development", so varlock does not load .env.staging, and its values override the ones Vite reads from that file. To follow the Vite mode, set `APP_ENV=fallback(viteMode(), development)` in .env.schema, or run `APP_ENV=staging vp build`.',
+    );
+  });
+
+  it('names why the environment does not follow viteMode()', () => {
+    const staging = { mode: 'staging', followsMode: true, viteModeValue: 'staging' };
+    expect(check({ ...staging, setInEnvironment: true })).toContain(
+      'APP_ENV is "development" in the environment, which takes priority over viteMode()',
+    );
+    expect(check(staging)).toContain(
+      'APP_ENV is "development" from an env file or an earlier source in .env.schema',
+    );
+    expect(check({ ...staging, viteModeValue: undefined })).toContain(
+      'viteMode() returns nothing, because Vite did not start through vp dev, vp build, vp preview, or vp test',
+    );
+    expect(check({ ...staging, viteModeValue: 'production' })).toContain(
+      'viteMode() returns "production" from the command line, and `mode` in vite.config.ts does not change it',
     );
   });
 
   it('points to @currentEnv when the schema has none', () => {
     expect(
-      modeMismatchWarning({
-        ...build,
-        mode: 'staging',
-        currentEnvVariable: undefined,
-        currentEnvValue: undefined,
-      }),
-    ).toContain('Use `@currentEnv` in the schema');
+      check({ mode: 'staging', currentEnvVariable: undefined, currentEnvValue: undefined }),
+    ).toContain('add `@currentEnv=$APP_ENV` and `APP_ENV=fallback(viteMode(), development)`');
+    expect(
+      check({ currentEnvVariable: undefined, currentEnvValue: undefined, modeFileExists: true }),
+    ).toContain('.env.schema has no @currentEnv, so varlock does not load .env.production');
   });
 });
