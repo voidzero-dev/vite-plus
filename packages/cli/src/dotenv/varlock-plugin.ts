@@ -5,6 +5,7 @@
 import type { CodeGenContext } from 'varlock/plugin-lib';
 import { plugin } from 'varlock/plugin-lib';
 
+import { VITE_MODE_ENV, VITE_MODE_FUNCTION } from './schema-header.ts';
 import { addVitePlusDotenvTypes } from './typegen.ts';
 
 /**
@@ -20,5 +21,19 @@ plugin.registerCodeGenerator({
       throw new Error('This varlock version has no built-in @generateTsTypes generator.');
     }
     return addVitePlusDotenvTypes(await typescript.generate(ctx));
+  },
+});
+
+/**
+ * `viteMode()` resolves to the Vite mode of the `vp dev`, `vp build`,
+ * `vp preview`, or `vp test` command that loads the schema, and to nothing
+ * outside them. `APP_ENV=fallback(viteMode(), development)` then selects the
+ * environment from the mode, below values from the environment and env files.
+ */
+plugin.registerResolverFunction({
+  name: VITE_MODE_FUNCTION,
+  description: 'The Vite mode of the vp command that loads the schema',
+  resolve() {
+    return process.env[VITE_MODE_ENV] || undefined;
   },
 });

@@ -4333,6 +4333,7 @@ export declare function documentationUrl(path: string): string;
 export interface DotenvArgs {
   command: 'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec';
   env?: string;
+  mode?: string;
   format: 'env' | 'json' | 'shell';
   reveal: boolean;
   key?: string;
