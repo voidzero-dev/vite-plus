@@ -9,7 +9,7 @@ A plain `.env.example` goes stale the moment someone adds a variable. Vite+ repl
 ```env-spec [.env.schema]
 # @defaultSensitive=false
 # @currentEnv=$APP_ENV
-# @generateTsTypes(path='env.d.ts')
+# @generateTsTypes(path='env.d.ts', importMetaEnv=none)
 # ---
 
 # @type=enum(development, preview, production, test)
@@ -41,9 +41,14 @@ Run `vp dotenv init` in a project that already has `.env` files:
 vp dotenv init
 ```
 
-`init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema and mark each secret with `@sensitive`.
+`init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema and mark each secret with `@sensitive`. In a project with a `package.json`, `init` also adds `@generateTsTypes(path=env.d.ts)`. Add `importMetaEnv=none` to it. Otherwise the generated types add every variable to `import.meta.env`, sensitive ones included, but Vite exposes only `VITE_*` variables there.
 
-`varlock init` also adds `varlock` to the `dependencies` in `package.json`. Keep it, at the version that Vite+ bundles (`vp --version` lists it): TypeScript resolves `varlock/env` from your project to apply the generated `ENV` types, and package managers share one copy when the versions match. `vp dotenv init` prints a reminder with the version when it sees the new dependency.
+`varlock init` also adds `varlock` to the `dependencies` in `package.json`. Keep it if TypeScript code reads `ENV`. `ENV` gets its keys only from the types that `@generateTsTypes` writes. Those types extend the `varlock/env` module, and TypeScript must resolve that module from your project. With pnpm, the copy that Vite+ bundles is not visible from your project, so every `ENV` property is a type error. Keep the dependency at the version that Vite+ bundles (`vp --version` lists it), for two reasons:
+
+- With the same version, the package manager installs one copy, so `ENV` from `vite-plus/env` gets the generated types.
+- The Vite integration runs the varlock CLI that it finds in your project's `node_modules/.bin`, and it reads the output of that CLI. Another version can change that output.
+
+`vp dotenv init` prints a reminder with the version when it sees the new dependency. If no TypeScript code reads `ENV`, for example in a JavaScript project, you can remove the dependency. Vite+ then uses its bundled varlock everywhere.
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
@@ -65,12 +70,12 @@ A schema is a `.env` file with JSDoc-style comments. Lines above `# ---` hold ro
 
 Common root decorators:
 
-| Decorator                                    | Meaning                                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `@defaultSensitive=false`                    | Variables are public unless marked `@sensitive`. Use `true` to flip the default.   |
-| `@defaultSensitive=inferFromPrefix('VITE_')` | Vite compatibility: `VITE_*` is public, everything else is sensitive.              |
-| `@currentEnv=$APP_ENV`                       | The variable that selects the environment, and so which `.env.[env]` files load.   |
-| `@generateTsTypes(path='env.d.ts')`          | Write a type declaration for `ENV` on every load. Add the file to `tsconfig.json`. |
+| Decorator                                               | Meaning                                                                                                                                               |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@defaultSensitive=false`                               | Variables are public unless marked `@sensitive`. Use `true` to flip the default.                                                                      |
+| `@defaultSensitive=inferFromPrefix('VITE_')`            | Vite compatibility: `VITE_*` is public, everything else is sensitive.                                                                                 |
+| `@currentEnv=$APP_ENV`                                  | The variable that selects the environment, and so which `.env.[env]` files load.                                                                      |
+| `@generateTsTypes(path='env.d.ts', importMetaEnv=none)` | Write a type declaration for `ENV` on every load. Add the file to `tsconfig.json`. `importMetaEnv=none` leaves `import.meta.env` to Vite's own types. |
 
 Common item decorators:
 
