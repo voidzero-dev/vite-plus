@@ -32,7 +32,7 @@ This RFC does not design a new lint or format API. The design work below is for 
 
 ### Current status
 
-Bundled versions come from `pnpm-workspace.yaml`: oxlint 1.94.0 and oxfmt 0.79.0.
+Bundled versions come from `pnpm-workspace.yaml`: oxlint 1.96.0 and oxfmt 0.81.0.
 
 | Entry                        | Source file                            | Runtime exports today                              | Upstream runtime exports                         |
 | ---------------------------- | -------------------------------------- | -------------------------------------------------- | ------------------------------------------------ |
@@ -43,7 +43,7 @@ Bundled versions come from `pnpm-workspace.yaml`: oxlint 1.94.0 and oxfmt 0.79.0
 
 Facts that follow from the table:
 
-- Oxlint 1.94.0 has no programmatic lint function. Its main entry exports `defineConfig` and types. `vite-plus/lint` therefore has nothing more to re-export today. When Oxlint adds a lint function, `vite-plus/lint` re-exports it unchanged.
+- Oxlint 1.96.0 has no programmatic lint function. Its main entry exports `defineConfig` and types. `vite-plus/lint` therefore has nothing more to re-export today. When Oxlint adds a lint function, `vite-plus/lint` re-exports it unchanged.
 - `vite-plus/lint` omits `defineConfig` on purpose. The comment in `packages/cli/src/lint.ts` says that Vite+ users should use `defineConfig()` from `vite-plus`. Lint settings go in the `lint` block of `vite.config.ts`.
 - `vite-plus/fmt` exposes `format(fileName, sourceText, options?)`. It is the one function in Oxfmt's main entry that formats source text and returns the result. The entry omits `defineConfig` and `jsTextToDoc`.
 
@@ -302,6 +302,11 @@ export interface SelectOptions {
   ignoreDependsOn?: boolean;
   /** `true` is `--cache`. `false` is `--no-cache`. Omitted: the config decides. */
   cache?: boolean;
+  /**
+   * CLI: `--remote-cache`. Omitted: `VP_REMOTE_CACHE` decides, then the endpoint
+   * configuration, as in the [remote caching guide](../docs/guide/remote-caching.md).
+   */
+  remoteCache?: 'off' | 'read' | 'read-write';
   /** Run without dependency order. CLI: `--parallel`. */
   parallel?: boolean;
 }
@@ -329,7 +334,7 @@ export interface RunOptions extends ExecOptions, SelectOptions {
 }
 ```
 
-The API omits five CLI flags. `--log` selects a text layout. `--last-details` shows the saved summary of the previous run. `--json` and `--dry-run` become `getTaskGraph()` and `planRun()`. `--remote-cache` is hidden in the CLI while remote caching is unreleased.
+The API omits four CLI flags. `--log` selects a text layout. `--last-details` shows the saved summary of the previous run. `--json` and `--dry-run` become `getTaskGraph()` and `planRun()`.
 
 #### `getTaskGraph()`
 
@@ -495,8 +500,11 @@ export interface StepResult {
   outcome: 'success' | 'failed' | 'error' | 'cancelled';
   /** Present when a process ran and exited. */
   exitCode?: number;
-  /** Absent for a built-in such as `echo`. */
-  cache?: { status: 'hit'; savedMs: number } | { status: 'miss' } | { status: 'disabled' };
+  /** Absent for a built-in such as `echo`. A remote hit downloads the output, then replays it. */
+  cache?:
+    | { status: 'hit'; source: 'local' | 'remote'; savedMs: number }
+    | { status: 'miss' }
+    | { status: 'disabled' };
   /** Present when `outcome` is `'error'`: a spawn failure or a cache failure. */
   error?: { message: string; causes: string[] };
 }
@@ -648,7 +656,7 @@ export interface LintDiagnostic {
   message: string;
   /** The rule, such as `eslint(no-debugger)`. */
   code: string;
-  /** Oxlint's severity name in lower case, such as `warning`. */
+  /** Oxlint's severity name in lower case, such as `error` or `warning`. */
   severity: string;
   url?: string;
   help?: string;
@@ -667,7 +675,7 @@ export interface LintDiagnostic {
 - `diagnostics` holds lint diagnostics. Type check runs through the same Oxlint process, so its diagnostics belong in the same list. This RFC did not verify their shape in the JSON reporter.
 - When no step is enabled, the promise rejects with `ERR_VP_INVALID_OPTION`. The CLI prints "No checks enabled" for that case.
 
-**Lint diagnostics.** `vp check` runs oxlint with `--format=default` today and parses the summary lines. The API runs oxlint with `--format=json` and passes the diagnostics through. The `LintDiagnostic` shape above matches the output of oxlint 1.94.0 for one test run with two warnings. This RFC found no upstream statement about the stability of that format. See open question 5.
+**Lint diagnostics.** `vp check` runs oxlint with `--format=default` today and parses the summary lines. The API runs oxlint with `--format=json` and passes the diagnostics through. The `LintDiagnostic` shape above matches the output of oxlint 1.96.0 for one test run with one error and one warning. This RFC found no upstream statement about the stability of that format. See open question 5.
 
 **Mapping.**
 
