@@ -31,12 +31,12 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
+import type { DotenvOptions } from './dotenv/vite-plugin.ts';
 import {
   detectSchemaRoot,
   dotenvPlugins,
   dotenvProjectPlugins,
   isDotenvEntry,
-  type DotenvOptions,
 } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
 import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';

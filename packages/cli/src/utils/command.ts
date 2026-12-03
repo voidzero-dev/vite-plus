@@ -159,8 +159,8 @@ export async function runCommandCapturingStdout(
   });
   const stopForwarding = options.forwardSignals ? forwardSignalsTo(child) : undefined;
   return new Promise((resolve, reject) => {
-    const stdout: Buffer[] = [];
-    child.stdout?.on('data', (data) => {
+    const stdout: Array<Buffer> = [];
+    child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
     });
     child.on('close', (code, signal) => {
