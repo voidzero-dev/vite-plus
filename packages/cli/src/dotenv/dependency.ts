@@ -1,26 +1,31 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { editJsonFile } from '../utils/json.ts';
 
 /**
- * Pin the `varlock` dependency to the version that Vite+ bundles. `varlock
- * init` runs `<package manager> add varlock`, which saves the latest release
- * with a range, so the project could resolve a second copy. Returns whether
- * `package.json` changed.
+ * Add `varlock` at the version that Vite+ bundles to `dependencies`, before
+ * `varlock init` runs. Without it, `varlock init` runs `<package manager> add
+ * varlock`, which installs the latest release with a range. Returns the
+ * original `package.json` text, so the caller can restore it, or `undefined`
+ * when nothing changed.
  */
-export function pinVarlockDependency(projectDir: string, version: string): boolean {
+export function preseedVarlockDependency(projectDir: string, version: string): string | undefined {
+  const file = path.join(projectDir, 'package.json');
+  if (!fs.existsSync(file)) {
+    return undefined;
+  }
+  const original = fs.readFileSync(file, 'utf8');
   let changed = false;
-  editJsonFile<{ dependencies?: Record<string, string> }>(
-    path.join(projectDir, 'package.json'),
-    (manifest) => {
-      const current = manifest.dependencies?.varlock;
-      if (!current || current === version) {
-        return undefined;
-      }
-      manifest.dependencies = { ...manifest.dependencies, varlock: version };
-      changed = true;
-      return manifest;
-    },
-  );
-  return changed;
+  editJsonFile<{ dependencies?: Record<string, string> }>(file, (manifest) => {
+    if (manifest.dependencies?.varlock) {
+      return undefined;
+    }
+    // Package managers keep `dependencies` sorted when they add one.
+    const entries = Object.entries({ ...manifest.dependencies, varlock: version });
+    manifest.dependencies = Object.fromEntries(entries.toSorted(([a], [b]) => (a < b ? -1 : 1)));
+    changed = true;
+    return manifest;
+  });
+  return changed ? original : undefined;
 }
