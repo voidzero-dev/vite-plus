@@ -50,11 +50,12 @@ try {
     after.trim().split('\n').length < before.trim().split('\n').length,
     'the rebuilt output must be minified',
   );
+  // The second edit checks that the dependency is still watched after the config reloads.
   for (const outDir of ['dist-next', 'dist-final']) {
     await updateConfig('pack-options.ts', `export const outDir = '${outDir}';\n`);
     assert.equal(await readFile(join(outDir, filename), 'utf8'), after);
   }
-  console.log('pack --watch applied the updated minify option');
+  console.log('pack --watch applied the minify change and both outDir changes from the imported file');
 } catch (error) {
   console.error(logs);
   throw error;
