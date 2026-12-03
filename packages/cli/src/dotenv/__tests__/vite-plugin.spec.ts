@@ -30,7 +30,7 @@ const importTime = vi.hoisted(() => ({
 vi.mock('varlock/env', () => {
   importTime.order.push('varlock/env');
   importTime.runtimeTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
-  return {};
+  return { getPreInjectionProcessEnv: () => process.env };
 });
 
 vi.mock('@varlock/vite-integration', () => {
@@ -400,10 +400,16 @@ describe('scanFailureMessage', () => {
 function resolveGuard(
   state: { varlockLastError?: string; varlockLoadedEnv?: unknown },
   run: 'vitest' | 'preview' | 'dev' | 'build' = 'vitest',
-  options: { mode?: string; schemaRoot?: string; warnings?: Array<string> } = {},
+  options: {
+    mode?: string;
+    schemaRoot?: string;
+    warnings?: Array<string>;
+    userEnv?: NodeJS.ProcessEnv;
+  } = {},
 ) {
   const schemaRoot = options.schemaRoot ?? path.join(os.tmpdir(), 'vp-dotenv-no-schema');
-  const plugin = validationGuardPlugin(state as never, schemaRoot);
+  const userEnv = options.userEnv ?? {};
+  const plugin = validationGuardPlugin(state as never, schemaRoot, () => userEnv);
   const config = plugin.config as { handler: (config: UserConfig, env: ConfigEnv) => void };
   config.handler(
     { environments: run === 'vitest' ? { __vitest__: {} } : {} },
@@ -471,18 +477,31 @@ describe('validationGuardPlugin mode check', () => {
       schemaRoot: root,
       warnings,
     })();
-    expect(warnings).toEqual([expect.stringContaining('Run `APP_ENV=staging vp build`')]);
+    expect(warnings).toEqual([expect.stringContaining('or run `APP_ENV=staging vp build`')]);
   });
 
-  it('stays quiet for the default mode and for a matching environment', () => {
+  it('warns for the default mode only when Vite would read .env.[mode]', () => {
     const warnings: Array<string> = [];
+    const build = { mode: 'production', schemaRoot: root, warnings };
+    resolveGuard(loadedAs('development'), 'build', build)();
+    expect(warnings).toEqual([]);
+
+    fs.writeFileSync(path.join(root, '.env.production.local'), 'API_URL=https://example.com\n');
     resolveGuard(loadedAs('development'), 'build', {
-      mode: 'production',
-      schemaRoot: root,
-      warnings,
+      ...build,
+      userEnv: { APP_ENV: 'development' },
     })();
+    expect(warnings).toEqual([]);
+    resolveGuard(loadedAs('development'), 'build', build)();
+    expect(warnings).toEqual([
+      expect.stringContaining('Vite mode "production" does not select the varlock environment'),
+    ]);
+  });
+
+  it('stays quiet for a matching environment', () => {
+    const warnings: Array<string> = [];
     resolveGuard(loadedAs('staging'), 'build', { mode: 'staging', schemaRoot: root, warnings })();
-    resolveGuard(loadedAs('development'), 'vitest', { mode: 'test', schemaRoot: root, warnings })();
+    resolveGuard(loadedAs('test'), 'vitest', { mode: 'test', schemaRoot: root, warnings })();
     expect(warnings).toEqual([]);
   });
 });

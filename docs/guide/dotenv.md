@@ -14,7 +14,7 @@ A plain `.env.example` goes stale the moment someone adds a variable. Vite+ repl
 # ---
 
 # @public @type=enum(development, staging, production, test)
-APP_ENV=development
+APP_ENV=fallback(viteMode(), development)
 
 # @required @type=url
 VITE_API_URL=http://localhost:3000
@@ -26,7 +26,7 @@ API_PORT=3000
 STRIPE_SECRET_KEY=
 ```
 
-`@defaultSensitive=inferFromPrefix('VITE_')` follows the rule of Vite: `VITE_*` variables are public, and all other variables are sensitive. Mark a public variable without the prefix with `@public`, as `APP_ENV` and `API_PORT` show.
+`@defaultSensitive=inferFromPrefix('VITE_')` follows the rule of Vite: `VITE_*` variables are public, and all other variables are sensitive. Mark a public variable without the prefix with `@public`, as `APP_ENV` and `API_PORT` show. `APP_ENV` follows the Vite mode through `viteMode()`, so `vp build` loads `.env.production` as in Vite (see [Vite modes](#vite-modes)).
 
 `.env.schema` is committed to git. Your real values stay in `.env.local`, which is git-ignored. When the project root has a `.env.schema` file, `vp dev`, `vp build`, `vp preview`, and `vp test` load the schema, layer your local values on top, and validate the result before any code runs.
 
@@ -46,10 +46,11 @@ vp dotenv init
 
 `init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema. Make sure that each secret is sensitive, and that each variable for client code is public.
 
-`vp dotenv init` then changes two root decorators that `varlock init` writes:
+`vp dotenv init` then adapts the schema that `varlock init` writes:
 
 - `@generateTsTypes(path=env.d.ts)` becomes `@plugin(vite-plus)` and `@generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)`. The Vite+ generator writes the same types, and also makes them apply to `ENV` from `vite-plus/dotenv`. `importMetaEnv=none` leaves `import.meta.env` to Vite's own types, because Vite exposes only `VITE_*` variables there.
 - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`, so that only `VITE_*` variables are public by default, as in Vite.
+- A schema without `@currentEnv` gets `@currentEnv=$APP_ENV` and an `APP_ENV` item with `fallback(viteMode(), development)`, so that the environment follows the Vite mode. Its enum lists `development`, `production`, `test`, and the environments of your `.env.[env]` files.
 
 Your project needs no `varlock` dependency. Vite+ bundles the CLI and the runtime, and the generated types reach `ENV` through `vite-plus/dotenv`. `varlock init` adds `varlock` to `package.json` by default, but `vp dotenv init` prevents that and leaves `package.json` unchanged. Add `varlock` yourself only in these cases:
 
@@ -108,7 +109,7 @@ Vite+ loads these files from the project root. Later entries override earlier on
 5. `.env.[env].local`: machine-only values for one environment, git-ignored
 6. The process environment: a variable already set in the shell always wins
 
-`[env]` is the value of the variable that `@currentEnv` names. To build for staging with the schema above, set that variable:
+`[env]` is the value of the variable that `@currentEnv` names. With the schema above, it follows the Vite mode, so `vp build --mode staging` loads `.env.staging`. A value that you set wins over the mode:
 
 ```bash
 APP_ENV=staging vp build
@@ -124,20 +125,25 @@ When you change an env file, `vp dev` restarts and loads the new values. A resta
 
 ### Vite modes
 
-Vite's `--mode` flag does not select the varlock environment. Vite still reads `.env.[mode]` files, but the values that varlock resolves override them, because Vite gives the process environment priority. When you run `vp dev`, `vp build`, `vp preview`, or `vp test` with a mode other than the default mode of the command, and the `@currentEnv` variable has a different value, Vite+ prints a warning that names the variable to set.
+varlock selects the environment from the `@currentEnv` variable, not from Vite's mode. Vite still reads `.env.[mode]` files, but the values that varlock resolves override them, because Vite gives the process environment priority. To make the environment follow the mode, give the variable the default `fallback(viteMode(), development)`, as `vp dotenv init` does.
 
-To build or test for one environment, set the variable in a `package.json` script:
+`viteMode()` comes from `@plugin(vite-plus)`. It returns the mode of `vp dev`, `vp build`, `vp preview`, or `vp test`: the `--mode` value, or else the default mode of the command.
 
-```json [package.json]
-{
-  "scripts": {
-    "build:staging": "APP_ENV=staging vp build",
-    "test": "APP_ENV=test vp test"
-  }
-}
-```
+| Command                   | `viteMode()`  | Files that load            |
+| ------------------------- | ------------- | -------------------------- |
+| `vp dev`                  | `development` | `.env.development[.local]` |
+| `vp build`, `vp preview`  | `production`  | `.env.production[.local]`  |
+| `vp test`                 | `test`        | `.env.test[.local]`        |
+| `vp build --mode staging` | `staging`     | `.env.staging[.local]`     |
 
-Run them with `vp run build:staging` and `vp run test`. [`vp run`](/guide/run#environment-variable-prefixes) applies these prefixes on every platform. `vp test` runs Vite in the `test` mode, so it prints no warning, but varlock still uses the `APP_ENV` value from the schema (`development` above). The `test` script makes varlock load `.env.test`. To make `import.meta.env.MODE` match the environment, also pass `--mode`, for example `APP_ENV=staging vp build --mode staging`.
+The mode is only a default. A value from the process environment (`APP_ENV=staging vp build`) or from an env file wins over it, and so does a value that the schema lists before `viteMode()` in `fallback()`. Outside these commands, as in `varlock run` or a script that runs `vite build` directly, `viteMode()` returns nothing and the schema uses the next value. To check the values for one mode, pass the same `--mode` to `vp dotenv check`, `print`, `explain`, `scan`, or `exec`.
+
+Vite+ prints a warning when the mode does not select the varlock environment:
+
+- With a mode that you pass, when the `@currentEnv` variable has another value.
+- With the default mode, when `.env.[mode]` or `.env.[mode].local` exists, because Vite would read it. A variable that you set in the environment for the run turns this warning off.
+
+The warning names what takes priority, or how to make the schema follow the mode. `mode` in `vite.config.ts` does not change `viteMode()`, because Vite+ reads the mode from the command line. Pass `--mode` instead.
 
 ## Using `ENV` in `vite.config.ts`
 
@@ -181,7 +187,7 @@ Validate the resolved values against the schema without printing them, which mak
 vp dotenv check
 ```
 
-`--env <name>` selects an environment when the schema does not use `@currentEnv`. With `@currentEnv`, set its variable instead, for example `APP_ENV=production vp dotenv check`.
+`--mode <name>` sets `viteMode()`, so that the command checks the values that `vp build --mode <name>` uses. `vp dotenv check --mode production` checks the values of `vp build`. `--env <name>` selects an environment when the schema does not use `@currentEnv`. With `@currentEnv`, set its variable instead, for example `APP_ENV=production vp dotenv check`.
 
 Every `vp dotenv` command except `init` fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything.
 
@@ -223,7 +229,7 @@ Run any command with the resolved environment, for scripts and tools that are no
 
 ```bash
 vp dotenv exec -- node scripts/seed.ts
-APP_ENV=production vp dotenv exec -- prisma migrate deploy
+vp dotenv exec --mode production -- prisma migrate deploy
 ```
 
 When output is piped or redirected, sensitive values are redacted from stdout and stderr. Output to a terminal is not redacted.

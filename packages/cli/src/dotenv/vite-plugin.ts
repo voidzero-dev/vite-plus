@@ -14,7 +14,12 @@ import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { pkgRoot } from '../utils/path.ts';
 import { setVarlockIntegrationEnv } from './integration.ts';
 import type { ModeCheck } from './schema-header.ts';
-import { currentEnvVariable, modeMismatchWarning } from './schema-header.ts';
+import {
+  currentEnvVariable,
+  followsViteMode,
+  modeMismatchWarning,
+  VITE_MODE_ENV,
+} from './schema-header.ts';
 import {
   DOTENV_SCHEMA_FILE,
   hasDotenvSchema,
@@ -283,16 +288,21 @@ function loadedValue(state: VarlockLoadState, variable: string): string | undefi
  * installs a dev-server error page instead of exiting. Preview never calls
  * `configureServer`, and tests that never read the invalid value would pass.
  *
- * Also warn when a Vite mode other than the command's default does not match
- * the varlock environment: varlock picks `.env.[env]` files from its
- * `@currentEnv` variable, and its values override Vite's `.env.[mode]` files.
+ * Also warn when the Vite mode does not select the varlock environment:
+ * varlock picks `.env.[env]` files from its `@currentEnv` variable, and its
+ * values override Vite's `.env.[mode]` files (see `modeMismatchWarning`).
+ * `userEnv` returns the environment before varlock added resolved values.
  *
  * The checks run in `configResolved`, after the integration's `config` hook
  * has loaded the schema. `configureVitest` would not run for a root config
  * that only lists file-based projects, because Vitest calls it for runnable
  * projects only.
  */
-export function validationGuardPlugin(state: VarlockLoadState, schemaRoot: string): Plugin {
+export function validationGuardPlugin(
+  state: VarlockLoadState,
+  schemaRoot: string,
+  userEnv: () => NodeJS.ProcessEnv = () => process.env,
+): Plugin {
   let blocked: 'tests' | 'preview' | undefined;
   let modeCommand: Pick<ModeCheck, 'mode' | 'defaultMode' | 'command'> | undefined;
   return {
@@ -326,7 +336,7 @@ export function validationGuardPlugin(state: VarlockLoadState, schemaRoot: strin
           `The env config failed validation, so ${outcome}. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.`,
         );
       }
-      if (modeCommand === undefined || modeCommand.mode === modeCommand.defaultMode) {
+      if (modeCommand === undefined) {
         return;
       }
       // A schema at `varlock.loadPath` is not read here, so its header is unknown.
@@ -334,11 +344,19 @@ export function validationGuardPlugin(state: VarlockLoadState, schemaRoot: strin
       if (!fs.existsSync(schemaFile)) {
         return;
       }
-      const variable = currentEnvVariable(fs.readFileSync(schemaFile, 'utf8'));
+      const schema = fs.readFileSync(schemaFile, 'utf8');
+      const variable = currentEnvVariable(schema);
+      const { mode } = modeCommand;
       const warning = modeMismatchWarning({
         ...modeCommand,
         currentEnvVariable: variable,
         currentEnvValue: variable === undefined ? undefined : loadedValue(state, variable),
+        followsMode: followsViteMode(schema),
+        modeFileExists: [`.env.${mode}`, `.env.${mode}.local`].some((file) =>
+          fs.existsSync(path.join(schemaRoot, file)),
+        ),
+        setInEnvironment: variable !== undefined && userEnv()[variable] !== undefined,
+        viteModeValue: userEnv()[VITE_MODE_ENV],
       });
       if (warning !== undefined) {
         config.logger.warn(warning, { timestamp: true });
@@ -410,6 +428,7 @@ async function loadDotenvPlugins(
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
   const integration = await varlockIntegration;
+  const { getPreInjectionProcessEnv } = await import('varlock/env');
   // The integration reloads whenever `rootDir ?? config.root` differs from the
   // root it loaded. Vitest projects change `root` in ways `defineConfig` cannot
   // see, and a reload would replace the env of every project, so the
@@ -427,7 +446,10 @@ async function loadDotenvPlugins(
   }
   return [
     ...shared,
-    gateDotenvPlugin(validationGuardPlugin(integration, group.schemaRoot), group),
+    gateDotenvPlugin(
+      validationGuardPlugin(integration, group.schemaRoot, getPreInjectionProcessEnv),
+      group,
+    ),
     gateDotenvPlugin(scanBuildOutputPlugin(group.schemaRoot), group, {
       enabled: (options) => options.scanBuildOutput !== false,
     }),
