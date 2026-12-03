@@ -277,7 +277,10 @@ pub fn top_level_help_doc() -> HelpDoc {
                     row("lint", "Lint code"),
                     row("fmt, format", "Format code"),
                     row("test", "Run tests"),
-                    row("dotenv", "Manage .env files with a validated schema"),
+                    row(
+                        "dotenv",
+                        "Validate and inspect project environment variables using .env.schema",
+                    ),
                 ],
             ),
             section_rows(
@@ -334,7 +337,10 @@ pub fn top_level_help_doc() -> HelpDoc {
 fn env_help_doc() -> HelpDoc {
     HelpDoc {
         usage: "vp env [COMMAND]".into(),
-        summary: vec!["Manage Node.js and package-manager environments".into()],
+        summary: vec![
+            "Manage Node.js and package-manager environments".into(),
+            "For project environment variables, see vp dotenv.".into(),
+        ],
         sections: vec![
             section_rows(
                 "Setup",

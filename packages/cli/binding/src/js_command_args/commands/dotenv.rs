@@ -125,7 +125,9 @@ struct ExecArgs {
 fn dotenv_command() -> Command {
     DotenvCliArgs::augment_args(
         Command::new("vp dotenv")
-            .about("Manage .env files with a validated .env.schema.")
+            .about(
+                "Validate project environment variables against .env.schema, including values supplied by CI.",
+            )
             .disable_help_flag(true)
             .disable_help_subcommand(true)
             .override_usage("vp dotenv <COMMAND> [OPTIONS]")

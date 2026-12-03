@@ -118,7 +118,7 @@ pub enum Commands {
         args: Vec<String>,
     },
 
-    /// Manage .env files with a validated .env.schema
+    /// Validate and inspect project environment variables using .env.schema
     #[command(disable_help_flag = true)]
     Dotenv {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

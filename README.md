@@ -115,7 +115,7 @@ Use `vp migrate` to migrate to Vite+. It merges tool-specific config files such 
 - **lint** - Lint code
 - **fmt** - Format code
 - **test** - Run tests
-- **dotenv** - Manage `.env` files with a validated schema
+- **dotenv** - Validate and inspect project environment variables using `.env.schema`
 
 #### Execute
 
