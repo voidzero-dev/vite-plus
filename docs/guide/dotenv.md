@@ -45,17 +45,17 @@ vp dotenv init
 
 `varlock init` also adds `varlock` to the `dependencies` in `package.json`. Keep it if TypeScript code reads `ENV`. `ENV` gets its keys only from the types that `@generateTsTypes` writes. Those types extend the `varlock/env` module, and TypeScript must resolve that module from your project. With pnpm, the copy that Vite+ bundles is not visible from your project, so every `ENV` property is a type error. Keep the dependency at the version that Vite+ bundles (`vp --version` lists it), for two reasons:
 
-- With the same version, the package manager installs one copy, so `ENV` from `vite-plus/env` gets the generated types.
+- With the same version, the package manager installs one copy, so `ENV` from `vite-plus/dotenv` gets the generated types.
 - The Vite integration runs the varlock CLI that it finds in your project's `node_modules/.bin`, and it reads the output of that CLI. Another version can change that output.
 
-`vp dotenv init` prints a reminder with the version when it sees the new dependency. If no TypeScript code reads `ENV`, for example in a JavaScript project, you can remove the dependency. Vite+ then uses its bundled varlock everywhere.
+`varlock init` installs the latest release, so `vp dotenv init` then pins the dependency to the bundled version and runs `vp install`. If no TypeScript code reads `ENV`, for example in a JavaScript project, you can remove the dependency. Vite+ then uses its bundled varlock everywhere.
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
 From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` and `vp preview` stop with exit code 1, and `vp test` fails before any test runs. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
 
 ```ts [src/api.ts]
-import { ENV } from 'vite-plus/env';
+import { ENV } from 'vite-plus/dotenv';
 
 fetch(`${ENV.API_URL}/items`); // string, inlined at build time
 ENV.API_PORT; // number, not string
@@ -124,7 +124,7 @@ Mark a secret with `@sensitive`, or flip the default with `@defaultSensitive=tru
 - **Logs.** In `vp dev` and in server-side code, `console.log` and the other console methods print a masked value instead of the secret. Use the `@redact` root decorator in the schema to change this.
 - **HTTP responses.** Server-side code that would send a sensitive value in a response body throws an error instead.
 
-These are guardrails against accidental exposure, not a sandbox. The running process still holds the plaintext. To print a value on purpose, use `revealSensitiveConfig()` from `vite-plus/env`.
+These are guardrails against accidental exposure, not a sandbox. The running process still holds the plaintext. To print a value on purpose, use `revealSensitiveConfig()` from `vite-plus/dotenv`.
 
 ## Commands
 
