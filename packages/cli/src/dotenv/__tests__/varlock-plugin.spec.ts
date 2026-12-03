@@ -35,13 +35,14 @@ describe('the vite-plus varlock plugin', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function load() {
+  function load(env: NodeJS.ProcessEnv = {}) {
+    const { VP_VITE_MODE: _mode, APP_ENV: _appEnv, ...inherited } = process.env;
     return spawnSync(
       process.execPath,
       [resolveVarlockPackage().cli, 'load', '--format', 'json', '--agent'],
       {
         cwd: dir,
-        env: { ...process.env, VARLOCK_TELEMETRY_DISABLED: '1' },
+        env: { ...inherited, VARLOCK_TELEMETRY_DISABLED: '1', ...env },
         encoding: 'utf8',
       },
     );
@@ -63,5 +64,34 @@ describe('the vite-plus varlock plugin', () => {
     expect(load().status).toBe(0);
     expect(fs.readFileSync(file, 'utf8')).toBe(types);
     expect(fs.statSync(file).mtimeMs).toBe(writtenAt);
+  });
+
+  it('selects the environment from the Vite mode through viteMode()', () => {
+    fs.writeFileSync(
+      path.join(dir, '.env.schema'),
+      [
+        '# @defaultSensitive=false @currentEnv=$APP_ENV',
+        '# @plugin(vite-plus)',
+        '# ---',
+        '# @type=enum(development, production, staging)',
+        'APP_ENV=fallback(viteMode(), development)',
+        'API_URL=http://localhost:3000',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(dir, '.env.production'), 'API_URL=https://example.com\n');
+
+    expect(JSON.parse(load({ VP_VITE_MODE: 'production' }).stdout)).toMatchObject({
+      APP_ENV: 'production',
+      API_URL: 'https://example.com',
+    });
+    // Outside a vp command, and below a value that the user sets.
+    expect(JSON.parse(load().stdout)).toMatchObject({
+      APP_ENV: 'development',
+      API_URL: 'http://localhost:3000',
+    });
+    expect(
+      JSON.parse(load({ VP_VITE_MODE: 'production', APP_ENV: 'staging' }).stdout),
+    ).toMatchObject({ APP_ENV: 'staging' });
   });
 });

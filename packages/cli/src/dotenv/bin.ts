@@ -14,7 +14,13 @@ import type { RunCommandOptions } from '../utils/command.ts';
 import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { hasVitePlusInstalled, preseedVarlockDependency } from './dependency.ts';
-import { adoptVitePlusSchemaHeader } from './schema-header.ts';
+import {
+  addModeEnvironment,
+  adoptVitePlusSchemaHeader,
+  environmentNames,
+  followsViteMode,
+  VITE_MODE_ENV,
+} from './schema-header.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
   buildVarlockInvocation,
@@ -60,7 +66,10 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     return exitCode;
   }
   const schema = fs.readFileSync(schemaFile, 'utf8');
-  const adopted = adoptVitePlusSchemaHeader(schema);
+  const adopted = addModeEnvironment(
+    adoptVitePlusSchemaHeader(schema),
+    environmentNames(fs.readdirSync(cwd)),
+  );
   if (adopted !== schema) {
     fs.writeFileSync(schemaFile, adopted);
     // Write the types now, so that the editor has them before the first `vp dev`.
@@ -73,8 +82,12 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
       adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')
         ? " Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite."
         : '';
+    const modeEnvironment =
+      followsViteMode(adopted) && !followsViteMode(schema)
+        ? ' `APP_ENV` follows the Vite mode, so `vp build` loads `.env.production` as in Vite.'
+        : '';
     passMsg(
-      `Set up \`.env.schema\` to type \`ENV\` from \`vite-plus/dotenv\` with \`@plugin(vite-plus)\` and \`@generateVitePlusTypes\`.${prefixDefault} The project needs no \`varlock\` dependency.`,
+      `Set up \`.env.schema\` to type \`ENV\` from \`vite-plus/dotenv\` with \`@plugin(vite-plus)\` and \`@generateVitePlusTypes\`.${prefixDefault}${modeEnvironment} The project needs no \`varlock\` dependency.`,
     );
   }
   return 0;
@@ -108,7 +121,9 @@ async function main(): Promise<number> {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
     cwd,
-    envs: withVarlockDefaults(process.env),
+    envs: withVarlockDefaults(
+      args.mode ? { ...process.env, [VITE_MODE_ENV]: args.mode } : process.env,
+    ),
     forwardSignals: true,
   };
 
