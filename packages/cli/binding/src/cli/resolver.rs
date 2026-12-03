@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use vp_shared::env_vars;
 use vp_static_config::FieldValue;
 use vt::{
     ScriptCommand,
@@ -144,6 +145,7 @@ impl SubcommandResolver {
                 })
             }
             SynthesizableSubcommand::Build { args } => {
+                let mode = vite_mode(&args, "production", true).to_owned();
                 let cli_options = self.cli_options()?;
                 let resolved = (cli_options.vite)(cwd, &args).await?;
                 let js_path = resolved.bin_path;
@@ -158,10 +160,14 @@ impl SubcommandResolver {
                         .chain(args.into_iter().map(Str::from))
                         .collect(),
                     cache_config,
-                    envs: merge_resolved_envs_with_version(envs, resolved.envs),
+                    envs: with_vite_mode(
+                        merge_resolved_envs_with_version(envs, resolved.envs),
+                        &mode,
+                    ),
                 })
             }
             SynthesizableSubcommand::Test { args } => {
+                let mode = vite_mode(&args, "test", false).to_owned();
                 let cli_options = self.cli_options()?;
                 let resolved = (cli_options.test)(cwd, &args).await?;
                 let js_path = resolved.bin_path;
@@ -179,7 +185,10 @@ impl SubcommandResolver {
                     program: Arc::clone(&cli_options.node_exec_path),
                     args: iter::once(Str::from(js_path_str)).chain(vitest_args).collect(),
                     cache_config,
-                    envs: merge_resolved_envs_with_version(envs, resolved.envs),
+                    envs: with_vite_mode(
+                        merge_resolved_envs_with_version(envs, resolved.envs),
+                        &mode,
+                    ),
                 })
             }
             SynthesizableSubcommand::Pack { args } => {
@@ -200,6 +209,7 @@ impl SubcommandResolver {
                 })
             }
             SynthesizableSubcommand::Dev { args } => {
+                let mode = vite_mode(&args, "development", true).to_owned();
                 let cli_options = self.cli_options()?;
                 let resolved = (cli_options.vite)(cwd, &args).await?;
                 let js_path = resolved.bin_path;
@@ -214,10 +224,14 @@ impl SubcommandResolver {
                         .chain(args.into_iter().map(Str::from))
                         .collect(),
                     cache_config,
-                    envs: merge_resolved_envs_with_version(envs, resolved.envs),
+                    envs: with_vite_mode(
+                        merge_resolved_envs_with_version(envs, resolved.envs),
+                        &mode,
+                    ),
                 })
             }
             SynthesizableSubcommand::Preview { args } => {
+                let mode = vite_mode(&args, "production", true).to_owned();
                 let cli_options = self.cli_options()?;
                 let resolved = (cli_options.vite)(cwd, &args).await?;
                 let js_path = resolved.bin_path;
@@ -232,7 +246,10 @@ impl SubcommandResolver {
                         .chain(args.into_iter().map(Str::from))
                         .collect(),
                     cache_config,
-                    envs: merge_resolved_envs_with_version(envs, resolved.envs),
+                    envs: with_vite_mode(
+                        merge_resolved_envs_with_version(envs, resolved.envs),
+                        &mode,
+                    ),
                 })
             }
             SynthesizableSubcommand::Doc { args } => {
@@ -484,6 +501,37 @@ fn merge_resolved_envs_with_version(
     merged
 }
 
+/// The Vite mode that a Vite or Vitest command runs with: the last `--mode`
+/// value (also `-m` when `short_flag` is set, as in Vite), or else `default`.
+/// Arguments after `--` are not options.
+fn vite_mode<'a>(args: &'a [String], default: &'a str, short_flag: bool) -> &'a str {
+    let mut mode = default;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--mode" || (short_flag && arg == "-m") {
+            if let Some(value) = args.next() {
+                mode = value;
+            }
+        } else if let Some(value) = arg.strip_prefix("--mode=") {
+            mode = value;
+        }
+    }
+    mode
+}
+
+/// Set `VP_VITE_MODE` for a Vite or Vitest command. It replaces an inherited
+/// value, which belongs to the command that started this one.
+fn with_vite_mode(mut envs: Arc<EnvMap>, mode: &str) -> Arc<EnvMap> {
+    Arc::make_mut(&mut envs).insert(
+        EnvName::new(Arc::from(OsStr::new(env_vars::VP_VITE_MODE))),
+        Arc::from(OsStr::new(mode)),
+    );
+    envs
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::fs;
@@ -561,6 +609,52 @@ pub(super) mod tests {
         ] {
             let resolved = resolver.resolve(command, &envs, &cwd).await.unwrap();
             assert_eq!(resolved.program, runtime);
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn vite_mode_reads_the_mode_option() {
+        assert_eq!(vite_mode(&strings(&[]), "production", true), "production");
+        assert_eq!(vite_mode(&strings(&["--mode", "staging"]), "production", true), "staging");
+        assert_eq!(vite_mode(&strings(&["app", "--mode=staging"]), "production", true), "staging");
+        assert_eq!(vite_mode(&strings(&["-m", "staging"]), "production", true), "staging");
+        assert_eq!(vite_mode(&strings(&["--mode", "a", "--mode", "b"]), "test", false), "b");
+        // Vitest has no `-m`, and arguments after `--` are not options.
+        assert_eq!(vite_mode(&strings(&["-m", "staging"]), "test", false), "test");
+        assert_eq!(
+            vite_mode(&strings(&["--", "--mode", "staging"]), "production", true),
+            "production"
+        );
+    }
+
+    #[tokio::test]
+    async fn vite_commands_receive_their_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let resolver = SubcommandResolver::new(cwd.clone().into())
+            .with_cli_options(cli_options(Arc::from(OsStr::new("node"))));
+        let key = EnvName::new(Arc::from(OsStr::new(env_vars::VP_VITE_MODE)));
+        let mut inherited = EnvMap::default();
+        inherited.insert(key.clone(), Arc::from(OsStr::new("development")));
+        let inherited = Arc::new(inherited);
+        for (command, expected) in [
+            (SynthesizableSubcommand::Dev { args: vec![] }, Some("development")),
+            (SynthesizableSubcommand::Build { args: vec![] }, Some("production")),
+            (
+                SynthesizableSubcommand::Build { args: strings(&["--mode", "staging"]) },
+                Some("staging"),
+            ),
+            (SynthesizableSubcommand::Preview { args: vec![] }, Some("production")),
+            (SynthesizableSubcommand::Test { args: vec![] }, Some("test")),
+            (SynthesizableSubcommand::Lint { args: vec![] }, None),
+        ] {
+            let envs = if expected.is_some() { &inherited } else { &Arc::new(EnvMap::default()) };
+            let resolved = resolver.resolve(command, envs, &cwd).await.unwrap();
+            assert_eq!(resolved.envs.get(&key).map(|value| value.to_str().unwrap()), expected);
         }
     }
 
