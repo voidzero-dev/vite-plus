@@ -44,7 +44,34 @@ function* targets(
   }
 }
 
-function matchesFile(files: Array<string>, target: string, wildcard: boolean): boolean {
+function matchingExportKey(exportKeys: Array<string>, subpath: string) {
+  if (exportKeys.includes(subpath)) {
+    return subpath;
+  }
+  // Node prefers the longest prefix, then the longest suffix, even for null targets.
+  return exportKeys
+    .filter((key) => {
+      const parts = key.split('*');
+      return (
+        parts.length === 2 &&
+        subpath.length >= key.length &&
+        subpath.startsWith(parts[0]) &&
+        subpath.endsWith(parts[1])
+      );
+    })
+    .toSorted((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)[0];
+}
+
+function matchesFile(
+  files: Array<string>,
+  target: string,
+  keys: Array<string>,
+  exportKeys: Array<string>,
+): boolean {
+  const [field, key, mapping] = keys;
+  const wildcard =
+    (field === 'exports' && key?.includes('*')) ||
+    (field === 'typesVersions' && mapping?.includes('*'));
   if (!wildcard || !target.includes('*')) {
     return files.includes(target);
   }
@@ -55,17 +82,25 @@ function matchesFile(files: Array<string>, target: string, wildcard: boolean): b
   const pattern = new RegExp(
     '^' + prefix + '(?<subpath>.+)' + suffixes.join(String.raw`\k<subpath>`) + '$',
   );
-  return files.some((file) => pattern.test(file));
+  return files.some((file) => {
+    const capture = pattern.exec(file)?.groups?.subpath;
+    if (!capture) {
+      return false;
+    }
+    if (field === 'typesVersions') {
+      return true;
+    }
+    const subpath = key.replace('*', () => capture);
+    return matchingExportKey(exportKeys, subpath) === key;
+  });
 }
 
 function missingTargets(manifest: JsonObject, files: Array<string>): Array<string> {
   const missing: Array<string> = [];
+  const exportKeys = isObjectValue(manifest.exports) ? Object.keys(manifest.exports) : [];
   for (const field of ['exports', 'main', 'module', 'types', 'typings', 'typesVersions', 'bin']) {
     for (const [keys, target] of targets(manifest[field], [field])) {
       const file = target.replace(/^\.\//, '');
-      const wildcard =
-        (field === 'exports' && keys[1]?.includes('*')) ||
-        (field === 'typesVersions' && keys[2]?.includes('*'));
       const candidates = [file];
       // TypeScript also resolves extensionless typesVersions mappings as files or directories.
       if (field === 'typesVersions' && !path.posix.extname(file)) {
@@ -73,7 +108,7 @@ function missingTargets(manifest: JsonObject, files: Array<string>): Array<strin
       }
       if (
         (field === 'exports' && !target.startsWith('./')) ||
-        !candidates.some((candidate) => matchesFile(files, candidate, wildcard))
+        !candidates.some((candidate) => matchesFile(files, candidate, keys, exportKeys))
       ) {
         missing.push([...keys, target].join(' → '));
       }
@@ -85,6 +120,23 @@ function missingTargets(manifest: JsonObject, files: Array<string>): Array<strin
 it.each(packages)('$name ships its declared entry points', ({ manifest, dir }) => {
   expect(missingTargets(manifest, packedFiles(dir))).toEqual([]);
 });
+
+it.each(['./types/internal/*', './types/*Options.d.ts', './types/internal/devtoolsOptions.d.ts'])(
+  'requires a public file for ./types/* when %s blocks the only match',
+  (blocked) => {
+    const manifest = {
+      exports: {
+        './types/*': { types: './dist/vite/types/*' },
+        [blocked]: null,
+      },
+    };
+    const files = ['dist/vite/types/internal/devtoolsOptions.d.ts'];
+    expect(missingTargets(manifest, files)).toEqual([
+      'exports → ./types/* → types → ./dist/vite/types/*',
+    ]);
+    expect(missingTargets(manifest, [...files, 'dist/vite/types/importMeta.d.ts'])).toEqual([]);
+  },
+);
 
 it('detects a stale typesVersions path even when the runtime export exists (#3647)', () => {
   const manifest = {
