@@ -12,13 +12,14 @@ The features that Vite+ owns have no JavaScript API. These are the task runner (
 
 This RFC defines JavaScript APIs for the Vite+-owned features. It selects a first scope, gives signatures and examples, and lists the work for later phases.
 
-| Decision             | Items                                                                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Phase 1 (this RFC)   | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`. |
-| Unchanged            | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                 |
-| Later phases         | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                |
-| Non-goals            | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs. |
-| Stability in phase 1 | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                 |
+| Decision              | Items                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Phase 1 (this RFC)    | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`.           |
+| Unchanged             | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                           |
+| Later phases          | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                          |
+| Non-goals             | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.           |
+| Stability in phase 1  | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                           |
+| Reference integration | Vite DevTools: `@vitejs/devtools-vite-task` and `@vitejs/devtools-oxc`. See [Reference integration](#reference-integration-vite-devtools). |
 
 ## Lint and Fmt: What Differs From Oxlint and Oxfmt
 
@@ -49,12 +50,13 @@ Facts that follow from the table:
 
 ### What is missing
 
-| Gap                                                                                                        | Proposed action                                                                                   |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `docs/guide/` and `docs/config/` do not mention `vite-plus/fmt`.                                           | Document `format` from `vite-plus/fmt` in the format guide.                                       |
-| `vp migrate` does not rewrite `oxfmt` imports. The `vite-plus/prefer-vite-plus-imports` rule ignores them. | Rewrite `oxfmt` to `vite-plus/fmt` in both. See open question 7.                                  |
-| `vp migrate` leaves config-surface `oxlint` imports alone, such as `OxlintConfig` and `OxlintOverride`.    | Rewrite type imports to `vite-plus/lint`. See open question 7.                                    |
-| `vite-plus/fmt` omits `defineConfig` and `jsTextToDoc`.                                                    | Keep `defineConfig` out, for the same reason as lint. Decide on `jsTextToDoc` in open question 6. |
+| Gap                                                                                                               | Proposed action                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `docs/guide/` and `docs/config/` do not mention `vite-plus/fmt`.                                                  | Document `format` from `vite-plus/fmt` in the format guide.                                       |
+| `vp migrate` does not rewrite `oxfmt` imports. The `vite-plus/prefer-vite-plus-imports` rule ignores them.        | Rewrite `oxfmt` to `vite-plus/fmt` in both. See open question 7.                                  |
+| `vp migrate` leaves config-surface `oxlint` imports alone, such as `OxlintConfig` and `OxlintOverride`.           | Rewrite type imports to `vite-plus/lint`. See open question 7.                                    |
+| `vite-plus/fmt` omits `defineConfig` and `jsTextToDoc`.                                                           | Keep `defineConfig` out, for the same reason as lint. Decide on `jsTextToDoc` in open question 6. |
+| `./fmt` and `./lint` have only the `import` condition. `createRequire()` cannot resolve them from a project root. | Add the `default` condition, as for the new entries. See principle 10.                            |
 
 These are import-path and documentation tasks. They need no API design.
 
@@ -77,6 +79,58 @@ A JavaScript API serves callers that are programs. The CLI serves them poorly in
 | Monorepo tools                  | A dashboard or affected-package tool reads the package graph and the task graph as typed data.                                                                                | `vp run --json` in a child process.                                                                               |
 
 The task graph and the run plan already have JSON output. For those two, the API adds types, removes the child process, and removes the binary lookup. For `run()` and `check()`, the API adds results that do not exist today.
+
+### Reference integration: Vite DevTools
+
+[Vite DevTools](https://github.com/vitejs/devtools) has two Vite+ integrations. Both start `vp` processes and parse the output today. They are the first integrations that the phase 1 API must serve. The links point to commit `ed80c02`.
+
+| Package                      | Code today                                                                                                                                                                                                                                                     | Replacement                                                                               | Available |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------- |
+| `@vitejs/devtools-vite-task` | [`resolveVpExecutable()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L39) looks for `node_modules/.bin/vp` or `vp.cmd`.                                                             | Module resolution of `vite-plus/run` from the project root                                | Phase 1   |
+| `@vitejs/devtools-vite-task` | [`checkVersion()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L26) runs `vp --version` and matches a regex.                                                                         | The `version` field of `vite-plus/package.json`, or a check that `vite-plus/run` resolves | Today     |
+| `@vitejs/devtools-vite-task` | [`loadTaskGraph()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L77) runs `vp run --json` and checks the shape of the JSON.                                                          | `getTaskGraph()`                                                                          | Step 1    |
+| `@vitejs/devtools-vite-task` | [`loadRunPlan()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L106) runs `vp run --dry-run --json -vv` with a selector that it builds from the graph.                                | `planRun({ id }, { verbose: 2 })`                                                         | Step 2    |
+| `@vitejs/devtools-vite-task` | [`run-task.ts`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/rpc/run-task.ts#L24) starts `vp run` in a terminal session. On failure, it keeps the last 20 output lines.                        | `run()` with `onEvent` and `StepResult`                                                   | Step 4    |
+| `@vitejs/devtools-oxc`       | [`getVitePlusVersions()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/vite-plus.ts#L21) runs `vp -V` and parses the `Tools:` section.                                                         | `versions` from `vite-plus/versions`                                                      | Today     |
+| `@vitejs/devtools-oxc`       | [`parseOxfmtFormatOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/rpc/functions/oxfmt-run.ts#L56) matches the text of `vp fmt --check` and `vp fmt --write`.                                 | `check({ lint: false })`, with `fix: true` for write mode                                 | Step 3    |
+| `@vitejs/devtools-oxc`       | [`parseOxlintOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/oxlint.ts#L43) parses `vp lint -f json` and skips notices before the first `{`.                                           | `check({ fmt: false })`                                                                   | Step 3    |
+| `@vitejs/devtools-oxc`       | [`detectAgent()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/package-manager.ts) uses `package-manager-detector` and falls back to npm. `vp` falls back to pnpm and also reads `devEngines`. | `findWorkspace()`                                                                         | Step 1    |
+
+The integration shows five gaps in the first draft of this RFC. This RFC resolves two of them:
+
+- **Task identity.** `getTaskGraph()` keys tasks by package path, such as `packages/app#build`. The CLI selects tasks by package name, and a package without a name needs `--filter ./<path> --fail-if-no-match`. Devtools builds that selector for each task. `planRun()` and `run()` now also accept `{ id }`, a key of the task graph. The `vite-plus/run` section defines it.
+- **Loading from the project.** Devtools must load the project's copy of `vite-plus`, not a copy of its own. With only the `import` condition, `createRequire(projectRoot).resolve()` fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`. The new entries now use the `default` condition. See principle 10.
+
+Open questions 4, 13, and 14 hold the other three gaps: the dev server as a long-lived host, terminal output, and extra result fields.
+
+**Example.** Devtools loads the project's API and falls back to the CLI for an older `vite-plus`.
+
+```ts
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+type VitePlusRun = typeof import('vite-plus/run');
+
+/** Loads `vite-plus/run` from the project, or returns `undefined` for an older `vite-plus`. */
+async function importVitePlusRun(root: string): Promise<VitePlusRun | undefined> {
+  const require = createRequire(join(root, 'package.json'));
+  let entry: string;
+  try {
+    entry = require.resolve('vite-plus/run');
+  } catch {
+    return undefined;
+  }
+  return import(pathToFileURL(entry).href);
+}
+
+const api = await importVitePlusRun(workspaceRoot);
+if (api) {
+  const graph = await api.getTaskGraph({ cwd: workspaceRoot });
+  // `selectedTaskId` is a key of `graph.tasks`. No CLI selector is necessary.
+  const plan = await api.planRun({ id: selectedTaskId }, { cwd: workspaceRoot, verbose: 2 });
+}
+```
 
 ## Current State
 
@@ -133,7 +187,7 @@ Three properties of this path matter for an API:
 7. **Reuse versioned documents.** Where the CLI already prints a JSON document with a `version` field, the API returns that document as an object. Vite Task owns the format.
 8. **The local package is enough.** The API lives in `vite-plus` and must not need the global `vp` CLI. This follows the boundary rule in the root `AGENTS.md`.
 9. **Upstream APIs pass through unchanged.** Vite+ does not wrap or rename the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.
-10. **ESM and types.** The new entries are ESM with `.d.ts` files, like `./fmt`, `./lint`, and `./pack`. The supported Node.js range is the `engines` field of `packages/cli/package.json`.
+10. **ESM and types, resolvable from a project.** The new entries are ESM with `.d.ts` files. Their `exports` entries use the `types` and `default` conditions, as `./toolchain` does. An integration can then resolve the project's copy with `createRequire()`. An entry with only the `import` condition, such as `./fmt`, fails there with `ERR_PACKAGE_PATH_NOT_EXPORTED`. The supported Node.js range is the `engines` field of `packages/cli/package.json`.
 11. **Stability levels.** An API is `experimental` or `stable`. An experimental API can change in a minor release with a changelog entry. Its JSDoc carries `@experimental`. Phase 1 ships everything as experimental.
 
 ## Candidate Features
@@ -275,11 +329,20 @@ The package list and the dependency edges between packages come from `getTaskGra
 import { getTaskGraph, planRun, run } from 'vite-plus/run';
 
 export function getTaskGraph(options?: CommonOptions): Promise<TaskGraph>;
-export function planRun(task: string, options?: PlanOptions): Promise<RunPlan>;
-export function run(task: string, options?: RunOptions): Promise<RunResult>;
+export function planRun(task: TaskRef, options?: PlanOptions): Promise<RunPlan>;
+export function run(task: TaskRef, options?: RunOptions): Promise<RunResult>;
+
+/**
+ * The task to plan or run:
+ * - A CLI task specifier, such as `build` or `@my/app#build`. It resolves from `cwd`, as in `vp run`.
+ * - `{ id }`: a key of `TaskGraph['tasks']`, such as `packages/app#build`. It names one task.
+ */
+export type TaskRef = string | { id: string };
 ```
 
-`task` is a task specifier: `build` or `@my/app#build`. It is required. `vp run` without a task opens an interactive selector, and the API never prompts.
+`task` is required. `vp run` without a task opens an interactive selector, and the API never prompts.
+
+The `{ id }` form lets a caller pass a task from `getTaskGraph()` without a CLI selector. With `{ id }`, the options `recursive`, `transitive`, `workspaceRoot`, and `filter` reject with `ERR_VP_INVALID_OPTION`, because the ID already selects the task. The `dependsOn` tasks of that task still run, unless `ignoreDependsOn` is `true`. Until Vite Task selects tasks by ID, the JS layer maps the ID to a selector from the task graph. Vite DevTools does the same mapping today.
 
 #### Options
 
@@ -761,12 +824,12 @@ Rules for the new NAPI functions:
 Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outside `./test*` is a manual entry in `packages/cli/package.json`.
 
 1. Add `workspace`, `run`, and `check` to the ESM `entry` map in `packages/cli/tsdown.config.ts`. tsdown emits `dist/<name>.js` and `dist/<name>.d.ts`.
-2. Add the exports, in the form that `./fmt` uses:
+2. Add the exports with the `types` and `default` conditions, as `./toolchain` does. Principle 10 gives the reason.
 
    ```json
    "./run": {
      "types": "./dist/run.d.ts",
-     "import": "./dist/run.js"
+     "default": "./dist/run.js"
    }
    ```
 
@@ -784,7 +847,7 @@ Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outsid
 | Layer         | Coverage                                                                                                                                                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Rust unit     | The check report for each status. Option-to-argument mapping. Environment handling without `set_var`.                                                                                                                                      |
-| Vitest unit   | `packages/cli/src/__tests__/`: each function against fixture workspaces. `exports-map.spec.ts` gains the new entries and their types.                                                                                                      |
+| Vitest unit   | `packages/cli/src/__tests__/`: each function against fixture workspaces. `exports-map.spec.ts` gains the new entries and their types. A test resolves each new entry with `createRequire()` from a fixture project root.                   |
 | Parity        | For one fixture, `getTaskGraph()` equals the parsed output of `vp run --json`, and `planRun()` equals `vp run --dry-run --json`. `check()` returns the exit code of `vp check`.                                                            |
 | Silence       | A child process calls each function with `stdio: 'pipe'`. The test asserts that the child's stdout and stderr are empty and that `process.cwd()` and `process.env` are unchanged.                                                          |
 | CLI snapshots | Existing `vp check` and `vp run` snapshots must not change. Snapshot steps are argv arrays, and existing fixtures run `["node", "<file>.mjs"]`, so a fixture can call the API from a script. Module resolution in a fixture needs a check. |
@@ -797,6 +860,8 @@ Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outsid
 4. `run()`. The Vite Task reporter, result document, and cancel hook.
 
 Each step ships with its guide page and carries the experimental label.
+
+After step 2, `@vitejs/devtools-vite-task` can read the task graph and the run plan without a `vp` process. After step 3, `@vitejs/devtools-oxc` can stop parsing `vp fmt` text and `vp lint` output.
 
 ## Later Phases
 
@@ -863,7 +928,7 @@ Deferred. Functions are enough for the phase 1 workflows. A session object fixes
 1. **Entry name for the task runner.** `vite-plus/run` follows the command and the `run` config block. `vite-plus/task` follows the product name Vite Task and avoids the `run.ts` and `run-config.ts` pair. Which one?
 2. **Default `stdio` for `run()`.** `'pipe'` follows principle 3 and Node.js `child_process`. `'inherit'` is what a script author expects from a replacement for `vp run`. Which default?
 3. **Run result format.** Does Vite Task add a versioned `run-result` document next to `task-graph` and `run-plan`? Does `vp run` also get a flag that prints it? The proposal assumes yes to the first question.
-4. **In-process execution.** `run()` and `check()` work inside the caller's process through the binding. Is that acceptable for long-lived hosts such as an editor extension host? The alternative is a worker thread or a child process that the API manages. A related task: move `ensure_blocking_stdio()` out of `module_init`, or run it only for `stdio: 'inherit'`.
+4. **In-process execution.** `run()` and `check()` work inside the caller's process through the binding. Is that acceptable for long-lived hosts? Vite DevTools runs inside the user's dev server, and an editor extension runs inside the extension host. A panic in the binding, or the stdio change when the binding loads, then affects that host. Devtools gets this isolation from child processes today. The alternative is a worker thread or a child process that the API manages. For `run()`, a managed child process may be the safer default. A related task: move `ensure_blocking_stdio()` out of `module_init`, or run it only for `stdio: 'inherit'`.
 5. **Lint diagnostics source.** Is Oxlint's `--format=json` output stable enough to expose as `LintDiagnostic`? The alternatives are a Vite+-owned normalized type, or `diagnostics` as raw text until Oxlint ships a JavaScript API.
 6. **`vite-plus/fmt` completeness.** Does `vite-plus/fmt` re-export `jsTextToDoc`? Oxfmt describes it as a helper for the Prettier `textToDoc()` plugin flow. Does the entry mirror upstream fully, or stay a selected subset?
 7. **Import rewrites for `oxfmt` and config-surface `oxlint`.** Are the `vp migrate` rule and the `prefer-vite-plus-imports` change part of this plan item or a separate task?
@@ -872,3 +937,5 @@ Deferred. Functions are enough for the phase 1 workflows. A session object fixes
 10. **Concurrent calls.** Can two `run()` calls work on one workspace at the same time in one process? The task cache is a SQLite database. Phase 1 can queue calls per workspace root or document the limit.
 11. **Graduation.** What moves an API from experimental to stable? A proposal: two minor releases without a breaking change, plus a format version on every returned document.
 12. **Error codes.** Is the `ERR_VP_*` list in this RFC the right granularity? Vite Task errors arrive as message chains today, so a code needs a mapping in the binding.
+13. **Terminal output with `stdio: 'pipe'`.** Do tasks see a TTY, and do they keep colors? Vite DevTools shows a run in a terminal panel with colors. Its `ctx.terminals.startChildProcess()` takes a command. It is not known if devtools-kit can show a stream from `onEvent`. Does `run()` need a PTY option, or does the caller set `FORCE_COLOR` in `env`?
+14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output, and the Oxlint summary fields `number_of_rules` and `threads_count`. `FmtStepResult` and `LintStepResult` have none of these fields. Does `check()` add them, or does an integration that needs them keep its own tool calls?
