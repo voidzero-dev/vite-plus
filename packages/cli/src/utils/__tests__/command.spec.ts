@@ -81,14 +81,14 @@ describe('command runners', () => {
   });
 });
 
-function signalListenerCounts(): number[] {
+function signalListenerCounts(): Array<number> {
   return (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
 }
 
 describe('forwardSignalsTo', () => {
   it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
     const before = signalListenerCounts();
-    const child = { kill: vi.fn(() => true) };
+    const child = { kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => true) };
 
     const stop = forwardSignalsTo(child);
     process.emit('SIGINT', 'SIGINT');
