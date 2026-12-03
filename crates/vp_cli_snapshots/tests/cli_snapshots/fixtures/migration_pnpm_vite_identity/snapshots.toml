@@ -45,7 +45,7 @@ steps = [
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
   # Core has an optional tsrs peer. Match the version supplied by vite-plus so
   # this case isolates the effect of the workspace member's optional Vite peer.
-  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-beta.tsrs7"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-beta.tsrs8"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["vpt", "grep-file", "pnpm-lock.yaml", "autoInstallPeers: false"],
