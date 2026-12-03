@@ -41,6 +41,27 @@ export default defineConfig({
 });
 ```
 
+### Plugins
+
+Put library bundling plugins in `pack.plugins`. `vp pack` does not automatically reuse the top-level `plugins` array used by `vp dev` and `vp build`.
+
+If the plugin factory should only run when packaging the library, use a getter. This example uses `replacePlugin` from a `rolldown` dev dependency:
+
+```ts [vite.config.ts]
+import { replacePlugin } from 'rolldown/plugins';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    get plugins() {
+      return [replacePlugin({ 'process.env.BUILD_CHANNEL': '"stable"' })];
+    },
+  },
+});
+```
+
+The getter defers the call to `replacePlugin`, not the module import. Do not wrap `pack.plugins` in `lazyPlugins`: that helper skips its callback when Vite+ reads the `pack` block, so the library builds without the plugin.
+
 ## Declaration Files
 
 With `dts` enabled, tsdown selects the declaration generator. It uses the project's `typescript`, or Oxc when the tsconfig enables `isolatedDeclarations`.
