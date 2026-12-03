@@ -29,3 +29,21 @@ export function preseedVarlockDependency(projectDir: string, version: string): s
   });
   return changed ? original : undefined;
 }
+
+/**
+ * Whether `vite-plus` is installed for `projectDir`, the way varlock resolves
+ * `@plugin(vite-plus)`: in `node_modules` of the directory or a parent.
+ */
+export function hasVitePlusInstalled(projectDir: string): boolean {
+  let dir = path.resolve(projectDir);
+  while (true) {
+    if (fs.existsSync(path.join(dir, 'node_modules', 'vite-plus', 'package.json'))) {
+      return true;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return false;
+    }
+    dir = parent;
+  }
+}
