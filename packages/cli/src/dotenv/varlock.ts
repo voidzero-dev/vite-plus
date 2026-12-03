@@ -260,11 +260,3 @@ export function withVarlockDefaults(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * `varlock init` installs varlock unless `dependencies.varlock` already exists.
  * Vite+ bundles varlock, so the caller warns when init adds the dependency.
  */
-export function hasVarlockDependency(projectDir: string): boolean {
-  try {
-    const dependencies = readJsonObject(path.join(projectDir, 'package.json')).dependencies;
-    return isObjectValue(dependencies) && Boolean(dependencies.varlock);
-  } catch {
-    return false;
-  }
-}
