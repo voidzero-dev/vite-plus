@@ -133,19 +133,18 @@ function dependency(pkg: JsonObject, name: string): string | undefined {
 function filesInProject(directory: string): Array<string> {
   const files: Array<string> = [];
   const ignoreRoot = findGitRoot(directory) ?? directory;
+  // The workspace includes an ignored package explicitly, so scan all of it.
+  const filterIgnored = !isDirectoryGitignored(ignoreRoot, directory);
   const walk = (current: string) => {
     if (current !== directory && fs.existsSync(path.join(current, 'package.json'))) {
       return;
     }
     const entries = fs.readdirSync(current, { withFileTypes: true });
+    const names = entries
+      .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
+      .map((entry) => entry.name);
     const directories = new Set(
-      unignoredChildDirectories(
-        ignoreRoot,
-        current,
-        entries
-          .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
-          .map((entry) => entry.name),
-      ),
+      filterIgnored ? unignoredChildDirectories(ignoreRoot, current, names) : names,
     );
     for (const entry of entries) {
       const file = path.join(current, entry.name);

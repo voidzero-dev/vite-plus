@@ -736,6 +736,26 @@ describe('Vitest v5 config compatibility', () => {
     expect(fs.readFileSync(path.join(root, 'static/assets/bundle.test.js'), 'utf8')).toBe(input);
   });
 
+  it('reads every file in a gitignored workspace package', () => {
+    const root = project({
+      '.git': 'gitdir: external',
+      '.gitignore': 'packages/sandbox/\n',
+      'packages/sandbox/package.json': JSON.stringify({ devDependencies: { vitest: '^4.1.0' } }),
+      'packages/sandbox/src/runner.test.ts': `import { startTests } from '@vitest/runner';\nstartTests([]);`,
+    });
+    const plan = planVitestV5Migration({
+      rootDir: root,
+      packageManager: PackageManager.pnpm,
+      packages: [{ name: 'sandbox', path: 'packages/sandbox' }],
+    });
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({
+        severity: 'block',
+        file: path.join(root, 'packages/sandbox/src/runner.test.ts'),
+      }),
+    );
+  });
+
   it.each<{ projects: string; files: Record<string, string> }>([
     { projects: `[{ extends: true, test: {} }]`, files: {} },
     {
