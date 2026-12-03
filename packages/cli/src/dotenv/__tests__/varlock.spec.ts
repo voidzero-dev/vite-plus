@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
-import { preseedVarlockDependency } from '../dependency.ts';
+import { hasVitePlusInstalled, preseedVarlockDependency } from '../dependency.ts';
 import {
   buildVarlockInvocation,
   findPackageRoot,
@@ -221,6 +221,15 @@ describe('package lookups', () => {
     expect(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe(
       '{\n  "name": "app",\n  "dependencies": {\n    "varlock": "1.25.0"\n  }\n}\n',
     );
+  });
+
+  it('finds vite-plus in node_modules of the directory or a parent', () => {
+    const app = path.join(dir, 'packages', 'app');
+    fs.mkdirSync(app, { recursive: true });
+    expect(hasVitePlusInstalled(app)).toBe(false);
+    fs.mkdirSync(path.join(dir, 'node_modules', 'vite-plus'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'node_modules', 'vite-plus', 'package.json'), '{}');
+    expect(hasVitePlusInstalled(app)).toBe(true);
   });
 
   it('leaves an existing varlock dependency and a missing package.json alone', () => {
