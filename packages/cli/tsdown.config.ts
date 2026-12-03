@@ -139,6 +139,24 @@ export default defineConfig([
     },
   },
 
+  // The varlock plugin that `@plugin(vite-plus)` loads. varlock runs a `.cjs`
+  // plugin with its own `varlock/plugin-lib`, so the plugin works with the
+  // varlock copy that loads it. One file, because varlock evaluates only it.
+  {
+    name: 'varlock-plugin',
+    entry: {
+      'dotenv/varlock-plugin': './src/dotenv/varlock-plugin.ts',
+    },
+    outDir: 'dist',
+    format: 'cjs',
+    fixedExtension: true,
+    dts: false,
+    clean: false,
+    outputOptions: {
+      codeSplitting: false,
+    },
+  },
+
   // Standalone machine protocol shipped with the prebuilt `vp` archive.
   // Keep this as one self-contained file so Containerbase can extract the
   // verified release asset without installing npm dependencies.

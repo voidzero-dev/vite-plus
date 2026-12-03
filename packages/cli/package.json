@@ -70,6 +70,7 @@
       "types": "./dist/dotenv.d.ts",
       "default": "./dist/dotenv.js"
     },
+    "./plugin": "./dist/dotenv/varlock-plugin.cjs",
     "./fmt": {
       "types": "./dist/fmt.d.ts",
       "import": "./dist/fmt.js"

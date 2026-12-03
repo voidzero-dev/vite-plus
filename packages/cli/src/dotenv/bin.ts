@@ -4,14 +4,18 @@
 // a varlock invocation and runs varlock's own CLI script with the current Node
 // runtime, so no `varlock` bin has to be on PATH.
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
-import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
-import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
-import { preseedVarlockDependency } from './dependency.ts';
+import type { RunCommandOptions } from '../utils/command.ts';
+import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import { errorMsg, log, passMsg } from '../utils/terminal.ts';
+import { hasVitePlusInstalled, preseedVarlockDependency } from './dependency.ts';
+import { adoptVitePlusTypegen } from './typegen.ts';
+import type { VarlockPackage } from './varlock.ts';
 import {
   buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
@@ -24,30 +28,51 @@ import {
 } from './varlock.ts';
 
 /**
- * Finish the dependency that `preseedVarlockDependency` added. When `varlock
- * init` wrote a schema, install it. When the init failed or was cancelled
- * (varlock exits with code 0 on a cancelled prompt), restore `package.json`.
+ * Run `varlock init` with the Vite+ setup. The bundled varlock provides the
+ * CLI, the runtime, and the types, so the project needs no `varlock`
+ * dependency. The dependency written first only makes `varlock init` skip its
+ * own `<package manager> add varlock`, and `package.json` goes back to how it
+ * was. A new schema then uses `@generateVitePlusTypes` from
+ * `@plugin(vite-plus)`, and one load writes its types.
+ *
+ * A project without `vite-plus` in `node_modules` cannot load that plugin, and
+ * a project with its own `varlock` keeps its setup, so `varlock init` runs as
+ * it is for them.
  */
-async function finishVarlockDependency(
-  cwd: string,
-  version: string,
-  initExitCode: number,
-  originalManifest: string,
-): Promise<number> {
-  if (initExitCode !== 0 || !hasDotenvSchema(cwd)) {
-    fs.writeFileSync(path.join(cwd, 'package.json'), originalManifest);
-    return initExitCode;
+async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
+  const { cwd } = options;
+  const originalManifest = hasVitePlusInstalled(cwd)
+    ? preseedVarlockDependency(cwd, varlock.version)
+    : undefined;
+  if (originalManifest === undefined) {
+    return (await runCommand(options)).exitCode;
   }
-  const { exitCode } = await runCommand({ ...getVpCommand(['install']), cwd, envs: process.env });
-  if (exitCode !== 0) {
-    warnMsg(
-      `Added \`varlock\` ${version} to dependencies, but \`vp install\` failed. Run \`vp install\` again.`,
-    );
+  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
+  const hadSchema = fs.existsSync(schemaFile);
+  let exitCode: number;
+  try {
+    ({ exitCode } = await runCommand(options));
+  } finally {
+    fs.writeFileSync(path.join(cwd, 'package.json'), originalManifest);
+  }
+  // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
+  if (exitCode !== 0 || hadSchema || !fs.existsSync(schemaFile)) {
     return exitCode;
   }
-  passMsg(
-    `Added \`varlock\` ${version}, the version Vite+ bundles, to dependencies. TypeScript uses it to apply the generated ENV types.`,
-  );
+  const schema = fs.readFileSync(schemaFile, 'utf8');
+  const adopted = adoptVitePlusTypegen(schema);
+  if (adopted !== schema) {
+    fs.writeFileSync(schemaFile, adopted);
+    // Write the types now, so that the editor has them before the first `vp dev`.
+    spawnSync(options.command, [varlock.cli, 'load', '--format', 'json', '--agent'], {
+      cwd,
+      env: options.envs,
+      stdio: 'ignore',
+    });
+    passMsg(
+      'Set up `.env.schema` to type `ENV` from `vite-plus/dotenv` with `@plugin(vite-plus)` and `@generateVitePlusTypes`. The project needs no `varlock` dependency.',
+    );
+  }
   return 0;
 }
 
@@ -65,7 +90,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  let varlock: { cli: string; version: string };
+  let varlock: VarlockPackage;
   try {
     varlock = resolveVarlockPackage();
   } catch (error) {
@@ -84,12 +109,10 @@ async function main(): Promise<number> {
   };
 
   if (invocation.output === 'inherit') {
-    const originalManifest =
-      args.command === 'init' ? preseedVarlockDependency(cwd, varlock.version) : undefined;
-    const { exitCode } = await runCommand(options);
-    return originalManifest === undefined
-      ? exitCode
-      : finishVarlockDependency(cwd, varlock.version, exitCode, originalManifest);
+    if (args.command === 'init') {
+      return runInit(options, varlock);
+    }
+    return (await runCommand(options)).exitCode;
   }
 
   const { exitCode, stdout } = await runCommandCapturingStdout(options);
