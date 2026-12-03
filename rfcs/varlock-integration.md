@@ -13,7 +13,7 @@ The integration ships in three phases. Phase 1 bundles the tool and wires the Vi
 Varlock (MIT, TypeScript, built with tsdown, zero runtime dependencies) is built on **@env-spec**, a DSL that attaches schema metadata to `.env` files through JSDoc-style comments:
 
 ```env-spec
-# @defaultSensitive=false @generateTsTypes(path='env.d.ts')
+# @defaultSensitive=false @generateTsTypes(path='env.d.ts', importMetaEnv=none)
 # @currentEnv=$APP_ENV
 # ---
 
