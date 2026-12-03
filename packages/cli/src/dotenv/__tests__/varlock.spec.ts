@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
+import { pinVarlockDependency } from '../dependency.ts';
 import {
   buildVarlockInvocation,
   findPackageRoot,
@@ -107,7 +108,7 @@ describe('renderMaskedValues', () => {
         'DEBUG=false',
         `GREETING='hello "world"'`,
         "PRICE='$5'",
-        'QUOTE="it\'s\\nfine"',
+        String.raw`QUOTE="it's\nfine"`,
         "STRIPE_SECRET_KEY='sk▒▒▒▒▒'",
         'EMPTY=',
         '',
@@ -214,5 +215,28 @@ describe('package lookups', () => {
       JSON.stringify({ dependencies: { varlock: '^1.0.0' } }),
     );
     expect(hasVarlockDependency(dir)).toBe(true);
+  });
+
+  it('pins the varlock dependency to the bundled version, keeping the formatting', () => {
+    const file = path.join(dir, 'package.json');
+    fs.writeFileSync(
+      file,
+      '{\n\t"name": "app",\n\t"dependencies": {\n\t\t"varlock": "^1.26.0",\n\t\t"zod": "^4.0.0"\n\t}\n}\n',
+    );
+
+    expect(pinVarlockDependency(dir, '1.25.0')).toBe(true);
+    expect(fs.readFileSync(file, 'utf8')).toBe(
+      '{\n\t"name": "app",\n\t"dependencies": {\n\t\t"varlock": "1.25.0",\n\t\t"zod": "^4.0.0"\n\t}\n}\n',
+    );
+    expect(pinVarlockDependency(dir, '1.25.0')).toBe(false);
+  });
+
+  it('does not add a varlock dependency that is missing', () => {
+    const file = path.join(dir, 'package.json');
+    const content = JSON.stringify({ devDependencies: { varlock: '^1.0.0' } });
+    fs.writeFileSync(file, content);
+
+    expect(pinVarlockDependency(dir, '1.25.0')).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe(content);
   });
 });

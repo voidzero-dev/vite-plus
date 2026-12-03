@@ -66,9 +66,9 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
-    "./env": {
-      "types": "./dist/env.d.ts",
-      "default": "./dist/env.js"
+    "./dotenv": {
+      "types": "./dist/dotenv.d.ts",
+      "default": "./dist/dotenv.js"
     },
     "./fmt": {
       "types": "./dist/fmt.d.ts",

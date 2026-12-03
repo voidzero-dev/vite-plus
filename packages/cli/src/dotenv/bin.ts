@@ -6,8 +6,9 @@
 
 import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
-import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
+import { pinVarlockDependency } from './dependency.ts';
 import {
   buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
@@ -19,6 +20,28 @@ import {
   resolveVarlockPackage,
   withVarlockDefaults,
 } from './varlock.ts';
+
+/**
+ * `varlock init` adds the latest `varlock` release to the project. TypeScript
+ * needs the project's copy to apply the generated ENV types, and the Vite
+ * integration runs the CLI from the project's `node_modules/.bin`, so both must
+ * match the version that Vite+ bundles.
+ */
+async function pinAddedVarlock(cwd: string, version: string): Promise<number> {
+  if (pinVarlockDependency(cwd, version)) {
+    const { exitCode } = await runCommand({ ...getVpCommand(['install']), cwd, envs: process.env });
+    if (exitCode !== 0) {
+      warnMsg(
+        `Set \`varlock\` to ${version} in package.json, but \`vp install\` failed. Run \`vp install\` again.`,
+      );
+      return exitCode;
+    }
+  }
+  passMsg(
+    `Pinned \`varlock\` to ${version}, the version Vite+ bundles. TypeScript uses it to apply the generated ENV types.`,
+  );
+  return 0;
+}
 
 async function main(): Promise<number> {
   const args = unwrapCliParseOutcome(parseDotenvArgs(process.argv.slice(3)));
@@ -37,9 +60,9 @@ async function main(): Promise<number> {
   let varlock: { cli: string; version: string };
   try {
     varlock = resolveVarlockPackage();
-  } catch (err) {
+  } catch (error) {
     errorMsg(
-      `Could not find the varlock package bundled with Vite+. Run \`vp install\` to restore dependencies.\n${err instanceof Error ? err.message : String(err)}`,
+      `Could not find the varlock package bundled with Vite+. Run \`vp install\` to restore dependencies.\n${error instanceof Error ? error.message : String(error)}`,
     );
     return 1;
   }
@@ -56,9 +79,7 @@ async function main(): Promise<number> {
     const hadDependency = args.command === 'init' && hasVarlockDependency(cwd);
     const { exitCode } = await runCommand(options);
     if (args.command === 'init' && exitCode === 0 && !hadDependency && hasVarlockDependency(cwd)) {
-      warnMsg(
-        `\`varlock init\` added \`varlock\` to dependencies. Keep it at ${varlock.version}, the version Vite+ bundles: TypeScript needs it to apply the generated ENV types, and another version can disagree with the bundled Vite integration.`,
-      );
+      return pinAddedVarlock(cwd, varlock.version);
     }
     return exitCode;
   }
@@ -67,7 +88,7 @@ async function main(): Promise<number> {
   if (exitCode !== 0) {
     return exitCode;
   }
-  const values = parseLoadOutput(stdout.toString('utf-8'));
+  const values = parseLoadOutput(stdout.toString('utf8'));
   if (invocation.output === 'check') {
     passMsg(formatCheckPassMessage(values));
     return 0;

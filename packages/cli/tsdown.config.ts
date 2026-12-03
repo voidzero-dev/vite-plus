@@ -71,7 +71,7 @@ export default defineConfig([
       index: './src/index.ts',
       'define-config': './src/define-config.ts',
       config: './src/load-user-config.ts',
-      env: './src/env.ts',
+      dotenv: './src/dotenv.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
