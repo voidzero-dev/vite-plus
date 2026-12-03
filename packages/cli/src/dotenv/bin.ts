@@ -4,17 +4,19 @@
 // a varlock invocation and runs varlock's own CLI script with the current Node
 // runtime, so no `varlock` bin has to be on PATH.
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
-import { pinVarlockDependency } from './dependency.ts';
+import { preseedVarlockDependency } from './dependency.ts';
 import {
   buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
   formatCheckPassMessage,
   hasDotenvSchema,
-  hasVarlockDependency,
   parseLoadOutput,
   renderMaskedValues,
   resolveVarlockPackage,
@@ -22,23 +24,29 @@ import {
 } from './varlock.ts';
 
 /**
- * `varlock init` adds the latest `varlock` release to the project. TypeScript
- * needs the project's copy to apply the generated ENV types, and the Vite
- * integration runs the CLI from the project's `node_modules/.bin`, so both must
- * match the version that Vite+ bundles.
+ * Finish the dependency that `preseedVarlockDependency` added. When `varlock
+ * init` wrote a schema, install it. When the init failed or was cancelled
+ * (varlock exits with code 0 on a cancelled prompt), restore `package.json`.
  */
-async function pinAddedVarlock(cwd: string, version: string): Promise<number> {
-  if (pinVarlockDependency(cwd, version)) {
-    const { exitCode } = await runCommand({ ...getVpCommand(['install']), cwd, envs: process.env });
-    if (exitCode !== 0) {
-      warnMsg(
-        `Set \`varlock\` to ${version} in package.json, but \`vp install\` failed. Run \`vp install\` again.`,
-      );
-      return exitCode;
-    }
+async function finishVarlockDependency(
+  cwd: string,
+  version: string,
+  initExitCode: number,
+  originalManifest: string,
+): Promise<number> {
+  if (initExitCode !== 0 || !hasDotenvSchema(cwd)) {
+    fs.writeFileSync(path.join(cwd, 'package.json'), originalManifest);
+    return initExitCode;
+  }
+  const { exitCode } = await runCommand({ ...getVpCommand(['install']), cwd, envs: process.env });
+  if (exitCode !== 0) {
+    warnMsg(
+      `Added \`varlock\` ${version} to dependencies, but \`vp install\` failed. Run \`vp install\` again.`,
+    );
+    return exitCode;
   }
   passMsg(
-    `Pinned \`varlock\` to ${version}, the version Vite+ bundles. TypeScript uses it to apply the generated ENV types.`,
+    `Added \`varlock\` ${version}, the version Vite+ bundles, to dependencies. TypeScript uses it to apply the generated ENV types.`,
   );
   return 0;
 }
@@ -76,12 +84,12 @@ async function main(): Promise<number> {
   };
 
   if (invocation.output === 'inherit') {
-    const hadDependency = args.command === 'init' && hasVarlockDependency(cwd);
+    const originalManifest =
+      args.command === 'init' ? preseedVarlockDependency(cwd, varlock.version) : undefined;
     const { exitCode } = await runCommand(options);
-    if (args.command === 'init' && exitCode === 0 && !hadDependency && hasVarlockDependency(cwd)) {
-      return pinAddedVarlock(cwd, varlock.version);
-    }
-    return exitCode;
+    return originalManifest === undefined
+      ? exitCode
+      : finishVarlockDependency(cwd, varlock.version, exitCode, originalManifest);
   }
 
   const { exitCode, stdout } = await runCommandCapturingStdout(options);
