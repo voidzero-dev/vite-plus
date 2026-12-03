@@ -12,6 +12,9 @@ import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { pkgRoot } from '../utils/path.ts';
+import { setVarlockIntegrationEnv } from './integration.ts';
+import type { ModeCheck } from './schema-header.ts';
+import { currentEnvVariable, modeMismatchWarning } from './schema-header.ts';
 import {
   DOTENV_SCHEMA_FILE,
   hasDotenvSchema,
@@ -41,44 +44,6 @@ const VARLOCK_IMPORT = /^(?:varlock(?:\/|$)|vite-plus\/dotenv$)/;
 /** Resolving from vite-plus's own manifest reaches its direct dependencies under pnpm. */
 const VITE_PLUS_ANCHOR = path.join(pkgRoot, 'package.json');
 
-/**
- * The bin directory that the package manager links for the dependencies of
- * `packageRoot`. pnpm creates it inside the package; hoisting installs (npm,
- * Bun) put the bin in the project's `node_modules/.bin` instead.
- */
-export function findDependencyBinDir(
-  packageRoot: string,
-  bin: string,
-  platform: NodeJS.Platform = process.platform,
-): string | undefined {
-  const dir = path.join(packageRoot, 'node_modules', '.bin');
-  return fs.existsSync(path.join(dir, platform === 'win32' ? `${bin}.cmd` : bin)) ? dir : undefined;
-}
-
-function pathKey(env: NodeJS.ProcessEnv): string {
-  return Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
-}
-
-export function prependPathEntry(
-  env: NodeJS.ProcessEnv,
-  dir: string,
-  delimiter: string = path.delimiter,
-): void {
-  const key = pathKey(env);
-  const entries = (env[key] ?? '').split(delimiter).filter(Boolean);
-  if (!entries.includes(dir)) {
-    env[key] = [dir, ...entries].join(delimiter);
-  }
-}
-
-function restoreEnv(key: string, value: string | undefined): void {
-  if (value === undefined) {
-    delete process.env[key];
-  } else {
-    process.env[key] = value;
-  }
-}
-
 /** The parts of `@varlock/vite-integration` that Vite+ uses. */
 interface VarlockIntegration {
   varlockLastError: typeof varlockLastError;
@@ -88,38 +53,17 @@ interface VarlockIntegration {
 let varlockIntegration: Promise<VarlockIntegration> | undefined;
 
 /**
- * Import the varlock Vite integration with the environment it needs. The
- * integration copies `process.env` at import time and passes that copy to
- * every varlock CLI call, so the changes are undone right after the import
- * and do not reach other child processes:
- *
- * - varlock telemetry is off unless the user set it.
- * - The integration runs the varlock CLI that it finds in `node_modules/.bin`
- *   above the project root, then on PATH. Under pnpm, a dependency of
- *   vite-plus has no link there, so vite-plus's own bin directory goes first
- *   on PATH.
- *
- * The varlock runtime also snapshots `process.env` when `varlock/env` first
- * loads, and writes that snapshot back on every later reload (a dev restart,
- * or a Vite root that differs from the working directory). It is loaded
- * first, so the snapshot holds the user's own PATH, not the changed one. The
- * snapshot lives on `globalThis`, so the first load wins for every copy.
+ * Import the varlock Vite integration with the environment it needs (see
+ * `setVarlockIntegrationEnv`). A config file that reads `ENV` from
+ * `vite-plus/dotenv` may have loaded it already (`dotenv-node.ts`).
  */
 async function importVarlockIntegration(): Promise<VarlockIntegration> {
   await import('varlock/env');
-  const key = pathKey(process.env);
-  const savedPath = process.env[key];
-  const savedTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
-  process.env.VARLOCK_TELEMETRY_DISABLED ??= '1';
-  const binDir = findDependencyBinDir(pkgRoot, 'varlock');
-  if (binDir) {
-    prependPathEntry(process.env, binDir);
-  }
+  const restoreEnv = setVarlockIntegrationEnv();
   try {
     return await import('@varlock/vite-integration');
   } finally {
-    restoreEnv(key, savedPath);
-    restoreEnv('VARLOCK_TELEMETRY_DISABLED', savedTelemetry);
+    restoreEnv();
   }
 }
 
@@ -324,42 +268,80 @@ interface VarlockLoadState {
   varlockLoadedEnv: VarlockIntegration['varlockLoadedEnv'] | undefined;
 }
 
+/** The resolved value of `variable`, as text. */
+function loadedValue(state: VarlockLoadState, variable: string): string | undefined {
+  const value: unknown = state.varlockLoadedEnv?.config[variable]?.value;
+  if (typeof value === 'string') {
+    return value;
+  }
+  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : undefined;
+}
+
 /**
  * Stop `vp test` and `vp preview` when the env config is invalid. Vite
  * resolves both with `command: 'serve'`, and for `serve` the integration only
  * installs a dev-server error page instead of exiting. Preview never calls
  * `configureServer`, and tests that never read the invalid value would pass.
  *
- * The check runs in `configResolved`, after the integration's `config` hook
+ * Also warn when a Vite mode other than the command's default does not match
+ * the varlock environment: varlock picks `.env.[env]` files from its
+ * `@currentEnv` variable, and its values override Vite's `.env.[mode]` files.
+ *
+ * The checks run in `configResolved`, after the integration's `config` hook
  * has loaded the schema. `configureVitest` would not run for a root config
  * that only lists file-based projects, because Vitest calls it for runnable
  * projects only.
  */
-export function validationGuardPlugin(state: VarlockLoadState): Plugin {
+export function validationGuardPlugin(state: VarlockLoadState, schemaRoot: string): Plugin {
   let blocked: 'tests' | 'preview' | undefined;
+  let modeCommand: Pick<ModeCheck, 'mode' | 'defaultMode' | 'command'> | undefined;
   return {
     name: 'vite-plus:dotenv-validation',
     config: {
       order: 'post',
-      handler(config, { command, isPreview }) {
+      handler(config, { command, isPreview, mode }) {
         // Vitest adds this environment before post config hooks; `vp dev` keeps
         // the integration's error page instead.
+        const vitest = command === 'serve' && config.environments?.['__vitest__'] !== undefined;
         if (isPreview) {
           blocked = 'preview';
-        } else if (command === 'serve' && config.environments?.['__vitest__']) {
+          modeCommand = { mode, defaultMode: 'production', command: 'preview' };
+        } else if (vitest) {
           blocked = 'tests';
+          modeCommand = { mode, defaultMode: 'test', command: 'test' };
         } else {
           blocked = undefined;
+          modeCommand =
+            command === 'build'
+              ? { mode, defaultMode: 'production', command: 'build' }
+              : { mode, defaultMode: 'development', command: 'dev' };
         }
       },
     },
-    configResolved() {
+    configResolved(config) {
       const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
       if (blocked && (state.varlockLastError !== undefined || loaded?.errors)) {
         const outcome = blocked === 'tests' ? 'the tests did not run' : 'the preview did not start';
         throw new Error(
           `The env config failed validation, so ${outcome}. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.`,
         );
+      }
+      if (modeCommand === undefined || modeCommand.mode === modeCommand.defaultMode) {
+        return;
+      }
+      // A schema at `varlock.loadPath` is not read here, so its header is unknown.
+      const schemaFile = path.join(schemaRoot, DOTENV_SCHEMA_FILE);
+      if (!fs.existsSync(schemaFile)) {
+        return;
+      }
+      const variable = currentEnvVariable(fs.readFileSync(schemaFile, 'utf8'));
+      const warning = modeMismatchWarning({
+        ...modeCommand,
+        currentEnvVariable: variable,
+        currentEnvValue: variable === undefined ? undefined : loadedValue(state, variable),
+      });
+      if (warning !== undefined) {
+        config.logger.warn(warning, { timestamp: true });
       }
     },
   };
@@ -389,7 +371,7 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
       }
       if (removed.length > 0) {
         config.logger.warn(
-          `Removed sensitive values from import.meta.env: ${removed.join(', ')}. The schema marks them @sensitive, so client code must not receive them. Read them in server code through ENV from vite-plus/dotenv.`,
+          `Removed values that varlock treats as sensitive from import.meta.env: ${removed.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from vite-plus/dotenv.`,
           { timestamp: true },
         );
       }
@@ -445,7 +427,7 @@ async function loadDotenvPlugins(
   }
   return [
     ...shared,
-    gateDotenvPlugin(validationGuardPlugin(integration), group),
+    gateDotenvPlugin(validationGuardPlugin(integration, group.schemaRoot), group),
     gateDotenvPlugin(scanBuildOutputPlugin(group.schemaRoot), group, {
       enabled: (options) => options.scanBuildOutput !== false,
     }),
