@@ -72,6 +72,8 @@ export default defineConfig([
       'define-config': './src/define-config.ts',
       config: './src/load-user-config.ts',
       dotenv: './src/dotenv.ts',
+      // `vite-plus/dotenv` under the `node` condition: loads the schema for config files.
+      'dotenv-node': './src/dotenv-node.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
