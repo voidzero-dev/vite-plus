@@ -7,7 +7,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp dotenv <COMMAND> [OPTIONS]
 
-Manage .env files with a validated .env.schema.
+Validate project environment variables against .env.schema, including values supplied by CI.
 
 Options:
   -h, --help  Show this help message
@@ -55,7 +55,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp dotenv <COMMAND> [OPTIONS]
 
-Manage .env files with a validated .env.schema.
+Validate project environment variables against .env.schema, including values supplied by CI.
 
 Options:
   -h, --help  Show this help message
