@@ -324,7 +324,7 @@ catalogs:
       specifier: ^2.60.0
       version: 2.62.0
     rolldown-plugin-dts:
-      specifier: ^0.30.0
+      specifier: ^0.30.3
       version: 0.30.3
     rollup:
       specifier: ^4.63.0
