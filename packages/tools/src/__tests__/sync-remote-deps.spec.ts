@@ -101,16 +101,10 @@ catalog:
 `;
       const rolldown = 'catalog:\n  build-tool: ^2.0.0\n  loader-tool: ^1.0.0\n  react: ^19.0.0\n';
       const vite = 'catalog:\n  react: ^20.0.0\n';
-      const references = collectWorkspaceCatalogReferences(root, yaml.parse(main).packages);
-      const merged = mergeWorkspaceYaml(
-        main,
-        rolldown,
-        vite,
-        VITE_PACKAGE,
-        yaml,
-        verkit,
-        references,
-      );
+      const catalogReferences = collectWorkspaceCatalogReferences(root, yaml.parse(main).packages);
+      const merged = mergeWorkspaceYaml(main, rolldown, vite, VITE_PACKAGE, yaml, verkit, {
+        catalogReferences,
+      });
       expect(yaml.parse(merged).catalog).toEqual({
         'build-tool': '^2.0.0',
         'loader-tool': '^1.0.0',
@@ -122,7 +116,9 @@ catalog:
       });
       expect(merged).toContain('# Keep this project-owned requirement.');
       expect(
-        mergeWorkspaceYaml(merged, rolldown, vite, VITE_PACKAGE, yaml, verkit, references),
+        mergeWorkspaceYaml(merged, rolldown, vite, VITE_PACKAGE, yaml, verkit, {
+          catalogReferences,
+        }),
       ).toBe(merged);
 
       // A new dependency in a retained upstream package must still be imported.
@@ -138,7 +134,7 @@ catalog:
         VITE_PACKAGE,
         yaml,
         verkit,
-        updatedReferences,
+        { catalogReferences: updatedReferences },
       );
       expect(yaml.parse(updated).catalog['new-tool']).toBe('^1.0.0');
     } finally {
