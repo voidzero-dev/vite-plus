@@ -3,8 +3,16 @@ import path from 'node:path';
 
 import type { DotenvArgs } from '../../binding/index.js';
 import { resolveBundled } from '../utils/constants.ts';
+import type { JsonObject, JsonValue } from '../utils/json-value.ts';
+import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-value.ts';
 
 export type DotenvFormat = 'env' | 'json' | 'shell';
+
+// This module is part of the config graph that `defineConfig` loads, so it
+// reads JSON without `utils/json.ts`, which pulls in `jsonc-parser`.
+function readJsonObject(file: string): JsonObject {
+  return parseJsonObject(fs.readFileSync(file, 'utf8'), file);
+}
 
 export const DOTENV_SCHEMA_FILE = '.env.schema';
 
@@ -18,8 +26,8 @@ export function hasDotenvSchema(root: string): boolean {
     return true;
   }
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
-    return Boolean(manifest?.varlock?.loadPath);
+    const config = readJsonObject(path.join(root, 'package.json')).varlock;
+    return isObjectValue(config) && Boolean(config.loadPath);
   } catch {
     return false;
   }
@@ -37,11 +45,11 @@ export function hasDotenvSchema(root: string): boolean {
 export type VarlockOutputMode = 'inherit' | 'check' | 'masked';
 
 export interface VarlockInvocation {
-  argv: string[];
+  argv: Array<string>;
   output: VarlockOutputMode;
 }
 
-function envArgs(env: string | undefined | null): string[] {
+function envArgs(env: string | undefined | null): Array<string> {
   return env ? ['--env', env] : [];
 }
 
@@ -96,11 +104,11 @@ export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
 
 const SAFE_VALUE = /^[\w@%+=:,./-]*$/;
 
-function stringifyValue(value: unknown): string {
+function stringifyValue(value: JsonValue | undefined): string {
   if (typeof value === 'string') {
     return value;
   }
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+  if (typeof value === 'number' || typeof value === 'boolean') {
     return String(value);
   }
   if (value === null || value === undefined) {
@@ -118,10 +126,10 @@ function quoteEnvValue(value: string): string {
     return `'${value}'`;
   }
   const escaped = value
-    .replaceAll('\\', '\\\\')
-    .replaceAll('"', '\\"')
-    .replaceAll('\n', '\\n')
-    .replaceAll('\r', '\\r');
+    .replaceAll('\\', String.raw`\\`)
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll('\n', String.raw`\n`)
+    .replaceAll('\r', String.raw`\r`);
   return `"${escaped}"`;
 }
 
@@ -133,7 +141,7 @@ function quoteShellValue(value: string): string {
 }
 
 /** Render the redacted values from `varlock load --format json --agent`. */
-export function renderMaskedValues(values: Record<string, unknown>, format: DotenvFormat): string {
+export function renderMaskedValues(values: JsonObject, format: DotenvFormat): string {
   if (format === 'json') {
     return `${JSON.stringify(values, null, 2)}\n`;
   }
@@ -146,12 +154,10 @@ export function renderMaskedValues(values: Record<string, unknown>, format: Dote
   return lines.length > 0 ? `${lines.join('\n')}\n` : '';
 }
 
-function parseJsonObject(text: string): Record<string, unknown> | undefined {
+function tryParseJsonObject(text: string): JsonObject | undefined {
   try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
+    const parsed = parseJsonValue(text);
+    return isObjectValue(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -161,8 +167,8 @@ function parseJsonObject(text: string): Record<string, unknown> | undefined {
  * Parse the JSON object that `varlock load --format json` prints. varlock may
  * write other lines (such as plugin warnings) to stdout before or after it.
  */
-export function parseLoadOutput(stdout: string): Record<string, unknown> | undefined {
-  const whole = parseJsonObject(stdout);
+export function parseLoadOutput(stdout: string): JsonObject | undefined {
+  const whole = tryParseJsonObject(stdout);
   if (whole) {
     return whole;
   }
@@ -172,7 +178,7 @@ export function parseLoadOutput(stdout: string): Record<string, unknown> | undef
     return undefined;
   }
   for (let end = lines.length; end > first; end--) {
-    const parsed = parseJsonObject(lines.slice(first, end).join('\n'));
+    const parsed = tryParseJsonObject(lines.slice(first, end).join('\n'));
     if (parsed) {
       return parsed;
     }
@@ -180,7 +186,7 @@ export function parseLoadOutput(stdout: string): Record<string, unknown> | undef
   return undefined;
 }
 
-export function formatCheckPassMessage(values: Record<string, unknown> | undefined): string {
+export function formatCheckPassMessage(values: JsonObject | undefined): string {
   if (!values) {
     return 'Found no errors in the env config';
   }
@@ -195,7 +201,7 @@ export function findPackageRoot(start: string, name: string): string | undefined
     const manifest = path.join(dir, 'package.json');
     if (fs.existsSync(manifest)) {
       try {
-        if (JSON.parse(fs.readFileSync(manifest, 'utf-8')).name === name) {
+        if (readJsonObject(manifest).name === name) {
           return dir;
         }
       } catch {
@@ -216,21 +222,26 @@ export function findPackageRoot(start: string, name: string): string | undefined
  * varlock does not export `./package.json`, so resolve a public entry and walk
  * up to the package root.
  */
-export function resolveVarlockPackage(): { cli: string; version: string } {
+/** The bundled varlock CLI script and the version of its package. */
+export interface VarlockPackage {
+  cli: string;
+  version: string;
+}
+
+export function resolveVarlockPackage(): VarlockPackage {
   const entry = resolveBundled('varlock/env');
   const root = findPackageRoot(entry, 'varlock');
   if (!root) {
     throw new Error(`Could not find the varlock package root from ${entry}`);
   }
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')) as {
-    version?: string;
-    bin?: string | Record<string, string>;
-  };
-  const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.varlock;
-  if (!bin) {
+  const manifest = readJsonObject(path.join(root, 'package.json'));
+  const bins = manifest.bin;
+  const bin = typeof bins === 'string' ? bins : isObjectValue(bins) ? bins.varlock : undefined;
+  if (typeof bin !== 'string' || !bin) {
     throw new Error(`Could not find the 'varlock' bin entry in ${root}/package.json`);
   }
-  return { cli: path.join(root, bin), version: manifest.version ?? 'unknown' };
+  const version = typeof manifest.version === 'string' ? manifest.version : 'unknown';
+  return { cli: path.join(root, bin), version };
 }
 
 /** Absolute path of the bundled varlock CLI script. */
@@ -251,8 +262,8 @@ export function withVarlockDefaults(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  */
 export function hasVarlockDependency(projectDir: string): boolean {
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf-8'));
-    return Boolean(manifest?.dependencies?.varlock);
+    const dependencies = readJsonObject(path.join(projectDir, 'package.json')).dependencies;
+    return isObjectValue(dependencies) && Boolean(dependencies.varlock);
   } catch {
     return false;
   }

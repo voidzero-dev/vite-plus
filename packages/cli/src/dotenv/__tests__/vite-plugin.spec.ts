@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { mergeConfig, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
+import type { ConfigEnv, Plugin, UserConfig } from 'vite';
+import { mergeConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defineConfig } from '../../define-config.ts';
@@ -21,10 +22,10 @@ import {
 } from '../vite-plugin.ts';
 
 const importTime = vi.hoisted(() => ({
-  order: [] as string[],
+  order: [] as Array<string>,
   telemetry: undefined as string | undefined,
   runtimeTelemetry: 'not imported' as string | undefined,
-  pluginOptions: [] as unknown[],
+  pluginOptions: [] as Array<unknown>,
 }));
 
 vi.mock('varlock/env', () => {
@@ -44,27 +45,48 @@ vi.mock('@varlock/vite-integration', () => {
   };
 });
 
-async function loadPlugins(config: UserConfig): Promise<Plugin[]> {
-  const plugins: unknown[] = await Promise.all(
-    dotenvPlugins(config).map((plugin) => Promise.resolve(plugin)),
+function isPlugin(value: unknown): value is Plugin {
+  return (
+    typeof value === 'object' && value !== null && 'name' in value && typeof value.name === 'string'
   );
-  return plugins.flat(Infinity) as Plugin[];
 }
 
-function pluginNames(plugins: unknown[]): string[] {
-  return plugins.map((plugin) => (plugin as Plugin).name);
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'then' in value &&
+    typeof value.then === 'function'
+  );
+}
+
+function flattenPlugins(value: unknown): Array<Plugin> {
+  if (Array.isArray(value)) {
+    return value.flatMap((item: unknown) => flattenPlugins(item));
+  }
+  return isPlugin(value) ? [value] : [];
+}
+
+async function loadPlugins(config: UserConfig): Promise<Array<Plugin>> {
+  const plugins: Array<unknown> = await Promise.all(
+    dotenvPlugins(config).map((plugin) => Promise.resolve(plugin)),
+  );
+  return flattenPlugins(plugins);
+}
+
+function pluginNames(plugins: Array<unknown>): Array<string> {
+  return flattenPlugins(plugins).map((plugin) => plugin.name);
 }
 
 /** The plugins that Vite keeps for one resolution, filtered like Vite's `filterPlugin`. */
-function applied(plugins: Plugin[], config: UserConfig, env: ConfigEnv): string[] {
-  return plugins
-    .filter((plugin) => {
-      if (typeof plugin.apply === 'function') {
-        return plugin.apply({ ...config }, env);
-      }
-      return plugin.apply === undefined || plugin.apply === env.command;
-    })
-    .map((plugin) => plugin.name);
+function applied(plugins: Array<Plugin>, config: UserConfig, env: ConfigEnv): Array<string> {
+  return plugins.flatMap((plugin) => {
+    const keep =
+      typeof plugin.apply === 'function'
+        ? plugin.apply({ ...config }, env)
+        : plugin.apply === undefined || plugin.apply === env.command;
+    return keep ? [plugin.name] : [];
+  });
 }
 
 function buildEnv(): ConfigEnv {
@@ -97,7 +119,11 @@ describe('dotenv Vite plugins', () => {
     const [entry] = dotenvPlugins({ root });
     expect(isDotenvEntry(entry)).toBe(true);
     expect(importTime.order).toEqual([]);
-    await (entry as PromiseLike<unknown>);
+    const pending: unknown = entry;
+    if (!isThenable(pending)) {
+      throw new TypeError('Expected the lazy dotenv entry');
+    }
+    await pending;
     expect(importTime.order).toEqual(['varlock/env', '@varlock/vite-integration']);
   });
 
@@ -196,9 +222,7 @@ describe('dotenv Vite plugins', () => {
     applied(await loadPlugins({ root }), { root }, buildEnv());
     const [entry] = dotenvProjectPlugins({ root: path.join(root, 'packages/a') });
     expect(isDotenvEntry(entry)).toBe(true);
-    const plugins = ((await (entry as PromiseLike<unknown>)) as unknown[]).flat(
-      Infinity,
-    ) as Plugin[];
+    const plugins = flattenPlugins(await Promise.resolve(entry));
     expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toEqual([
       'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
@@ -254,7 +278,7 @@ describe('dotenv Vite plugins', () => {
   });
 
   it('requires a schema only when the merged config keeps dotenv.schema: true', () => {
-    const plugins = dotenvPlugins({ root, dotenv: { schema: true } }) as Plugin[];
+    const plugins = flattenPlugins(dotenvPlugins({ root, dotenv: { schema: true } }));
     expect(pluginNames(plugins)).toEqual(['vite-plus:dotenv-require-schema']);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
     expect(applied(plugins, { root, dotenv: { schema: true } }, buildEnv())).toEqual([
@@ -269,7 +293,7 @@ describe('dotenv Vite plugins', () => {
     const app = path.join(root, 'app');
     fs.mkdirSync(app);
     fs.writeFileSync(path.join(app, '.env.schema'), '');
-    const [plugin] = dotenvPlugins({ root, dotenv: { schema: true } }) as Plugin[];
+    const [plugin] = flattenPlugins(dotenvPlugins({ root, dotenv: { schema: true } }));
     expect(() => resolveWith(plugin, { root: app })).toThrow(
       `\`dotenv.schema\` is true, and ${app} has a schema, but it was not loaded`,
     );
@@ -287,15 +311,26 @@ describe('varlockResolvePlugin', () => {
     const plugin = varlockResolvePlugin();
     const hook = plugin.resolveId as {
       filter: { id: RegExp };
-      handler: (this: unknown, source: string, importer: string, options: object) => unknown;
+      handler: (
+        this: unknown,
+        source: string,
+        importer: string,
+        options: { ssr?: boolean },
+      ) => Promise<{ id: string } | null>;
     };
     expect(hook.filter.id.test('varlock')).toBe(true);
     expect(hook.filter.id.test('varlock/env')).toBe(true);
-    expect(hook.filter.id.test('vite-plus/env')).toBe(true);
+    expect(hook.filter.id.test('vite-plus/dotenv')).toBe(true);
     expect(hook.filter.id.test('varlock-plugin')).toBe(false);
     expect(hook.filter.id.test('vite-plus/test')).toBe(false);
 
-    const resolve = vi.fn(async () => ({ id: '/resolved/env.js' }));
+    const resolve = vi.fn<
+      (
+        id: string,
+        importer: string,
+        options: { ssr?: boolean; skipSelf?: boolean },
+      ) => Promise<{ id: string }>
+    >(async () => ({ id: '/resolved/env.js' }));
     const result = await hook.handler.call({ resolve }, 'varlock/env', '/app/src/main.ts', {
       ssr: true,
     });
@@ -306,12 +341,23 @@ describe('varlockResolvePlugin', () => {
     });
   });
 
-  it('resolves vite-plus/env to the same varlock/env module', async () => {
+  it('resolves vite-plus/dotenv to the same varlock/env module', async () => {
     const hook = varlockResolvePlugin().resolveId as {
-      handler: (this: unknown, source: string, importer: string, options: object) => unknown;
+      handler: (
+        this: unknown,
+        source: string,
+        importer: string,
+        options: { ssr?: boolean },
+      ) => Promise<{ id: string } | null>;
     };
-    const resolve = vi.fn(async () => ({ id: '/resolved/env.js' }));
-    await hook.handler.call({ resolve }, 'vite-plus/env', '/app/src/main.ts', {});
+    const resolve = vi.fn<
+      (
+        id: string,
+        importer: string,
+        options: { ssr?: boolean; skipSelf?: boolean },
+      ) => Promise<{ id: string }>
+    >(async () => ({ id: '/resolved/env.js' }));
+    await hook.handler.call({ resolve }, 'vite-plus/dotenv', '/app/src/main.ts', {});
     expect(resolve).toHaveBeenCalledWith('varlock/env', path.join(pkgRoot, 'package.json'), {
       skipSelf: true,
     });
@@ -321,7 +367,7 @@ describe('varlockResolvePlugin', () => {
     const configEnvironment = varlockResolvePlugin().configEnvironment as (
       name: string,
       config: { consumer?: 'client' | 'server' },
-    ) => unknown;
+    ) => { resolve: { noExternal: Array<string> } } | undefined;
     expect(configEnvironment('ssr', {})).toEqual({ resolve: { noExternal: ['varlock'] } });
     expect(configEnvironment('worker', { consumer: 'server' })).toEqual({
       resolve: { noExternal: ['varlock'] },
@@ -367,10 +413,10 @@ function resolveGuard(
 }
 
 function resetIntegrationOwner(): void {
-  delete (globalThis as Record<symbol, unknown>)[Symbol.for('vite-plus:dotenv-integration-owner')];
+  Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-integration-owner'));
 }
 
-function dotenvEntries(config: UserConfig): unknown[] {
+function dotenvEntries(config: UserConfig): Array<unknown> {
   return (config.plugins ?? []).filter((plugin) => isDotenvEntry(plugin));
 }
 
@@ -400,7 +446,7 @@ describe('clientEnvFilterPlugin', () => {
         config: { VITE_SECRET: { isSensitive: true }, VITE_API_URL: { isSensitive: false } },
       },
     } as never);
-    const warnings: string[] = [];
+    const warnings: Array<string> = [];
     const env = { VITE_SECRET: 'sk_live', VITE_API_URL: 'https://api', MODE: 'development' };
     (plugin.configResolved as (config: unknown) => void)({
       env,
@@ -415,7 +461,7 @@ describe('clientEnvFilterPlugin', () => {
     const plugin = clientEnvFilterPlugin({
       varlockLoadedEnv: { config: { STRIPE_SECRET_KEY: { isSensitive: true } } },
     } as never);
-    const warnings: string[] = [];
+    const warnings: Array<string> = [];
     (plugin.configResolved as (config: unknown) => void)({
       env: { MODE: 'development' },
       logger: { warn: (message: string) => warnings.push(message) },
@@ -450,7 +496,7 @@ describe('defineConfig and dotenv entries', () => {
         projects: [{ extends: false, test: { name: 'browser' } }, { test: { name: 'inherited' } }],
       },
     });
-    const [independent, inherited] = config.test!.projects! as UserConfig[];
+    const [independent, inherited] = config.test!.projects! as Array<UserConfig>;
     expect(dotenvEntries(independent)).toHaveLength(1);
     expect(inherited.plugins).toBeUndefined();
   });
@@ -486,10 +532,10 @@ describe('findDependencyBinDir', () => {
 
 describe('prependPathEntry', () => {
   it('prepends once and keeps the existing key casing', () => {
-    const env: NodeJS.ProcessEnv = { Path: 'C:\\bin;C:\\tools' };
-    prependPathEntry(env, 'C:\\vp\\.bin', ';');
-    prependPathEntry(env, 'C:\\vp\\.bin', ';');
-    expect(env).toEqual({ Path: 'C:\\vp\\.bin;C:\\bin;C:\\tools' });
+    const env: NodeJS.ProcessEnv = { Path: String.raw`C:\bin;C:\tools` };
+    prependPathEntry(env, String.raw`C:\vp\.bin`, ';');
+    prependPathEntry(env, String.raw`C:\vp\.bin`, ';');
+    expect(env).toEqual({ Path: String.raw`C:\vp\.bin;C:\bin;C:\tools` });
   });
 
   it('creates PATH when it is missing', () => {

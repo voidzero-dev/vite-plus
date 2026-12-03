@@ -1,7 +1,13 @@
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import type { SpawnSyncReturns } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import type {
+  varlockLastError,
+  varlockLoadedEnv,
+  varlockVitePlugin,
+} from '@varlock/vite-integration';
 import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
@@ -29,8 +35,8 @@ export interface DotenvOptions {
   scanBuildOutput?: boolean;
 }
 
-const VITE_PLUS_ENV = 'vite-plus/env';
-const VARLOCK_IMPORT = /^(?:varlock(?:\/|$)|vite-plus\/env$)/;
+const VITE_PLUS_DOTENV = 'vite-plus/dotenv';
+const VARLOCK_IMPORT = /^(?:varlock(?:\/|$)|vite-plus\/dotenv$)/;
 
 /** Resolving from vite-plus's own manifest reaches its direct dependencies under pnpm. */
 const VITE_PLUS_ANCHOR = path.join(pkgRoot, 'package.json');
@@ -73,7 +79,12 @@ function restoreEnv(key: string, value: string | undefined): void {
   }
 }
 
-type VarlockIntegration = typeof import('@varlock/vite-integration');
+/** The parts of `@varlock/vite-integration` that Vite+ uses. */
+interface VarlockIntegration {
+  varlockLastError: typeof varlockLastError;
+  varlockLoadedEnv: typeof varlockLoadedEnv;
+  varlockVitePlugin: typeof varlockVitePlugin;
+}
 let varlockIntegration: Promise<VarlockIntegration> | undefined;
 
 /**
@@ -163,7 +174,10 @@ function claimResolution(env: ConfigEnv, group: DotenvGroup): boolean {
  */
 const INTEGRATION_OWNER = Symbol.for('vite-plus:dotenv-integration-owner');
 
-const ownerHolder = globalThis as { [INTEGRATION_OWNER]?: string };
+function integrationOwner(): string | undefined {
+  const owner: unknown = Object.getOwnPropertyDescriptor(globalThis, INTEGRATION_OWNER)?.value;
+  return typeof owner === 'string' ? owner : undefined;
+}
 
 /**
  * Claim the integration for `schemaRoot`. A config that Vite or Vitest
@@ -172,9 +186,9 @@ const ownerHolder = globalThis as { [INTEGRATION_OWNER]?: string };
  * root would mix the two schemas' values, so the resolution fails.
  */
 function claimIntegration(schemaRoot: string): void {
-  const owner = ownerHolder[INTEGRATION_OWNER];
+  const owner = integrationOwner();
   if (owner === undefined) {
-    ownerHolder[INTEGRATION_OWNER] = schemaRoot;
+    Reflect.set(globalThis, INTEGRATION_OWNER, schemaRoot);
     return;
   }
   if (owner !== schemaRoot) {
@@ -217,13 +231,13 @@ export function gateDotenvPlugin(
 }
 
 /**
- * Resolve `varlock`, `varlock/*`, and `vite-plus/env` to the varlock that
+ * Resolve `varlock`, `varlock/*`, and `vite-plus/dotenv` to the varlock that
  * vite-plus depends on, not from the importer.
  *
  * - The integration's SSR init code and user code that follows the varlock
  *   docs import `varlock/env`, which a pnpm project cannot resolve when only
  *   vite-plus depends on varlock.
- * - `vite-plus/env` re-exports `varlock/env`. Resolving it to the same module
+ * - `vite-plus/dotenv` re-exports `varlock/env`. Resolving it to the same module
  *   keeps one varlock runtime per environment, the one that the SSR init code
  *   initializes.
  * - Server environments externalize dependencies and resolve them again from
@@ -244,7 +258,7 @@ export function varlockResolvePlugin(): Plugin {
     resolveId: {
       filter: { id: VARLOCK_IMPORT },
       handler(source, _importer, options) {
-        const target = source === VITE_PLUS_ENV ? 'varlock/env' : source;
+        const target = source === VITE_PLUS_DOTENV ? 'varlock/env' : source;
         return this.resolve(target, VITE_PLUS_ANCHOR, { ...options, skipSelf: true });
       },
     },
@@ -304,7 +318,11 @@ function scanBuildOutputPlugin(schemaRoot: string): Plugin {
 }
 
 /** The integration's exported load state: live bindings of its last load. */
-type VarlockLoadState = Pick<VarlockIntegration, 'varlockLastError' | 'varlockLoadedEnv'>;
+interface VarlockLoadState {
+  varlockLastError: VarlockIntegration['varlockLastError'];
+  /** Undefined when no load has printed JSON yet. */
+  varlockLoadedEnv: VarlockIntegration['varlockLoadedEnv'] | undefined;
+}
 
 /**
  * Stop `vp test` and `vp preview` when the env config is invalid. Vite
@@ -362,19 +380,16 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
   return {
     name: 'vite-plus:dotenv-client-env',
     configResolved(config) {
-      const items = (
-        state.varlockLoadedEnv as { config?: Record<string, { isSensitive?: boolean }> }
-      )?.config;
-      const env = config.env as Record<string, unknown>;
-      const removed = Object.keys(items ?? {}).filter(
-        (key) => items?.[key]?.isSensitive && Object.hasOwn(env, key),
+      const items = state.varlockLoadedEnv?.config ?? {};
+      const removed = Object.keys(items).filter(
+        (key) => items[key]?.isSensitive && Object.hasOwn(config.env, key),
       );
       for (const key of removed) {
-        delete env[key];
+        delete config.env[key];
       }
       if (removed.length > 0) {
         config.logger.warn(
-          `Removed sensitive values from import.meta.env: ${removed.join(', ')}. The schema marks them @sensitive, so client code must not receive them. Read them in server code through ENV from vite-plus/env.`,
+          `Removed sensitive values from import.meta.env: ${removed.join(', ')}. The schema marks them @sensitive, so client code must not receive them. Read them in server code through ENV from vite-plus/dotenv.`,
           { timestamp: true },
         );
       }
@@ -389,9 +404,26 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
  * plugins: it gets the resolver, the `ENV` transforms, and the client env
  * filter. Validation and the build-output scan stay with the root.
  */
+function isPlugin(value: unknown): value is Plugin {
+  return (
+    typeof value === 'object' && value !== null && 'name' in value && typeof value.name === 'string'
+  );
+}
+
+/** The plugins in a nested plugin list. The integration returns no promises. */
+function flattenPlugins(option: unknown): Array<Plugin> {
+  if (Array.isArray(option)) {
+    return option.flatMap((item: unknown) => flattenPlugins(item));
+  }
+  return isPlugin(option) ? [option] : [];
+}
+
 type GroupRole = 'root' | 'follower';
 
-async function loadDotenvPlugins(group: DotenvGroup, role: GroupRole): Promise<PluginOption[]> {
+async function loadDotenvPlugins(
+  group: DotenvGroup,
+  role: GroupRole,
+): Promise<Array<PluginOption>> {
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
   varlockIntegration ??= importVarlockIntegration();
@@ -400,9 +432,9 @@ async function loadDotenvPlugins(group: DotenvGroup, role: GroupRole): Promise<P
   // root it loaded. Vitest projects change `root` in ways `defineConfig` cannot
   // see, and a reload would replace the env of every project, so the
   // integration stays on the root where the schema was detected.
-  const varlockPlugins = [integration.varlockVitePlugin({ rootDir: group.schemaRoot })]
-    .flat(Infinity)
-    .filter(Boolean) as Plugin[];
+  const varlockPlugins = flattenPlugins(
+    integration.varlockVitePlugin({ rootDir: group.schemaRoot }),
+  );
   const shared = [
     gateDotenvPlugin(varlockResolvePlugin(), group),
     ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { claimProcess: true })),
@@ -431,19 +463,18 @@ const REQUIRE_SCHEMA_PLUGIN_NAME = 'vite-plus:dotenv-require-schema';
  * never imports the integration.
  */
 function lazyDotenvEntry(group: DotenvGroup, role: GroupRole): PluginOption {
-  let loading: Promise<PluginOption[]> | undefined;
-  const entry = {
+  let loading: Promise<Array<PluginOption>> | undefined;
+  const load = () => (loading ??= loadDotenvPlugins(group, role));
+  // A promise in shape only: the import starts when Vite awaits the entry.
+  const entry: Promise<Array<PluginOption>> & { [DOTENV_ENTRY]: true } = {
     [DOTENV_ENTRY]: true,
+    [Symbol.toStringTag]: 'Promise',
     // oxlint-disable-next-line unicorn/no-thenable -- Vite awaits plugin entries; a thenable defers the import until then.
-    then(
-      onFulfilled?: (value: PluginOption[]) => unknown,
-      onRejected?: (reason: unknown) => unknown,
-    ) {
-      loading ??= loadDotenvPlugins(group, role);
-      return loading.then(onFulfilled, onRejected);
-    },
+    then: (onFulfilled, onRejected) => load().then(onFulfilled, onRejected),
+    catch: (onRejected) => load().catch(onRejected),
+    finally: (onFinally) => load().finally(onFinally),
   };
-  return entry as unknown as PluginOption;
+  return entry;
 }
 
 /** Whether `plugin` was added by `dotenvPlugins` for an earlier config. */
@@ -451,7 +482,7 @@ export function isDotenvEntry(plugin: unknown): boolean {
   if (typeof plugin !== 'object' || plugin === null) {
     return false;
   }
-  return DOTENV_ENTRY in plugin || (plugin as Plugin).name === REQUIRE_SCHEMA_PLUGIN_NAME;
+  return DOTENV_ENTRY in plugin || ('name' in plugin && plugin.name === REQUIRE_SCHEMA_PLUGIN_NAME);
 }
 
 /**
@@ -497,7 +528,7 @@ export function detectSchemaRoot(config: UserConfig): string | undefined {
 }
 
 /** The plugins that load `.env.schema` for a root Vite config, or none. */
-export function dotenvPlugins(config: UserConfig): PluginOption[] {
+export function dotenvPlugins(config: UserConfig): Array<PluginOption> {
   if (process.env[CONFIG_METADATA_ENV] === '1' || config.dotenv?.schema === false) {
     return [];
   }
@@ -519,10 +550,10 @@ export function dotenvPlugins(config: UserConfig): PluginOption[] {
 export function dotenvProjectPlugins(
   config: UserConfig,
   enclosingSchemaRoot?: string,
-): PluginOption[] {
+): Array<PluginOption> {
   if (process.env[CONFIG_METADATA_ENV] === '1' || config.dotenv?.schema === false) {
     return [];
   }
-  const schemaRoot = enclosingSchemaRoot ?? ownerHolder[INTEGRATION_OWNER];
+  const schemaRoot = enclosingSchemaRoot ?? integrationOwner();
   return schemaRoot === undefined ? [] : [lazyDotenvEntry({ schemaRoot }, 'follower')];
 }
