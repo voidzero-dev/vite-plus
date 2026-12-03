@@ -14,7 +14,7 @@ import type { RunCommandOptions } from '../utils/command.ts';
 import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { hasVitePlusInstalled, preseedVarlockDependency } from './dependency.ts';
-import { adoptVitePlusTypegen } from './typegen.ts';
+import { adoptVitePlusSchemaHeader } from './schema-header.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
   buildVarlockInvocation,
@@ -60,7 +60,7 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     return exitCode;
   }
   const schema = fs.readFileSync(schemaFile, 'utf8');
-  const adopted = adoptVitePlusTypegen(schema);
+  const adopted = adoptVitePlusSchemaHeader(schema);
   if (adopted !== schema) {
     fs.writeFileSync(schemaFile, adopted);
     // Write the types now, so that the editor has them before the first `vp dev`.
@@ -69,8 +69,12 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
       env: options.envs,
       stdio: 'ignore',
     });
+    const prefixDefault =
+      adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')
+        ? " Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite."
+        : '';
     passMsg(
-      'Set up `.env.schema` to type `ENV` from `vite-plus/dotenv` with `@plugin(vite-plus)` and `@generateVitePlusTypes`. The project needs no `varlock` dependency.',
+      `Set up \`.env.schema\` to type \`ENV\` from \`vite-plus/dotenv\` with \`@plugin(vite-plus)\` and \`@generateVitePlusTypes\`.${prefixDefault} The project needs no \`varlock\` dependency.`,
     );
   }
   return 0;
