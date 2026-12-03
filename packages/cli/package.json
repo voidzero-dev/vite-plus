@@ -64,6 +64,7 @@
     },
     "./dotenv": {
       "types": "./dist/dotenv.d.ts",
+      "node": "./dist/dotenv-node.js",
       "default": "./dist/dotenv.js"
     },
     "./plugin": "./dist/dotenv/varlock-plugin.cjs",

@@ -9,12 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineConfig } from '../../define-config.ts';
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { pkgRoot } from '../../utils/path.ts';
+import { findDependencyBinDir, prependPathEntry } from '../integration.ts';
 import {
   dotenvPlugins,
   dotenvProjectPlugins,
-  findDependencyBinDir,
   isDotenvEntry,
-  prependPathEntry,
   scanFailureMessage,
   varlockResolvePlugin,
   clientEnvFilterPlugin,
@@ -397,19 +396,26 @@ describe('scanFailureMessage', () => {
   });
 });
 
-/** A call of the guard's `configureVitest` hook for the given load state. */
 /** Resolve the guard plugin for one command; returns the check to run. */
 function resolveGuard(
   state: { varlockLastError?: string; varlockLoadedEnv?: unknown },
-  run: 'vitest' | 'preview' | 'dev' = 'vitest',
+  run: 'vitest' | 'preview' | 'dev' | 'build' = 'vitest',
+  options: { mode?: string; schemaRoot?: string; warnings?: Array<string> } = {},
 ) {
-  const plugin = validationGuardPlugin(state as never);
+  const schemaRoot = options.schemaRoot ?? path.join(os.tmpdir(), 'vp-dotenv-no-schema');
+  const plugin = validationGuardPlugin(state as never, schemaRoot);
   const config = plugin.config as { handler: (config: UserConfig, env: ConfigEnv) => void };
   config.handler(
     { environments: run === 'vitest' ? { __vitest__: {} } : {} },
-    { command: 'serve', mode: 'test', isSsrBuild: false, isPreview: run === 'preview' },
+    {
+      command: run === 'build' ? 'build' : 'serve',
+      mode: options.mode ?? 'test',
+      isSsrBuild: false,
+      isPreview: run === 'preview',
+    },
   );
-  return () => (plugin.configResolved as () => void)();
+  const logger = { warn: (message: string) => options.warnings?.push(message) };
+  return () => (plugin.configResolved as (config: unknown) => void)({ logger });
 }
 
 function resetIntegrationOwner(): void {
@@ -439,6 +445,48 @@ describe('validationGuardPlugin', () => {
   });
 });
 
+function loadedAs(appEnv: string) {
+  return { varlockLoadedEnv: { config: { APP_ENV: { value: appEnv } } } };
+}
+
+describe('validationGuardPlugin mode check', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-mode-'));
+    fs.writeFileSync(
+      path.join(root, '.env.schema'),
+      '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=development\n',
+    );
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('warns when a Vite mode does not match the varlock environment', () => {
+    const warnings: Array<string> = [];
+    resolveGuard(loadedAs('development'), 'build', {
+      mode: 'staging',
+      schemaRoot: root,
+      warnings,
+    })();
+    expect(warnings).toEqual([expect.stringContaining('Run `APP_ENV=staging vp build`')]);
+  });
+
+  it('stays quiet for the default mode and for a matching environment', () => {
+    const warnings: Array<string> = [];
+    resolveGuard(loadedAs('development'), 'build', {
+      mode: 'production',
+      schemaRoot: root,
+      warnings,
+    })();
+    resolveGuard(loadedAs('staging'), 'build', { mode: 'staging', schemaRoot: root, warnings })();
+    resolveGuard(loadedAs('development'), 'vitest', { mode: 'test', schemaRoot: root, warnings })();
+    expect(warnings).toEqual([]);
+  });
+});
+
 describe('clientEnvFilterPlugin', () => {
   it('removes sensitive keys from import.meta.env and keeps public ones', () => {
     const plugin = clientEnvFilterPlugin({
@@ -454,7 +502,10 @@ describe('clientEnvFilterPlugin', () => {
     });
     expect(env).toEqual({ VITE_API_URL: 'https://api', MODE: 'development' });
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('Removed sensitive values from import.meta.env: VITE_SECRET.');
+    expect(warnings[0]).toContain(
+      'Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET.',
+    );
+    expect(warnings[0]).toContain('or when the schema does not declare it');
   });
 
   it('stays quiet when no sensitive key reached the client env', () => {
