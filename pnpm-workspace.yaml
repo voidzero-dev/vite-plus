@@ -61,14 +61,14 @@ catalog:
   pirates: ^4.0.7
   playwright: ^1.57.0
   remeda: ^2.60.0
-  rolldown-plugin-dts: ^0.30.3
+  rolldown-plugin-dts: ^0.30.0
   rollup: ^4.63.0
   semver: ^7.8.0
   signal-exit: 4.1.0
   source-map: 0.8.0
   tinyglobby: ^0.2.15
   tsdown: =0.23.8
-  tsrs: =7.1.0-beta.tsrs7
+  tsrs: =7.1.0-beta.tsrs8
   typescript: ~7.0.2
   valibot: 1.5.0
   validate-npm-package-name: ^8.0.0
