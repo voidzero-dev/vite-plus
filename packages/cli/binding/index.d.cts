@@ -4186,6 +4186,9 @@ export interface PathAccess {
   readDir: boolean;
 }
 
+/** Return a JSON object containing the requested field, or null for runtime resolution. */
+export declare function readLiteralConfig(configFile: string, field: string): string | null;
+
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
 

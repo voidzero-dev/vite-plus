@@ -72,6 +72,13 @@ pub fn ensure_blocking_stdio() {
     vp_shared::ensure_blocking_stdio();
 }
 
+/// Return a JSON object containing the requested field, or null for runtime resolution.
+#[napi]
+pub fn read_literal_config(config_file: String, field: String) -> Option<String> {
+    let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    vp_static_config::read_literal_config(&path, &field).map(|config| config.to_string())
+}
+
 /// Configuration options passed from JavaScript to Rust.
 #[napi(object, object_to_js = false)]
 pub struct CliOptions {
