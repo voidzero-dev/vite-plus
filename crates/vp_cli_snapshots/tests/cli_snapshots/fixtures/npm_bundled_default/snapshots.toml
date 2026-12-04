@@ -25,6 +25,15 @@ steps = [
 ]
 
 [[case]]
+name = "npm_current_warns_once_for_unsupported_dev_engines"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devEngines.packageManager", '{"name":"vlt","onFail":"warn"}'], snapshot = false },
+  { argv = ["vp", "env", "current", "pm", "--json"], comment = "Warn once about the unsupported manager and fall back to bundled npm from the lockfile" },
+]
+
+[[case]]
 name = "npm_bundled_ignores_project_bin"
 vp = "global"
 skip-platforms = ["windows"]

@@ -672,6 +672,14 @@ pub fn get_package_manager_type_and_version(
         ));
     }
 
+    get_package_manager_from_workspace_files(workspace_root, default)
+}
+
+/// Detect the package manager from workspace files after both `package.json` fields are absent.
+fn get_package_manager_from_workspace_files(
+    workspace_root: &WorkspaceRoot,
+    default: Option<PackageManagerType>,
+) -> Result<(PackageManagerType, Str, Option<Str>, PackageManagerSource), Error> {
     let version = Str::from("default");
     let source = PackageManagerSource::LockfileOrConfig;
     // if pnpm-workspace.yaml exists, select pnpm
@@ -842,7 +850,7 @@ pub fn resolve_environment_package_manager_spec(
         }));
     }
 
-    match get_package_manager_type_and_version(&workspace_root, None) {
+    match get_package_manager_from_workspace_files(&workspace_root, None) {
         Ok((package_manager_type, version_req, hash, source)) => {
             Ok(Some(EnvironmentPackageManagerResolution {
                 package_manager_type,
@@ -2908,6 +2916,24 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "^10.0.0");
         assert_eq!(resolution.source, "devEngines.packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+    }
+
+    #[test]
+    fn environment_spec_reports_source_path_only_for_package_json_fields() {
+        let temp_dir = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"packageManager":"pnpm@10.18.0"}"#);
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.source, "packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+
+        create_package_json(&cwd, r#"{"name":"example"}"#);
+        fs::write(cwd.join("yarn.lock"), "").unwrap();
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.package_manager_type, PackageManagerType::Yarn);
+        assert_eq!(resolution.source, "lockfile or config");
+        assert_eq!(resolution.source_path, None);
     }
 
     /// How fully a fake package manager install is written.
