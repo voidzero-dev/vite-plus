@@ -12,11 +12,13 @@ import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { hasVitePlusInstalled, preseedVarlockDependency } from './dependency.ts';
 import {
   addModeEnvironment,
   adoptVitePlusSchemaHeader,
+  detectViteUsage,
   environmentNames,
   followsViteMode,
   VITE_MODE_ENV,
@@ -32,6 +34,23 @@ import {
   resolveVarlockPackage,
   withVarlockDefaults,
 } from './varlock.ts';
+
+/** The `scripts` of a `package.json`, or none when it cannot be read. */
+function readScripts(packageJsonPath: string): Record<string, string> {
+  try {
+    const scripts = parseJsonObject(fs.readFileSync(packageJsonPath, 'utf8')).scripts;
+    if (!isObjectValue(scripts)) {
+      return {};
+    }
+    return Object.fromEntries(
+      Object.entries(scripts).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Run `varlock init` with the Vite+ setup. The bundled varlock provides the
@@ -66,10 +85,14 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     return exitCode;
   }
   const schema = fs.readFileSync(schemaFile, 'utf8');
-  const adopted = addModeEnvironment(
-    adoptVitePlusSchemaHeader(schema),
-    environmentNames(fs.readdirSync(cwd)),
+  const usage = detectViteUsage(
+    readScripts(path.join(cwd, 'package.json')),
+    fs.existsSync(path.join(cwd, 'index.html')),
   );
+  const header = adoptVitePlusSchemaHeader(schema, { inferVitePrefix: usage.clientApp });
+  const adopted = usage.runsVite
+    ? addModeEnvironment(header, environmentNames(fs.readdirSync(cwd)))
+    : header;
   if (adopted !== schema) {
     fs.writeFileSync(schemaFile, adopted);
     // Write the types now, so that the editor has them before the first `vp dev`.
