@@ -1295,20 +1295,21 @@ fn apply_default_export_merge_rules(
 pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
     return_node: &Node<'_, D>,
 ) -> bool {
-    return_node
-        .ancestors()
-        .find(|node| {
-            matches!(
-                node.kind().as_ref(),
-                "arrow_function"
-                    | "function_expression"
-                    | "function_declaration"
-                    | "generator_function"
-                    | "generator_function_declaration"
-                    | "method_definition"
-            )
-        })
-        .is_some_and(|function| is_define_config_callback(&function))
+    enclosing_function(return_node).is_some_and(|function| is_define_config_callback(&function))
+}
+
+pub(crate) fn enclosing_function<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    node.ancestors().find(|node| {
+        matches!(
+            node.kind().as_ref(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "generator_function"
+                | "generator_function_declaration"
+                | "method_definition"
+        )
+    })
 }
 
 fn node_has_descendant_kind<D: Doc>(node: &Node<'_, D>, kind: &str) -> bool {

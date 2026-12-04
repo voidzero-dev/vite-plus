@@ -56,28 +56,34 @@ Missing files, invalid JSON, inheritance cycles, conflicting output files, and p
 
 ## Pack Configuration
 
-`vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.
+`vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0) and the [tsdown 1.0 preview](https://github.com/rolldown/tsdown/issues/1153). This also runs on existing Vite+ projects without `--full`, including workspace packages. The command also updates arrays and objects that `defineConfig` and `pack` callbacks return directly. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.
 
-| Previous option                                                    | Updated option                                                                        |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `bundle: false`                                                    | `unbundle: true`                                                                      |
-| `bundle: true`                                                     | Removed; bundling remains the default                                                 |
-| `outExtension`                                                     | `outExtensions`                                                                       |
-| `publicDir`                                                        | `copy`                                                                                |
-| `removeNodeProtocol: true`                                         | `nodeProtocol: 'strip'`                                                               |
-| `injectStyle`                                                      | `css.inject`                                                                          |
-| `inlineOnly` / `deps.onlyAllowBundle`                              | `deps.onlyBundle`                                                                     |
-| `noExternal`                                                       | `deps.alwaysBundle`                                                                   |
-| `skipNodeModulesBundle: true` / `deps.skipNodeModulesBundle: true` | `deps.neverBundle: true`                                                              |
-| `dts.tsgo` / `dts.oxc`                                             | Select with `dts.generator`; retain generator option objects and remove boolean flags |
-| `dts.cjsReexport`                                                  | Removed; tsdown generates CJS declarations separately                                 |
-| `--public-dir` in `tsdown` or `vp pack` scripts                    | `--copy`                                                                              |
+| Previous option                                                       | Updated option                                                                        |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `bundle: false`                                                       | `unbundle: true`                                                                      |
+| `bundle: true`                                                        | Removed; bundling remains the default                                                 |
+| `outExtension`                                                        | `outExtensions`                                                                       |
+| `publicDir`                                                           | `copy`                                                                                |
+| `removeNodeProtocol: true`                                            | `nodeProtocol: 'strip'`                                                               |
+| `injectStyle`                                                         | `css.inject`                                                                          |
+| `inlineOnly` / `deps.onlyAllowBundle`                                 | `deps.onlyBundle`                                                                     |
+| `external`                                                            | `deps.neverBundle`                                                                    |
+| `noExternal`                                                          | `deps.alwaysBundle`                                                                   |
+| `skipNodeModulesBundle: true` / `deps.skipNodeModulesBundle: true`    | `deps.neverBundle: true`                                                              |
+| `dts.tsgo` / `dts.oxc`                                                | Select with `dts.generator`; retain generator option objects and remove boolean flags |
+| `dts.dtsInput` / `dts.emitDtsOnly`                                    | `dts.dtsOnly`                                                                         |
+| `dts.build`, `dts.parallel`, `dts.eager`, `dts.newContext`, `dts.vue` | Move each option into `dts.tsc`                                                       |
+| `dts.incremental`                                                     | Move `true` into `dts.tsc.incremental`. Omit `false` to inherit from the tsconfig.    |
+| `dts.cjsReexport`                                                     | Removed; tsdown generates CJS declarations separately                                 |
+| `--public-dir` in `tsdown` or `vp pack` scripts                       | `--copy`                                                                              |
 
 Migration checks the project's installed tsdown version before the final dependency install. For Vite+ pack configs, it reads the installed `vite-plus/dist/toolchain.json`. This includes `tsdown.config.*` files that already import `vite-plus/pack` before migration rewrites imports. Standalone tsdown configs use their installed tsdown version. Older Vite+ installations without this manifest retain the legacy defaults. For tsdown 0.23 or later, it does not insert compatibility defaults. For older or unknown versions, it preserves the previous defaults by setting `deps.resolveDepSubpath` to `true` when absent. Enabled ATTW checks receive `profile: 'strict'` when no profile is set. Explicit values, including `false`, remain unchanged.
 
 The inserted settings include comments with documentation links and instructions for adopting the new defaults. Remove `deps.resolveDepSubpath: true` to [preserve external subpath imports as written](https://tsdown.dev/options/dependencies#deps-resolvedepsubpath). Remove the inserted `attw.profile: 'strict'` to use the new `esm-only` [resolution profile](https://tsdown.dev/options/lint#profiles). This skips `node10` and CommonJS resolution checks. Keep either setting if your package requires the previous behavior. Migration does not add these comments to explicit settings.
 
 `noExternal` moves to `deps.alwaysBundle`, preserving matcher expressions, references, and callback methods. Existing `deps.alwaysBundle` values remain unchanged.
+
+When `format` contains separate ESM and CJS settings, migration updates the shared options and their format overrides together. If a dynamic override or conflicting keys make the result ambiguous, migration leaves those options in place and asks you to review them.
 
 When `external` accompanies either `skipNodeModulesBundle` form, static matchers and references to local constants move to `inputOptions.external` before `deps.neverBundle` is set. Constant declarations and references stay intact. This preserves the original matching rules, including external file paths. Unsupported matchers, conflicting `inputOptions`, and declaration-specific dependency rules leave the pack object unchanged and produce a manual-migration warning.
 
@@ -110,7 +116,9 @@ Then run the script and compare the output with the previous build.
 
 ### TypeScript Go declaration builds
 
-If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command. Projects already building declarations with `typescript@7.0` can keep using it.
+If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command.
+
+With TypeScript 7.0, `vp pack` can select the bundled `tsrs` compiler automatically. If you explicitly select `generator: 'tsgo'`, remove that setting or install TypeScript 7.1 or later. Migration reports this case and leaves your compiler in place. If you set `dts.tsgo.path`, point it to the TypeScript API server executable.
 
 `vp migrate` in Vite+ 1.10 installed `typescript@7.1.0-beta`, and in Vite+ 1.11 it installed `typescript@7.1.1-rc`. Vite+ core no longer accepts these prereleases as peers, so npm rejects the install of a project that aliases `vite` to core. Migration upgrades these two exact versions to the stable release in each workspace package, also when a project adopts Vite+ with one of them. A root `overrides.typescript` entry with one of these versions gets the same upgrade, because npm rejects an override that differs from the direct dependency.
 

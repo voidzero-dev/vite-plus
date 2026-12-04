@@ -334,6 +334,24 @@ defineConfig(async () => ({ appType: 'invalid' }));
     ).toEqual([]);
   });
 
+  it('accepts pack config functions that return only legacy options', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig } from 'vite-plus';
+import { defineConfig as definePack, type UserConfigExport } from 'vite-plus/pack';
+defineConfig({ pack: () => ({ external: ['a'] }) });
+defineConfig({ pack: async () => [{ noExternal: ['b'] }, { dts: { parallel: true } }] });
+const config: UserConfigExport = () => ({ noExternal: ['b'] });
+definePack(config);
+definePack((flags, { rootConfig }) => ({
+  external: flags.external ?? rootConfig?.external ?? ['a'],
+}));
+// @ts-expect-error Legacy declaration options still require the correct type.
+definePack(() => ({ dts: { parallel: 'yes' } }));
+`),
+    ).toEqual([]);
+  });
+
   it('checks defineConfig inputs against the explicit type argument', () => {
     expect(
       typeDiagnostics(`

@@ -2727,7 +2727,8 @@ fn rewrite_import(
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
     }
-    if result.warnings.is_empty() {
+    // Only the external/skip conflict already explains why the skip option needs review.
+    if !result.warnings.iter().any(|warning| warning == pack_config::EXTERNAL_SKIP_WARNING) {
         result.warnings.extend(pack_config::removed_skip_warning(
             &result.content,
             is_tsdown_config && !skip_packages.skip_tsdown,
@@ -3483,6 +3484,16 @@ import { defineConfig as pack } from 'tsdown';
             assert_eq!(actual.len(), 1, "{content}");
             assert!(actual[0].contains("ignores skipNodeModulesBundle"), "{actual:?}");
         }
+
+        // A general warning about removed tsdown options must not hide the bundling change.
+        let mixed = warnings(
+            "{}",
+            "vite.config.ts",
+            "export default { pack: { external: ['react'], skipNodeModulesBundle: isNode } };",
+        );
+        assert_eq!(mixed.len(), 2, "{mixed:?}");
+        assert!(mixed.iter().any(|warning| warning.contains("removed in tsdown 1.0")));
+        assert!(mixed.iter().any(|warning| warning.contains("ignores skipNodeModulesBundle")));
 
         let skip = "await build({ skipNodeModulesBundle: true });";
         for (package, name, content) in [
