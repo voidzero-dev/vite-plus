@@ -1,22 +1,11 @@
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { findMonorepoRoot } from '../binding/index.js';
 import { withConfigMetadataResolution } from './config-metadata.ts';
-import { VITE_CONFIG_FILES } from './utils/constants.ts';
-import { findViteConfigUp } from './utils/vite-config-lookup.ts';
+import { configNodeEnv } from './utils/config-node-env.ts';
+import { findViteConfig, findViteConfigUp } from './utils/vite-config-lookup.ts';
 
-export { findViteConfigUp };
-
-/**
- * Find a vite config file directly in `dir` (no walking up). Returns the
- * absolute path of the first config file found, or undefined. Covers every
- * supported extension (`.ts/.js/.mjs/.mts/.cjs/.cts`).
- */
-export function findViteConfig(dir: string): string | undefined {
-  const filename = VITE_CONFIG_FILES.find((f) => fs.existsSync(path.join(dir, f)));
-  return filename ? path.join(dir, filename) : undefined;
-}
+export { findViteConfig, findViteConfigUp };
 
 export function hasViteConfig(dir: string): boolean {
   return findViteConfig(dir) !== undefined;
@@ -32,8 +21,8 @@ export interface ResolveViteConfigOptions {
 export async function resolveViteConfig(cwd: string, options?: ResolveViteConfigOptions) {
   const { resolveConfig } = await import('./index.js');
 
-  // This loads the config purely to read a non-plugin block (lint/fmt/pack/run/
-  // staged/create…), so skip the user's plugin factory while it evaluates.
+  // Full resolution keeps Vite hooks and dependency tracking for consumers
+  // such as pack. Skip factories explicitly wrapped in lazyPlugins.
   return withConfigMetadataResolution(async () => {
     if (options?.traverseUp && !hasViteConfig(cwd)) {
       const workspaceRoot = findMonorepoRoot(cwd);
@@ -47,6 +36,17 @@ export async function resolveViteConfig(cwd: string, options?: ResolveViteConfig
 
     return resolveConfig({ root: cwd }, 'build');
   });
+}
+
+/** Read only the fields used by the Rust check command, before plugin hooks. */
+export async function resolveCheckConfig(err: null | Error, cwd: string) {
+  if (err) {
+    throw err;
+  }
+  process.env.NODE_ENV = configNodeEnv();
+  const { loadConfigMetadata } = await import('./load-config-metadata.ts');
+  const result = await loadConfigMetadata({ cwd, fields: ['check', 'lint', 'fmt'] });
+  return JSON.stringify({ configFile: result?.path, ...result?.config });
 }
 
 export async function resolveUniversalViteConfig(err: null | Error, viteConfigCwd: string) {

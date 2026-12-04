@@ -48,12 +48,18 @@ Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). Th
 
 **ESM build** — bundles all entry points to `dist/`:
 
-- Public API entries: `bin`, `index`, `define-config`, `fmt`, `lint`, `pack`, `pack-bin`
+- Public API entries: `bin`, `index`, `define-config`, `config`, `fmt`, `lint`, `pack`, `pack-bin`
 - Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `mcp`, `staged`
 - All third-party dependencies are inlined at build time
 - Only packages that must be resolved at runtime stay external (NAPI binding, `vite`, `vitest`, `oxfmt`, `oxlint`)
 - Code splitting creates shared chunks for code used by multiple entries
 - DTS (`.d.ts`) files are generated for all entries
+
+Keep `vite-plus/config` independent of the main entry. `loadConfigMetadata` can read
+selected literal fields without importing Vite or Vitest. It imports Vite's
+`loadConfigFromFile` on demand for dynamic configs and full reads. The entry
+uses the default export condition so tools can resolve the project's copy with
+`createRequire` before importing it.
 
 **CJS build** — produces dual-format output for:
 

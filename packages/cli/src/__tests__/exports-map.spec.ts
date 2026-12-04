@@ -145,6 +145,21 @@ alias({ contextOptions: { reducedMotion: 'bogus' } });
     }
   }, 15_000);
 
+  it('narrows config metadata to the requested fields from the public entry', () => {
+    expect(
+      typeDiagnostics(`
+import { loadConfigMetadata } from 'vite-plus/config';
+const selected = await loadConfigMetadata({ fields: ['fmt', 'lint'] });
+selected?.config.fmt?.semi;
+selected?.config.lint?.rules;
+// @ts-expect-error The run field was not requested.
+selected?.config.run;
+const full = await loadConfigMetadata();
+full?.config.run?.tasks;
+`),
+    ).toEqual([]);
+  });
+
   it('accepts lazyPlugins in a config with exactOptionalPropertyTypes', () => {
     expect(
       typeDiagnostics(`
