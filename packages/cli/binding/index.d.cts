@@ -3756,6 +3756,13 @@ export interface WatcherOptions {
   ignored?: Array<string>;
 }
 
+/** Inherited `.gitignore` rules under `root`, compiled once per traversal. */
+export declare class GitignoreMatcher {
+  constructor(root: string);
+  /** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
+  unignoredChildDirectories(parent: string, names: Array<string>): Array<string>;
+}
+
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
 
