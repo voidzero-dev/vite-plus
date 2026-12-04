@@ -6,9 +6,7 @@
 use std::process::{ExitStatus, Output};
 
 use tokio::process::Command;
-use vp_js_runtime::{
-    JsRuntime, JsRuntimeType, NodeProvider, download_runtime, download_runtime_for_project,
-};
+use vp_js_runtime::{JsRuntime, JsRuntimeType, download_runtime, download_runtime_for_project};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -208,18 +206,8 @@ impl JsExecutor {
             }
 
             // 1–2. Session overrides: env var (from `vp env use`), then file
-            let session_version = if let Some(session_version) = vp_shared::EnvConfig::get()
-                .node_version
-                .as_deref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-            {
-                Some(config::resolve_version_alias(&session_version, &NodeProvider::new()).await?)
-            } else {
-                config::read_session_version().await
-            };
-            if let Some(version) = session_version {
-                let runtime = download_runtime(JsRuntimeType::Node, &version).await?;
+            if let Some(session) = config::resolve_session_version().await? {
+                let runtime = download_runtime(JsRuntimeType::Node, &session.version).await?;
                 return Ok(self.project_runtime.insert(runtime));
             }
 
