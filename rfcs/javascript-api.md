@@ -12,14 +12,14 @@ The features that Vite+ owns have no JavaScript API. These are the task runner (
 
 This RFC defines JavaScript APIs for the Vite+-owned features. It selects a first scope, gives signatures and examples, and lists the work for later phases.
 
-| Decision              | Items                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Phase 1 (this RFC)    | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`.           |
-| Unchanged             | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                           |
-| Later phases          | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                          |
-| Non-goals             | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.           |
-| Stability in phase 1  | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                           |
-| Reference integration | Vite DevTools: `@vitejs/devtools-vite-task` and `@vitejs/devtools-oxc`. See [Reference integration](#reference-integration-vite-devtools). |
+| Decision              | Items                                                                                                                                                                                                                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 1 (this RFC)    | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/config` (name open): `loadConfigMetadata()`. `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`. A prerequisite: `lazyPlugins` suppression for one call only. |
+| Unchanged             | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                                                                                                                                      |
+| Later phases          | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                                                                                                                                     |
+| Non-goals             | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.                                                                                                                      |
+| Stability in phase 1  | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                                                                                                                                      |
+| Reference integration | Vite DevTools: `@vitejs/devtools-vite-task` and `@vitejs/devtools-oxc`. See [Reference integration](#reference-integration-vite-devtools).                                                                                                            |
 
 ## Lint and Fmt: What Differs From Oxlint and Oxfmt
 
@@ -69,14 +69,15 @@ A JavaScript API serves callers that are programs. The CLI serves them poorly in
 - **Options.** Flags are strings. A typo in a flag fails at run time. Typed options fail in the editor.
 - **Progress and control.** A child process gives the caller a byte stream and a kill signal. It gives no task events and no cancellation that the task runner understands.
 
-| User group                      | Workflow that the API makes possible                                                                                                                                          | What the CLI offers today                                                                                         |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Script authors                  | A release script builds selected packages, reads which tasks failed, and publishes only when the result is `ok`.                                                              | `vp run` in a child process. Exit code and text only.                                                             |
-| CI pipelines                    | A pipeline step reads the run plan, skips a job when every step is a cache hit, and turns check diagnostics into annotations.                                                 | `vp run --dry-run --json` exists. `vp check` has no structured output. `vp lint --format=json` covers lint alone. |
-| Framework and tool integrations | A framework CLI runs the project's tasks and checks without knowing the package manager or the binary path. It reads the detected package manager to print the right command. | No public detection API. The NAPI function `detectWorkspace` is internal.                                         |
-| Editor extensions               | A task panel lists every package and task with its dependencies. A check command maps diagnostics to file positions.                                                          | `vp run --json` exists. Diagnostics come from the Oxc editor extension or from text parsing.                      |
-| AI agents                       | An agent runs `check()`, reads `file`, `line`, `code`, and `help` for each diagnostic, fixes the code, and runs again. It reads the plan before it runs an expensive task.    | Text output. `vp run --json` and `--dry-run --json` for the task runner only.                                     |
-| Monorepo tools                  | A dashboard or affected-package tool reads the package graph and the task graph as typed data.                                                                                | `vp run --json` in a child process.                                                                               |
+| User group                        | Workflow that the API makes possible                                                                                                                                                          | What the CLI offers today                                                                                               |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Script authors                    | A release script builds selected packages, reads which tasks failed, and publishes only when the result is `ok`.                                                                              | `vp run` in a child process. Exit code and text only.                                                                   |
+| CI pipelines                      | A pipeline step reads the run plan, skips a job when every step is a cache hit, and turns check diagnostics into annotations.                                                                 | `vp run --dry-run --json` exists. `vp check` has no structured output. `vp lint --format=json` covers lint alone.       |
+| Framework and tool integrations   | A framework CLI runs the project's tasks and checks without knowing the package manager or the binary path. It reads the detected package manager to print the right command.                 | No public detection API. The NAPI function `detectWorkspace` is internal.                                               |
+| Editor extensions                 | A task panel lists every package and task with its dependencies. A check command maps diagnostics to file positions.                                                                          | `vp run --json` exists. Diagnostics come from the Oxc editor extension or from text parsing.                            |
+| AI agents                         | An agent runs `check()`, reads `file`, `line`, `code`, and `help` for each diagnostic, fixes the code, and runs again. It reads the plan before it runs an expensive task.                    | Text output. `vp run --json` and `--dry-run --json` for the task runner only.                                           |
+| Monorepo tools                    | A dashboard or affected-package tool reads the package graph and the task graph as typed data.                                                                                                | `vp run --json` in a child process.                                                                                     |
+| Config validators and CI planners | A tool reads the `run.tasks`, `lint`, and `fmt` blocks as written, without plugin hooks and without `lazyPlugins` factories ([#3689](https://github.com/voidzero-dev/vite-plus/issues/3689)). | Vite's `loadConfigFromFile` runs `lazyPlugins` factories. `resolveConfigFromFile` runs plugin hooks and resolves paths. |
 
 The task graph and the run plan already have JSON output. For those two, the API adds types, removes the child process, and removes the binary lookup. For `run()` and `check()`, the API adds results that do not exist today.
 
@@ -153,16 +154,17 @@ The NAPI binding in `packages/cli/binding/` is not in the `exports` map.
 
 ### Vite+-owned features without a public API
 
-| Feature                                 | CLI                                             | Implementation today                                                                                                                                              |
-| --------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Task runner                             | `vp run`, `vpr`                                 | Vite Task `Session`, from the `vt` git dependency. `execute_vite_task_command` in `packages/cli/binding/src/cli/mod.rs` calls it.                                 |
-| Composite check                         | `vp check`                                      | `execute_check` in `packages/cli/binding/src/check/mod.rs`. It runs oxfmt and oxlint as child processes and parses their text output.                             |
-| Workspace and package-manager detection | No command of its own                           | `vt_workspace::find_workspace_root` and `vp_pm_cli::get_package_manager_type_and_version`. The NAPI functions `detectWorkspace` and `findMonorepoRoot` wrap them. |
-| Staged files                            | `vp staged`                                     | `packages/cli/src/staged/bin.ts` calls the lint-staged programmatic API with the `staged` config block.                                                           |
-| Task cache                              | `vp cache clean`                                | Vite Task `CacheSubcommand::Clean`.                                                                                                                               |
-| Package management                      | `vp install`, `vp add`, `vp remove`, and others | `vp_pm_cli::dispatch_for_local_cli`. It forwards to the detected package manager.                                                                                 |
-| Project creation and migration          | `vp create`, `vp migrate`                       | `packages/cli/src/create/bin.ts` and `packages/cli/src/migration/bin.ts`. Both are CLI scripts with prompts and `process.exit` calls.                             |
-| Runtime management                      | `vp env`                                        | Global CLI only. [docs/guide/env.md](../docs/guide/env.md) states that the local package does not include it.                                                     |
+| Feature                                 | CLI                                             | Implementation today                                                                                                                                                                     |
+| --------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task runner                             | `vp run`, `vpr`                                 | Vite Task `Session`, from the `vt` git dependency. `execute_vite_task_command` in `packages/cli/binding/src/cli/mod.rs` calls it.                                                        |
+| Composite check                         | `vp check`                                      | `execute_check` in `packages/cli/binding/src/check/mod.rs`. It runs oxfmt and oxlint as child processes and parses their text output.                                                    |
+| Workspace and package-manager detection | No command of its own                           | `vt_workspace::find_workspace_root` and `vp_pm_cli::get_package_manager_type_and_version`. The NAPI functions `detectWorkspace` and `findMonorepoRoot` wrap them.                        |
+| Config metadata                         | No command of its own                           | `resolveViteConfig()` in `packages/cli/src/resolve-vite-config.ts` reads config blocks for `vp`. It runs plugin hooks inside the process-wide scope of `withConfigMetadataResolution()`. |
+| Staged files                            | `vp staged`                                     | `packages/cli/src/staged/bin.ts` calls the lint-staged programmatic API with the `staged` config block.                                                                                  |
+| Task cache                              | `vp cache clean`                                | Vite Task `CacheSubcommand::Clean`.                                                                                                                                                      |
+| Package management                      | `vp install`, `vp add`, `vp remove`, and others | `vp_pm_cli::dispatch_for_local_cli`. It forwards to the detected package manager.                                                                                                        |
+| Project creation and migration          | `vp create`, `vp migrate`                       | `packages/cli/src/create/bin.ts` and `packages/cli/src/migration/bin.ts`. Both are CLI scripts with prompts and `process.exit` calls.                                                    |
+| Runtime management                      | `vp env`                                        | Global CLI only. [docs/guide/env.md](../docs/guide/env.md) states that the local package does not include it.                                                                            |
 
 ### How commands run today
 
@@ -194,38 +196,40 @@ Three properties of this path matter for an API:
 
 Value is the number of user groups that need the feature. Cost is the implementation work. Risk is the chance that the API shape must change after release.
 
-| Candidate                                  | User value                                              | Cost                                                                                     | Stability risk                                           | Decision  |
-| ------------------------------------------ | ------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------- |
-| Workspace and package-manager detection    | High. Every integration needs it first.                 | Low. NAPI functions exist.                                                               | Low. The detection order is documented.                  | Phase 1   |
-| Task graph (`vp run --json`)               | High for editors, agents, monorepo tools.               | Low. `Session::task_graph_json()` is public in Vite Task.                                | Low. The document has `version: 1`.                      | Phase 1   |
-| Run plan (`vp run --dry-run --json`)       | High for CI and agents.                                 | Low to medium. Vite Task must return the document as a value.                            | Low. The document has `version: 1`.                      | Phase 1   |
-| Run tasks (`vp run`)                       | Highest. It is the main Vite+-owned workflow.           | Medium to high. Vite Task needs a public reporter, a result document, and a cancel hook. | Medium. The result format is new.                        | Phase 1   |
-| Check (`vp check`)                         | High for CI, agents, editors.                           | Medium. `execute_check` must separate work from printing.                                | Medium. Lint diagnostics follow Oxlint's JSON reporter.  | Phase 1   |
-| Staged files (`vp staged`)                 | Low. Git hooks call the CLI.                            | Low. It wraps the lint-staged API.                                                       | Low.                                                     | Phase 2   |
-| Cache clean (`vp cache clean`)             | Low to medium for scripts.                              | Low.                                                                                     | Low.                                                     | Phase 2   |
-| Package management (`install`, `add`, ...) | Medium for scripts and scaffolding tools.               | Medium. Many flags differ by package manager.                                            | High. Output keeps each package manager's native format. | Phase 2   |
-| Create and migrate                         | Medium for scaffolding tools and agents.                | High. About 1,450 and 1,840 lines of CLI script with prompts.                            | High. Options change often.                              | Phase 3   |
-| Runtime management (`vp env`)              | Medium.                                                 | Not applicable.                                                                          | Not applicable.                                          | Non-goal  |
-| Lint and format                            | Covered upstream.                                       | None.                                                                                    | Owned by Oxc.                                            | No change |
-| Build, dev, preview, test, pack            | Covered upstream.                                       | None.                                                                                    | Owned by Vite, Vitest, tsdown.                           | No change |
-| Toolchain and versions                     | Covered by `vite-plus/toolchain`, `vite-plus/versions`. | None.                                                                                    | Low.                                                     | No change |
+| Candidate                                  | User value                                                     | Cost                                                                                     | Stability risk                                                     | Decision  |
+| ------------------------------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------- |
+| Workspace and package-manager detection    | High. Every integration needs it first.                        | Low. NAPI functions exist.                                                               | Low. The detection order is documented.                            | Phase 1   |
+| Raw config metadata                        | High for config validators and CI planners. #3689 requests it. | Low after the call-scoped `lazyPlugins` suppression, which phase 1 needs anyway.         | Low. The result is Vite's `UserConfig` type with the Vite+ blocks. | Phase 1   |
+| Task graph (`vp run --json`)               | High for editors, agents, monorepo tools.                      | Low. `Session::task_graph_json()` is public in Vite Task.                                | Low. The document has `version: 1`.                                | Phase 1   |
+| Run plan (`vp run --dry-run --json`)       | High for CI and agents.                                        | Low to medium. Vite Task must return the document as a value.                            | Low. The document has `version: 1`.                                | Phase 1   |
+| Run tasks (`vp run`)                       | Highest. It is the main Vite+-owned workflow.                  | Medium to high. Vite Task needs a public reporter, a result document, and a cancel hook. | Medium. The result format is new.                                  | Phase 1   |
+| Check (`vp check`)                         | High for CI, agents, editors.                                  | Medium. `execute_check` must separate work from printing.                                | Medium. Lint diagnostics follow Oxlint's JSON reporter.            | Phase 1   |
+| Staged files (`vp staged`)                 | Low. Git hooks call the CLI.                                   | Low. It wraps the lint-staged API.                                                       | Low.                                                               | Phase 2   |
+| Cache clean (`vp cache clean`)             | Low to medium for scripts.                                     | Low.                                                                                     | Low.                                                               | Phase 2   |
+| Package management (`install`, `add`, ...) | Medium for scripts and scaffolding tools.                      | Medium. Many flags differ by package manager.                                            | High. Output keeps each package manager's native format.           | Phase 2   |
+| Create and migrate                         | Medium for scaffolding tools and agents.                       | High. About 1,450 and 1,840 lines of CLI script with prompts.                            | High. Options change often.                                        | Phase 3   |
+| Runtime management (`vp env`)              | Medium.                                                        | Not applicable.                                                                          | Not applicable.                                                    | Non-goal  |
+| Lint and format                            | Covered upstream.                                              | None.                                                                                    | Owned by Oxc.                                                      | No change |
+| Build, dev, preview, test, pack            | Covered upstream.                                              | None.                                                                                    | Owned by Vite, Vitest, tsdown.                                     | No change |
+| Toolchain and versions                     | Covered by `vite-plus/toolchain`, `vite-plus/versions`.        | None.                                                                                    | Low.                                                               | No change |
 
 ### Phase 1 selection
 
-Phase 1 has five functions in three entries.
+Phase 1 has six functions in four entries. It also needs `lazyPlugins` suppression for one call only. [Call-scoped `lazyPlugins` suppression](#call-scoped-lazyplugins-suppression) explains why `getTaskGraph()` and `planRun()` depend on it.
 
-| Item              | In or out | Reason                                                                                                                                                                                          |
-| ----------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `findWorkspace()` | In        | Other calls depend on the same detection. The Rust code and the NAPI function exist. An integration can adopt it alone.                                                                         |
-| `getTaskGraph()`  | In        | It needs no Vite Task change. It gives editors and monorepo tools typed data at once.                                                                                                           |
-| `planRun()`       | In        | It answers "what would run, and is it cached" without side effects. The format exists.                                                                                                          |
-| `run()`           | In        | Without it the API cannot run a task, and callers stay on child processes. It has the highest cost, so it ships last in the phase.                                                              |
-| `check()`         | In        | `vp check` is the Vite+-owned composite command. It has no structured output in any form today.                                                                                                 |
-| `staged()`        | Out       | Git hooks call `vp staged`. No user group above needs it from a script. lint-staged already has a programmatic API.                                                                             |
-| `cleanCache()`    | Out       | It is small, but it adds an entry to maintain before any user asked for it.                                                                                                                     |
-| Package commands  | Out       | The package-management docs state that `--json` output keeps each package manager's native schema. A typed result needs a shared schema first. `findWorkspace()` covers the detection part now. |
-| Create, migrate   | Out       | Both are scripts that prompt and exit the process. An API needs a rewrite into functions first.                                                                                                 |
-| `vp env`          | Out       | It belongs to the global CLI. The boundary rule keeps it out of the `vite-plus` package.                                                                                                        |
+| Item                   | In or out | Reason                                                                                                                                                                                          |
+| ---------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findWorkspace()`      | In        | Other calls depend on the same detection. The Rust code and the NAPI function exist. An integration can adopt it alone.                                                                         |
+| `loadConfigMetadata()` | In        | An external tool requests it (#3689). It needs no Vite Task change. It uses the same call-scoped suppression as `getTaskGraph()`.                                                               |
+| `getTaskGraph()`       | In        | It needs no Vite Task change. It gives editors and monorepo tools typed data at once.                                                                                                           |
+| `planRun()`            | In        | It answers "what would run, and is it cached" without side effects. The format exists.                                                                                                          |
+| `run()`                | In        | Without it the API cannot run a task, and callers stay on child processes. It has the highest cost, so it ships last in the phase.                                                              |
+| `check()`              | In        | `vp check` is the Vite+-owned composite command. It has no structured output in any form today.                                                                                                 |
+| `staged()`             | Out       | Git hooks call `vp staged`. No user group above needs it from a script. lint-staged already has a programmatic API.                                                                             |
+| `cleanCache()`         | Out       | It is small, but it adds an entry to maintain before any user asked for it.                                                                                                                     |
+| Package commands       | Out       | The package-management docs state that `--json` output keeps each package manager's native schema. A typed result needs a shared schema first. `findWorkspace()` covers the detection part now. |
+| Create, migrate        | Out       | Both are scripts that prompt and exit the process. An API needs a rewrite into functions first.                                                                                                 |
+| `vp env`               | Out       | It belongs to the global CLI. The boundary rule keeps it out of the `vite-plus` package.                                                                                                        |
 
 ## Phase 1 API
 
@@ -322,6 +326,71 @@ console.log(`Run \`${pm} install\` in ${workspace.root}`);
 The fallback to `pnpm` matches the documented default of `vp install`.
 
 The package list and the dependency edges between packages come from `getTaskGraph()`. See open question 9.
+
+### `vite-plus/config`
+
+The entry name and the function name are provisional. See open question 15. [#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) requests this API.
+
+```ts
+import { loadConfigMetadata } from 'vite-plus/config';
+
+export function loadConfigMetadata(
+  options?: LoadConfigMetadataOptions,
+): Promise<ConfigMetadata | undefined>;
+
+export interface LoadConfigMetadataOptions extends CommonOptions {
+  /**
+   * The config file. Relative paths resolve from `cwd`.
+   * Omitted: the `vite.config.*` file in `cwd`, found as `vp` finds it.
+   */
+  configFile?: string;
+  /**
+   * The argument for a config that exports a function.
+   * @default { command: 'build', mode: 'development' }, the values that `vp` uses when it reads config blocks
+   */
+  configEnv?: ConfigEnv;
+}
+
+export interface ConfigMetadata {
+  /** Absolute path of the loaded config file. */
+  path: string;
+  /** The config as the file exports it. `run`, `lint`, `fmt`, and the other blocks are as written. */
+  config: UserConfig;
+}
+```
+
+**Behavior.**
+
+- The call evaluates the config module one time. No `lazyPlugins()` factory runs for this call. Other config loads in the same process, at the same time or later, still call their factories.
+- No plugin hook runs. `root` and other paths stay as written. Tasks that a plugin `config()` hook adds are absent.
+- Plugin constructors that the config calls outside `lazyPlugins()`, such as `react()`, still run, because they run when the module evaluates. The guide page must state this limit.
+- The function resolves with `undefined` when `configFile` is omitted and `cwd` has no config file. It rejects with `ERR_VP_CONFIG` when the file does not load.
+
+| Function                                      | Runs `lazyPlugins` factories | Runs plugin hooks | Result                                | Owner |
+| --------------------------------------------- | ---------------------------- | ----------------- | ------------------------------------- | ----- |
+| `loadConfigFromFile`, re-exported from `vite` | Yes                          | No                | Raw `UserConfig`                      | Vite  |
+| `resolveConfigFromFile`                       | No                           | Yes               | `ResolvedConfig`, with resolved paths | Vite+ |
+| `loadConfigMetadata`                          | No                           | No                | Raw `UserConfig`                      | Vite+ |
+
+**Mapping.**
+
+| Aspect         | Today                                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI            | No command. `resolveViteConfig()` reads config blocks for `vp`, but it runs plugin hooks.                                                                                               |
+| Implementation | Vite's `loadConfigFromFile`, which the root entry re-exports. `withConfigMetadataResolution()` in `packages/cli/src/config-metadata.ts` gives the current, process-wide metadata scope. |
+| Work needed    | The [call-scoped `lazyPlugins` suppression](#call-scoped-lazyplugins-suppression). A new entry.                                                                                         |
+
+**Example.** A CI planner lists the tasks that a package declares, without plugin side effects.
+
+```ts
+import { loadConfigMetadata } from 'vite-plus/config';
+
+const metadata = await loadConfigMetadata({ cwd: packageDir });
+const declaredTasks = Object.keys(metadata?.config.run?.tasks ?? {});
+const lintRules = metadata?.config.lint?.rules;
+```
+
+The list holds only the tasks that the file declares. `getTaskGraph()` gives the tasks that `vp run` sees, which include `package.json` scripts and tasks that plugin hooks add.
 
 ### `vite-plus/run`
 
@@ -789,13 +858,13 @@ const todo = result.lint.diagnostics.map((d) => ({
 
 ### Where the code lives
 
-| Part                | Location                                                                                                                                             |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public entries      | `packages/cli/src/workspace.ts`, `packages/cli/src/run.ts`, `packages/cli/src/check.ts`, next to `fmt.ts`, `lint.ts`, and `pack.ts`                  |
-| Shared JS code      | A new `packages/cli/src/api/` directory: option validation, `VitePlusError`, and the resolver set that `bin.ts` builds inline today                  |
-| NAPI functions      | A new module in `packages/cli/binding/src/`, next to `package_manager.rs` and `migration.rs`                                                         |
-| Check report        | `packages/cli/binding/src/check/`                                                                                                                    |
-| Task runner changes | The `voidzero-dev/vite-task` repository. Vite+ pins the `vt` crates by git revision in `Cargo.toml`. A change lands there first, then the pin moves. |
+| Part                | Location                                                                                                                                                                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public entries      | `packages/cli/src/workspace.ts`, `packages/cli/src/run.ts`, `packages/cli/src/check.ts`, next to `fmt.ts`, `lint.ts`, and `pack.ts`. The source file for `vite-plus/config` needs a name that does not clash with `packages/cli/src/config/`, which holds the `vp config` command. |
+| Shared JS code      | A new `packages/cli/src/api/` directory: option validation, `VitePlusError`, and the resolver set that `bin.ts` builds inline today                                                                                                                                                |
+| NAPI functions      | A new module in `packages/cli/binding/src/`, next to `package_manager.rs` and `migration.rs`                                                                                                                                                                                       |
+| Check report        | `packages/cli/binding/src/check/`                                                                                                                                                                                                                                                  |
+| Task runner changes | The `voidzero-dev/vite-task` repository. Vite+ pins the `vt` crates by git revision in `Cargo.toml`. A change lands there first, then the pin moves.                                                                                                                               |
 
 The API stays inside the `vite-plus` package. It needs no change to `crates/vp_global_cli`.
 
@@ -808,8 +877,29 @@ Rules for the new NAPI functions:
 - **Explicit environment.** Use `Session::init_with(envs, cwd, config)`, which takes the environment and the directory as arguments. Apply the package-manager `PATH` entry and the lifecycle variables to that map. Do not call `prepend_tools_to_path_env` or `stamp_package_manager_lifecycle_env`, which change the process environment.
 - **Same argument rules as the CLI.** The JS layer turns typed options into the argument list that the CLI accepts. Rust parses it with the same clap types (`vt::Command`, `SynthesizableSubcommand`). The API and the CLI then reject the same combinations. The clap error becomes `ERR_VP_INVALID_OPTION`.
 - **Documents cross as JSON.** The task graph and run plan types implement `Serialize`. The NAPI function returns a JSON string, and the JS layer parses it. No second type mapping in Rust is needed.
-- **Same resolvers.** Tasks contain `vp lint`, `vp build`, and similar commands. `VitePlusCommandHandler` turns them into tool invocations through the JS resolver callbacks. The API passes the same callbacks as `bin.ts`.
+- **Same resolvers.** Tasks contain `vp lint`, `vp build`, and similar commands. `VitePlusCommandHandler` turns them into tool invocations through the JS resolver callbacks. The API passes the same callbacks as `bin.ts`. In a host process, the config callback uses the call-scoped suppression below, not the process-wide variable.
 - **Module load.** The binding's `module_init` clears `O_NONBLOCK` on non-TTY stdio and installs a panic hook. An API import triggers both. Phase 1 must decide whether that is acceptable in a host process. See open question 4.
+
+### Call-scoped `lazyPlugins` suppression
+
+`withConfigMetadataResolution()` in `packages/cli/src/config-metadata.ts` sets `process.env.VP_RESOLVING_CONFIG_METADATA` while at least one metadata resolution runs. `lazyPlugins()` in `packages/cli/src/define-config.ts` reads the variable when the config module calls it. `resolveViteConfig()` and `resolveConfigFromFile()` use this scope. In a `vp` process, no other config load runs at the same time, so the process-wide variable is safe there.
+
+In a host process, the variable causes two problems. [#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) describes both:
+
+- **Concurrent loads.** While `getTaskGraph()` or `planRun()` loads package configs, any other config load in the process can also skip its `lazyPlugins` factories. An example is a dev server that reloads its config while Vite DevTools reads the task graph.
+- **Module cache.** A shared helper module can call `lazyPlugins()` when it is imported. When the helper's package is external to the bundled config, Node caches the module. The first result, empty or full, then stays for later loads.
+
+The phase 1 requirement: suppression applies only to the config evaluation that one call starts, and `process.env` stays unchanged (principle 5). `getTaskGraph()`, `planRun()`, and `loadConfigMetadata()` need it before they can run in a host process.
+
+Proposed direction:
+
+1. `lazyPlugins()` returns a deferred, promise-like entry, not the factory result. A cached helper module then holds the entry, not a result.
+2. Vite's `resolveConfig()` flattens `config.plugins` with `asyncFlatten()`, which awaits promise-like entries. The entry decides in its `then()` call: inside a metadata scope it gives `[]`, and outside it calls the factory.
+3. An `AsyncLocalStorage` store holds the metadata scope of one call. On Node.js 22.18.0, 24.11.0, and 26.0.0, the store that `AsyncLocalStorage.run()` sets is visible in the `then()` call of an entry that `Promise.all()` awaits. One shared entry gave `[]` to a metadata call and called the factory for a concurrent normal call.
+4. `loadConfigMetadata()` does not flatten `plugins`, so no factory runs.
+5. The environment variable stays for child processes. `resolve-lint.ts` and `resolve-fmt.ts` set it in the environment of the tools that they start. There, the process is the correct scope.
+
+This changes when a factory runs: during config resolution, not when the module evaluates. See open question 16.
 
 ### Sharing code with the CLI
 
@@ -823,7 +913,7 @@ Rules for the new NAPI functions:
 
 Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outside `./test*` is a manual entry in `packages/cli/package.json`.
 
-1. Add `workspace`, `run`, and `check` to the ESM `entry` map in `packages/cli/tsdown.config.ts`. tsdown emits `dist/<name>.js` and `dist/<name>.d.ts`.
+1. Add `workspace`, `config`, `run`, and `check` to the ESM `entry` map in `packages/cli/tsdown.config.ts`. tsdown emits `dist/<name>.js` and `dist/<name>.d.ts`.
 2. Add the exports with the `types` and `default` conditions, as `./toolchain` does. Principle 10 gives the reason.
 
    ```json
@@ -844,17 +934,18 @@ Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outsid
 
 ### Tests
 
-| Layer         | Coverage                                                                                                                                                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Rust unit     | The check report for each status. Option-to-argument mapping. Environment handling without `set_var`.                                                                                                                                      |
-| Vitest unit   | `packages/cli/src/__tests__/`: each function against fixture workspaces. `exports-map.spec.ts` gains the new entries and their types. A test resolves each new entry with `createRequire()` from a fixture project root.                   |
-| Parity        | For one fixture, `getTaskGraph()` equals the parsed output of `vp run --json`, and `planRun()` equals `vp run --dry-run --json`. `check()` returns the exit code of `vp check`.                                                            |
-| Silence       | A child process calls each function with `stdio: 'pipe'`. The test asserts that the child's stdout and stderr are empty and that `process.cwd()` and `process.env` are unchanged.                                                          |
-| CLI snapshots | Existing `vp check` and `vp run` snapshots must not change. Snapshot steps are argv arrays, and existing fixtures run `["node", "<file>.mjs"]`, so a fixture can call the API from a script. Module resolution in a fixture needs a check. |
+| Layer         | Coverage                                                                                                                                                                                                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rust unit     | The check report for each status. Option-to-argument mapping. Environment handling without `set_var`.                                                                                                                                                       |
+| Vitest unit   | `packages/cli/src/__tests__/`: each function against fixture workspaces. `exports-map.spec.ts` gains the new entries and their types. A test resolves each new entry with `createRequire()` from a fixture project root.                                    |
+| Parity        | For one fixture, `getTaskGraph()` equals the parsed output of `vp run --json`, and `planRun()` equals `vp run --dry-run --json`. `check()` returns the exit code of `vp check`.                                                                             |
+| Silence       | A child process calls each function with `stdio: 'pipe'`. The test asserts that the child's stdout and stderr are empty and that `process.cwd()` and `process.env` are unchanged.                                                                           |
+| Scope         | A metadata load and a normal load of the same config run at the same time. Only the metadata load skips the `lazyPlugins` factory. A shared helper module that calls `lazyPlugins()` at import time gives the correct result to both loads, in both orders. |
+| CLI snapshots | Existing `vp check` and `vp run` snapshots must not change. Snapshot steps are argv arrays, and existing fixtures run `["node", "<file>.mjs"]`, so a fixture can call the API from a script. Module resolution in a fixture needs a check.                  |
 
 ### Delivery order
 
-1. `findWorkspace()` and `getTaskGraph()`. No Vite Task change.
+1. Call-scoped `lazyPlugins` suppression, then `findWorkspace()`, `loadConfigMetadata()`, and `getTaskGraph()`. No Vite Task change.
 2. `planRun()`. One Vite Task method.
 3. `check()`. A refactor inside the binding.
 4. `run()`. The Vite Task reporter, result document, and cancel hook.
@@ -923,6 +1014,12 @@ Expose `createSession()` with methods, so several calls reuse one loaded task gr
 
 Deferred. Functions are enough for the phase 1 workflows. A session object fixes a lifetime and a cache policy before any user needs them. The functions can become methods of a session later without a breaking change.
 
+### Export `withConfigMetadataResolution()`
+
+Export the existing guard, so that callers wrap Vite's `loadConfigFromFile` in it. #3689 lists this alternative.
+
+Rejected. The guard sets a process-wide variable, so concurrent normal loads also skip their `lazyPlugins` factories while the scope is open. Callers also stay on `loadConfigFromFile`, which Vite owns. `loadConfigMetadata()` gives the same result in one call without these problems.
+
 ## Open Questions
 
 1. **Entry name for the task runner.** `vite-plus/run` follows the command and the `run` config block. `vite-plus/task` follows the product name Vite Task and avoids the `run.ts` and `run-config.ts` pair. Which one?
@@ -939,3 +1036,5 @@ Deferred. Functions are enough for the phase 1 workflows. A session object fixes
 12. **Error codes.** Is the `ERR_VP_*` list in this RFC the right granularity? Vite Task errors arrive as message chains today, so a code needs a mapping in the binding.
 13. **Terminal output with `stdio: 'pipe'`.** Do tasks see a TTY, and do they keep colors? Vite DevTools shows a run in a terminal panel with colors. Its `ctx.terminals.startChildProcess()` takes a command. It is not known if devtools-kit can show a stream from `onEvent`. Does `run()` need a PTY option, or does the caller set `FORCE_COLOR` in `env`?
 14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output, and the Oxlint summary fields `number_of_rules` and `threads_count`. `FmtStepResult` and `LintStepResult` have none of these fields. Does `check()` add them, or does an integration that needs them keep its own tool calls?
+15. **Entry point and name of the config loader.** #3689 asks for a root export, `loadConfigMetadataFromFile(configEnv, configFile?, configRoot?)`, next to `resolveConfigFromFile` and in the shape of Vite's `loadConfigFromFile`. Principle 1 keeps new APIs out of the root entry. `vite-plus/config` is a possible subpath. But `vp config` is the project setup command (hooks and agent integration), so that name breaks the rule that a subpath has the name of its command. Which entry, and which function signature: the options object of this RFC or the positional arguments of Vite?
+16. **Deferred `lazyPlugins()`.** With the proposed direction, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Does a supported use read the return value of `lazyPlugins()` directly, for example to filter plugins? Such a use sees a deferred entry. An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
