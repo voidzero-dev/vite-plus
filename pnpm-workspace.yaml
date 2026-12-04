@@ -141,6 +141,11 @@ minimumReleaseAgeExclude:
   - '@yuku-toolchain/win32-arm64@0.30.1'
   - '@yuku-toolchain/win32-x64@0.30.1'
 overrides:
+  # tsdown 1.0 preview (rolldown/tsdown#1153). Remove these pins at release.
+  # To refresh these tarballs only, run pnpm install --config.block-exotic-subdeps=false.
+  tsdown: https://pkg.pr.new/tsdown@e5d4248
+  '@tsdown/css': https://pkg.pr.new/@tsdown/css@e5d4248
+  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@e5d4248
   # tsrs provides the type-aware backend for Oxlint, including the vendored Vite workspace.
   oxlint-tsgolint: '-'
   rolldown: workspace:rolldown@*

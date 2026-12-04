@@ -14,3 +14,32 @@ steps = [
   ["vp", "pack"],
   ["vpt", "print-file", "dist/index.d.mts"],
 ]
+
+[[case]]
+name = "migration_pack_tsdown_1_typescript_70"
+vp = "global"
+local-registry = true
+comment = "Warn about explicit tsgo on TypeScript 7.0, preserve the user's compiler and generator, then verify the suggested automatic selection."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"typescript":"7.0.2","vite-plus":"1.6.0"}'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "vite.config.ts"],
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  { argv = ["vpt", "replace-file-content", "vite.config.ts", "{ generator: 'tsgo' }", "true"], snapshot = false, comment = "Follow the migration warning and let vp pack select the generator." },
+  ["vp", "pack", "--fail-on-warn"],
+  ["vpt", "print-file", "dist/index.d.mts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_custom_tsgo"
+vp = "global"
+comment = "Leave a custom tsgo executable and its native-preview dependency in place for manual review."
+steps = [
+  { argv = ["vpt", "replace-file-content", "vite.config.ts", "generator: 'tsgo'", "generator: 'tsgo', tsgo: { path: './tools/tsgo' }"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", "package.json"],
+  ["vp", "migrate", "--no-interactive"],
+]

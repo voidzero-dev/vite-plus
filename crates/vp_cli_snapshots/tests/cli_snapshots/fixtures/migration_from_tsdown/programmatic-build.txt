@@ -1,0 +1,9 @@
+import { buildWithConfigs, resolveUserConfig } from 'tsdown';
+
+async function build() {
+  const deps = new Set();
+  const configs = await resolveUserConfig({ entry: ['src/index.ts'], dts: false }, {}, deps);
+  return buildWithConfigs(configs, deps, build);
+}
+
+await build();

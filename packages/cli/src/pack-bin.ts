@@ -227,8 +227,13 @@ cli
             const selection = selectDtsGenerator(config, dtsEnvironment);
             config.dts = selection.dts;
             if (selection.kind === 'tsrs' || selection.kind === 'explicit-tsrs') {
-              const reason =
-                selection.kind === 'tsrs' ? ' because `typescript` is not installed' : '';
+              let reason = '';
+              if (selection.kind === 'tsrs') {
+                reason =
+                  selection.reason === 'typescript-7.0'
+                    ? ' because TypeScript 7.0 lacks the declaration emit API'
+                    : ' because `typescript` is not installed';
+              }
               if (selection.bundled) {
                 tsrsNotice ??= {
                   config,

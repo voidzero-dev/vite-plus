@@ -579,7 +579,41 @@ describe('native-preview declaration migration', () => {
     expect(migrate()).toEqual({ changed: true, warnings });
   });
 
-  it.each(['~7.0.2', '7.1.0-beta'])(
+  it.each([
+    ['~7.0.2', undefined],
+    ['^7.0.0', '7.0.3'],
+  ])(
+    'warns about explicit tsgo with TypeScript %s without changing the project',
+    (typescript, version) => {
+      const pkg = { devDependencies: { typescript } };
+      const manifest = write('package.json', pkg);
+      const config = write('vite.config.ts', nativeConfig);
+      if (version) {
+        write('node_modules/typescript/package.json', { name: 'typescript', version });
+      }
+
+      expect(migrate()).toEqual({
+        changed: false,
+        warnings: [
+          'Review vite.config.ts. The tsgo declaration generator no longer supports TypeScript 7.0. Remove dts.generator to let vp pack select a generator, or install TypeScript 7.1 or later.',
+        ],
+      });
+      expect(readJsonFile(manifest)).toEqual(pkg);
+      expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+    },
+  );
+
+  it.each(['true', "{ generator: 'tsgo', tsgo: { moduleUrl: url } }", '{ generator: choice }'])(
+    'skips the TypeScript 7.0 warning for dts: %s',
+    (dts) => {
+      write('package.json', { devDependencies: { typescript: '7.0.2' } });
+      write('vite.config.ts', `export default { pack: { dts: ${dts} } };`);
+
+      expect(migrate()).toEqual({ changed: false, warnings: [] });
+    },
+  );
+
+  it.each(['^7.0.0', '7.1.0-beta'])(
     'leaves a project already using typescript@%s alone',
     (typescript) => {
       const pkg = { devDependencies: { typescript, ...preview } };
