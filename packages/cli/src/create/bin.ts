@@ -78,7 +78,7 @@ import {
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
 import type { ExecutionWithProjectDir } from './command.ts';
-import { discoverTemplate, inferGitHubRepoName, inferParentDir, isGitHubUrl } from './discovery.ts';
+import { discoverTemplate, inferParentDir, inferRemoteRepoName } from './discovery.ts';
 import { getInitialTemplateOptions } from './initial-template-options.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
 import { CreateConfigSchemaError } from './org-manifest.ts';
@@ -613,18 +613,18 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     selectedParentDir = inferredParentDir;
   }
 
-  if (isGitHubUrl(selectedTemplateName)) {
+  const remoteRepoName = inferRemoteRepoName(selectedTemplateName);
+  if (remoteRepoName) {
     if (hasExplicitTargetDir(selectedTemplateArgs)) {
       remoteTargetDir = selectedTemplateArgs[0];
     } else {
-      const inferredTargetDir = inferGitHubRepoName(selectedTemplateName) ?? 'template';
       const remoteTargetBaseDir = selectedParentDir
         ? path.join(workspaceInfoOptional.rootDir, selectedParentDir)
         : workspaceInfoOptional.rootDir;
-      const defaultTargetDir = suggestAvailableTargetDir(inferredTargetDir, remoteTargetBaseDir);
-      if (defaultTargetDir !== inferredTargetDir && options.interactive) {
+      const defaultTargetDir = suggestAvailableTargetDir(remoteRepoName, remoteTargetBaseDir);
+      if (defaultTargetDir !== remoteRepoName && options.interactive) {
         promptLog.info(
-          `  Target directory "${inferredTargetDir}" already exists. Suggested: ${accent(defaultTargetDir)}`,
+          `  Target directory "${remoteRepoName}" already exists. Suggested: ${accent(defaultTargetDir)}`,
         );
       }
       remoteTargetDir = await promptTargetDir(defaultTargetDir, options.interactive, {
