@@ -95,6 +95,14 @@ export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
       };
     case 'exec':
       return { argv: ['run', '--', ...args.execCommand], output: 'inherit' };
+    case 'encrypt':
+      // Without `--file`, varlock reads the value from stdin or prompts for it.
+      return {
+        argv: ['encrypt', ...(args.file ? ['--file', args.file] : [])],
+        output: 'inherit',
+      };
+    case 'lock':
+      return { argv: ['lock'], output: 'inherit' };
     default: {
       const command: never = args.command;
       throw new Error(`Unknown dotenv command: ${String(command)}`);

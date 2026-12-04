@@ -33,6 +33,12 @@ enum DotenvSubcommand {
     /// Run a command with the resolved environment
     #[command(disable_help_flag = true)]
     Exec(ExecArgs),
+    /// Encrypt a value with a key stored on this device
+    #[command(disable_help_flag = true)]
+    Encrypt(EncryptArgs),
+    /// Require biometric authentication for the next decryption
+    #[command(disable_help_flag = true)]
+    Lock(LockArgs),
 }
 
 #[derive(Debug, Args)]
@@ -138,6 +144,29 @@ struct ExecArgs {
     command: Vec<String>,
 }
 
+#[derive(Debug, Args)]
+struct EncryptArgs {
+    #[arg(
+        long,
+        value_name = "file",
+        value_parser = NonEmptyStringValueParser::new(),
+        help = "Encrypt the sensitive plaintext values in this env file in place"
+    )]
+    file: Option<String>,
+
+    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
+    mode: Option<String>,
+
+    #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
+    help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
+struct LockArgs {
+    #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
+    help: Option<bool>,
+}
+
 fn dotenv_command() -> Command {
     DotenvCliArgs::augment_args(
         Command::new("vp dotenv")
@@ -154,7 +183,9 @@ fn dotenv_command() -> Command {
 
 #[napi(object, object_from_js = false)]
 pub struct DotenvArgs {
-    #[napi(ts_type = "'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec'")]
+    #[napi(
+        ts_type = "'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec' | 'encrypt' | 'lock'"
+    )]
     pub command: String,
     pub env: Option<String>,
     pub mode: Option<String>,
@@ -167,6 +198,7 @@ pub struct DotenvArgs {
     pub include_ignored: bool,
     pub interactive: bool,
     pub exec_command: Vec<String>,
+    pub file: Option<String>,
 }
 
 impl DotenvArgs {
@@ -183,6 +215,7 @@ impl DotenvArgs {
             include_ignored: false,
             interactive: true,
             exec_command: Vec::new(),
+            file: None,
         }
     }
 }
@@ -216,6 +249,10 @@ impl From<DotenvCliArgs> for DotenvArgs {
             DotenvSubcommand::Exec(args) => {
                 Self { mode: args.mode, exec_command: args.command, ..Self::new("exec") }
             }
+            DotenvSubcommand::Encrypt(args) => {
+                Self { mode: args.mode, file: args.file, ..Self::new("encrypt") }
+            }
+            DotenvSubcommand::Lock(_) => Self::new("lock"),
         }
     }
 }
@@ -258,6 +295,7 @@ pub fn parse_dotenv_args(argv: Vec<String>) -> ParseDotenvArgsOutcome {
                         "  vp dotenv print --format json".into(),
                         "  vp dotenv scan --staged".into(),
                         "  vp dotenv exec -- node scripts/seed.ts".into(),
+                        "  vp dotenv encrypt --file .env.local".into(),
                     ],
                 });
             }
@@ -350,6 +388,19 @@ mod tests {
 
         let args = parsed(&["exec", "node", "--watch", "seed.ts"]);
         assert_eq!(args.exec_command, ["node", "--watch", "seed.ts"]);
+    }
+
+    #[test]
+    fn encrypt_takes_a_file_and_lock_takes_nothing() {
+        let args = parsed(&["encrypt"]);
+        assert_eq!(args.command, "encrypt");
+        assert_eq!(args.file, None);
+        let args = parsed(&["encrypt", "--file", ".env.local", "--mode", "production"]);
+        assert_eq!(args.file.as_deref(), Some(".env.local"));
+        assert_eq!(args.mode.as_deref(), Some("production"));
+        assert_eq!(parsed(&["lock"]).command, "lock");
+        assert_eq!(parse_error(&["encrypt", "--file", ""]).kind, "invalid-value");
+        assert_eq!(parse_error(&["lock", "extra"]).kind, "unknown-argument");
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Env Files
 
+::: warning Experimental
+`vp dotenv` and the `.env.schema` support in `vp dev`, `vp build`, `vp preview`, and `vp test` are experimental. Commands, options, the `dotenv` config, and the schema setup that `vp dotenv init` writes may change.
+:::
+
 Use `vp dotenv` to manage `.env` files with a committed schema. Vite+ validates environment variables, generates types, keeps secrets out of client bundles and logs, and gives coding agents the structure of your config without the values.
 
 ## Overview
@@ -175,6 +179,29 @@ A variable is sensitive when the schema marks it `@sensitive`, or when `@default
 
 These are guardrails against accidental exposure, not a sandbox. The running process still holds the plaintext. To print a value on purpose, use `revealSensitiveConfig()` from `vite-plus/dotenv`.
 
+## Local encryption
+
+varlock can encrypt a secret with a key that stays on your device. The env file then holds a reference instead of the plaintext:
+
+```env [.env.local]
+STRIPE_SECRET_KEY=varlock("local:AQQG...")
+```
+
+Every command that loads the schema decrypts the value: `vp dev`, `vp build`, `vp preview`, `vp test`, the `vp dotenv` commands, and `ENV` in `vite.config.ts`. varlock keeps the key in the most secure store that the device has:
+
+- macOS: the Secure Enclave, with Touch ID or the login password.
+- Windows: the TPM, with Windows Hello.
+- Linux: TPM2 or the Secret Service, with a polkit or PAM prompt.
+- Otherwise: a key file in your user config directory (`~/.config/varlock`).
+
+Vite+ installs varlock's native helper for these stores, so the project needs no extra package.
+
+Only the device that encrypted a value can decrypt it. Keep encrypted values in git-ignored files such as `.env.local`, and give CI and other machines their values another way, for example as CI secrets in the process environment.
+
+To set a value, use [`vp dotenv encrypt`](#vp-dotenv-encrypt), or write `KEY=varlock(prompt)` and run a command through `vp dotenv exec`. varlock then asks for the value, encrypts it, and writes the reference back to the file. Commands that do not give varlock a terminal do not ask: `vp dev`, `vp build`, `vp preview`, `vp test`, `vp dotenv check`, and `vp dotenv print` without `--reveal` fail with "No encrypted value found" instead. On macOS with Touch ID, varlock asks in a system dialog instead of the terminal.
+
+See the [varlock local encryption guide](https://varlock.dev/guides/local-encryption/) for the setup on each platform.
+
 ## Commands
 
 ### `vp dotenv init`
@@ -191,7 +218,7 @@ vp dotenv check
 
 `--mode <name>` sets `viteMode()`, so that the command checks the values that `vp build --mode <name>` uses. `vp dotenv check --mode production` checks the values of `vp build`. `--env <name>` selects an environment when the schema does not use `@currentEnv`. With `@currentEnv`, set its variable instead, for example `APP_ENV=production vp dotenv check`.
 
-Every `vp dotenv` command except `init` fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything.
+Every `vp dotenv` command that loads the config fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything. `init`, `lock`, and `encrypt` without `--file` do not load it.
 
 ### `vp dotenv print`
 
@@ -237,6 +264,21 @@ vp dotenv exec --mode production -- prisma migrate deploy
 When output is piped or redirected, sensitive values are redacted from stdout and stderr. Output to a terminal is not redacted.
 
 `vp dotenv exec` runs one command in the schema environment. [`vp run`](/guide/run) runs a task from `vite.config.ts`.
+
+### `vp dotenv encrypt`
+
+Encrypt a secret with a key that stays on this device, so that an env file can hold the encrypted value. Pipe the value on stdin, or run the command in a terminal to type it:
+
+```bash
+echo "$STRIPE_SECRET_KEY" | vp dotenv encrypt   # prints varlock("local:...")
+vp dotenv encrypt --file .env.local             # encrypts sensitive plaintext values in place
+```
+
+With `--file`, varlock lists the sensitive plaintext values of the file and encrypts the ones that you confirm. See [Local encryption](#local-encryption).
+
+### `vp dotenv lock`
+
+End the biometric session of local encryption, so that the next decryption asks for Touch ID, Windows Hello, or another biometric check again. Run it before you leave the computer. A key without biometric support has no session to end, and the command says so.
 
 ## Using env files in tasks
 

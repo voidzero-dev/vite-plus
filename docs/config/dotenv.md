@@ -1,5 +1,9 @@
 # Dotenv Config
 
+::: warning Experimental
+The `dotenv` config and the `.env.schema` support are experimental and may change. See [Env Files](/guide/dotenv).
+:::
+
 `vp dev`, `vp build`, `vp preview`, and `vp test` load and validate `.env` files against `.env.schema` when the file exists. The `dotenv` block in `vite.config.ts` controls that loading. See [Env Files](/guide/dotenv).
 
 Both options have defaults that suit a project with `.env.schema` at its root. Most projects do not need this block.

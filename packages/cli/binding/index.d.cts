@@ -4155,7 +4155,7 @@ export interface DevCommand {
 export declare function documentationUrl(path: string): string;
 
 export interface DotenvArgs {
-  command: 'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec';
+  command: 'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec' | 'encrypt' | 'lock';
   env?: string;
   mode?: string;
   format: 'env' | 'json' | 'shell';
@@ -4166,6 +4166,7 @@ export interface DotenvArgs {
   includeIgnored: boolean;
   interactive: boolean;
   execCommand: Array<string>;
+  file?: string;
 }
 
 /**
