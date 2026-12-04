@@ -9,7 +9,7 @@ import type { cancelAndExit } from '../../utils/prompts.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
 vi.mock('vite/package.json', () => ({
-  default: { bundledVersions: { tsdown: '0.99.0' } },
+  default: { bundledVersions: { tsdown: '1.0.0' } },
 }));
 
 const { mockConfirm, mockInfo, mockWarn } = vi.hoisted(() => ({
@@ -94,7 +94,7 @@ describe('tsup migration', () => {
     mockWarn.mockReset();
   });
 
-  it('uses the bundled tsdown version and passes the package manager as a separate argument', async () => {
+  it('pins the last published migrator independently of the bundled tsdown version', async () => {
     await expect(
       migrateTsupToTsdown(projectPath, false, PackageManager.npm, 'tsup.config.ts', undefined, {
         silent: true,
@@ -107,7 +107,7 @@ describe('tsup migration', () => {
         args: [
           expect.any(String),
           'dlx',
-          'tsdown-migrate@0.99.0',
+          'tsdown-migrate@0.23.10',
           '--yes',
           '--package-manager',
           'npm',

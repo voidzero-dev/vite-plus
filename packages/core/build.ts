@@ -507,7 +507,7 @@ async function bundleTsdown() {
   await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
-      index: join(tsdownSourceDir, 'dist/index.mjs'),
+      index: join(projectDir, 'pack.ts'),
       internal: join(tsdownSourceDir, 'dist/internal.mjs'),
       'tsdown-exe': require.resolve('@tsdown/exe'),
       'tsdown-css': require.resolve('@tsdown/css'),
@@ -543,7 +543,7 @@ async function bundleTsdown() {
 
   await build({
     input: {
-      'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
+      'index-types': join(projectDir, 'pack.ts'),
       'internal-types': join(tsdownSourceDir, 'dist/internal.d.mts'),
     },
     output: {

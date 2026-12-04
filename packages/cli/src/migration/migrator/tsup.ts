@@ -7,7 +7,6 @@ import {
   isCancel,
   log as promptLog,
 } from '@voidzero-dev/vite-plus-prompts';
-import corePkg from 'vite/package.json' with { type: 'json' };
 
 import type { PackageManager } from '../../types/index.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -379,7 +378,8 @@ async function runTsdownMigrateStep(
     const result = await runCommandSilently({
       ...getVpCommand([
         'dlx',
-        `tsdown-migrate@${corePkg.bundledVersions.tsdown}`,
+        // tsdown 1.0 no longer publishes the migration CLI.
+        'tsdown-migrate@0.23.10',
         '--yes',
         '--package-manager',
         packageManager,

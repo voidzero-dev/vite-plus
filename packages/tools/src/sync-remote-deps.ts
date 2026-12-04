@@ -643,7 +643,7 @@ export function mergePnpmWorkspaces(
   rolldownVite: PnpmWorkspace,
   vitePackage: PackageJson,
   verkit: Verkit,
-  { catalogReferences, tsdownDtsRange }: CatalogMergeOptions = {},
+  { catalogReferences, tsdownDtsRange: tsdownDtsSpec }: CatalogMergeOptions = {},
 ): PnpmWorkspace {
   const result: PnpmWorkspace = { ...main };
 
@@ -662,7 +662,11 @@ export function mergePnpmWorkspaces(
   }
   const catalog: NonNullable<PnpmWorkspace['catalog']> = { typescript: typescriptRange };
   // Core builds declarations with the catalog plugin and bundles tsdown's copy.
-  // Recompute the shared range from both consumers on each sync.
+  // A preview tarball is private to tsdown. Keep the build plugin on its
+  // published range until tsdown depends on a published version again.
+  const tsdownDtsRange = tsdownDtsSpec?.startsWith('https://pkg.pr.new/')
+    ? main.catalog?.[DTS_PLUGIN]
+    : tsdownDtsSpec;
   if (tsdownDtsRange) {
     const rolldownDtsRange = rolldown.catalog?.[DTS_PLUGIN];
     catalog[DTS_PLUGIN] = rolldownDtsRange
