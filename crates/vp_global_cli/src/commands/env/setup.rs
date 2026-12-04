@@ -1469,7 +1469,7 @@ fn render_env_content(
 /// - `env.fish` (fish shell) with `vp` wrapper function
 /// - `env.nu` (Nushell) with `vp env use` wrapper function
 /// - `env.ps1` (PowerShell) with PATH setup + alias to the `vp.ps1` wrapper
-async fn create_env_files() -> Result<(), Error> {
+pub(crate) async fn create_env_files() -> Result<(), Error> {
     let config = vp_shared::EnvConfig::get();
     let ps1_wrapper = VP_WRAPPER_PS1.replace(
         "__VP_BIN_WIN__",

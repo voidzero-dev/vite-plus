@@ -242,18 +242,10 @@ async fn run(
         ));
     }
     let previous_install = if deploy { previous_install()? } else { None };
-    // VP_ENV_FORBIDDEN=1 places every component after the system tools, whatever VP_*_MANAGER says.
-    let forbidden = env.env_forbidden.then_some(config::ShimMode::SystemFirst);
-    let node_override = forbidden.or_else(|| shim_mode(env.node_manager));
     // A package upgrade can change the executable path or expire its receipt.
     // Preferences belong to the user, not to that particular binary.
     let configured = externally_owned && config::get_config_path()?.as_path().is_file();
-    // A supplied Node choice skips the combined prompt; upgrades preserve all saved choices.
-    let default_mode = if in_place || configured || node_override.is_some() {
-        None
-    } else {
-        management_default()?
-    };
+    let (node_override, default_mode) = management_choices(in_place || configured)?;
     let version = env!("CARGO_PKG_VERSION");
     let registry = std::env::var(env_vars::NPM_CONFIG_REGISTRY)
         .or_else(|_| std::env::var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
@@ -499,6 +491,41 @@ async fn run(
         tokio::fs::write(version_dir.join("bin").join(SELF_SETUP_MARKER), b"").await?;
     }
     Ok(binary)
+}
+
+fn management_choices(
+    configured: bool,
+) -> Result<(Option<config::ShimMode>, Option<config::ShimMode>), Error> {
+    let env = EnvConfig::get();
+    let forbidden = env.env_forbidden.then_some(config::ShimMode::SystemFirst);
+    let node_override = forbidden.or_else(|| shim_mode(env.node_manager));
+    let default_mode =
+        if configured || node_override.is_some() { None } else { management_default()? };
+    Ok((node_override, default_mode))
+}
+
+/// Homebrew mode changes skip dependency installation, but still need local first-start setup.
+pub(crate) async fn prepare_mode_change() -> Result<(), Error> {
+    if !crate::homebrew::owns_current_exe() {
+        return Ok(());
+    }
+    let dirs = &EnvConfig::get().dirs;
+    let configured = config::get_config_path()?.as_path().try_exists()?;
+    let has_env = dirs.config.join("env").as_path().try_exists()?;
+    if !configured || !has_env {
+        crate::install_dirs::prepare(dirs)?;
+        if !configured {
+            let (node_override, default_mode) = management_choices(false)?;
+            save_management_preferences(node_override, default_mode).await?;
+        }
+        if !has_env {
+            if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
+                shell::configure().await?;
+            }
+            setup::create_env_files().await?;
+        }
+    }
+    Ok(())
 }
 
 async fn save_management_preferences(

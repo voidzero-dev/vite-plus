@@ -13,6 +13,7 @@ use crate::{error::Error, help};
 /// Execute the `vp env on` command.
 pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
     let scope = EnvScope::parse(scope.as_deref())?;
+    crate::self_setup::prepare_mode_change().await?;
     let mut config = load_config().await?;
     if let EnvScope::PackageManager(package_manager) = scope {
         config.set_package_manager_shim_mode(package_manager, ShimMode::Managed);

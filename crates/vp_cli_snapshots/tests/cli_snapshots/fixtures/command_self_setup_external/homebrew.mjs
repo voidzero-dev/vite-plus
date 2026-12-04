@@ -307,6 +307,48 @@ try {
   const old = keg('old');
   fs.mkdirSync(path.dirname(publicVp), { recursive: true });
   fs.symlinkSync(path.join(old, 'bin/vp'), publicVp);
+  for (const shared of [false, true]) {
+    const fresh = environment(shared ? 'shared-mode' : 'fresh-mode', false, false);
+    fresh.VP_NODE_MANAGER = 'no';
+    delete fresh.VP_PNPM_MANAGER;
+    delete fresh.VP_SELF_SETUP_NO_MODIFY_PATH;
+    const systemBin = path.join(fresh.HOME, 'system-bin');
+    fs.mkdirSync(systemBin);
+    fs.symlinkSync('/bin/bash', path.join(systemBin, 'bash'));
+    fs.symlinkSync(node, path.join(systemBin, 'node'));
+    fresh.PATH = [systemBin, path.dirname(publicVp)].join(path.delimiter);
+    const profile = path.join(fresh.HOME, '.bashrc');
+    fs.writeFileSync(profile, '# existing profile\n');
+    fs.mkdirSync(fresh.VP_HOME);
+    const keep = path.join(fresh.VP_HOME, 'keep');
+    if (shared) fs.writeFileSync(keep, 'unmanaged');
+    const before = [registryRequests, indexRequests, installs];
+    await run(publicVp, ['env', 'on', 'pnpm'], fresh);
+    const config = JSON.parse(fs.readFileSync(path.join(fresh.VP_HOME, 'config.json'), 'utf8'));
+    assert.equal(config.nodeShimMode, 'system_first');
+    assert.deepEqual(config.packageManagerShimModes, {
+      npm: 'system_first',
+      pnpm: 'managed',
+      yarn: 'system_first',
+      bun: 'system_first',
+    });
+    assert.equal(fs.existsSync(path.join(fresh.VP_HOME, '.vp-owned')), !shared);
+    assert.ok(fs.existsSync(path.join(fresh.VP_HOME, 'env')));
+    assert.ok(fs.readFileSync(profile, 'utf8').includes(path.join(fresh.VP_HOME, 'env')));
+    const shell = await run(
+      'bash',
+      ['-c', '. "$HOME/.bashrc"; command -v pnpm; command -v node'],
+      fresh,
+    );
+    assert.deepEqual(shell.stdout.trim().split('\n'), [
+      path.join(fresh.VP_HOME, 'bin/pnpm'),
+      path.join(systemBin, 'node'),
+    ]);
+    await run(publicVp, ['implode', '--yes'], fresh);
+    if (shared) assert.equal(fs.readFileSync(keep, 'utf8'), 'unmanaged');
+    else assert.ok(!fs.existsSync(fresh.VP_HOME));
+    assert.deepEqual([registryRequests, indexRequests, installs], before);
+  }
   const env = environment('user');
   const userNpmrc = fs.readFileSync(path.join(env.HOME, '.npmrc'), 'utf8');
   rejectInstall = true;
