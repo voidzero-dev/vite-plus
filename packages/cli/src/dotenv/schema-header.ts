@@ -1,7 +1,9 @@
-// Text helpers for the `.env.schema` header: the root decorators on the lines
-// before the first `# ---` divider.
+// Text helpers for the `.env.schema` header: the comment blocks with the root
+// decorators before the first item.
 
-const HEADER_END = /^#\s*-{3,}\s*$/m;
+// An env-spec divider, such as `# ---` or `# ======`.
+const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
+const BLANK_LINE = /^[ \t]*\r?$/;
 const TS_TYPES_DECORATOR = /@generateTsTypes\(([^()]*)\)/;
 const VITE_PLUS_PLUGIN_DECORATOR = /@plugin\(\s*vite-plus\s*\)/;
 const PUBLIC_BY_DEFAULT = /@defaultSensitive=false\b/;
@@ -19,9 +21,61 @@ const MODE_ENVIRONMENT_VARIABLE = 'APP_ENV';
 /** `.env.<name>` files that do not hold the values of an environment. */
 const NOT_ENVIRONMENTS = new Set(['schema', 'local', 'example', 'sample', 'template', 'defaults']);
 
+interface HeaderRange {
+  /** The end of the last comment line in the last header block. */
+  commentsEnd: number;
+  /** The end of the last header block, after its divider line if it has one. */
+  end: number;
+}
+
+/**
+ * Find the header as env-spec does: the comment blocks before the first item.
+ * A blank line, a divider, or the end of the file closes a comment block. The
+ * comment lines directly above an item document that item, so they are not
+ * part of the header. Offsets point before the line break.
+ */
+function findHeader(schema: string): HeaderRange | undefined {
+  const lines = schema.split('\n');
+  let header: HeaderRange | undefined;
+  let offset = 0;
+  let index = 0;
+  const skipLine = () => {
+    offset += lines[index].length + 1;
+    index++;
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    if (BLANK_LINE.test(line) || DIVIDER_LINE.test(line)) {
+      skipLine();
+      continue;
+    }
+    if (!line.startsWith('#')) {
+      break;
+    }
+    let commentsEnd = offset;
+    while (
+      index < lines.length &&
+      lines[index].startsWith('#') &&
+      !DIVIDER_LINE.test(lines[index])
+    ) {
+      commentsEnd = offset + lines[index].length;
+      skipLine();
+    }
+    if (index === lines.length || BLANK_LINE.test(lines[index])) {
+      header = { commentsEnd, end: commentsEnd };
+    } else if (DIVIDER_LINE.test(lines[index])) {
+      header = { commentsEnd, end: offset + lines[index].length };
+      skipLine();
+    } else {
+      break;
+    }
+  }
+  return header;
+}
+
 function schemaHeader(schema: string): string | undefined {
-  const end = HEADER_END.exec(schema);
-  return end ? schema.slice(0, end.index) : undefined;
+  const header = findHeader(schema);
+  return header === undefined ? undefined : schema.slice(0, header.end);
 }
 
 /**
@@ -87,19 +141,16 @@ export function adoptVitePlusSchemaHeader(
  * header, or with `@currentEnv` or an `APP_ENV` item already.
  */
 export function addModeEnvironment(schema: string, environments: ReadonlyArray<string>): string {
-  const end = HEADER_END.exec(schema);
-  const header = end === null ? '' : schema.slice(0, end.index);
+  const range = findHeader(schema);
+  const header = range === undefined ? '' : schema.slice(0, range.end);
   if (
-    end === null ||
+    range === undefined ||
     !VITE_PLUS_PLUGIN_DECORATOR.test(header) ||
     ANY_CURRENT_ENV_DECORATOR.test(header) ||
     new RegExp(`^${MODE_ENVIRONMENT_VARIABLE}=`, 'm').test(schema)
   ) {
     return schema;
   }
-  // The end of the divider line; `HEADER_END` also matches the blank lines after it.
-  const lineEnd = schema.indexOf('\n', end.index);
-  const dividerEnd = lineEnd === -1 ? schema.length : lineEnd;
   const item = [
     '',
     '',
@@ -109,10 +160,10 @@ export function addModeEnvironment(schema: string, environments: ReadonlyArray<s
     `${MODE_ENVIRONMENT_VARIABLE}=fallback(${VITE_MODE_FUNCTION}(), development)`,
   ].join('\n');
   return (
-    `${schema.slice(0, end.index)}# @currentEnv=$${MODE_ENVIRONMENT_VARIABLE}\n` +
-    schema.slice(end.index, dividerEnd) +
+    `${schema.slice(0, range.commentsEnd)}\n# @currentEnv=$${MODE_ENVIRONMENT_VARIABLE}` +
+    schema.slice(range.commentsEnd, range.end) +
     item +
-    schema.slice(dividerEnd)
+    schema.slice(range.end)
   );
 }
 
