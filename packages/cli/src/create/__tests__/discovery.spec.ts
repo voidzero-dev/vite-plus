@@ -318,10 +318,15 @@ describe('remote repository templates', () => {
   it.each([
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo/-/tree/main?ref_type=heads', 'repo'],
+    ['https://gitlab.com/group/repo/-/tree/main/templates/web?ref_type=heads', 'web'],
+    ['https://gitlab.com/group/repo/-/tree/main/templates%2Fweb', 'web'],
     ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
     ['gitlab://git.example.com/group/subgroup/repo#main', 'repo'],
     ['bitbucket:workspace/repo', 'repo'],
     ['https://bitbucket.org/workspace/repo.git#main', 'repo'],
+    ['https://bitbucket.org/workspace/repo/src/main/', 'repo'],
+    ['https://bitbucket.org/workspace/src/src/main/templates/web', 'web'],
   ])('should pass %s unchanged to degit', (source, directory) => {
     const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());
     expect(template.command).toBe('degit');

@@ -43,11 +43,21 @@ export function inferRemoteRepoName(templateName: string): string | null {
     return null;
   }
 
-  const pathWithoutRef = degitPath
-    .split('#')[0]
+  let repoPath = degitPath.split('#', 1)[0];
+  const url = URL.parse(degitPath);
+  if (url?.host) {
+    // Drop the revision selector in browser URLs, keeping any template subdirectory.
+    const pathname = url.pathname.replaceAll(/%2f/gi, '/');
+    repoPath =
+      url.protocol === 'https:' && url.hostname === 'bitbucket.org'
+        ? pathname.replace(/^(\/[^/]+\/[^/]+)\/src\/[^/]+/, '$1')
+        : pathname.replace(/\/-\/(?:tree|blob)\/[^/]+/, '');
+  }
+  const repoName = repoPath
     .replace(/\/+$/, '')
-    .replace(/\.git$/, '');
-  const repoName = pathWithoutRef.split('/').pop();
+    .split('/')
+    .pop()
+    ?.replace(/\.git$/, '');
   return repoName || null;
 }
 
