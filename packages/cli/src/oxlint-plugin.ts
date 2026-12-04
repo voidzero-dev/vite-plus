@@ -85,6 +85,11 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
     return 'vite-plus';
   }
 
+  // The two package manifests describe different packages and versions.
+  if (specifier === 'vite/package.json') {
+    return null;
+  }
+
   // `vite-plus` doesn't export `rolldown` subpaths; they keep resolving through
   // the core alias. Mirrors the migrate rewriter's exclusion in import_rewriter.rs.
   if (specifier === 'vite/rolldown' || specifier.startsWith('vite/rolldown/')) {

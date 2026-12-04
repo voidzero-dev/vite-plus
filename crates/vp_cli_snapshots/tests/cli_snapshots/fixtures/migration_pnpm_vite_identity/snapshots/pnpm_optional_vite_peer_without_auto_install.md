@@ -18,7 +18,7 @@ resolvePeersFromWorkspaceRoot: false'`
 ## `vpt json-edit packages/utils/package.json devDependencies.@vitest/ui 5.1.2`
 
 
-## `vpt json-edit packages/utils/package.json devDependencies.tsrs 7.1.0-beta.tsrs7`
+## `vpt json-edit packages/utils/package.json devDependencies.tsrs 7.1.0-beta.tsrs9`
 
 
 ## `vp migrate --no-interactive`
@@ -39,7 +39,7 @@ pnpm-lock.yaml: found "autoInstallPeers: false"
 {
   "devDependencies": {
     "@vitest/ui": "catalog:",
-    "tsrs": "7.1.0-beta.tsrs7",
+    "tsrs": "7.1.0-beta.tsrs9",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   },

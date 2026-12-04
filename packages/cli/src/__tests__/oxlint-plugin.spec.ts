@@ -468,6 +468,10 @@ new RuleTester({
       code: `import { viteJsonPlugin } from 'vite/rolldown/plugins'`,
       filename: 'vite.config.ts',
     },
+    {
+      code: `import vitePackage from 'vite/package.json' with { type: 'json' }`,
+      filename: 'vite.config.mjs',
+    },
   ],
   invalid: [
     {

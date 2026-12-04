@@ -35,11 +35,6 @@ interface WorkspaceYaml {
   stringify: typeof stringify;
 }
 
-// The first sync may need to install these packages before it can read the workspaces.
-async function loadWorkspaceTools(): Promise<{ yaml: WorkspaceYaml; verkit: Verkit }> {
-  return { yaml: await import('yaml'), verkit: await import('verkit') };
-}
-
 interface PnpmWorkspace extends YamlMapping {
   packages?: Array<string>;
   catalog?: Record<string, string>;
@@ -90,6 +85,31 @@ const ROLLDOWN_DIR = 'rolldown';
 const VITE_DIR = 'vite';
 const CORE_PACKAGE_PATH = 'packages/core';
 const VITE_DEVTOOLS_PACKAGE = '@vitejs/devtools';
+const DTS_PLUGIN = 'rolldown-plugin-dts';
+
+// A fresh checkout or a changed tsdown pin may need an install before the merge.
+async function loadWorkspaceDependencies(rootDir: string, mainWorkspacePath: string) {
+  const yaml = await import('yaml');
+  const verkit = await import('verkit');
+  const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
+  const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
+  const tsdown = readPackageManifest(
+    join(rootDir, CORE_PACKAGE_PATH, 'node_modules/tsdown/package.json'),
+  );
+  const tsdownPin = mainWorkspace.catalog?.tsdown;
+  if (!tsdown.version || !tsdownPin || !verkit.satisfies(tsdown.version, tsdownPin)) {
+    throw new Error(
+      `Installed tsdown ${tsdown.version} does not match the catalog pin ${tsdownPin}`,
+    );
+  }
+  return {
+    yaml,
+    verkit,
+    mainSrc,
+    mainWorkspace,
+    tsdownDtsRange: tsdown.dependencies?.[DTS_PLUGIN],
+  };
+}
 
 function workspacePackages(packages: Array<string> = []): Array<string> {
   // Keep upstream build roots and the packages we bundle. Broad globs also
@@ -479,6 +499,14 @@ function syncedPackages(packageName: string): boolean {
   );
 }
 
+function higherMinimumRange(first: string, second: string, verkit: Verkit): string {
+  const firstMinimum = verkit.findMinimumForRange(first);
+  const secondMinimum = verkit.findMinimumForRange(second);
+  return firstMinimum && secondMinimum && verkit.isGreaterThan(secondMinimum, firstMinimum)
+    ? second
+    : first;
+}
+
 function mergeSemverVersions(v1: string, v2: string, packageName: string, verkit: Verkit): string {
   // Handle special cases
   if (v1 === v2) {
@@ -543,20 +571,7 @@ function mergeSemverVersions(v1: string, v2: string, packageName: string, verkit
     );
   }
 
-  // Both have same major version, return the higher one
-  // Compare the minimum versions
-  const minVersion1 = verkit.findMinimumForRange(range1);
-  const minVersion2 = verkit.findMinimumForRange(range2);
-
-  if (minVersion1 && minVersion2) {
-    if (verkit.isGreaterThan(minVersion1, minVersion2)) {
-      return v1;
-    } else if (verkit.isGreaterThan(minVersion2, minVersion1)) {
-      return v2;
-    }
-  }
-
-  return v1;
+  return higherMinimumRange(v1, v2, verkit);
 }
 
 // Parse a minimumReleaseAgeExclude entry (`<name>` or `<name>@<version>`) into
@@ -607,13 +622,18 @@ function mergeMinimumReleaseAgeExclude(entries: Array<string>): Array<string> {
     .map((p) => p.entry);
 }
 
+interface CatalogMergeOptions {
+  catalogReferences?: ReadonlySet<string>;
+  tsdownDtsRange?: string;
+}
+
 export function mergePnpmWorkspaces(
   main: PnpmWorkspace,
   rolldown: PnpmWorkspace,
   rolldownVite: PnpmWorkspace,
   vitePackage: PackageJson,
   verkit: Verkit,
-  catalogReferences?: ReadonlySet<string>,
+  { catalogReferences, tsdownDtsRange }: CatalogMergeOptions = {},
 ): PnpmWorkspace {
   const result: PnpmWorkspace = { ...main };
 
@@ -631,13 +651,21 @@ export function mergePnpmWorkspaces(
     throw new Error('Vite must declare a valid TypeScript devDependency range');
   }
   const catalog: NonNullable<PnpmWorkspace['catalog']> = { typescript: typescriptRange };
+  // Core builds declarations with the catalog plugin and bundles tsdown's copy.
+  // Recompute the shared range from both consumers on each sync.
+  if (tsdownDtsRange) {
+    const rolldownDtsRange = rolldown.catalog?.[DTS_PLUGIN];
+    catalog[DTS_PLUGIN] = rolldownDtsRange
+      ? higherMinimumRange(rolldownDtsRange, tsdownDtsRange, verkit)
+      : tsdownDtsRange;
+  }
   const upstreamCatalogPackages = new Set<string>();
   for (const workspace of [main, rolldown, rolldownVite]) {
     for (const [pkg, version] of Object.entries(workspace.catalog || {})) {
       if (catalogReferences && !catalogReferences.has(pkg)) {
         continue;
       }
-      if (pkg === 'typescript') {
+      if (pkg === 'typescript' || (pkg === DTS_PLUGIN && tsdownDtsRange)) {
         continue;
       }
       if (REMOVED_VITEST_PACKAGES.has(pkg)) {
@@ -800,7 +828,7 @@ export function mergeWorkspaceYaml(
   vitePackage: PackageJson,
   yaml: WorkspaceYaml,
   verkit: Verkit,
-  catalogReferences?: ReadonlySet<string>,
+  options?: CatalogMergeOptions,
 ): string {
   const mainDoc = yaml.parseDocument(mainSrc);
   const rolldown = workspaceFromYaml(yaml.parse(rolldownSrc));
@@ -812,7 +840,7 @@ export function mergeWorkspaceYaml(
     rolldownVite,
     vitePackage,
     verkit,
-    catalogReferences,
+    options,
   );
 
   const stringifyOptions = { lineWidth: -1, singleQuote: true } as const;
@@ -959,24 +987,23 @@ export async function syncRemote() {
   syncCargoOxcWithRolldown(rootDir);
   patchOxcNode(rootDir);
 
-  const { yaml, verkit } = await loadWorkspaceTools().catch(() => {
-    log('Dependencies not found, running pnpm install...');
-    execCommand('pnpm install --no-frozen-lockfile', rootDir);
-    log('Retrying imports...');
-    return loadWorkspaceTools();
-  });
-
   log('Reading pnpm-workspace.yaml files...');
 
   const mainWorkspacePath = join(rootDir, 'pnpm-workspace.yaml');
   const rolldownWorkspacePath = join(rootDir, ROLLDOWN_DIR, 'pnpm-workspace.yaml');
   const rolldownViteWorkspacePath = join(rootDir, VITE_DIR, 'pnpm-workspace.yaml');
 
-  const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
+  const { yaml, verkit, mainSrc, mainWorkspace, tsdownDtsRange } = await loadWorkspaceDependencies(
+    rootDir,
+    mainWorkspacePath,
+  ).catch(() => {
+    log('Installing workspace dependencies before sync...');
+    execCommand('pnpm install --no-frozen-lockfile', rootDir);
+    return loadWorkspaceDependencies(rootDir, mainWorkspacePath);
+  });
   const rolldownSrc = readFileSync(rolldownWorkspacePath, 'utf8');
   const rolldownViteSrc = readFileSync(rolldownViteWorkspacePath, 'utf8');
   const viteRootPackage = readPackageManifest(join(rootDir, VITE_DIR, 'package.json'));
-  const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
   const catalogReferences = collectWorkspaceCatalogReferences(
     rootDir,
     mainWorkspace.packages ?? [],
@@ -992,7 +1019,7 @@ export async function syncRemote() {
     viteRootPackage,
     yaml,
     verkit,
-    catalogReferences,
+    { catalogReferences, tsdownDtsRange },
   );
 
   const vitestVersion = workspaceFromYaml(yaml.parse(yamlContent)).catalog?.vitest;
