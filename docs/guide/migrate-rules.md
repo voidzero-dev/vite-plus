@@ -428,7 +428,7 @@ As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and 
 
 ## varlock Rules
 
-When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to the varlock support that Vite+ bundles (see [Env Files](/guide/dotenv)). The prompt defaults to yes, and `--no-interactive` migrates without asking. Vite+ loads `.env.schema` and adds the integration itself, so migration:
+The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to the varlock support that Vite+ bundles (see [Env Files](/guide/dotenv)). The prompt defaults to yes, and `--no-interactive` migrates without asking. Vite+ loads `.env.schema` and adds the integration itself, so migration:
 
 - Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too. A call with options stays, with a warning: Vite+ adds the integration without options, so both would run. Remove the call, or set `dotenv: { schema: false }` to keep only yours.
 - Replaces `@generateTsTypes(...)` in `.env.schema` with `@plugin(vite-plus) @generateVitePlusTypes(...)` and the same options, so that the generated types also apply to `ENV` from `vite-plus/dotenv`. Other root decorators, such as `@defaultSensitive` and `@currentEnv`, stay unchanged, so the project loads the same values as before.
