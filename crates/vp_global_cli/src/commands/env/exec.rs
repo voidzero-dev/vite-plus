@@ -180,7 +180,7 @@ async fn execute_with_version(
         Some((kind, version, hash))
     } else {
         let selected = package_manager_resolution::resolve_current_spec(cwd).await?;
-        if let Some(selected) = selected
+        if let Some(selected) = &selected
             && modes.package_manager_shim_mode_for(selected.package_manager_type)
                 == config::ShimMode::SystemFirst
             && let Some(path) =
@@ -205,13 +205,15 @@ async fn execute_with_version(
                 Some(format!("{}@{system_version}", selected.package_manager_type));
             None
         } else {
-            package_manager_resolution::resolve_current(cwd).await?.map(|resolution| {
-                (
-                    resolution.package_manager_type,
-                    resolution.version.to_string(),
-                    resolution.hash.map(|hash| hash.to_string()),
-                )
-            })
+            package_manager_resolution::resolve_selection(cwd, selected, None).await?.map(
+                |resolution| {
+                    (
+                        resolution.package_manager_type,
+                        resolution.version.to_string(),
+                        resolution.hash.map(|hash| hash.to_string()),
+                    )
+                },
+            )
         }
     };
     let resolved_package_manager = if system_package_manager.is_some() {
