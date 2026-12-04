@@ -223,7 +223,7 @@ async fn resolve_package_manager_info(
         Some(package_manager) => {
             Some(package_manager::resolve_current_or_fallback_for(cwd, package_manager).await?)
         }
-        None => package_manager::resolve_current_for(cwd, None).await?,
+        None => package_manager::resolve_selection(cwd, selected.clone(), None).await?,
     };
     let Some(resolution) = resolution else {
         // A detected npm project without a version pin runs Node's bundled npm.
