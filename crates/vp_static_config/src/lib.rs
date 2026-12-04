@@ -4,6 +4,9 @@
 //! top-level fields whose values are pure JSON literals. This allows reading
 //! config like `run` without needing a Node.js runtime.
 
+mod literal;
+
+pub use literal::read_literal_config;
 use oxc_allocator::Allocator;
 use oxc_ast::{
     StaticPropertyName,
