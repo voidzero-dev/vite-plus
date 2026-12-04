@@ -1,15 +1,17 @@
 //! Static config extraction from vite.config.* files.
 //!
 //! Parses vite config files statically (without executing JavaScript) to extract
-//! top-level fields whose values are pure JSON literals. This allows reading
-//! config like `run` without needing a Node.js runtime.
+//! top-level fields whose values are pure JSON literals, plus a recognized
+//! `lazyPlugins` call as `[]`. This allows reading config like `run` without
+//! needing a Node.js runtime.
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
     StaticPropertyName,
     ast::{
         AssignmentOperator, BindingPattern, Expression, ImportDeclarationSpecifier,
-        ImportOrExportKind, ObjectPropertyKind, Program, Statement, VariableDeclarationKind,
+        ImportOrExportKind, ObjectPropertyKind, Program, PropertyKind, Statement,
+        VariableDeclarationKind,
     },
 };
 use oxc_parser::Parser;
@@ -22,11 +24,14 @@ const TRUSTED_DEFINE_CONFIG_PACKAGES: &[&str] =
     &["vite-plus", "vite", "vitest/config", "vite-plus/test/config"];
 /// The name of the config helper static extraction trusts.
 const DEFINE_CONFIG: &str = "defineConfig";
+/// `lazyPlugins` from `vite-plus` returns `[]` while config metadata is
+/// resolved, without calling its factory.
+const LAZY_PLUGINS: &str = "lazyPlugins";
 
 /// The result of statically analyzing a single config field's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldValue {
-    /// The field value was successfully extracted as a JSON literal.
+    /// The field value was determined statically and is represented as JSON.
     Json(serde_json::Value),
     /// The field exists but its value is not a pure JSON literal (e.g. contains
     /// function calls, variables, template literals with expressions, etc.)
@@ -185,9 +190,14 @@ fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
 /// 3. `module.exports = defineConfig({ ... })` with `defineConfig` from a trusted package
 /// 4. `module.exports = { ... }`, overwritable unless it is the last top-level statement
 fn extract_config_fields(program: &Program<'_>) -> FieldMap {
-    let has_trusted_define_config_binding = program.body.iter().any(|stmt| {
-        is_trusted_define_config_import(stmt) || has_trusted_define_config_cjs_binding(stmt)
-    });
+    let mut trusted = Trusted { define_config: false, lazy_plugins: false };
+    for stmt in &program.body {
+        trusted.define_config |=
+            imports_named_value(stmt, DEFINE_CONFIG, is_trusted_define_config_package)
+                || has_trusted_define_config_cjs_binding(stmt);
+        trusted.lazy_plugins |=
+            imports_named_value(stmt, LAZY_PLUGINS, |source| source == "vite-plus");
+    }
 
     for (index, stmt) in program.body.iter().enumerate() {
         // ESM: export default ...
@@ -197,13 +207,9 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                 return FieldMap::unanalyzable();
             };
             if let Expression::Identifier(id) = expr.get_inner_expression() {
-                return extract_exported_const(
-                    program,
-                    id.name.as_str(),
-                    has_trusted_define_config_binding,
-                );
+                return extract_exported_const(program, id.name.as_str(), trusted);
             }
-            return extract_config_from_expr(expr, has_trusted_define_config_binding);
+            return extract_config_from_expr(expr, trusted);
         }
 
         // CJS: module.exports = ...
@@ -216,8 +222,7 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                     && m.static_property_name().is_some_and(|name| name == "exports")
             })
         {
-            let mut fields =
-                extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
+            let mut fields = extract_config_from_expr(&assign.right, trusted);
             // Later statements can mutate `module.exports`, so only a final assignment is exhaustive.
             fields.overwritable = index + 1 != program.body.len();
             return fields;
@@ -230,11 +235,7 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
 // A config can be assigned to a const before exporting it. Only accept the
 // imports/declaration/export shape: other statements could mutate that object
 // or pass it to code that does, so those require normal runtime resolution.
-fn extract_exported_const(
-    program: &Program<'_>,
-    name: &str,
-    has_trusted_define_config_binding: bool,
-) -> FieldMap {
+fn extract_exported_const(program: &Program<'_>, name: &str, trusted: Trusted) -> FieldMap {
     let mut initializer = None;
     for stmt in &program.body {
         match stmt {
@@ -252,9 +253,7 @@ fn extract_exported_const(
             _ => return FieldMap::unanalyzable(),
         }
     }
-    initializer.map_or_else(FieldMap::unanalyzable, |expr| {
-        extract_config_from_expr(expr, has_trusted_define_config_binding)
-    })
+    initializer.map_or_else(FieldMap::unanalyzable, |expr| extract_config_from_expr(expr, trusted))
 }
 
 /// Extract the config object from an expression that is either:
@@ -264,10 +263,7 @@ fn extract_exported_const(
 /// - `defineConfig(function() { return { ... }; })` → extract from return statement
 /// - `{ ... }` → extract directly
 /// - anything else → not analyzable
-fn extract_config_from_expr(
-    expr: &Expression<'_>,
-    has_trusted_define_config_binding: bool,
-) -> FieldMap {
+fn extract_config_from_expr(expr: &Expression<'_>, trusted: Trusted) -> FieldMap {
     // Unwrap parentheses and TypeScript-only wrappers (`satisfies`, `as`,
     // `as const`, `!`) so a config authored as
     // `export default { ... } satisfies UserConfig` is analyzed like the raw
@@ -278,7 +274,7 @@ fn extract_config_from_expr(
             if !call.callee.is_specific_id("defineConfig") {
                 return FieldMap::unanalyzable();
             }
-            if !has_trusted_define_config_binding {
+            if !trusted.define_config {
                 return FieldMap::unanalyzable();
             }
             let Some(first_arg) = call.arguments.first() else {
@@ -290,7 +286,11 @@ fn extract_config_from_expr(
             // Unwrap a TS wrapper on the argument too, e.g.
             // `defineConfig({ ... } satisfies UserConfig)`.
             match first_arg_expr.get_inner_expression() {
-                Expression::ObjectExpression(obj) => extract_object_fields(obj),
+                Expression::ObjectExpression(obj) => {
+                    extract_object_fields(obj, trusted.lazy_plugins)
+                }
+                // Inside a config function a local binding could shadow the
+                // `lazyPlugins` import, so its calls are not recognized there.
                 Expression::ArrowFunctionExpression(arrow) => {
                     // As of oxc 0.143 an arrow body is an `ArrowFunctionBody`
                     // enum: either a block body (`() => { ... }`) or a concise
@@ -299,7 +299,7 @@ fn extract_config_from_expr(
                         extract_config_from_function_body(body)
                     } else if let Some(expr) = arrow.body.as_expression() {
                         if let Expression::ObjectExpression(obj) = expr.get_inner_expression() {
-                            extract_object_fields(obj)
+                            extract_object_fields(obj, false)
                         } else {
                             FieldMap::unanalyzable()
                         }
@@ -316,7 +316,7 @@ fn extract_config_from_expr(
                 _ => FieldMap::unanalyzable(),
             }
         }
-        Expression::ObjectExpression(obj) => extract_object_fields(obj),
+        Expression::ObjectExpression(obj) => extract_object_fields(obj, trusted.lazy_plugins),
         _ => FieldMap::unanalyzable(),
     }
 }
@@ -342,7 +342,7 @@ fn extract_config_from_function_body(body: &oxc_ast::ast::FunctionBody<'_>) -> F
                 return FieldMap::unanalyzable();
             };
             if let Expression::ObjectExpression(obj) = arg.get_inner_expression() {
-                return extract_object_fields(obj);
+                return extract_object_fields(obj, false);
             }
             return FieldMap::unanalyzable();
         }
@@ -350,12 +350,33 @@ fn extract_config_from_function_body(body: &oxc_ast::ast::FunctionBody<'_>) -> F
     FieldMap::unanalyzable()
 }
 
-fn is_trusted_define_config_import(stmt: &Statement<'_>) -> bool {
+/// Which imported helpers the config file binds from a trusted package.
+#[derive(Clone, Copy)]
+struct Trusted {
+    define_config: bool,
+    lazy_plugins: bool,
+}
+
+/// `lazyPlugins(() => [...])`. Evaluating an inline arrow only creates the
+/// factory, and `lazyPlugins` returns `[]` before calling it.
+fn is_lazy_plugins_call(expr: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return false;
+    };
+    call.callee.is_specific_id(LAZY_PLUGINS)
+        && call.arguments.len() == 1
+        && call.arguments[0].as_expression().is_some_and(|arg| {
+            matches!(arg.get_inner_expression(), Expression::ArrowFunctionExpression(_))
+        })
+}
+
+/// `import { name } from '<source>'` with a value binding under its own name.
+fn imports_named_value(stmt: &Statement<'_>, name: &str, is_source: impl Fn(&str) -> bool) -> bool {
     let Statement::ImportDeclaration(import_decl) = stmt else {
         return false;
     };
     if import_decl.import_kind != ImportOrExportKind::Value
-        || !import_decl.source.value.as_str().is_some_and(is_trusted_define_config_package)
+        || !import_decl.source.value.as_str().is_some_and(is_source)
     {
         return false;
     }
@@ -365,8 +386,8 @@ fn is_trusted_define_config_import(stmt: &Statement<'_>) -> bool {
                 return false;
             };
             specifier.import_kind == ImportOrExportKind::Value
-                && specifier.local.name == DEFINE_CONFIG
-                && specifier.imported.name() == DEFINE_CONFIG
+                && specifier.local.name == name
+                && specifier.imported.name() == name
         })
     })
 }
@@ -492,9 +513,16 @@ fn count_returns_in_stmt(stmt: &Statement<'_>) -> usize {
 /// { a: 1, [k]: 2, b: 3 } // open{ b: Json(3) };  get("a") = NonStatic, get("b") = Json(3)
 /// { a: 1, b: 2 }         // closed{ a: Json(1), b: Json(2) }; get("c") = None
 /// ```
-fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
+///
+/// With `lazy_plugins`, `plugins: lazyPlugins(() => ...)` extracts as `[]`,
+/// unless a getter in the object could add plugins when the config is read.
+fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>, lazy_plugins: bool) -> FieldMap {
     let mut map = FxHashMap::default();
     let mut open = false;
+    let lazy_plugins = lazy_plugins
+        && !obj.properties.iter().any(|prop| {
+            matches!(prop, ObjectPropertyKind::ObjectProperty(prop) if prop.kind == PropertyKind::Get)
+        });
 
     for prop in &obj.properties {
         if prop.is_spread() {
@@ -515,7 +543,11 @@ fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
         // Open and closed maps alike record explicit declarations, including
         // NonStatic ones: `get_declared` must distinguish a written
         // `key: expr` from a key that merely might exist behind a spread.
-        let value = expr_to_json(&prop.value).map_or(FieldValue::NonStatic, FieldValue::Json);
+        let value = if lazy_plugins && key == "plugins" && is_lazy_plugins_call(&prop.value) {
+            FieldValue::Json(serde_json::Value::Array(Vec::new()))
+        } else {
+            expr_to_json(&prop.value).map_or(FieldValue::NonStatic, FieldValue::Json)
+        };
         map.insert(Box::from(key), value);
     }
 
@@ -1409,6 +1441,109 @@ mod tests {
             ",
         );
         assert_json(&result, "run", serde_json::json!({ "cacheScripts": true }));
+        assert_non_static(&result, "plugins");
+    }
+
+    // ── lazyPlugins ─────────────────────────────────────────────────────
+
+    #[test]
+    fn lazy_plugins_from_vite_plus_reads_as_empty() {
+        // The shape `vp create` and `vp migrate` generate.
+        let result = parse(
+            r"
+            import vue from '@vitejs/plugin-vue';
+            import { defineConfig, lazyPlugins } from 'vite-plus';
+
+            export default defineConfig({
+                fmt: {},
+                lint: { options: { typeAware: true, typeCheck: true } },
+                plugins: lazyPlugins(() => [vue()]),
+            });
+            ",
+        );
+        assert_json(&result, "plugins", serde_json::json!([]));
+        assert_json(&result, "fmt", serde_json::json!({}));
+
+        let result = parse(
+            r"
+            import { lazyPlugins } from 'vite-plus';
+
+            const config = {
+                plugins: lazyPlugins(async () => {
+                    return [];
+                }),
+            };
+            export default config;
+            ",
+        );
+        assert_json(&result, "plugins", serde_json::json!([]));
+    }
+
+    #[test]
+    fn lazy_plugins_needs_the_vite_plus_binding() {
+        for source in [
+            // Not imported.
+            "export default { plugins: lazyPlugins(() => []) };",
+            // Another package's helper.
+            "import { lazyPlugins } from 'vite';\nexport default { plugins: lazyPlugins(() => []) };",
+            // Renamed binding.
+            "import { lazyPlugins as lazy } from 'vite-plus';\nexport default { plugins: lazy(() => []) };",
+            // Type-only import.
+            "import type { lazyPlugins } from 'vite-plus';\nexport default { plugins: lazyPlugins(() => []) };",
+        ] {
+            assert_non_static(&parse(source), "plugins");
+        }
+    }
+
+    #[test]
+    fn lazy_plugins_needs_a_function_argument_and_the_plugins_key() {
+        for source in [
+            // The argument itself is evaluated.
+            "import { lazyPlugins } from 'vite-plus';\nexport default { plugins: lazyPlugins(makePlugins()) };",
+            "import { lazyPlugins } from 'vite-plus';\nexport default { plugins: lazyPlugins(factory) };",
+            "import { lazyPlugins } from 'vite-plus';\nexport default { plugins: lazyPlugins() };",
+            "import { lazyPlugins } from 'vite-plus';\nexport default { plugins: lazyPlugins(function () { return []; }) };",
+            // Mixed with an eager plugin.
+            "import { lazyPlugins } from 'vite-plus';\nexport default { plugins: [...lazyPlugins(() => []), other()] };",
+        ] {
+            assert_non_static(&parse(source), "plugins");
+        }
+        let result = parse(
+            "import { lazyPlugins } from 'vite-plus';\nexport default { test: lazyPlugins(() => []) };",
+        );
+        assert_non_static(&result, "test");
+    }
+
+    #[test]
+    fn shadowed_lazy_plugins_requires_runtime_resolution() {
+        let result = parse(
+            r"
+            import { defineConfig, lazyPlugins } from 'vite-plus';
+
+            export default defineConfig((env, lazyPlugins = (factory) => factory()) => ({
+                plugins: lazyPlugins(() => [vue()]),
+            }));
+            ",
+        );
+        assert_non_static(&result, "plugins");
+    }
+
+    #[test]
+    fn lazy_plugins_with_a_getter_requires_runtime_resolution() {
+        // Spreading the config runs the getter, which can add plugins.
+        let result = parse(
+            r"
+            import { defineConfig, lazyPlugins } from 'vite-plus';
+
+            export default defineConfig({
+                plugins: lazyPlugins(() => []),
+                get build() {
+                    this.plugins.push(other());
+                    return {};
+                },
+            });
+            ",
+        );
         assert_non_static(&result, "plugins");
     }
 

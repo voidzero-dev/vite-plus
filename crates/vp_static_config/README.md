@@ -44,7 +44,7 @@ Searches for config files in the same order as Vite's
   `export default`/`module.exports`, or the exported value is not an object literal).
   Caller should fall back to runtime evaluation (e.g. NAPI).
 - **`Some(map)`** — config object was successfully located:
-  - `FieldValue::Json(value)` — field value extracted as pure JSON
+  - `FieldValue::Json(value)` — field value determined statically, represented as JSON
   - `FieldValue::NonStatic` — field exists but contains non-JSON expressions
     (function calls, variables, template literals with interpolation, etc.)
   - Key absent — field does not exist in the config object
@@ -55,4 +55,6 @@ Searches for config files in the same order as Vite's
   arrays, and objects composed of these)
 - Fields with dynamic values (function calls, variable references, spread operators,
   computed properties, template literals with expressions) are reported as `NonStatic`
+- Exception: `plugins: lazyPlugins(() => ...)` with `lazyPlugins` imported from `vite-plus`
+  reads as `[]`, the value `lazyPlugins` returns while config metadata is resolved
 - Does not follow imports or evaluate expressions
