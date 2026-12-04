@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_replaces_cache_without_leaving_temp_files() {
+    fn test_save_atomically_replaces_cache_without_leaving_temp_files() {
         let temp_dir = TempDir::new().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let cache_file = temp_path.join("cache").join("resolve_cache.json");
@@ -363,9 +363,19 @@ mod tests {
         let mut cache = ResolveCache::default();
         cache.insert(&temp_path, entry("20.18.0"));
         cache.save(&cache_file);
+
+        // Keep a reader open across the save to detect in-place writes without racing threads.
+        #[cfg(unix)]
+        let reader = std::fs::File::open(&cache_file).unwrap();
+
         cache.insert(&temp_path, entry("22.12.0"));
         cache.save(&cache_file);
 
+        #[cfg(unix)]
+        {
+            let previous: ResolveCache = serde_json::from_reader(reader).unwrap();
+            assert_eq!(previous.get(&temp_path).unwrap().version, "20.18.0");
+        }
         assert_eq!(ResolveCache::load(&cache_file).get(&temp_path).unwrap().version, "22.12.0");
         let files: Vec<_> = std::fs::read_dir(temp_path.join("cache"))
             .unwrap()
