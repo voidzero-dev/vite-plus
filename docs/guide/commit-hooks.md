@@ -131,6 +131,8 @@ export default defineConfig({
 
 This is the default Vite+ approach and should replace separate `lint-staged` configuration in most projects. When you opt into hooks during `vp create`, Vite+ scaffolds both this configuration and the corresponding pre-commit hook. During `vp migrate`, existing hook policy is preserved, and the default is introduced only when no existing hook policy is found. Because `vp staged` reads from `vite.config.ts`, your staged-file checks stay in the same place as your lint, format, test, build, and task-runner config.
 
+`vp staged` reads literal commands and arrays of commands without running `vite.config.*` when it can. It loads the config through Vite if a task is a function or a plugin can supply rules. Set `VP_SKIP_STATIC_CONFIG=1` to always load the config through Vite.
+
 ## Disabling Hooks in Specific Environments
 
 The installed hooks check the environment on every run, so you can disable them per machine or per process without uninstalling anything. This is useful when commits happen outside development, for example through a flat file CMS or other processes.
