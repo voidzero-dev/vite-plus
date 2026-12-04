@@ -82,16 +82,11 @@ pub async fn execute(
         })
     } else if scope.includes_node() {
         let resolution = resolve_version(&cwd).await?;
-        let home = vp_shared::EnvConfig::get()
-            .dirs
-            .data
-            .join("js_runtime")
-            .join("node")
-            .join(&resolution.version);
-        #[cfg(windows)]
-        let bin_path = home.join("node.exe");
-        #[cfg(not(windows))]
-        let bin_path = home.join("bin").join("node");
+        let bin_path = vp_js_runtime::JsRuntime::managed(
+            vp_js_runtime::JsRuntimeType::Node,
+            &resolution.version,
+        )
+        .get_binary_path();
         Some(NodeInfo {
             version: resolution.version,
             source: resolution.source,
@@ -244,13 +239,11 @@ async fn resolve_package_manager_info(
         } else {
             // Inspect the selected runtime without installing it just to report its state.
             let resolution = resolve_version(cwd).await?;
-            let home = vp_shared::EnvConfig::get()
-                .dirs
-                .data
-                .join("js_runtime")
-                .join("node")
-                .join(&resolution.version);
-            if cfg!(windows) { home } else { home.join("bin") }
+            vp_js_runtime::JsRuntime::managed(
+                vp_js_runtime::JsRuntimeType::Node,
+                &resolution.version,
+            )
+            .get_bin_prefix()
         };
         let bin_paths = selected_type
             .bin_names()

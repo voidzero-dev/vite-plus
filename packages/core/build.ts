@@ -580,53 +580,19 @@ async function brandTsdown() {
 
   const search = '"tsdown <your-file>"';
   const replacement = '"vp pack <your-file>"';
-  const buildErrorPatches = [
-    {
-      search:
-        'else throw new Error(`${nameLabel} No input files, try "vp pack <your-file>" or create src/index.ts`);',
-      replacement:
-        'else throw new Error(`${nameLabel ? `${nameLabel} ` : ""}No input files, try "vp pack <your-file>" or create src/index.ts`);',
-    },
-    {
-      search:
-        'if (entries.length === 0) throw new Error(`${nameLabel} Cannot find entry: ${JSON.stringify(entry)}`);',
-      replacement:
-        'if (entries.length === 0) throw new Error(`${nameLabel ? `${nameLabel} ` : ""}Cannot find entry: ${JSON.stringify(entry)}`);',
-    },
-  ];
   let patched = false;
-  let buildErrorsPatched = false;
 
   for (const buildFile of buildFiles) {
-    let content = await readFile(buildFile, 'utf8');
-    let changed = false;
-    if (!content.includes(search)) {
-      // Keep going to apply other safety patches below.
-    } else {
-      content = content.replace(search, replacement);
+    const content = await readFile(buildFile, 'utf8');
+    if (content.includes(search)) {
+      await writeFile(buildFile, content.replace(search, replacement), 'utf8');
       console.log(`Branded tsdown → vp pack in ${buildFile}`);
       patched = true;
-      changed = true;
-    }
-
-    for (const { search, replacement } of buildErrorPatches) {
-      if (content.includes(search)) {
-        content = content.replaceAll(search, replacement);
-        buildErrorsPatched = true;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await writeFile(buildFile, content, 'utf8');
     }
   }
 
   if (!patched) {
     throw new Error(`brandTsdown: pattern ${search} not found in any build chunk`);
-  }
-  if (!buildErrorsPatched) {
-    throw new Error('brandTsdown: build error message patterns not found in any build chunk');
   }
 
   // The styleText proxy is local to the logger chunk, but Rolldown may rename
