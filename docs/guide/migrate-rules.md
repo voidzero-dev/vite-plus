@@ -18,7 +18,7 @@ Migration is idempotent: running it again after a successful migration should no
 
 On a project that already depends on `vite-plus`, `vp migrate` performs an upgrade only: it updates dependencies and package-manager configuration and finalizes imports. It does not touch project setup.
 
-- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, and tsx migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
+- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, tsx, and varlock migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
 - `--full` checks an existing Renovate config for the `group:vitePlus` preset. See [Dependency Bots](./upgrade-project.md#dependency-bots).
 - `--hooks`, `--agent`, and `--editor` opt into a single setup action without `--full`.
 
@@ -425,6 +425,19 @@ Custom compilers, transpilers, SWC, ts-node compiler overrides, unsupported conf
 Entries with static imports or re-exports of CommonJS values also stay unchanged. This includes named, namespace, and default bindings, `.js` files in CommonJS packages, and package entry points. Migration checks both import and require resolution without executing dependencies. Unresolved targets and targets that differ between these modes stay unchanged for manual review. Even `esModuleInterop: true` can unwrap a CommonJS `__esModule.default` value differently from Node.js, so that setting alone does not make a default import safe. Type-only imports and exports, imports used only for side effects, checked ES module targets, and named Node.js built-in bindings do not trigger this check.
 
 As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and supported env shebangs. Shebangs that need a pinned config stay unchanged because the config path depends on the caller's working directory. Existing Vite+ projects use `vp migrate --full`. The `ts-node` development dependency is removed only when no remaining command, loader, API import, or config reference needs it. Runtime and peer dependencies remain, and `typescript` is not removed.
+
+## varlock Rules
+
+When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to the varlock support that Vite+ bundles (see [Env Files](/guide/dotenv)). The prompt defaults to yes, and `--no-interactive` migrates without asking. Vite+ loads `.env.schema` and adds the integration itself, so migration:
+
+- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too. A call with options stays, with a warning: Vite+ adds the integration without options, so both would run. Remove the call, or set `dotenv: { schema: false }` to keep only yours.
+- Replaces `@generateTsTypes(...)` in `.env.schema` with `@plugin(vite-plus) @generateVitePlusTypes(...)` and the same options, so that the generated types also apply to `ENV` from `vite-plus/dotenv`. Other root decorators, such as `@defaultSensitive` and `@currentEnv`, stay unchanged, so the project loads the same values as before.
+- Removes the `@varlock/vite-integration` dependency when no source file imports it.
+- Removes the `varlock` dependency when nothing uses it: no import of `varlock` or a subpath such as `varlock/env` in source (the generated types file does not count), no varlock command in `package.json` scripts, CI workflows, git hooks, or shell scripts, no other `@varlock/*` plugin package, and no other `@plugin(...)` in the schema. The root's dependency stays while any workspace package still uses varlock.
+
+When a dependency stays, the warning names what uses it. For `varlock`, the warning also names the version that Vite+ bundles: the Vite integration runs the varlock CLI from the project's `node_modules/.bin`, so keep the project's copy at that version.
+
+Imports from `varlock/env` are not rewritten to `vite-plus/dotenv`. Server code that Vite does not bundle would then need `vite-plus`, which is usually a devDependency, at run time. A project without these imports and commands also stops seeing pnpm 12's "Agent skills awaiting approval: varlock" prompt, which pnpm shows only for a direct dependency.
 
 ## Continuous Integration Rules
 
