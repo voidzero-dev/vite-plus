@@ -5,6 +5,7 @@ import {
   addModeEnvironment,
   adoptVitePlusSchemaHeader,
   currentEnvVariable,
+  detectViteUsage,
   environmentNames,
   followsViteMode,
   modeMismatchWarning,
@@ -28,6 +29,15 @@ describe('adoptVitePlusSchemaHeader', () => {
         '@defaultSensitive=false',
         "@defaultSensitive=inferFromPrefix('VITE_')",
       ).replace(
+        '# @generateTsTypes(path=env.d.ts)',
+        '# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)',
+      ),
+    );
+  });
+
+  it('keeps @defaultSensitive=false for a project without a client bundle', () => {
+    expect(adoptVitePlusSchemaHeader(INIT_SCHEMA, { inferVitePrefix: false })).toBe(
+      INIT_SCHEMA.replace(
         '# @generateTsTypes(path=env.d.ts)',
         '# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)',
       ),
@@ -93,6 +103,43 @@ describe('addModeEnvironment', () => {
     const withItem = `${adopted}APP_ENV=development\n`;
     expect(addModeEnvironment(withItem, ['development'])).toBe(withItem);
     expect(addModeEnvironment(INIT_SCHEMA, ['development'])).toBe(INIT_SCHEMA);
+  });
+});
+
+describe('detectViteUsage', () => {
+  it('finds a client app in Vite commands or an index.html', () => {
+    for (const command of [
+      'vp dev',
+      'vp build && vp preview',
+      'vite build',
+      'vite',
+      'vite --port 3000',
+    ]) {
+      expect(detectViteUsage({ script: command }, false), command).toEqual({
+        clientApp: true,
+        runsVite: true,
+      });
+    }
+    expect(detectViteUsage({}, true)).toEqual({ clientApp: true, runsVite: true });
+  });
+
+  it('tells a server or a library from a client app', () => {
+    const server = { dev: 'egg-bin dev', test: 'egg-bin test', lint: 'vp lint', fmt: 'vp fmt' };
+    expect(detectViteUsage(server, false)).toEqual({ clientApp: false, runsVite: false });
+    expect(detectViteUsage({ test: 'vp test' }, false)).toEqual({
+      clientApp: false,
+      runsVite: true,
+    });
+    expect(detectViteUsage({ test: 'vitest run' }, false)).toEqual({
+      clientApp: false,
+      runsVite: true,
+    });
+    for (const command of ['vp run build', 'vitepress dev', 'vite-node a.ts']) {
+      expect(detectViteUsage({ script: command }, false), command).toEqual({
+        clientApp: false,
+        runsVite: false,
+      });
+    }
   });
 });
 

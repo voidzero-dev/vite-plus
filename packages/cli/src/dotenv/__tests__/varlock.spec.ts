@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
+import type { JsonObject } from '../../utils/json-value.ts';
 import { hasVitePlusInstalled, preseedVarlockDependency } from '../dependency.ts';
 import {
   buildVarlockInvocation,
@@ -44,7 +45,7 @@ describe('buildVarlockInvocation', () => {
 
   it('validates with redacted JSON so check never prints values', () => {
     expect(buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }))).toEqual({
-      argv: ['load', '--format', 'json', '--agent', '--env', 'production'],
+      argv: ['load', '--format', 'json-full', '--compact', '--agent', '--env', 'production'],
       output: 'check',
     });
   });
@@ -173,10 +174,18 @@ describe('parseLoadOutput', () => {
   });
 });
 
+function graph(config: JsonObject): JsonObject {
+  return { config };
+}
+
 describe('formatCheckPassMessage', () => {
   it('counts config items', () => {
-    expect(formatCheckPassMessage({ A: 1, B: 2 })).toBe('Found no errors in 2 config items');
-    expect(formatCheckPassMessage({ A: 1 })).toBe('Found no errors in 1 config item');
+    expect(formatCheckPassMessage(graph({ A: { value: 1 }, B: { isSensitive: false } }))).toBe(
+      'Found no errors in 2 config items (1 has a value)',
+    );
+    expect(formatCheckPassMessage(graph({ A: { isSensitive: false } }))).toBe(
+      'Found no errors in 1 config item (0 have a value)',
+    );
     expect(formatCheckPassMessage(undefined)).toBe('Found no errors in the env config');
   });
 });
