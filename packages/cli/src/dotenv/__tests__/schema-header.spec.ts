@@ -22,6 +22,26 @@ const INIT_SCHEMA = `# This env file uses @env-spec - see https://varlock.dev/en
 API_URL=
 `;
 
+// The schema that `varlock init` writes from a `.env.example` that starts with
+// a comment block: the header ends with a blank line and has no divider.
+const INIT_SCHEMA_FROM_EXAMPLE = `# Put local values in .env.local.
+# @defaultRequired=infer @defaultSensitive=false
+# @generateTsTypes(path=env.d.ts)
+
+# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
+# @required @sensitive @example="example value"
+EXAMPLE_ITEM="delete me!"
+# @sensitive
+DB_PASSWORD=
+`;
+// The section that `varlock init` adds for items that only other env files set.
+const INIT_ADDED_SECTION = `
+# items added to schema by \`varlock init\`
+# PLEASE REVIEW THESE!
+# ---
+REDIS_URL=
+`;
+
 describe('adoptVitePlusSchemaHeader', () => {
   it('switches the init schema to the Vite+ generator and the VITE_ prefix default', () => {
     expect(adoptVitePlusSchemaHeader(INIT_SCHEMA)).toBe(
@@ -38,6 +58,18 @@ describe('adoptVitePlusSchemaHeader', () => {
   it('keeps @defaultSensitive=false for a project without a client bundle', () => {
     expect(adoptVitePlusSchemaHeader(INIT_SCHEMA, { inferVitePrefix: false })).toBe(
       INIT_SCHEMA.replace(
+        '# @generateTsTypes(path=env.d.ts)',
+        '# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)',
+      ),
+    );
+  });
+
+  it('finds a header that ends with a blank line instead of a divider', () => {
+    expect(adoptVitePlusSchemaHeader(INIT_SCHEMA_FROM_EXAMPLE)).toBe(
+      INIT_SCHEMA_FROM_EXAMPLE.replace(
+        '@defaultSensitive=false',
+        "@defaultSensitive=inferFromPrefix('VITE_')",
+      ).replace(
         '# @generateTsTypes(path=env.d.ts)',
         '# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)',
       ),
@@ -61,6 +93,14 @@ describe('adoptVitePlusSchemaHeader', () => {
     expect(adoptVitePlusSchemaHeader('# @generateTsTypes(path=env.d.ts)\nAPI_URL=\n')).toBe(
       '# @generateTsTypes(path=env.d.ts)\nAPI_URL=\n',
     );
+    // A divider after the first item starts a section, not the end of the header.
+    expect(
+      adoptVitePlusSchemaHeader(
+        '# @defaultSensitive=false\n\n# @generateTsTypes(path=env.d.ts)\nA=\n# ---\nB=\n',
+      ),
+    ).toBe(
+      "# @defaultSensitive=inferFromPrefix('VITE_')\n\n# @generateTsTypes(path=env.d.ts)\nA=\n# ---\nB=\n",
+    );
   });
 });
 
@@ -72,6 +112,13 @@ describe('currentEnvVariable', () => {
     expect(currentEnvVariable('# @currentEnv=$APP_ENV @defaultRequired=infer\n# ---\n')).toBe(
       'APP_ENV',
     );
+  });
+
+  it('reads every comment block before the first item', () => {
+    expect(currentEnvVariable('# intro\n\n# @currentEnv=$APP_ENV\n\nAPP_ENV=dev\n')).toBe(
+      'APP_ENV',
+    );
+    expect(currentEnvVariable('# @currentEnv=$APP_ENV\n# ======\nAPP_ENV=dev\n')).toBe('APP_ENV');
   });
 
   it('finds nothing without a header, a decorator, or a plain variable', () => {
@@ -95,6 +142,22 @@ describe('addModeEnvironment', () => {
     expect(schema).toContain(
       '# @public @type=enum(development, production, test, staging)\nAPP_ENV=fallback(viteMode(), development)\n\n# @type=url\nAPI_URL=\n',
     );
+  });
+
+  it('adds them to a header without a divider and leaves later sections alone', () => {
+    const schema = addModeEnvironment(
+      adoptVitePlusSchemaHeader(INIT_SCHEMA_FROM_EXAMPLE + INIT_ADDED_SECTION),
+      ['development', 'production', 'test'],
+    );
+
+    expect(currentEnvVariable(schema)).toBe('APP_ENV');
+    expect(schema).toContain(
+      '# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts, importMetaEnv=none)\n# @currentEnv=$APP_ENV\n\n# The environment, which selects the .env.[env] files to load.',
+    );
+    expect(schema).toContain(
+      'APP_ENV=fallback(viteMode(), development)\n\n# example env variable injected by',
+    );
+    expect(schema.endsWith(INIT_ADDED_SECTION)).toBe(true);
   });
 
   it('keeps a schema that selects its environment or cannot call viteMode()', () => {

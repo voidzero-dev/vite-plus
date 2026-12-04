@@ -83,7 +83,7 @@ ENV.STRIPE_SECRET_KEY; // sensitive: never inlined into client code
 
 ## The `.env.schema` file
 
-A schema is a `.env` file with JSDoc-style comments. Lines above `# ---` hold root decorators, which apply to the whole file. A comment directly above a variable attaches decorators to that variable.
+A schema is a `.env` file with JSDoc-style comments. The comment blocks at the top of the file hold root decorators, which apply to the whole file. A blank line or a `# ---` divider ends such a block. A comment directly above a variable attaches decorators to that variable.
 
 Common root decorators:
 
