@@ -85,6 +85,21 @@ describe('buildVarlockInvocation', () => {
       ),
     ).toEqual({ argv: ['run', '--', 'node', '--inspect', 'a.ts'], output: 'inherit' });
   });
+
+  it('maps encrypt and lock to the varlock commands with the terminal attached', () => {
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt' }))).toEqual({
+      argv: ['encrypt'],
+      output: 'inherit',
+    });
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt', file: '.env.local' }))).toEqual({
+      argv: ['encrypt', '--file', '.env.local'],
+      output: 'inherit',
+    });
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'lock' }))).toEqual({
+      argv: ['lock'],
+      output: 'inherit',
+    });
+  });
 });
 
 describe('renderMaskedValues', () => {

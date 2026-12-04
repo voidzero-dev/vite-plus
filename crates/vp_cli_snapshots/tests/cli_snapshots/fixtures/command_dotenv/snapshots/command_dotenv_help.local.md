@@ -19,6 +19,8 @@ Commands:
   explain  Show how config items resolve, with sensitive values masked
   scan     Find plaintext copies of sensitive values in files
   exec     Run a command with the resolved environment
+  encrypt  Encrypt a value with a key stored on this device
+  lock     Require biometric authentication for the next decryption
 
 Examples:
   vp dotenv init
@@ -26,6 +28,7 @@ Examples:
   vp dotenv print --format json
   vp dotenv scan --staged
   vp dotenv exec -- node scripts/seed.ts
+  vp dotenv encrypt --file .env.local
 
 Documentation: https://viteplus.dev/guide/dotenv
 ```
@@ -68,6 +71,8 @@ Commands:
   explain  Show how config items resolve, with sensitive values masked
   scan     Find plaintext copies of sensitive values in files
   exec     Run a command with the resolved environment
+  encrypt  Encrypt a value with a key stored on this device
+  lock     Require biometric authentication for the next decryption
 
 Examples:
   vp dotenv init
@@ -75,6 +80,7 @@ Examples:
   vp dotenv print --format json
   vp dotenv scan --staged
   vp dotenv exec -- node scripts/seed.ts
+  vp dotenv encrypt --file .env.local
 
 Documentation: https://viteplus.dev/guide/dotenv
 ```
