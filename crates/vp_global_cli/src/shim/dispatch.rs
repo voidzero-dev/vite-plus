@@ -1358,24 +1358,15 @@ async fn cached_project_source_still_current(
         && entry.source_path.as_deref() == Some(current_source_path.as_str()))
 }
 
-/// Directory of the managed Node.js installation for `version`
-/// (`<DATA>/js_runtime/node/<version>`).
-fn node_install_dir(version: &str) -> AbsolutePathBuf {
-    vp_shared::EnvConfig::get().dirs.data.join("js_runtime").join("node").join(version)
-}
-
 /// Ensure Node.js is installed.
 ///
 /// Fails under `VP_ENV_FORBIDDEN=1`, even for a cached version. Callers that
 /// support it select the system Node.js before reaching this function.
 pub(crate) async fn ensure_installed(version: &str) -> Result<AbsolutePathBuf, String> {
     vp_js_runtime::ensure_managed_node_allowed().map_err(|error| error.to_string())?;
-    let home_dir = node_install_dir(version);
-
-    #[cfg(windows)]
-    let binary_path = home_dir.join("node.exe");
-    #[cfg(not(windows))]
-    let binary_path = home_dir.join("bin").join("node");
+    let binary_path =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+            .get_binary_path();
 
     // Check if already installed
     if binary_path.as_path().exists() {
