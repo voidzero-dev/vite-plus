@@ -152,6 +152,9 @@ cli
       if (viteConfig?.configFile) {
         // Vite uses forward slashes, but watcher events use native path separators.
         configDeps.add(path.normalize(viteConfig.configFile));
+        for (const dependency of viteConfig.configFileDependencies) {
+          configDeps.add(path.normalize(dependency));
+        }
       }
 
       const configs: Array<ResolvedConfig> = [];
