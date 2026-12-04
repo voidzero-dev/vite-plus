@@ -10,11 +10,18 @@ use std::{
 };
 
 use serde::Deserialize;
-use vp_pm_cli::get_package_manager_type_and_version;
+use vp_pm_cli::{PackageManager, get_package_manager_type_and_version};
 use vt_path::AbsolutePathBuf;
 use vt_workspace::find_workspace_root;
 
-use crate::{commands::env::config::resolve_version, error::Error, help};
+use crate::{
+    commands::env::{
+        config::{self, ShimMode, resolve_version},
+        read_tool_version,
+    },
+    error::Error,
+    help,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,7 +150,18 @@ fn format_version(version: Option<String>) -> String {
     }
 }
 
-async fn get_node_version_info(cwd: &AbsolutePathBuf) -> Option<(String, String)> {
+async fn get_node_version_info(
+    cwd: &AbsolutePathBuf,
+    config: Option<&config::Config>,
+) -> Option<(String, String)> {
+    // System-first commands run the system Node.js, whatever the managed chain selects.
+    if config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+        && let Some(node) = crate::shim::dispatch::find_system_tool("node")
+        && let Some(version) = read_tool_version(&node).await
+    {
+        return Some((version, "system".to_string()));
+    }
+
     // Try the full managed resolution chain
     if let Ok(resolution) = resolve_version(cwd).await {
         return Some((resolution.version, resolution.source));
@@ -152,6 +170,30 @@ async fn get_node_version_info(cwd: &AbsolutePathBuf) -> Option<(String, String)
     // Fallback: detect system Node version (with VP_BYPASS to avoid hitting the shim)
     let version = detect_system_node_version()?;
     Some((version, "system".to_string()))
+}
+
+async fn get_package_manager_info(
+    cwd: &AbsolutePathBuf,
+    config: Option<&config::Config>,
+) -> Option<String> {
+    let (root, _) = find_workspace_root(cwd).ok()?;
+    let (package_manager, version, _, _) =
+        get_package_manager_type_and_version(&root, None).ok()?;
+    // System-first commands run the system package manager, whatever the project pins.
+    if config.is_some_and(|config| {
+        config.package_manager_shim_mode_for(package_manager) == ShimMode::SystemFirst
+    }) && let Some(path) = crate::shim::dispatch::find_system_tool(&package_manager.to_string())
+        && let Some(system) =
+            PackageManager::from_system_executable(package_manager, &path, cwd).await
+    {
+        return Some(format!("{package_manager} v{}", system.get_version()));
+    }
+    // a devEngines range (e.g. "^11.0.0") has no meaningful "v" prefix
+    if version.starts_with(|c: char| c.is_ascii_digit()) {
+        Some(format!("{package_manager} v{version}"))
+    } else {
+        Some(format!("{package_manager} {version}"))
+    }
 }
 
 fn detect_system_node_version() -> Option<String> {
@@ -197,23 +239,11 @@ pub async fn execute(cwd: AbsolutePathBuf) -> Result<ExitStatus, Error> {
     print_stdout("\n");
 
     // Environment info
-    let package_manager_info = find_workspace_root(&cwd)
-        .ok()
-        .and_then(|(root, _)| {
-            get_package_manager_type_and_version(&root, None)
-                .ok()
-                // a devEngines range (e.g. "^11.0.0") has no meaningful "v" prefix
-                .map(|(pm, v, _, _)| {
-                    if v.starts_with(|c: char| c.is_ascii_digit()) {
-                        format!("{pm} v{v}")
-                    } else {
-                        format!("{pm} {v}")
-                    }
-                })
-        })
-        .unwrap_or(NOT_FOUND.to_string());
+    let config = config::load_config().await.ok();
+    let package_manager_info =
+        get_package_manager_info(&cwd, config.as_ref()).await.unwrap_or(NOT_FOUND.to_string());
 
-    let node_info = get_node_version_info(&cwd)
+    let node_info = get_node_version_info(&cwd, config.as_ref())
         .await
         .map(|(v, s)| match s.as_str() {
             "lts" | "default" | "system" => format!("v{v}"),

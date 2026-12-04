@@ -36,6 +36,16 @@ use crate::{
     error::Error,
 };
 
+/// Run `path --version` and return the version without a `v` prefix.
+pub(crate) async fn read_tool_version(path: &vt_path::AbsolutePath) -> Option<String> {
+    let output =
+        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
+}
+
 fn print_env_header() {
     vp_shared::header::print_header();
 }
