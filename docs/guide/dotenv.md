@@ -59,6 +59,8 @@ Your project needs no `varlock` dependency. Vite+ bundles the CLI and the runtim
 
 If you add it, use the version that Vite+ bundles (`vp --version` lists it). The Vite integration runs the varlock CLI that it finds in your project's `node_modules/.bin`, and another version can change the output that the integration reads. In a project without `vite-plus` in `node_modules`, `vp dotenv init` runs `varlock init` unchanged.
 
+A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()`, switches the schema to `@generateVitePlusTypes`, and removes the varlock dependencies that nothing else uses. See [varlock Rules](/guide/migrate-rules#varlock-rules).
+
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
 From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` and `vp preview` stop with exit code 1, and `vp test` fails before any test runs. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:

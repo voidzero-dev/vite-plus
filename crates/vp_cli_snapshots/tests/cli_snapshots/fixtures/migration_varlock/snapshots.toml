@@ -1,0 +1,31 @@
+[[case]]
+name = "migration_varlock"
+vp = "local"
+comment = "varlock and its Vite integration come from local stub packages so the install stays offline"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the varlock Vite setup should migrate automatically", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Vite+ adds the varlock integration, so varlockVitePlugin() is gone", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "the types also cover vite-plus/dotenv, and the other settings stay", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "nothing else uses varlock, so both dependencies are gone", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_kept"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "src/env.ts", "export { ENV } from 'varlock/env';\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options and code that imports varlock keep their dependencies, with a warning for each", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "both varlock dependencies stay", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_already_vite_plus"
+vp = "local"
+comment = "On a project already using Vite+, the varlock migration belongs to `vp migrate --full`."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a plain upgrade leaves the varlock setup to --full", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "--full migrates the varlock setup", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "varlockVitePlugin() is gone", continue-on-failure = true },
+]
