@@ -25,6 +25,30 @@ function schemaHeader(schema: string): string | undefined {
 }
 
 /**
+ * Replace `@generateTsTypes(...)` in the header with `@plugin(vite-plus)
+ * @generateVitePlusTypes(...)` and the same options, so that the generated
+ * types also apply to `ENV` from `vite-plus/dotenv`. `defaultImportMetaEnv`
+ * sets `importMetaEnv` when the options do not. A schema without a header
+ * stays unchanged.
+ */
+export function adoptVitePlusTypeGenerator(schema: string, defaultImportMetaEnv?: string): string {
+  const header = schemaHeader(schema);
+  if (header === undefined) {
+    return schema;
+  }
+  const rewritten = header.replace(TS_TYPES_DECORATOR, (_match, args: string) => {
+    const options = args.trim() ? args : '';
+    const withImportMeta =
+      defaultImportMetaEnv === undefined || /\bimportMetaEnv\s*=/.test(options)
+        ? options
+        : [options, `importMetaEnv=${defaultImportMetaEnv}`].filter(Boolean).join(', ');
+    const pluginDecorator = VITE_PLUS_PLUGIN_DECORATOR.test(header) ? '' : '@plugin(vite-plus) ';
+    return `${pluginDecorator}@generateVitePlusTypes(${withImportMeta})`;
+  });
+  return rewritten + schema.slice(header.length);
+}
+
+/**
  * Adapt the header that `varlock init` writes to a Vite+ project:
  *
  * - `@generateTsTypes(...)` becomes `@plugin(vite-plus)
@@ -37,21 +61,15 @@ function schemaHeader(schema: string): string | undefined {
  * A schema without a header stays unchanged.
  */
 export function adoptVitePlusSchemaHeader(schema: string): string {
-  const header = schemaHeader(schema);
+  const adopted = adoptVitePlusTypeGenerator(schema, 'none');
+  const header = schemaHeader(adopted);
   if (header === undefined) {
-    return schema;
+    return adopted;
   }
-  const rewritten = header
-    .replace(TS_TYPES_DECORATOR, (_match, args: string) => {
-      const options = args.trim() ? args : '';
-      const withImportMeta = /\bimportMetaEnv\s*=/.test(options)
-        ? options
-        : [options, 'importMetaEnv=none'].filter(Boolean).join(', ');
-      const pluginDecorator = VITE_PLUS_PLUGIN_DECORATOR.test(header) ? '' : '@plugin(vite-plus) ';
-      return `${pluginDecorator}@generateVitePlusTypes(${withImportMeta})`;
-    })
-    .replace(PUBLIC_BY_DEFAULT, "@defaultSensitive=inferFromPrefix('VITE_')");
-  return rewritten + schema.slice(header.length);
+  return (
+    header.replace(PUBLIC_BY_DEFAULT, "@defaultSensitive=inferFromPrefix('VITE_')") +
+    adopted.slice(header.length)
+  );
 }
 
 /**
