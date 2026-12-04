@@ -52,6 +52,21 @@ describe('vp dotenv encrypt and lock', () => {
     expect(revealed.stdout).toContain('sk_live_123');
   });
 
+  it('passes keychain arguments, --help included, to varlock keychain', () => {
+    fs.rmSync(path.join(dir, '.env.schema'));
+
+    const help = vp(['keychain', '--help']);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain('Manage macOS Keychain items used by keychain()');
+  });
+
+  // On macOS the command would read the real Keychain.
+  it.skipIf(process.platform === 'darwin')('reports that keychain needs macOS', () => {
+    const result = vp(['keychain', 'list']);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain('varlock keychain is only supported on macOS');
+  });
+
   it('needs no schema to encrypt one value or to lock the session', () => {
     fs.rmSync(path.join(dir, '.env.schema'));
 

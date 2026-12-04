@@ -4331,7 +4331,16 @@ export interface DevCommand {
 export declare function documentationUrl(path: string): string;
 
 export interface DotenvArgs {
-  command: 'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec' | 'encrypt' | 'lock';
+  command:
+    | 'init'
+    | 'check'
+    | 'print'
+    | 'explain'
+    | 'scan'
+    | 'exec'
+    | 'encrypt'
+    | 'lock'
+    | 'keychain';
   env?: string;
   mode?: string;
   format: 'env' | 'json' | 'shell';
@@ -4343,6 +4352,7 @@ export interface DotenvArgs {
   interactive: boolean;
   execCommand: Array<string>;
   file?: string;
+  keychainArgs: Array<string>;
 }
 
 /**

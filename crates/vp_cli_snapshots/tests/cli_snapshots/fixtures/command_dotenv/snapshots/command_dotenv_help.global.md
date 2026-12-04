@@ -13,14 +13,15 @@ Options:
   -h, --help  Show this help message
 
 Commands:
-  init     Create .env.schema from the existing .env files
-  check    Validate the .env files against .env.schema without printing values
-  print    Print the resolved values, with sensitive values masked
-  explain  Show how config items resolve, with sensitive values masked
-  scan     Find plaintext copies of sensitive values in files
-  exec     Run a command with the resolved environment
-  encrypt  Encrypt a value with a key stored on this device
-  lock     Require biometric authentication for the next decryption
+  init      Create .env.schema from the existing .env files
+  check     Validate the .env files against .env.schema without printing values
+  print     Print the resolved values, with sensitive values masked
+  explain   Show how config items resolve, with sensitive values masked
+  scan      Find plaintext copies of sensitive values in files
+  exec      Run a command with the resolved environment
+  encrypt   Encrypt a value with a key stored on this device
+  lock      Require biometric authentication for the next decryption
+  keychain  Manage the macOS Keychain items that keychain() reads (macOS only)
 
 Examples:
   vp dotenv init
@@ -65,14 +66,15 @@ Options:
   -h, --help  Show this help message
 
 Commands:
-  init     Create .env.schema from the existing .env files
-  check    Validate the .env files against .env.schema without printing values
-  print    Print the resolved values, with sensitive values masked
-  explain  Show how config items resolve, with sensitive values masked
-  scan     Find plaintext copies of sensitive values in files
-  exec     Run a command with the resolved environment
-  encrypt  Encrypt a value with a key stored on this device
-  lock     Require biometric authentication for the next decryption
+  init      Create .env.schema from the existing .env files
+  check     Validate the .env files against .env.schema without printing values
+  print     Print the resolved values, with sensitive values masked
+  explain   Show how config items resolve, with sensitive values masked
+  scan      Find plaintext copies of sensitive values in files
+  exec      Run a command with the resolved environment
+  encrypt   Encrypt a value with a key stored on this device
+  lock      Require biometric authentication for the next decryption
+  keychain  Manage the macOS Keychain items that keychain() reads (macOS only)
 
 Examples:
   vp dotenv init
