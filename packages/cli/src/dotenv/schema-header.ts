@@ -57,13 +57,18 @@ export function adoptVitePlusTypeGenerator(schema: string, defaultImportMetaEnv?
  *   `import.meta.env`.
  * - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`,
  *   so that, like in Vite, only `VITE_*` variables are public by default.
+ *   `inferVitePrefix: false` keeps it for a project without a client bundle,
+ *   where every variable would become sensitive.
  *
  * A schema without a header stays unchanged.
  */
-export function adoptVitePlusSchemaHeader(schema: string): string {
+export function adoptVitePlusSchemaHeader(
+  schema: string,
+  options: { inferVitePrefix?: boolean } = {},
+): string {
   const adopted = adoptVitePlusTypeGenerator(schema, 'none');
   const header = schemaHeader(adopted);
-  if (header === undefined) {
+  if (header === undefined || options.inferVitePrefix === false) {
     return adopted;
   }
   return (
@@ -126,6 +131,38 @@ export function environmentNames(fileNames: ReadonlyArray<string>): Array<string
   }
   const defaults = ['development', 'production', 'test'];
   return [...defaults, ...[...found].filter((name) => !defaults.includes(name)).toSorted()];
+}
+
+// A Vite command that serves or builds a client app, as in `vp build`,
+// `vite build`, or `vite` with options or a root. Not `vp run build`, which
+// names a task, or `vite-node` and `vitepress`.
+const CLIENT_APP_COMMAND =
+  /(?:^|[\s;&|(])(?:vp|vite-plus)\s+(?:dev|build|preview)\b|(?:^|[\s;&|(])vite(?=\s*$|\s*[;&|)]|\s+(?:dev|serve|build|preview)\b|\s+[-./])/;
+// A command that runs Vitest, which also uses the Vite mode.
+const TEST_COMMAND = /(?:^|[\s;&|(])(?:(?:vp|vite-plus)\s+test|vitest)\b/;
+
+export interface ViteUsage {
+  /** The project serves or builds a client app with Vite, so `VITE_*` reaches the browser. */
+  clientApp: boolean;
+  /** The project runs a command whose Vite mode `viteMode()` can follow. */
+  runsVite: boolean;
+}
+
+/**
+ * How a project uses Vite, from its `package.json` scripts and whether it has
+ * an `index.html`. `vp dotenv init` adapts the schema only to the parts that
+ * apply: a server such as an Express or egg app has no client bundle.
+ */
+export function detectViteUsage(
+  scripts: Readonly<Record<string, string>>,
+  hasIndexHtml: boolean,
+): ViteUsage {
+  const commands = Object.values(scripts);
+  const clientApp = hasIndexHtml || commands.some((command) => CLIENT_APP_COMMAND.test(command));
+  return {
+    clientApp,
+    runsVite: clientApp || commands.some((command) => TEST_COMMAND.test(command)),
+  };
 }
 
 /** Whether the schema uses `viteMode()`, so that its environment can follow the Vite mode. */
