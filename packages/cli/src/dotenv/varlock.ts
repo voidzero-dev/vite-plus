@@ -103,6 +103,9 @@ export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
       };
     case 'lock':
       return { argv: ['lock'], output: 'inherit' };
+    case 'keychain':
+      // macOS only. varlock parses the subcommands and options itself.
+      return { argv: ['keychain', ...args.keychainArgs], output: 'inherit' };
     default: {
       const command: never = args.command;
       throw new Error(`Unknown dotenv command: ${String(command)}`);

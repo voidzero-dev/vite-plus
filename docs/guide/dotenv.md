@@ -202,6 +202,8 @@ To set a value, use [`vp dotenv encrypt`](#vp-dotenv-encrypt), or write `KEY=var
 
 See the [varlock local encryption guide](https://varlock.dev/guides/local-encryption/) for the setup on each platform.
 
+On macOS, a secret can also stay in the macOS Keychain. The env file then holds a reference such as `keychain(service="varlock", account="app:local:STRIPE_SECRET_KEY")`, which every command that loads the schema reads through the same helper. Store and manage these items with [`vp dotenv keychain`](#vp-dotenv-keychain), or pick an existing item with `KEY=keychain(prompt)`. See the [varlock macOS Keychain page](https://varlock.dev/plugins/macos-keychain/).
+
 ## Commands
 
 ### `vp dotenv init`
@@ -218,7 +220,7 @@ vp dotenv check
 
 `--mode <name>` sets `viteMode()`, so that the command checks the values that `vp build --mode <name>` uses. `vp dotenv check --mode production` checks the values of `vp build`. `--env <name>` selects an environment when the schema does not use `@currentEnv`. With `@currentEnv`, set its variable instead, for example `APP_ENV=production vp dotenv check`.
 
-Every `vp dotenv` command that loads the config fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything. `init`, `lock`, and `encrypt` without `--file` do not load it.
+Every `vp dotenv` command that loads the config fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything. `init`, `lock`, `keychain`, and `encrypt` without `--file` do not load it.
 
 ### `vp dotenv print`
 
@@ -279,6 +281,19 @@ With `--file`, varlock lists the sensitive plaintext values of the file and encr
 ### `vp dotenv lock`
 
 End the biometric session of local encryption, so that the next decryption asks for Touch ID, Windows Hello, or another biometric check again. Run it before you leave the computer. A key without biometric support has no session to end, and the command says so.
+
+### `vp dotenv keychain`
+
+Manage the macOS Keychain items that `keychain()` reads (see [Local encryption](#local-encryption)). It passes every argument to `varlock keychain`, so the subcommands and options are varlock's own. It works on macOS only.
+
+```bash
+vp dotenv keychain set STRIPE_SECRET_KEY --write-to .env.local   # store a secret, write keychain(...)
+vp dotenv keychain import .env.local                             # move sensitive plaintext values in place
+vp dotenv keychain list                                          # item metadata, never values
+vp dotenv keychain fix-access --path .env.local                  # give varlock's helper access
+```
+
+Run `vp dotenv keychain --help` for every option.
 
 ## Using env files in tasks
 

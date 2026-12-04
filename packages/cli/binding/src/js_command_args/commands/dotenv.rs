@@ -39,6 +39,9 @@ enum DotenvSubcommand {
     /// Require biometric authentication for the next decryption
     #[command(disable_help_flag = true)]
     Lock(LockArgs),
+    /// Manage the macOS Keychain items that keychain() reads (macOS only)
+    #[command(disable_help_flag = true)]
+    Keychain(KeychainArgs),
 }
 
 #[derive(Debug, Args)]
@@ -167,6 +170,20 @@ struct LockArgs {
     help: Option<bool>,
 }
 
+/// Every argument, `--help` included, goes to `varlock keychain`, whose
+/// subcommands and options Vite+ does not declare again.
+#[derive(Debug, Args)]
+struct KeychainArgs {
+    #[arg(
+        value_name = "ARGS",
+        num_args = 0..,
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        help = "Arguments for varlock keychain: set, import, fix-access, or list (default), and their options"
+    )]
+    args: Vec<String>,
+}
+
 fn dotenv_command() -> Command {
     DotenvCliArgs::augment_args(
         Command::new("vp dotenv")
@@ -184,7 +201,7 @@ fn dotenv_command() -> Command {
 #[napi(object, object_from_js = false)]
 pub struct DotenvArgs {
     #[napi(
-        ts_type = "'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec' | 'encrypt' | 'lock'"
+        ts_type = "'init' | 'check' | 'print' | 'explain' | 'scan' | 'exec' | 'encrypt' | 'lock' | 'keychain'"
     )]
     pub command: String,
     pub env: Option<String>,
@@ -199,6 +216,7 @@ pub struct DotenvArgs {
     pub interactive: bool,
     pub exec_command: Vec<String>,
     pub file: Option<String>,
+    pub keychain_args: Vec<String>,
 }
 
 impl DotenvArgs {
@@ -216,6 +234,7 @@ impl DotenvArgs {
             interactive: true,
             exec_command: Vec::new(),
             file: None,
+            keychain_args: Vec::new(),
         }
     }
 }
@@ -253,6 +272,9 @@ impl From<DotenvCliArgs> for DotenvArgs {
                 Self { mode: args.mode, file: args.file, ..Self::new("encrypt") }
             }
             DotenvSubcommand::Lock(_) => Self::new("lock"),
+            DotenvSubcommand::Keychain(args) => {
+                Self { keychain_args: args.args, ..Self::new("keychain") }
+            }
         }
     }
 }
@@ -401,6 +423,21 @@ mod tests {
         assert_eq!(parsed(&["lock"]).command, "lock");
         assert_eq!(parse_error(&["encrypt", "--file", ""]).kind, "invalid-value");
         assert_eq!(parse_error(&["lock", "extra"]).kind, "unknown-argument");
+    }
+
+    #[test]
+    fn keychain_forwards_every_argument() {
+        assert!(parsed(&["keychain"]).keychain_args.is_empty());
+        for argv in [
+            &["keychain", "--help"][..],
+            &["keychain", "-h"][..],
+            &["keychain", "set", "API_KEY", "--write-to", ".env.local", "--force"][..],
+            &["keychain", "list", "--keychain", "System"][..],
+        ] {
+            let args = parsed(argv);
+            assert_eq!(args.command, "keychain");
+            assert_eq!(args.keychain_args, argv[1..], "argv: {argv:?}");
+        }
     }
 
     #[test]
