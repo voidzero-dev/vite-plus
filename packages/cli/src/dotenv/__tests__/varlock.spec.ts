@@ -25,6 +25,7 @@ function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>
     includeIgnored: false,
     interactive: true,
     execCommand: [],
+    keychainArgs: [],
     ...overrides,
   };
 }
@@ -99,6 +100,14 @@ describe('buildVarlockInvocation', () => {
       argv: ['lock'],
       output: 'inherit',
     });
+  });
+
+  it('forwards keychain arguments to varlock keychain unchanged', () => {
+    expect(
+      buildVarlockInvocation(
+        dotenvArgs({ command: 'keychain', keychainArgs: ['set', 'API_KEY', '--force'] }),
+      ),
+    ).toEqual({ argv: ['keychain', 'set', 'API_KEY', '--force'], output: 'inherit' });
   });
 });
 
