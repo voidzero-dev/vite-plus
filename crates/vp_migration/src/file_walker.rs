@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use ignore::{
     WalkBuilder,
@@ -29,66 +33,84 @@ pub fn is_directory_gitignored(root: &Path, directory: &Path) -> Result<bool, Er
         .map_err(|_| Error::InvalidArgument("Ignore target must be inside the root".into()))?;
     match (directory.parent(), directory.file_name()) {
         (Some(parent), Some(name)) if relative.components().next().is_some() => {
-            Ok(gitignored_children(root, parent, &[name])?[0])
+            Ok(GitignoreMatcher::new(root).gitignored_children(parent, &[name])?[0])
         }
         _ => Ok(false),
     }
 }
 
-/// Return the child directory names of `parent` that are not gitignored. Uses the
-/// same rules as [`is_directory_gitignored`], but reads the ignore files once.
-pub fn unignored_child_directories(
-    root: &Path,
-    parent: &Path,
-    names: Vec<String>,
-) -> Result<Vec<String>, Error> {
-    if names.is_empty() {
-        return Ok(names);
-    }
-    let ignored = gitignored_children(root, parent, &names)?;
-    Ok(names
-        .into_iter()
-        .zip(ignored)
-        .filter(|(_, ignored)| !ignored)
-        .map(|(name, _)| name)
-        .collect())
+/// Applies the same rules as [`is_directory_gitignored`], but compiles each
+/// `.gitignore` file once. Create one per traversal so later edits are seen.
+pub struct GitignoreMatcher {
+    root: PathBuf,
+    ignore_files: HashMap<PathBuf, Option<Arc<Gitignore>>>,
 }
 
-fn gitignored_children(
-    root: &Path,
-    parent: &Path,
-    names: &[impl AsRef<Path>],
-) -> Result<Vec<bool>, Error> {
-    let relative = parent
-        .strip_prefix(root)
-        .map_err(|_| Error::InvalidArgument("Ignore target must be inside the root".into()))?;
-    let mut current = root.to_path_buf();
-    let mut matchers = Vec::new();
-    for component in relative.components() {
-        add_ignore_file(&current, &mut matchers)?;
-        current.push(component);
-        // Check each directory before descending: a negation cannot
-        // re-include an ignored parent directory.
-        if is_ignored(&matchers, &current) {
-            return Ok(vec![true; names.len()]);
+impl GitignoreMatcher {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into(), ignore_files: HashMap::new() }
+    }
+
+    /// Return the child directory names of `parent` that are not gitignored.
+    pub fn unignored_child_directories(
+        &mut self,
+        parent: &Path,
+        names: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        if names.is_empty() {
+            return Ok(names);
         }
+        let ignored = self.gitignored_children(parent, &names)?;
+        Ok(names
+            .into_iter()
+            .zip(ignored)
+            .filter(|(_, ignored)| !ignored)
+            .map(|(name, _)| name)
+            .collect())
     }
-    add_ignore_file(&current, &mut matchers)?;
-    Ok(names.iter().map(|name| is_ignored(&matchers, &current.join(name))).collect())
-}
 
-fn add_ignore_file(directory: &Path, matchers: &mut Vec<Gitignore>) -> Result<(), Error> {
-    let ignore_file = directory.join(".gitignore");
-    if ignore_file.is_file() {
-        let mut builder = GitignoreBuilder::new(directory);
-        let _ = builder.add(&ignore_file);
-        matchers.push(builder.build()?);
+    fn gitignored_children(
+        &mut self,
+        parent: &Path,
+        names: &[impl AsRef<Path>],
+    ) -> Result<Vec<bool>, Error> {
+        let relative = parent
+            .strip_prefix(&self.root)
+            .map_err(|_| Error::InvalidArgument("Ignore target must be inside the root".into()))?;
+        let mut current = self.root.clone();
+        let mut matchers = Vec::new();
+        for component in relative.components() {
+            matchers.extend(self.ignore_file(&current)?);
+            current.push(component);
+            // Check each directory before descending: a negation cannot
+            // re-include an ignored parent directory.
+            if is_ignored(&matchers, &current) {
+                return Ok(vec![true; names.len()]);
+            }
+        }
+        matchers.extend(self.ignore_file(&current)?);
+        Ok(names.iter().map(|name| is_ignored(&matchers, &current.join(name))).collect())
     }
-    Ok(())
+
+    fn ignore_file(&mut self, directory: &Path) -> Result<Option<Arc<Gitignore>>, Error> {
+        if let Some(matcher) = self.ignore_files.get(directory) {
+            return Ok(matcher.clone());
+        }
+        let ignore_file = directory.join(".gitignore");
+        let matcher = if ignore_file.is_file() {
+            let mut builder = GitignoreBuilder::new(directory);
+            let _ = builder.add(&ignore_file);
+            Some(Arc::new(builder.build()?))
+        } else {
+            None
+        };
+        self.ignore_files.insert(directory.to_path_buf(), matcher.clone());
+        Ok(matcher)
+    }
 }
 
 /// Deeper ignore files take precedence.
-fn is_ignored(matchers: &[Gitignore], directory: &Path) -> bool {
+fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
     matchers
         .iter()
         .rev()
@@ -203,8 +225,12 @@ mod tests {
                 expected,
                 "root: {root_rules:?}, package: {package_rules:?}"
             );
+            // Warm the cache with the root before checking the package.
+            let mut matcher = GitignoreMatcher::new(temp.path());
+            matcher.unignored_child_directories(temp.path(), vec!["packages".into()]).unwrap();
             assert_eq!(
-                unignored_child_directories(temp.path(), &package, vec![".vitest".into()])
+                matcher
+                    .unignored_child_directories(&package, vec![".vitest".into()])
                     .unwrap()
                     .is_empty(),
                 expected,
@@ -219,12 +245,9 @@ mod tests {
         fs::write(temp.path().join(".gitignore"), "{a,b\n.vitest/\n").unwrap();
         assert!(is_directory_gitignored(temp.path(), &temp.path().join(".vitest")).unwrap());
         assert_eq!(
-            unignored_child_directories(
-                temp.path(),
-                temp.path(),
-                vec![".vitest".into(), "src".into()]
-            )
-            .unwrap(),
+            GitignoreMatcher::new(temp.path())
+                .unignored_child_directories(temp.path(), vec![".vitest".into(), "src".into()])
+                .unwrap(),
             vec!["src".to_string()]
         );
     }

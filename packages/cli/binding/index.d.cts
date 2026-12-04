@@ -3756,6 +3756,13 @@ export interface WatcherOptions {
   ignored?: Array<string>;
 }
 
+/** Inherited `.gitignore` rules under `root`, compiled once per traversal. */
+export declare class GitignoreMatcher {
+  constructor(root: string);
+  /** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
+  unignoredChildDirectories(parent: string, names: Array<string>): Array<string>;
+}
+
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
 
@@ -4427,13 +4434,6 @@ export interface TaskCacheConfigResult {
   /** Tasks that set cache settings outside `cache` but could not be updated */
   manualTasks: Array<string>;
 }
-
-/** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
-export declare function unignoredChildDirectories(
-  root: string,
-  parent: string,
-  names: Array<string>,
-): Array<string>;
 
 /**
  * Set the value of a top-level config key in a vite config file (upsert)

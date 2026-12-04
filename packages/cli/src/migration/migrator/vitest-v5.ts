@@ -17,7 +17,7 @@ import {
 } from 'verkit';
 import { isScalar, parseDocument, visit } from 'yaml';
 
-import { isDirectoryGitignored, unignoredChildDirectories } from '../../../binding/index.js';
+import { GitignoreMatcher, isDirectoryGitignored } from '../../../binding/index.js';
 import cliPackage from '../../../package.json' with { type: 'json' };
 import type { WorkspaceInfoOptional } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -134,7 +134,9 @@ function filesInProject(directory: string): Array<string> {
   const files: Array<string> = [];
   const ignoreRoot = findGitRoot(directory) ?? directory;
   // The workspace includes an ignored package explicitly, so scan all of it.
-  const filterIgnored = !isDirectoryGitignored(ignoreRoot, directory);
+  const matcher = isDirectoryGitignored(ignoreRoot, directory)
+    ? undefined
+    : new GitignoreMatcher(ignoreRoot);
   const walk = (current: string) => {
     if (current !== directory && fs.existsSync(path.join(current, 'package.json'))) {
       return;
@@ -144,7 +146,7 @@ function filesInProject(directory: string): Array<string> {
       .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
       .map((entry) => entry.name);
     const directories = new Set(
-      filterIgnored ? unignoredChildDirectories(ignoreRoot, current, names) : names,
+      matcher ? matcher.unignoredChildDirectories(current, names) : names,
     );
     for (const entry of entries) {
       const file = path.join(current, entry.name);
