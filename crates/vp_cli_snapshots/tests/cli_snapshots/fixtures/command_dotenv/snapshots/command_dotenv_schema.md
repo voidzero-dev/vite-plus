@@ -24,8 +24,6 @@ the required secret has no value
 ❓ STRIPE_SECRET_KEY*  🔐sensitive
    └ undefined
    - Value is required but is currently empty
-
-💥 [varlock] Invalid env vars: STRIPE_SECRET_KEY 💥
 ```
 
 ## `vpt write-file .env.local 'STRIPE_SECRET_KEY=sk_test_1234567890abcdef
@@ -35,7 +33,7 @@ the required secret has no value
 ## `vp dotenv check`
 
 ```
-pass: Found no errors in 2 config items
+pass: Found no errors in 2 config items (2 have a value)
 ```
 
 ## `vp dotenv print`
