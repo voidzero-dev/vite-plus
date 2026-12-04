@@ -100,10 +100,12 @@ async function main(): Promise<number> {
 
   // Without a schema, varlock loads an empty config and every command
   // succeeds, so a misplaced `check` or `scan` would pass without checking.
-  // Encrypting one value and locking the session do not load the config.
+  // Encrypting one value and locking the session do not load the config, and
+  // `varlock keychain import` checks for its schema itself.
   const loadsConfig =
     args.command !== 'init' &&
     args.command !== 'lock' &&
+    args.command !== 'keychain' &&
     !(args.command === 'encrypt' && !args.file);
   if (loadsConfig && !hasDotenvSchema(cwd)) {
     errorMsg(
