@@ -103,7 +103,7 @@
     "@oxc-project/types": "catalog:",
     "lightningcss": "catalog:",
     "postcss": "^8.5.34",
-    "yuku": "0.29.0"
+    "yuku": "0.30.0"
   },
   "devDependencies": {
     "@ast-grep/napi": "^0.51.0",

@@ -26,7 +26,7 @@ const ATTW_PROFILE_DEFAULT: &str = concat!(
     "profile: 'strict'",
 );
 
-/// Upgrade the configuration options removed in tsdown 0.23 without evaluating
+/// Upgrade the configuration options removed in tsdown 0.23 and 1.0 without evaluating
 /// user code. Only direct pack objects and standalone tsdown configs qualify.
 pub(crate) fn rewrite_pack_config(
     content: &str,
@@ -43,7 +43,9 @@ pub(crate) fn rewrite_pack_config(
             continue;
         }
         let source = object.text();
-        let rewritten = rewrite_options(&object, preserve_legacy_defaults);
+        let Some(rewritten) = rewrite_options(&object, preserve_legacy_defaults) else {
+            continue;
+        };
         if rewritten != source {
             let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
             let indentation: String =
@@ -342,17 +344,57 @@ const EXTERNAL_SKIP_WARNING: &str = concat!(
     "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
 );
 
+const TSC_OPTIONS: [&str; 6] = ["build", "incremental", "parallel", "eager", "newContext", "vue"];
+const DTS_ONLY_ALIASES: [&str; 2] = ["dtsInput", "emitDtsOnly"];
+const REMOVED_OPTIONS_WARNING: &str = concat!(
+    "Some pack options removed in tsdown 1.0 could not be migrated safely. ",
+    "Review the dependency and declaration options in this config. ",
+    "See https://github.com/rolldown/tsdown/issues/1153",
+);
+
+fn has_removed_options<D: Doc>(config: &Node<'_, D>) -> bool {
+    find_property(config, "external").is_some()
+        || find_property(config, "noExternal").is_some()
+        || property_value(config, "dts").is_some_and(|dts| {
+            dts.kind() == "object"
+                && DTS_ONLY_ALIASES
+                    .into_iter()
+                    .chain(TSC_OPTIONS)
+                    .any(|name| find_property(&dts, name).is_some())
+        })
+}
+
+fn has_removed_format_options<D: Doc>(format: &Node<'_, D>) -> bool {
+    format.kind() == "object"
+        && format.children().any(|property| {
+            property
+                .field("value")
+                .is_some_and(|value| value.kind() == "object" && has_removed_options(&value))
+        })
+}
+
+/// Run after rewriting so a remaining deprecated key indicates a conflict or dynamic config.
 pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<String> {
     let grep = SupportLang::TypeScript.ast_grep(content);
-    if grep.root().dfs().any(|node| {
-        node.kind() == "object"
-            && is_pack_object(&node, standalone)
-            && external_skip_needs_manual_migration(&node)
-    }) {
-        vec![EXTERNAL_SKIP_WARNING.to_owned()]
-    } else {
-        Vec::new()
+    let mut warnings = Vec::new();
+    for config in
+        grep.root().dfs().filter(|node| node.kind() == "object" && is_pack_object(node, standalone))
+    {
+        let warning = if external_skip_needs_manual_migration(&config) {
+            EXTERNAL_SKIP_WARNING
+        } else if has_removed_options(&config)
+            || property_value(&config, "format")
+                .is_some_and(|format| has_removed_format_options(&format))
+        {
+            REMOVED_OPTIONS_WARNING
+        } else {
+            continue;
+        };
+        if !warnings.iter().any(|existing| existing == warning) {
+            warnings.push(warning.to_owned());
+        }
     }
+    warnings
 }
 
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {
@@ -490,13 +532,162 @@ fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, 
     None
 }
 
-fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool) -> String {
+fn rewrite_dts_options<D: Doc>(options: &mut ObjectEditor<'_, D>) {
+    if options
+        .value("cjsReexport")
+        .is_some_and(|value| matches!(value.kind().as_ref(), "true" | "false"))
+    {
+        options.remove("cjsReexport");
+    }
+    // The old plugin combined both aliases with dtsOnly. Don't pick one over another.
+    let mut aliases = DTS_ONLY_ALIASES.into_iter().filter(|name| options.property(name).is_some());
+    if let (Some(alias), None) = (aliases.next(), aliases.next()) {
+        options.rename(alias, "dtsOnly");
+    }
+
+    let tsc = options.value("tsc");
+    if options.property("tsc").is_some()
+        && tsc.as_ref().is_none_or(|value| value.kind() != "object" || !can_edit_object(value))
+    {
+        return;
+    }
+    let mut moved = Vec::new();
+    for name in TSC_OPTIONS {
+        let Some(value) = options.value(name) else { continue };
+        if tsc.as_ref().is_some_and(|tsc| find_property(tsc, name).is_some()) {
+            continue;
+        }
+        // A false legacy value inherited tsconfig. An explicit tsc.incremental: false
+        // disables it, so only move true and leave dynamic values for manual review.
+        if name == "incremental" && value.kind() != "true" {
+            if value.kind() == "false" {
+                options.remove(name);
+            }
+            continue;
+        }
+        moved.push(format!("{name}: {}", value.text()));
+        options.remove(name);
+    }
+    if !moved.is_empty() {
+        if let Some(tsc) = tsc {
+            let updated = edit_object(&tsc.text(), |nested| nested.additions.extend(moved));
+            options.replace_value("tsc", updated);
+        } else {
+            options.additions.push(format!("tsc: {{ {} }}", moved.join(", ")));
+        }
+    }
+}
+
+// tsdown deep-merges each format into its base before reading deprecated options.
+// Moving a key at only one level can turn an override into a conflict. Check both
+// levels together, including overrides that inherit all of the base's options.
+fn can_migrate_format<'a, D: Doc>(base: &Node<'a, D>, overrides: &Node<'a, D>) -> bool {
+    let mut dts_only_key = None;
+    for (config, other) in [(base, overrides), (overrides, base)] {
+        if config.kind() != "object"
+            || !can_edit_object(config)
+            || find_property(config, "skipNodeModulesBundle").is_some()
+        {
+            return false;
+        }
+        if find_property(config, "deps").is_some() {
+            let Some(deps) = property_value(config, "deps") else { return false };
+            if deps.kind() != "object"
+                || !can_edit_object(&deps)
+                || find_property(&deps, "skipNodeModulesBundle").is_some()
+                || [("external", "neverBundle"), ("noExternal", "alwaysBundle")].iter().any(
+                    |(old, new)| {
+                        find_property(&deps, new).is_some()
+                            && [config, other].iter().any(|node| find_property(node, old).is_some())
+                    },
+                )
+            {
+                return false;
+            }
+        }
+        if find_property(config, "dts").is_none() {
+            continue;
+        }
+        let Some(dts) = property_value(config, "dts") else { return false };
+        if matches!(dts.kind().as_ref(), "true" | "false" | "string") {
+            continue;
+        }
+        if dts.kind() != "object" || !can_edit_object(&dts) {
+            return false;
+        }
+        // Different aliases are ORed after the merge, unlike two values for the same key.
+        for name in ["dtsOnly", "dtsInput", "emitDtsOnly"] {
+            if find_property(&dts, name).is_some()
+                && dts_only_key.replace(name).is_some_and(|old| old != name)
+            {
+                return false;
+            }
+        }
+        let other_dts = property_value(other, "dts");
+        if let Some(incremental) = property_value(&dts, "incremental") {
+            // Dropping false in an override would restore an inherited true.
+            if !matches!(incremental.kind().as_ref(), "true" | "false")
+                || (incremental.kind() == "false"
+                    && config.range() == overrides.range()
+                    && other_dts
+                        .as_ref()
+                        .is_some_and(|options| find_property(options, "incremental").is_some()))
+            {
+                return false;
+            }
+        }
+        if find_property(&dts, "tsc").is_some() {
+            let Some(tsc) = property_value(&dts, "tsc") else { return false };
+            if tsc.kind() != "object"
+                || !can_edit_object(&tsc)
+                || TSC_OPTIONS.iter().any(|name| {
+                    find_property(&tsc, name).is_some()
+                        && (find_property(&dts, name).is_some()
+                            || other_dts
+                                .as_ref()
+                                .is_some_and(|other| find_property(other, name).is_some()))
+                })
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool) -> Option<String> {
+    let mut edits = Vec::new();
+    if let Some(property) = find_property(object, "format")
+        && (has_removed_options(object)
+            || property.field("value").is_some_and(|format| has_removed_format_options(&format)))
+    {
+        let format = property.field("value")?;
+        if !matches!(format.kind().as_ref(), "array" | "string") {
+            if format.kind() != "object" || !can_edit_object(&format) {
+                return None;
+            }
+            for field in
+                format.children().filter(|field| field.is_named() && field.kind() != "comment")
+            {
+                let overrides = field.field("value")?;
+                if !can_migrate_format(object, &overrides) {
+                    return None;
+                }
+                if has_removed_options(&overrides) {
+                    // Compatibility defaults belong to the base and are inherited.
+                    edits
+                        .push((overrides.range(), rewrite_single_config(&overrides.text(), false)));
+                }
+            }
+        }
+    }
+    let source = apply_edits(&object.text(), edits, object.range().start);
     // Rolldown can retain the original static matcher while tsdown's deps
     // plugin handles neverBundle: true. Avoid overriding DTS-specific matchers
     // or user inputOptions; those combinations are reported for manual review.
     let source = if has_external_skip(object) {
         move_option(
-            &object.text(),
+            &source,
             "external",
             "inputOptions",
             "external",
@@ -504,11 +695,15 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
             preserve_legacy_defaults,
         )
     } else {
-        object.text().into_owned()
+        source
     };
+    Some(rewrite_single_config(&source, preserve_legacy_defaults))
+}
+
+fn rewrite_single_config(source: &str, preserve_legacy_defaults: bool) -> String {
     // First update nested namespaces; subsequent moves see the new keys and
     // cannot create duplicate deps/css objects or overwrite explicit settings.
-    let source = edit_object(&source, |config| {
+    let source = edit_object(source, |config| {
         for name in ["deps", "dts", "attw"] {
             let Some(value) = config.value(name) else { continue };
             if value.kind() != "object" {
@@ -529,14 +724,7 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
                         options.set_default("resolveDepSubpath", RESOLVE_DEP_SUBPATH_DEFAULT);
                     }
                 }
-                "dts" => {
-                    if options
-                        .value("cjsReexport")
-                        .is_some_and(|value| matches!(value.kind().as_ref(), "true" | "false"))
-                    {
-                        options.remove("cjsReexport");
-                    }
-                }
+                "dts" => rewrite_dts_options(options),
                 "attw" => {
                     if preserve_legacy_defaults
                         && options.value("enabled").is_none_or(|value| value.kind() != "false")
@@ -577,6 +765,7 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
         ("inlineOnly", "deps", "onlyBundle", false),
         ("noExternal", "deps", "alwaysBundle", false),
         ("skipNodeModulesBundle", "deps", "neverBundle", true),
+        ("external", "deps", "neverBundle", false),
     ] {
         source = move_option(&source, old, group, new, boolean_only, preserve_legacy_defaults);
     }
@@ -599,6 +788,17 @@ fn move_option(
 ) -> String {
     edit_object(source, |config| {
         let Some(property) = config.property(old) else { return };
+        // Both static skip forms have already been handled. A dynamic skip may
+        // also need neverBundle, so don't claim that key for external.
+        if old == "external"
+            && group == "deps"
+            && (config.property("skipNodeModulesBundle").is_some()
+                || config
+                    .value("deps")
+                    .is_some_and(|deps| find_property(&deps, "skipNodeModulesBundle").is_some()))
+        {
+            return;
+        }
         let value = config.value(old);
         if boolean_only {
             let Some(value) = &value else { return };
@@ -726,6 +926,116 @@ mod tests {
             "{ external: ['foo'], skipNodeModulesBundle: true, inputOptions: { treeshake: false } }",
         );
         assert!(actual.contains("external: ['foo'], treeshake: false"), "{actual}");
+    }
+
+    #[test]
+    fn migrates_external_without_overriding_dependency_rules() {
+        for (option, expected) in [
+            ("external: ['foo', /^virtual:/]", "neverBundle: ['foo', /^virtual:/]"),
+            ("external", "neverBundle: external"),
+            ("external(id) { return match(id); }", "neverBundle(id) { return match(id); }"),
+        ] {
+            let actual = migrate(&format!(
+                "{{ {option}, noExternal: ['bar'], deps: {{ skipNodeModulesBundle: false }} }}"
+            ));
+            assert!(actual.contains(expected), "{actual}");
+            assert!(actual.contains("alwaysBundle: ['bar']"), "{actual}");
+            assert!(!actual.contains("skipNodeModulesBundle"), "{actual}");
+            assert!(pack_config_warnings(&actual, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn migrates_format_overrides_together_with_the_base() {
+        let actual = migrate(
+            r#"{
+            external: ['a'], noExternal: ['x'], dts: { parallel: false, dtsInput: true },
+            format: {
+                esm: { external: ['b'], noExternal: ['y'], dts: { parallel: true, dtsInput: false } },
+                cjs: {},
+            },
+        }"#,
+        );
+        for expected in [
+            "neverBundle: ['a']",
+            "neverBundle: ['b']",
+            "alwaysBundle: ['x']",
+            "alwaysBundle: ['y']",
+            "tsc: { parallel: false }",
+            "tsc: { parallel: true }",
+            "dtsOnly: true",
+            "dtsOnly: false",
+            "cjs: {}",
+        ] {
+            assert!(actual.contains(expected), "missing {expected}: {actual}");
+        }
+        assert_eq!(actual.matches("resolveDepSubpath: true").count(), 1, "{actual}");
+        assert!(pack_config_warnings(&actual, false).is_empty());
+
+        let input = "export default { format: { esm: { dts: { emitDtsOnly: true } }, cjs: { external: ['foo'] } } };";
+        let actual = rewrite_pack_config(input, true, false);
+        assert!(actual.contains("dtsOnly: true"), "{actual}");
+        assert!(actual.contains("neverBundle: ['foo']"), "{actual}");
+        assert_eq!(rewrite_pack_config(&actual, true, false), actual);
+    }
+
+    #[test]
+    fn preserves_ambiguous_format_overrides_without_partially_migrating_the_base() {
+        for config in [
+            "external: ['a'], format: elsewhere",
+            "external: ['a'], format: { esm: elsewhere }",
+            "external: ['a'], format: { esm: { ...shared } }",
+            "external: ['a'], format: { esm: { deps: { neverBundle: ['b'] } } }",
+            "deps: { alwaysBundle: ['a'] }, format: { esm: { noExternal: ['b'] } }",
+            "dts: { parallel: false }, format: { esm: { dts: { tsc: { parallel: true } } } }",
+            "dts: { incremental: true }, format: { esm: { dts: { incremental: false } } }",
+            "dts: { dtsInput: true }, format: { esm: { dts: { emitDtsOnly: false } } }",
+            "dts: { dtsOnly: false }, format: { esm: { dts: { dtsInput: true } } }",
+            "format: { esm: { ...common, dts: { parallel: true } } }",
+        ] {
+            let input = format!("export default {{ pack: {{ {config} }} }};");
+            assert_eq!(rewrite_pack_config(&input, false, true), input);
+            assert_eq!(pack_config_warnings(&input, false), [REMOVED_OPTIONS_WARNING]);
+        }
+    }
+
+    #[test]
+    fn migrates_declaration_options_and_preserves_tsconfig_inheritance() {
+        for alias in DTS_ONLY_ALIASES {
+            let actual = migrate(&format!(
+                "{{ dts: {{ {alias}: true, build: true, incremental: false, parallel: true, eager: false, newContext: true, vue: {{ extensions: ['.vue'] }}, tsc: {{ custom: true }} }} }}"
+            ));
+            assert!(actual.contains("dtsOnly: true"), "{actual}");
+            assert!(actual.contains("tsc: { build: true, parallel: true, eager: false, newContext: true, vue: { extensions: ['.vue'] }, custom: true }"), "{actual}");
+            assert!(!actual.contains("incremental"), "{actual}");
+            assert!(pack_config_warnings(&actual, false).is_empty());
+        }
+        let input = "export default [{ dts: { incremental: true, vue } }, { dts: { incremental: false } }];";
+        let actual = rewrite_pack_config(input, true, false);
+        assert!(actual.contains("tsc: { incremental: true, vue: vue }"), "{actual}");
+        assert_eq!(actual.matches("tsc:").count(), 1, "{actual}");
+        assert_eq!(rewrite_pack_config(&actual, true, false), actual);
+    }
+
+    #[test]
+    fn leaves_ambiguous_removed_options_for_manual_review() {
+        for options in [
+            "external: ['foo'], deps: { neverBundle: ['bar'] }",
+            "external: ['foo'], deps: customDeps",
+            "external: ['foo'], skipNodeModulesBundle: skip",
+            "external: ['foo'], deps: { skipNodeModulesBundle: skip }",
+            "dts: { dtsInput: true, emitDtsOnly: false }",
+            "dts: { emitDtsOnly: true, dtsOnly: false }",
+            "dts: { incremental: useCache }",
+            "dts: { build: true, tsc: { build: false } }",
+            "dts: { vue: true, tsc: { ...shared } }",
+            "dts: { parallel: true, tsc: shared }",
+            "dts: { ...defaults, dtsInput: true }",
+        ] {
+            let input = format!("export default {{ pack: {{ {options} }} }};");
+            assert_eq!(rewrite_pack_config(&input, false, false), input);
+            assert_eq!(pack_config_warnings(&input, false), [REMOVED_OPTIONS_WARNING]);
+        }
     }
 
     #[test]
@@ -887,7 +1197,8 @@ mod tests {
             "export default { pack: { external: ['foo'], skipNodeModulesBundle: false } };",
             "export default { plugins: [plugin({ external, skipNodeModulesBundle: true })] };",
         ] {
-            assert!(pack_config_warnings(input, false).is_empty());
+            let actual = rewrite_pack_config(input, false, false);
+            assert!(pack_config_warnings(&actual, false).is_empty());
         }
     }
 

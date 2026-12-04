@@ -505,7 +505,7 @@ async function bundleTsdown() {
   await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
-      index: join(tsdownSourceDir, 'dist/index.mjs'),
+      index: join(projectDir, 'pack.ts'),
       'tsdown-exe': require.resolve('@tsdown/exe'),
       'tsdown-css': require.resolve('@tsdown/css'),
     },
@@ -540,7 +540,7 @@ async function bundleTsdown() {
 
   await build({
     input: {
-      'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
+      'index-types': join(projectDir, 'pack.ts'),
     },
     output: {
       format: 'esm',
@@ -568,32 +568,10 @@ async function bundleTsdown() {
 
 async function brandTsdown() {
   const tsdownDistDir = join(projectDir, 'dist/tsdown');
-  const buildFiles = await glob(toPosixPath(join(tsdownDistDir, 'build-*.js')), { absolute: true });
-  // The logger code lives in a shared chunk whose name depends on rolldown's
-  // chunking (e.g. `main-*.js` or `debug-*.js`), so scan every chunk for it.
-  const loggerCandidateFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), {
-    absolute: true,
-  });
-  if (buildFiles.length === 0) {
-    throw new Error('brandTsdown: no build chunk found in dist/tsdown/');
-  }
-
-  const search = '"tsdown <your-file>"';
-  const replacement = '"vp pack <your-file>"';
-  let patched = false;
-
-  for (const buildFile of buildFiles) {
-    const content = await readFile(buildFile, 'utf8');
-    if (content.includes(search)) {
-      await writeFile(buildFile, content.replace(search, replacement), 'utf8');
-      console.log(`Branded tsdown → vp pack in ${buildFile}`);
-      patched = true;
-    }
-  }
-
-  if (!patched) {
-    throw new Error(`brandTsdown: pattern ${search} not found in any build chunk`);
-  }
+  // Rolldown can move the entry diagnostic and the logger between shared chunks.
+  const chunks = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
+  const entryHint = '"tsdown <your-file>"';
+  let entryPatched = false;
 
   // The styleText proxy is local to the logger chunk, but Rolldown may rename
   // it to avoid a binding conflict. Capture and reuse its emitted name.
@@ -612,24 +590,32 @@ async function brandTsdown() {
   ];
   let loggerPatched = false;
 
-  for (const candidateFile of loggerCandidateFiles) {
+  for (const candidateFile of chunks) {
     let content = await readFile(candidateFile, 'utf8');
     let changed = false;
+    if (content.includes(entryHint)) {
+      content = content.replaceAll(entryHint, '"vp pack <your-file>"');
+      entryPatched = true;
+      changed = true;
+    }
     for (const { search, replacement } of loggerPatches) {
       if (!search.test(content)) {
         continue;
       }
       content = content.replaceAll(search, replacement);
+      loggerPatched = true;
       changed = true;
     }
     if (!changed) {
       continue;
     }
     await writeFile(candidateFile, content, 'utf8');
-    console.log(`Branded tsdown logger prefixes in ${candidateFile}`);
-    loggerPatched = true;
+    console.log(`Branded tsdown in ${candidateFile}`);
   }
 
+  if (!entryPatched) {
+    throw new Error(`brandTsdown: pattern ${entryHint} not found in any chunk`);
+  }
   if (!loggerPatched) {
     throw new Error('brandTsdown: logger prefix patterns not found in any chunk');
   }

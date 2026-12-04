@@ -40,14 +40,15 @@ afterEach(() => {
   }
 });
 
-function environment(typescriptPath?: string): DtsGeneratorEnvironment {
+function environment(version?: string): DtsGeneratorEnvironment {
   return {
-    resolveTypeScript: () => typescriptPath,
+    resolveTypeScript: () => (version ? { path: '/ts/package.json', version } : undefined),
     tsrsModuleUrl: () => TSRS_URL,
   };
 }
 
 const noTypeScript = environment();
+const typescript70 = environment('7.0.2');
 const PLAIN_TSCONFIG = JSON.stringify({ compilerOptions: { strict: true } });
 
 function config(cwd: string, dts: false | DtsOptions, tsconfig: false | string = 'tsconfig.json') {
@@ -60,6 +61,7 @@ describe('selectDtsGenerator', () => {
 
     expect(selectDtsGenerator(config(cwd, {}), noTypeScript)).toEqual({
       kind: 'tsrs',
+      reason: 'missing',
       dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
       bundled: true,
     });
@@ -71,6 +73,7 @@ describe('selectDtsGenerator', () => {
 
     expect(selectDtsGenerator(config(cwd, { tsrs }), noTypeScript)).toEqual({
       kind: 'tsrs',
+      reason: 'missing',
       dts: { generator: 'tsrs', tsrs },
       bundled: false,
     });
@@ -88,16 +91,30 @@ describe('selectDtsGenerator', () => {
     expect(dts).toEqual({ sourcemap: true, tsrs: { vfs: true } });
   });
 
-  it('keeps upstream selection when typescript resolves', () => {
+  it('uses bundled tsrs for automatic declaration emit with TypeScript 7.0', () => {
     const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const dts = {};
 
-    expect(selectDtsGenerator(config(cwd, dts), environment('/ts/package.json'))).toEqual({
-      kind: 'unchanged',
-      dts,
-      typescriptPath: '/ts/package.json',
+    expect(selectDtsGenerator(config(cwd, {}), typescript70)).toEqual({
+      kind: 'tsrs',
+      reason: 'typescript-7.0',
+      dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
+      bundled: true,
     });
   });
+
+  it.each(['5.9.3', '6.0.3', '7.1.0-beta', '7.1.0'])(
+    'keeps upstream selection with TypeScript %s',
+    (version) => {
+      const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
+      const dts = {};
+
+      expect(selectDtsGenerator(config(cwd, dts), environment(version))).toEqual({
+        kind: 'unchanged',
+        dts,
+        typescriptPath: '/ts/package.json',
+      });
+    },
+  );
 
   it('leaves disabled declarations unchanged', () => {
     const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
@@ -121,14 +138,16 @@ describe('selectDtsGenerator', () => {
       kind: 'unchanged',
       dts,
     });
+    expect(selectDtsGenerator(config(cwd, dts), typescript70)).toEqual({
+      kind: 'unchanged',
+      dts,
+    });
   });
 
   it('supplies the bundled tsrs to an explicit tsrs generator', () => {
     const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
 
-    expect(
-      selectDtsGenerator(config(cwd, { generator: 'tsrs' }), environment('/ts/package.json')),
-    ).toEqual({
+    expect(selectDtsGenerator(config(cwd, { generator: 'tsrs' }), typescript70)).toEqual({
       kind: 'explicit-tsrs',
       dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
       bundled: true,
@@ -162,8 +181,10 @@ describe('selectDtsGenerator', () => {
     ['custom languages', { customLanguages: [{ extensionPatterns: [/\.custom$/] }] }],
   ])('keeps upstream selection for %s', (_name, dts) => {
     const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
+    const options = { cwd, dts, tsconfig: path.join(cwd, 'tsconfig.json') };
 
-    expect(selectDtsGenerator(config(cwd, dts), noTypeScript).kind).toBe('unchanged');
+    expect(selectDtsGenerator(options, noTypeScript).kind).toBe('unchanged');
+    expect(selectDtsGenerator(options, typescript70).kind).toBe('unchanged');
   });
 
   it('keeps upstream selection when no tsconfig is used', () => {
@@ -206,6 +227,7 @@ describe('selectDtsGenerator', () => {
     });
 
     expect(selectDtsGenerator(config(cwd, {}), noTypeScript).kind).toBe('unchanged');
+    expect(selectDtsGenerator(config(cwd, {}), typescript70).kind).toBe('unchanged');
   });
 
   it('keeps Oxc when dts.compilerOptions enables isolated declarations', () => {
@@ -231,6 +253,15 @@ describe('selectDtsGenerator', () => {
 
     expect(() => selectDtsGenerator(config(cwd, dts), noTypeScript)).toThrow(
       `\`${name}\` cannot be used without \`typescript\`. The bundled tsrs declaration generator reads compiler options only from the tsconfig file. Move these options into ${path.join(cwd, 'tsconfig.json')}, or install \`typescript\`.`,
+    );
+  });
+
+  it('explains how to keep compiler option overrides with TypeScript 7.0', () => {
+    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
+    const dts = { compilerOptions: { stripInternal: true }, tsconfigRaw: { include: ['src'] } };
+
+    expect(() => selectDtsGenerator(config(cwd, dts), typescript70)).toThrow(
+      `\`dts.compilerOptions\` and \`dts.tsconfigRaw\` cannot be used with TypeScript 7.0. The bundled tsrs declaration generator reads compiler options only from the tsconfig file. Move these options into ${path.join(cwd, 'tsconfig.json')}, or install TypeScript 5 or 6.`,
     );
   });
 

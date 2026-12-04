@@ -1,12 +1,9 @@
 /**
  * Declaration generator selection for `vp pack`.
  *
- * When a build needs declarations and the declaration plugin cannot load
- * `typescript`, select the `tsrs` generator with the `tsrs` package that
- * `vite-plus` ships for `vp lint` and `vp check`. Upstream reports "TypeScript
- * is not installed" in that case, so builds that work today are unchanged.
- * Every other case keeps the upstream selection. See
- * `rfcs/tsdown-native-declarations.md`.
+ * Use the `tsrs` compiler that Vite+ ships for linting when TypeScript is
+ * missing or is 7.0. The declaration plugin dropped the TypeScript 7.0 CLI
+ * backend, and the native declaration API starts with TypeScript 7.1.
  */
 
 import fs from 'node:fs';
@@ -56,8 +53,8 @@ export interface DtsGeneratorConfig<T extends DtsGeneratorOptions> {
 }
 
 export interface DtsGeneratorEnvironment {
-  /** Returns the path of `typescript` as the declaration plugin resolves it, if it resolves. */
-  resolveTypeScript(): string | undefined;
+  /** Resolve `typescript` from the declaration plugin and read its version when available. */
+  resolveTypeScript(): { path: string; version?: string } | undefined;
   /** Returns the `file://` URL of the `tsrs` package that `vite-plus` ships. */
   tsrsModuleUrl(): string;
 }
@@ -67,8 +64,8 @@ export type DtsGeneratorSelection<T extends DtsGeneratorOptions> =
   | { kind: 'unchanged'; dts: false | T; typescriptPath?: string }
   /** The user selected `tsrs`. `bundled` means that Vite+ filled the missing `moduleUrl`. */
   | { kind: 'explicit-tsrs'; dts: T; bundled: boolean }
-  /** Vite+ selected `tsrs` because `typescript` did not resolve. `bundled` as above. */
-  | { kind: 'tsrs'; dts: T; bundled: boolean };
+  /** Vite+ selected `tsrs` automatically. `bundled` as above. */
+  | { kind: 'tsrs'; dts: T; bundled: boolean; reason: 'missing' | 'typescript-7.0' };
 
 /**
  * The environment of the installed `vite-plus`. The declaration plugin is
@@ -81,7 +78,12 @@ export function createDtsGeneratorEnvironment(): DtsGeneratorEnvironment {
       const require = createRequire(import.meta.resolve('vite/pack'));
       for (const specifier of ['typescript/package.json', 'typescript']) {
         try {
-          return require.resolve(specifier);
+          const file = require.resolve(specifier);
+          if (specifier === 'typescript') {
+            return { path: file };
+          }
+          const { version } = parseJsonObject(fs.readFileSync(file, 'utf8'), file);
+          return { path: file, version: typeof version === 'string' ? version : undefined };
         } catch {
           // Try the next specifier. TypeScript 7 may not export `package.json`.
         }
@@ -166,9 +168,9 @@ export function selectDtsGenerator<T extends DtsGeneratorOptions>(
     return { kind: 'unchanged', dts };
   }
 
-  const typescriptPath = env.resolveTypeScript();
-  if (typescriptPath !== undefined) {
-    return { kind: 'unchanged', dts, typescriptPath };
+  const typescript = env.resolveTypeScript();
+  if (typescript && !typescript.version?.startsWith('7.0.')) {
+    return { kind: 'unchanged', dts, typescriptPath: typescript.path };
   }
 
   // Native generators need a tsconfig file. Without one, keep the upstream error.
@@ -190,15 +192,19 @@ export function selectDtsGenerator<T extends DtsGeneratorOptions>(
   );
   if (overrides.length > 0) {
     const names = overrides.map((key) => `\`dts.${key}\``).join(' and ');
+    const condition = typescript ? 'with TypeScript 7.0' : 'without `typescript`';
+    const compiler = dts.tsrs?.moduleUrl === undefined ? 'bundled tsrs' : 'tsrs';
+    const alternative = typescript ? 'install TypeScript 5 or 6' : 'install `typescript`';
     throw new Error(
-      `${names} cannot be used without \`typescript\`. ` +
-        'The bundled tsrs declaration generator reads compiler options only from the tsconfig file. ' +
-        `Move these options into ${tsconfigPath}, or install \`typescript\`.`,
+      `${names} cannot be used ${condition}. ` +
+        `The ${compiler} declaration generator reads compiler options only from the tsconfig file. ` +
+        `Move these options into ${tsconfigPath}, or ${alternative}.`,
     );
   }
 
   return {
     kind: 'tsrs',
+    reason: typescript ? 'typescript-7.0' : 'missing',
     dts: withTsrsModuleUrl({ ...dts, generator: 'tsrs' }, env),
     bundled: dts.tsrs?.moduleUrl === undefined,
   };
