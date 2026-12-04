@@ -187,7 +187,7 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
                 Some(package_manager) => Some(
                     package_manager::resolve_current_or_fallback_for(&cwd, package_manager).await?,
                 ),
-                None => package_manager::resolve_current_for(&cwd, None).await?,
+                None => package_manager::resolve_selection(&cwd, selected, None).await?,
             };
             if let Some(resolution) = resolution {
                 let (install_dir, _, _) = vp_pm_cli::download_package_manager_for_cwd(

@@ -87,14 +87,16 @@ pub async fn execute(
     }
 
     let node = scope.includes_node().then(|| {
-        list_installed_versions(home.join("js_runtime").join("node").as_path())
-            .into_iter()
-            .map(|version| InstalledVersionJson {
-                current: current_node.as_deref() == Some(version.as_str()),
-                default: default_node.as_deref() == Some(version.as_str()),
-                version,
-            })
-            .collect::<Vec<_>>()
+        list_installed_versions(
+            vp_js_runtime::JsRuntime::managed_dir(vp_js_runtime::JsRuntimeType::Node).as_path(),
+        )
+        .into_iter()
+        .map(|version| InstalledVersionJson {
+            current: current_node.as_deref() == Some(version.as_str()),
+            default: default_node.as_deref() == Some(version.as_str()),
+            version,
+        })
+        .collect::<Vec<_>>()
     });
 
     let package_managers = if scope.includes_package_managers() {

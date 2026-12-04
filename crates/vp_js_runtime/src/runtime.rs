@@ -62,6 +62,43 @@ impl JsRuntime {
         }
     }
 
+    /// Describe the managed install of `version` without downloading it.
+    ///
+    /// The paths match what [`download_runtime`] installs, so callers can check
+    /// whether the version is installed or locate its binaries.
+    #[must_use]
+    pub fn managed(runtime_type: JsRuntimeType, version: &str) -> Self {
+        match runtime_type {
+            JsRuntimeType::Node => {
+                Self::managed_with_provider(&NodeProvider::new(), runtime_type, version)
+            }
+        }
+    }
+
+    /// Directory that holds every managed install of `runtime_type`.
+    #[must_use]
+    pub fn managed_dir(runtime_type: JsRuntimeType) -> AbsolutePathBuf {
+        match runtime_type {
+            JsRuntimeType::Node => crate::cache::runtime_root().join(NodeProvider::new().name()),
+        }
+    }
+
+    fn managed_with_provider<P: JsRuntimeProvider>(
+        provider: &P,
+        runtime_type: JsRuntimeType,
+        version: &str,
+    ) -> Self {
+        let platform = Platform::current();
+        // Cache path: <DATA>/js_runtime/{runtime}/{version}/
+        Self {
+            runtime_type,
+            version: version.into(),
+            install_dir: crate::cache::runtime_root().join(provider.name()).join(version),
+            binary_relative_path: provider.binary_relative_path(platform),
+            bin_dir_relative_path: provider.bin_dir_relative_path(platform),
+        }
+    }
+
     /// Get the runtime type
     #[must_use]
     pub const fn runtime_type(&self) -> JsRuntimeType {
@@ -201,16 +238,8 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         JsRuntimeType::Node => ensure_managed_node_allowed()?,
     }
     let platform = Platform::current();
-    let runtime_dir = crate::cache::get_cache_dir()?.join(provider.name());
-
-    // Cache path: <DATA>/js_runtime/{runtime}/{version}/
-    let runtime = JsRuntime {
-        runtime_type,
-        version: version.into(),
-        install_dir: runtime_dir.join(version),
-        binary_relative_path: provider.binary_relative_path(platform),
-        bin_dir_relative_path: provider.bin_dir_relative_path(platform),
-    };
+    let runtime_dir = crate::cache::runtime_root().join(provider.name());
+    let runtime = JsRuntime::managed_with_provider(provider, runtime_type, version);
     let install_dir = &runtime.install_dir;
     let binary_path = runtime.get_binary_path();
 
@@ -2547,5 +2576,31 @@ mod tests {
             )
             .await;
         }
+    }
+
+    /// `JsRuntime::managed` describes the same paths that `download_runtime` uses.
+    #[tokio::test]
+    async fn test_managed_runtime_matches_downloaded_runtime() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(vp_home.path().as_os_str()))],
+            |_| async {
+                let managed = JsRuntime::managed(JsRuntimeType::Node, "24.0.0");
+                let binary = managed.get_binary_path();
+                std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+                std::fs::write(&binary, "").unwrap();
+
+                // The binary exists, so this returns the cached runtime without a download.
+                let downloaded = download_runtime(JsRuntimeType::Node, "24.0.0").await.unwrap();
+                assert_eq!(managed.install_dir, downloaded.install_dir);
+                assert_eq!(binary, downloaded.get_binary_path());
+                assert_eq!(managed.get_bin_prefix(), downloaded.get_bin_prefix());
+                assert_eq!(
+                    JsRuntime::managed_dir(JsRuntimeType::Node).join("24.0.0"),
+                    downloaded.install_dir
+                );
+            },
+        )
+        .await;
     }
 }

@@ -24,7 +24,7 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     let scope = EnvScope::parse(scope.as_deref())?;
     let config = vp_shared::EnvConfig::get();
     let data_dir = &config.dirs.data;
-    let node_dir = data_dir.join("js_runtime").join("node");
+    let node_dir = vp_js_runtime::JsRuntime::managed_dir(vp_js_runtime::JsRuntimeType::Node);
     let package_manager_dir = data_dir.join("package_manager");
     if scope.includes_node() {
         // Staging cleanup is lock-guarded and needs no version lookup, so it
