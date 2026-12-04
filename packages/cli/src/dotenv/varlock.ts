@@ -59,8 +59,9 @@ export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
       // `--agent` is varlock's non-interactive mode: default answers, no prompts.
       return { argv: args.interactive ? ['init'] : ['init', '--agent'], output: 'inherit' };
     case 'check':
+      // The full graph lists every item, also the ones without a value.
       return {
-        argv: ['load', '--format', 'json', '--agent', ...envArgs(args.env)],
+        argv: ['load', '--format', 'json-full', '--compact', '--agent', ...envArgs(args.env)],
         output: 'check',
       };
     case 'print':
@@ -197,12 +198,20 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
   return undefined;
 }
 
-export function formatCheckPassMessage(values: JsonObject | undefined): string {
-  if (!values) {
+/**
+ * The pass line of `vp dotenv check`, from the `json-full` graph: the number
+ * of config items, and how many of them have a value. A schema can declare
+ * optional items that no file sets, so the two numbers can differ.
+ */
+export function formatCheckPassMessage(graph: JsonObject | undefined): string {
+  const config = graph?.config;
+  if (!isObjectValue(config)) {
     return 'Found no errors in the env config';
   }
-  const count = Object.keys(values).length;
-  return `Found no errors in ${count} config ${count === 1 ? 'item' : 'items'}`;
+  const items = Object.values(config);
+  const withValue = items.filter((item) => isObjectValue(item) && item.value !== undefined).length;
+  const count = `${items.length} config ${items.length === 1 ? 'item' : 'items'}`;
+  return `Found no errors in ${count} (${withValue} ${withValue === 1 ? 'has' : 'have'} a value)`;
 }
 
 /** Walk up from `start` to the directory whose `package.json` has `name`. */
