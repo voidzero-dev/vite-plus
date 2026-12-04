@@ -9,9 +9,13 @@ import { isRelativePath } from './org-manifest.ts';
 import type { TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
-// GitLab sources must keep their host when passed to degit, which defaults to GitHub.
+// GitLab and Bitbucket sources must keep their host when passed to degit, which defaults to GitHub.
+// `gitlab://<host>/` selects a self-hosted GitLab instance.
+const HOSTED_DEGIT_SOURCE =
+  /^(?:gitlab:|bitbucket:|gitlab:\/\/[^/#]+\/|https:\/\/(?:gitlab\.com|bitbucket\.org)\/)[^/#]+\/[^/#]+/;
+
 export function getDegitSource(url: string): string | null {
-  if (/^(?:gitlab:|https:\/\/gitlab\.com\/)[^/#]+\/[^/#]+/.test(url)) {
+  if (HOSTED_DEGIT_SOURCE.test(url)) {
     return url;
   }
 

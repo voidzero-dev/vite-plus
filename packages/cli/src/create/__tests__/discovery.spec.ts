@@ -319,6 +319,9 @@ describe('remote repository templates', () => {
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
     ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
+    ['gitlab://git.example.com/group/subgroup/repo#main', 'repo'],
+    ['bitbucket:workspace/repo', 'repo'],
+    ['https://bitbucket.org/workspace/repo.git#main', 'repo'],
   ])('should pass %s unchanged to degit', (source, directory) => {
     const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());
     expect(template.command).toBe('degit');
@@ -326,12 +329,14 @@ describe('remote repository templates', () => {
     expect(inferRemoteRepoName(source)).toBe(directory);
   });
 
-  it.each(['gitlab://git.example.com/group/repo', 'https://git.example.com/group/repo'])(
-    'should skip unsupported GitLab source %s',
-    (source) => {
-      expect(getDegitSource(source)).toBeNull();
-    },
-  );
+  it.each([
+    // A plain HTTPS URL doesn't say which host software serves it.
+    'https://git.example.com/group/repo',
+    // GitLab projects always live under a namespace.
+    'gitlab://git.example.com/repo',
+  ])('should skip unsupported remote source %s', (source) => {
+    expect(getDegitSource(source)).toBeNull();
+  });
 
   it('should keep manifest-resolved specifiers literal when skipShorthand=true', () => {
     const workspace = standaloneWorkspace();

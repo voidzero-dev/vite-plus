@@ -154,7 +154,9 @@ const listTemplatesMessage = renderCliDoc({
     },
     {
       title: 'Tip',
-      lines: [`  You can use any npm template or git repo with ${accent('vp create')}.`],
+      lines: [
+        `  You can use any npm template or a GitHub, GitLab, or Bitbucket repo with ${accent('vp create')}.`,
+      ],
     },
   ],
 });

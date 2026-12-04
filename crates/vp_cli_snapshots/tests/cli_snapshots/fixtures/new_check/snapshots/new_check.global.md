@@ -77,7 +77,7 @@ Examples:
   vp create <template> -- <options> # pass options to the template
 
 Tip:
-  You can use any npm template or git repo with vp create.
+  You can use any npm template or a GitHub, GitLab, or Bitbucket repo with vp create.
 
 Documentation: https://viteplus.dev/guide/create
 ```
