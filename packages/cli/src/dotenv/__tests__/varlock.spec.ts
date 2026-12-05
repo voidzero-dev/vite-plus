@@ -39,11 +39,13 @@ function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>
 
 describe('buildVarlockInvocation', () => {
   it('maps init to varlock init, with --agent when prompts are off', () => {
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }))).toEqual({
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }), false)).toEqual({
       argv: ['init'],
       output: 'inherit',
     });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'init', interactive: false }))).toEqual({
+    expect(
+      buildVarlockInvocation(dotenvArgs({ command: 'init', interactive: false }), false),
+    ).toEqual({
       argv: ['init', '--agent'],
       output: 'inherit',
     });
@@ -58,7 +60,9 @@ describe('buildVarlockInvocation', () => {
   });
 
   it('validates with redacted JSON so check never prints values', () => {
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }))).toEqual({
+    expect(
+      buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }), false),
+    ).toEqual({
       argv: ['load', '--format', 'json-full', '--compact', '--agent', '--env', 'production'],
       output: 'check',
     });
@@ -66,21 +70,24 @@ describe('buildVarlockInvocation', () => {
 
   it('masks print output unless --reveal is passed', () => {
     for (const format of ['env', 'json', 'shell'] as const) {
-      expect(buildVarlockInvocation(dotenvArgs({ command: 'print', format }))).toEqual({
+      expect(buildVarlockInvocation(dotenvArgs({ command: 'print', format }), false)).toEqual({
         argv: ['load', '--format', 'json', '--agent'],
         output: 'masked',
       });
       expect(
-        buildVarlockInvocation(dotenvArgs({ command: 'print', format, reveal: true })),
+        buildVarlockInvocation(dotenvArgs({ command: 'print', format, reveal: true }), false),
       ).toEqual({ argv: ['load', '--format', format], output: 'inherit' });
     }
   });
 
   it('explains one key, or lists every item through the pretty load output', () => {
     expect(
-      buildVarlockInvocation(dotenvArgs({ command: 'explain', key: 'API_URL', env: 'test' })),
+      buildVarlockInvocation(
+        dotenvArgs({ command: 'explain', key: 'API_URL', env: 'test' }),
+        false,
+      ),
     ).toEqual({ argv: ['explain', 'API_URL', '--env', 'test'], output: 'inherit' });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'explain' }))).toEqual({
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'explain' }), false)).toEqual({
       argv: ['load'],
       output: 'inherit',
     });
@@ -90,6 +97,7 @@ describe('buildVarlockInvocation', () => {
     expect(
       buildVarlockInvocation(
         dotenvArgs({ command: 'scan', targets: ['dist'], staged: true, includeIgnored: true }),
+        false,
       ),
     ).toEqual({ argv: ['scan', '--staged', '--include-ignored', 'dist'], output: 'inherit' });
   });
@@ -98,20 +106,23 @@ describe('buildVarlockInvocation', () => {
     expect(
       buildVarlockInvocation(
         dotenvArgs({ command: 'exec', execCommand: ['node', '--inspect', 'a.ts'] }),
+        false,
       ),
     ).toEqual({ argv: ['run', '--', 'node', '--inspect', 'a.ts'], output: 'inherit' });
   });
 
   it('maps encrypt and lock to the varlock commands with the terminal attached', () => {
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt' }))).toEqual({
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt' }), false)).toEqual({
       argv: ['encrypt'],
       output: 'inherit',
     });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt', file: '.env.local' }))).toEqual({
+    expect(
+      buildVarlockInvocation(dotenvArgs({ command: 'encrypt', file: '.env.local' }), false),
+    ).toEqual({
       argv: ['encrypt', '--file', '.env.local'],
       output: 'inherit',
     });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'lock' }))).toEqual({
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'lock' }), false)).toEqual({
       argv: ['lock'],
       output: 'inherit',
     });
@@ -121,6 +132,7 @@ describe('buildVarlockInvocation', () => {
     expect(
       buildVarlockInvocation(
         dotenvArgs({ command: 'keychain', keychainArgs: ['set', 'API_KEY', '--force'] }),
+        false,
       ),
     ).toEqual({ argv: ['keychain', 'set', 'API_KEY', '--force'], output: 'inherit' });
   });
