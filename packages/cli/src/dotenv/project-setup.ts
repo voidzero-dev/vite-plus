@@ -280,6 +280,15 @@ export type FormatterIgnoreResult =
   /** The file is outside the workspace root, where the formatter does not look. */
   | { status: 'outside-root' };
 
+/**
+ * Whether `pattern`, a path from the workspace root with `/` separators,
+ * leaves the root: through `..`, or on Windows to another drive, for which
+ * `path.relative` returns an absolute path.
+ */
+export function isOutsideRoot(pattern: string, platformPath: path.PlatformPath = path): boolean {
+  return pattern === '..' || pattern.startsWith('../') || platformPath.isAbsolute(pattern);
+}
+
 function findViteConfig(dir: string): string | undefined {
   return VITE_CONFIG_FILES.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
 }
@@ -307,7 +316,7 @@ export function ignoreInFormatter(
   const configFile = path.relative(cwd, configPath ?? path.join(root, 'vite.config.ts'));
   const pattern = path.relative(root, path.resolve(cwd, typesFile)).split(path.sep).join('/');
   // The formatter rejects `..` in `ignorePatterns`.
-  if (pattern === '..' || pattern.startsWith('../') || path.isAbsolute(pattern)) {
+  if (isOutsideRoot(pattern)) {
     return { status: 'outside-root' };
   }
   if (configPath === undefined) {

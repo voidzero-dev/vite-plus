@@ -12,9 +12,13 @@ API_URL="https://example.com
 '`
 
 
-## `vp dotenv init --no-interactive`
+## `vpt write-file .env.example 'API_URL=https://example.com
+'`
 
-varlock cannot parse the schema and writes a new one, so init puts the file back and fails
+
+## `vp dotenv init`
+
+without --no-interactive, varlock still asks nothing over a schema; it cannot parse this one and writes a new one, so init puts the file back and fails
 
 **Exit code:** 1
 
@@ -24,7 +28,7 @@ varlock cannot parse the schema and writes a new one, so init puts the file back
 Unable to parse 📂 <workspace>/app/.env.schema
 This file will be skipped.
 
-Your new .env.schema file has been created:
+Your .env.example has been used to generate your new .env.schema:
 📂 <workspace>/app/.env.schema
 
 Agent setup instructions:
@@ -47,7 +51,8 @@ Advanced setup:
 - If user wants to load secrets from external sources, help install and configure plugins - see https://varlock.dev/guides/plugins/
 - If user has any sensitive values in plaintext, can use local encryption, see https://varlock.dev/guides/local-encryption/
 
-error: varlock could not parse .env.schema and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above, which are about the new schema. Fix the file, then run `vp dotenv init` again. `vp dotenv check` shows the parse error.
+- left .env.example in place (no destructive prompts) - confirm with user and remove for them
+error: varlock could not parse .env.schema and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above about a new schema: Vite+ discarded it. Fix the file, then run `vp dotenv init` again. `vp dotenv check` shows the parse error.
 ```
 
 ## `vpt print-file .env.schema`
@@ -59,6 +64,14 @@ unchanged
 # ---
 
 API_URL="https://example.com
+```
+
+## `vpt print-file .env.example`
+
+kept: an interactive varlock init would offer to delete it
+
+```
+API_URL=https://example.com
 ```
 
 ## `vpt write-file .env.schema '# @defaultSensitive=false

@@ -237,11 +237,17 @@ function readFileIfExists(file: string): Buffer | undefined {
  * the project for it, and points out what it would set differently. When
  * `varlock init` replaces a schema that it cannot parse, Vite+ puts the
  * original back and fails.
+ *
+ * `originalSchema` holds the bytes of the schema before the run. `options`
+ * must keep varlock from prompting when there is one (`buildVarlockInvocation`).
  */
-async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
+async function runInit(
+  options: RunCommandOptions,
+  varlock: VarlockPackage,
+  originalSchema: Buffer | undefined,
+): Promise<number> {
   const { cwd } = options;
   const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
-  const originalSchema = readFileIfExists(schemaFile);
   const hadSchema = originalSchema !== undefined;
   const { exitCode } = await runCommand(options);
   // `varlock init` skips a schema that it cannot parse and writes a new one
@@ -249,7 +255,7 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
   if (hadSchema && !readFileIfExists(schemaFile)?.equals(originalSchema)) {
     fs.writeFileSync(schemaFile, originalSchema);
     errorMsg(
-      `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above, which are about the new schema. Fix the file, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
+      `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above about a new schema: Vite+ discarded it. Fix the file, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
     );
     return 1;
   }
@@ -325,7 +331,6 @@ async function main(): Promise<number> {
   const args = unwrapCliParseOutcome(parseDotenvArgs(process.argv.slice(3)));
   const cwd = process.cwd();
   const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
-  const invocation = buildVarlockInvocation(args, fs.existsSync(schemaFile));
 
   // Without a schema, varlock loads an empty config and every command
   // succeeds, so a misplaced `check` or `scan` would pass without checking.
@@ -379,6 +384,10 @@ async function main(): Promise<number> {
     warnMsg(versionWarning);
   }
 
+  // Read after `vp add`, which `init` may run: whether varlock may prompt and
+  // what `runInit` restores both follow from this one read.
+  const originalSchema = args.command === 'init' ? readFileIfExists(schemaFile) : undefined;
+  const invocation = buildVarlockInvocation(args, originalSchema !== undefined);
   const options = {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
@@ -389,7 +398,7 @@ async function main(): Promise<number> {
 
   if (invocation.output === 'inherit') {
     if (args.command === 'init') {
-      return runInit(options, varlock);
+      return runInit(options, varlock, originalSchema);
     }
     return (await runCommand(options)).exitCode;
   }
