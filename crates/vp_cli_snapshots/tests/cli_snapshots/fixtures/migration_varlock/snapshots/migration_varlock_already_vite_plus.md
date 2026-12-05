@@ -35,7 +35,7 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • Dependencies:
     vite   → <version>
-• varlock setup migrated to Vite+ (`vp dotenv`)
+• varlock setup migrated to Vite+ (`vp dotenv`): run `vp dotenv init` next to .env.schema to set up its types file
 ```
 
 ## `vpt print-file vite.config.ts`
