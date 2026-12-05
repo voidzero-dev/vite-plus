@@ -44,6 +44,18 @@ static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(||
     ))
     .unwrap()
 });
+// Rolldown prints this advisory when JavaScript callbacks take most of the
+// measured build time, as the declaration plugin's compiler startup can on a
+// loaded runner. Remove the complete known block, not other diagnostics.
+static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?m)^\[PLUGIN_TIMINGS\] JavaScript callbacks ran for <duration> of the <duration> build \(\d+%\)\.\n",
+        r"\n[ \t]*total[ \t]+%build[ \t]+calls[ \t]+avg[ \t]+max[ \t]+callback\n",
+        r"(?:[ \t]*<duration>[ \t]+\d+%[ \t]+\d+[ \t]+<duration>[ \t]+<duration>[ \t]+[^\n]+\n)+",
+        r"\nLearn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
+    ))
+    .unwrap()
+});
 // Only v-prefixed versions are masked: tool and runtime banners all print
 // that form (`vite v7.3.2`, `vp v0.2.2`, `Node.js v24.18.0`) and churn on
 // every dep bump, while bare semver literals (`app-1.0.0.tgz`,
@@ -610,6 +622,7 @@ pub fn redact_output(
     output = DURATION_RE.replace_all(&output, "<duration>").into_owned();
     output = VITEST_TIMING_RE.replace_all(&output, "$1 (<timing>)").into_owned();
     output = VITEST_TRANSFORM_CACHE_HINT_RE.replace_all(&output, "").into_owned();
+    output = ROLLDOWN_BUNDLER_TIMINGS_RE.replace_all(&output, "").into_owned();
 
     // Redact semver-shaped versions (bundled tool versions, Node versions).
     output = VERSION_RE.replace_all(&output, "<version>").into_owned();
