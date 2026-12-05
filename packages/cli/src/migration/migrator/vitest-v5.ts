@@ -17,7 +17,7 @@ import {
 } from 'verkit';
 import { isScalar, parseDocument, visit } from 'yaml';
 
-import { GitignoreMatcher, isDirectoryGitignored } from '../../../binding/index.js';
+import { isDirectoryGitignored } from '../../../binding/index.js';
 import cliPackage from '../../../package.json' with { type: 'json' };
 import type { WorkspaceInfoOptional } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -42,6 +42,7 @@ import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
 import { findVitestV5ConfigEntries, resolveVitestV5TestModes } from '../vitest-v5/scopes.ts';
 import { hasVitestV5SourceUsage, migrateVitestV5Source } from '../vitest-v5/source.ts';
 import { migrateWebdriverioDependencies } from '../vitest-v5/webdriverio.ts';
+import { createGitignoreMatcher } from './source-scan.ts';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -132,11 +133,7 @@ function dependency(pkg: JsonObject, name: string): string | undefined {
 
 function filesInProject(directory: string): Array<string> {
   const files: Array<string> = [];
-  const ignoreRoot = findGitRoot(directory) ?? directory;
-  // The workspace includes an ignored package explicitly, so scan all of it.
-  const matcher = isDirectoryGitignored(ignoreRoot, directory)
-    ? undefined
-    : new GitignoreMatcher(ignoreRoot);
+  const matcher = createGitignoreMatcher(directory);
   const walk = (current: string) => {
     if (current !== directory && fs.existsSync(path.join(current, 'package.json'))) {
       return;
