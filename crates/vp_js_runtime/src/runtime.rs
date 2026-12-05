@@ -202,7 +202,7 @@ async fn resolve_signed_shasums(
 ) -> Result<String, Error> {
     match download_text(&signature.url).await {
         Ok(signed) => {
-            let file = vp_shared::redact_url_credentials(&signature.url);
+            let file = release_file_name(version, &signature.url);
             crate::pgp_verify::verify_signed_shasums(signed, &file).await
         }
         Err(clearsigned_error) if signature.required => {
@@ -229,14 +229,16 @@ async fn resolve_detached_shasums(
     version: &str,
     clearsigned_error: Error,
 ) -> Result<String, Error> {
-    let detached_url = vp_shared::redact_url_credentials(&signature.detached_url);
-    tracing::debug!("{clearsigned_error}; verifying the detached signature {detached_url} instead");
+    let detached_file = release_file_name(version, &signature.detached_url);
+    tracing::debug!(
+        "{clearsigned_error}; verifying the detached signature {detached_file} instead"
+    );
 
     let (shasums, detached) =
         tokio::join!(download_bytes(plain_url), download_bytes(&signature.detached_url));
     match (shasums, detached) {
         (Ok(shasums), Ok(detached)) => {
-            crate::pgp_verify::verify_detached_shasums(shasums, detached, &detached_url).await
+            crate::pgp_verify::verify_detached_shasums(shasums, detached, &detached_file).await
         }
         (shasums, detached) => Err(Error::SignedShasumsUnavailable {
             version: version.into(),
@@ -247,6 +249,20 @@ async fn resolve_detached_shasums(
             ]),
         }),
     }
+}
+
+/// Name a release file in diagnostics as `v<version>/<file>`, for example
+/// `v22.13.1/SHASUMS256.txt.asc`.
+///
+/// A private mirror can carry an access token in its URL path, so errors and
+/// logs name the file without the mirror URL.
+fn release_file_name(version: &str, url: &str) -> Str {
+    vt_str::format!("v{version}/{}", url_file_name(url))
+}
+
+/// Return the last path segment of a URL.
+fn url_file_name(url: &str) -> &str {
+    url.rsplit_once('/').map_or(url, |(_, file)| file)
 }
 
 /// Format each failed download as an indented `<file>: <cause>` line.
@@ -261,7 +277,7 @@ fn format_download_failures<'a>(
     let mut lines = String::new();
     for (url, error) in downloads {
         let Some(error) = error else { continue };
-        let file = url.rsplit_once('/').map_or(url, |(_, file)| file);
+        let file = url_file_name(url);
         let cause = match error {
             Error::DownloadFailed { reason, .. } => reason,
             other => other.to_string().into(),
@@ -2781,7 +2797,7 @@ mod tests {
         let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
 
         assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
-        assert!(error.to_string().contains("SHASUMS256.txt.asc"), "{error}");
+        assert!(error.to_string().contains("for v22.13.1/SHASUMS256.txt.asc:"), "{error}");
         plain.assert_hits_async(0).await;
         detached.assert_hits_async(0).await;
     }
@@ -2798,7 +2814,7 @@ mod tests {
         let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
 
         assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
-        assert!(error.to_string().contains("SHASUMS256.txt.sig"), "{error}");
+        assert!(error.to_string().contains("for v22.13.1/SHASUMS256.txt.sig:"), "{error}");
     }
 
     #[tokio::test]
@@ -2852,6 +2868,30 @@ mod tests {
         assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
         plain.assert_hits_async(1).await;
         detached.assert_hits_async(0).await;
+    }
+
+    /// A private mirror can carry an access token in its path. A proxy block
+    /// page served with HTTP 200 fails verification, and the error names the
+    /// file without the mirror URL.
+    #[tokio::test]
+    async fn test_signature_error_hides_mirror_path() {
+        let server = httpmock::MockServer::start_async().await;
+        let prefix = "/DEMO_TOKEN/org/repo/generic/node";
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path(format!("{prefix}/v{SIGNED_VERSION}/SHASUMS256.txt.asc"));
+                then.status(200).body("<html>Blocked by proxy</html>");
+            })
+            .await;
+
+        let base_url = format!("{}{prefix}", server.base_url());
+        let error = resolve_release_shasums(&base_url, false).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("for v22.13.1/SHASUMS256.txt.asc:"), "{message}");
+        assert!(!message.contains("DEMO_TOKEN"), "{message}");
     }
 
     /// Serves [`SIGNED_ARCHIVE`] from a mock server and requires its signature,

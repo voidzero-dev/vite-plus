@@ -60,7 +60,9 @@ const UNTRUSTED_SIGNATURE: &str = "signature does not match a trusted Node.js re
 ///
 /// On success returns the verified plaintext (the `SHASUMS256.txt` content that
 /// was actually signed), which the caller then parses for the archive hash.
-/// `file` names the signature in the error, for example its URL.
+/// `file` names the signature in the error, for example
+/// `v22.13.1/SHASUMS256.txt.asc`. Do not pass a mirror URL: its path can hold
+/// an access token.
 ///
 /// Runs on a blocking thread because parsing the keyring on first use and
 /// verifying the signature are CPU-bound.
@@ -83,7 +85,7 @@ pub async fn verify_signed_shasums(signed_armor: String, file: &str) -> Result<S
 ///
 /// On success returns the verified `SHASUMS256.txt` content, which the caller
 /// then parses for the archive hash. `file` names the signature in the error,
-/// for example its URL.
+/// for example `v22.13.1/SHASUMS256.txt.sig`, as in [`verify_signed_shasums`].
 ///
 /// Runs on a blocking thread for the same reason as [`verify_signed_shasums`].
 ///
