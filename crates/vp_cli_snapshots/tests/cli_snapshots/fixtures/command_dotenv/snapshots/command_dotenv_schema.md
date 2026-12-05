@@ -33,7 +33,7 @@ the required secret has no value
 ## `vp dotenv check`
 
 ```
-pass: Found no errors in 2 config items (2 have a value)
+pass: Found no errors in 2 config items (2 have a value), loaded from .env.schema, .env.local
 ```
 
 ## `vp dotenv print`

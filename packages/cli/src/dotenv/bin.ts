@@ -17,11 +17,15 @@ import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
+import { ignoreInFormatter, includeInTsconfig } from './project-setup.ts';
 import {
   adoptViteSchemaHeader,
   currentEnvVariable,
+  itemsSensitiveByDefault,
+  removeExamplePlaceholder,
   servesClientApp,
   setsCurrentEnv,
+  typesFilePath,
 } from './schema-header.ts';
 import type { InstallField, VarlockPackage } from './varlock.ts';
 import {
@@ -113,9 +117,33 @@ async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | un
 }
 
 /**
+ * Set up the types file that the schema generates: in the type-check, and out
+ * of the formatter, because varlock rewrites it in its own style on every load.
+ */
+function setUpTypesFile(cwd: string, typesFile: string) {
+  const tsconfig = includeInTsconfig(cwd, typesFile);
+  if (tsconfig !== undefined) {
+    log(
+      `Added ${typesFile} to the \`include\` of ${tsconfig}, so TypeScript applies the ENV types.`,
+    );
+  }
+  const formatter = ignoreInFormatter(cwd, typesFile);
+  if (formatter.status === 'added') {
+    log(
+      `Added ${typesFile} to \`fmt.ignorePatterns\` in ${formatter.configFile}, because varlock rewrites it on every load.`,
+    );
+  } else if (formatter.status === 'manual') {
+    warnMsg(
+      `Add ${typesFile} to \`fmt.ignorePatterns\` in ${formatter.configFile ?? 'vite.config.ts'}, so that \`vp check\` does not report the format of the file that varlock generates.`,
+    );
+  }
+}
+
+/**
  * Run `varlock init`, then adapt a new schema to Vite: `import.meta.env`
  * types stay with `vite/client`, and in a project with a client app only
- * `VITE_*` variables are public by default. One load writes the types.
+ * `VITE_*` variables are public by default. The `EXAMPLE_ITEM` placeholder of
+ * `varlock init` goes. One load writes the types.
  */
 async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
   const { cwd } = options;
@@ -131,7 +159,8 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     readScripts(path.join(cwd, 'package.json')),
     fs.existsSync(path.join(cwd, 'index.html')),
   );
-  const adopted = adoptViteSchemaHeader(schema, { inferVitePrefix: clientApp });
+  const withoutPlaceholder = removeExamplePlaceholder(schema);
+  const adopted = adoptViteSchemaHeader(withoutPlaceholder, { inferVitePrefix: clientApp });
   if (adopted !== schema) {
     fs.writeFileSync(schemaFile, adopted);
     // Write the types again, so that the editor has them before the first `vp dev`.
@@ -140,12 +169,26 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
       env: options.envs,
       stdio: 'ignore',
     });
-    if (adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')) {
-      passMsg(
-        "Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.",
+  }
+  if (withoutPlaceholder !== schema) {
+    log('Removed the `EXAMPLE_ITEM` placeholder that `varlock init` writes.');
+  }
+  if (adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')) {
+    passMsg(
+      "Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.",
+    );
+    const sensitive = itemsSensitiveByDefault(adopted, 'VITE_');
+    if (sensitive.length > 0) {
+      log(
+        `These items are sensitive now, so Vite+ keeps them out of client code and masks them in logs: ${sensitive.join(', ')}.`,
       );
     }
   }
+  const typesFile = typesFilePath(adopted);
+  if (typesFile !== undefined) {
+    setUpTypesFile(cwd, typesFile);
+  }
+  log(`Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`);
   return 0;
 }
 

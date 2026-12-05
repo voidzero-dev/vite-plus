@@ -192,6 +192,20 @@ describe('formatCheckPassMessage', () => {
     );
     expect(formatCheckPassMessage(undefined)).toBe('Found no errors in the env config');
   });
+
+  it('lists the loaded files in load order', () => {
+    const sources = [
+      { type: 'container', enabled: true },
+      { type: 'overrides', path: '.env.production.local', enabled: true },
+      { type: 'values', path: '.env.production', enabled: true },
+      { type: 'values', path: '.env.staging', enabled: false },
+      { type: 'values', path: '.env', enabled: true },
+      { type: 'schema', path: '.env.schema', enabled: true },
+    ];
+    expect(formatCheckPassMessage({ config: { A: { value: 1 } }, sources })).toBe(
+      'Found no errors in 1 config item (1 has a value), loaded from .env.schema, .env, .env.production, .env.production.local',
+    );
+  });
 });
 
 describe('withVarlockDefaults', () => {
