@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { findRetainedVitestPackages, isDirectoryGitignored } from '../../../binding/index.js';
+import {
+  findRetainedVitestPackages,
+  GitignoreMatcher,
+  isDirectoryGitignored,
+} from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { findGitRoot } from '../../utils/git.ts';
@@ -228,6 +232,19 @@ const VITEST_SCAN_SKIP_DIRS = new Set([
 ]);
 
 /**
+ * Match the `.gitignore` rules that apply under `directory`, rooted at the Git root
+ * so that a workspace package inherits the repository's rules. Returns undefined
+ * when the rules ignore `directory` itself: a workspace can include an ignored
+ * package explicitly, and then all of its files count.
+ */
+export function createGitignoreMatcher(directory: string): GitignoreMatcher | undefined {
+  const ignoreRoot = findGitRoot(directory) ?? directory;
+  return isDirectoryGitignored(ignoreRoot, directory)
+    ? undefined
+    : new GitignoreMatcher(ignoreRoot);
+}
+
+/**
  * Detect whether a package uses vitest's browser mode.
  *
  * Upstream `@vitest/browser` injects `optimizeDeps.include` entries of the form
@@ -266,35 +283,16 @@ export function sourceTreeMatches(
     matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
     skipDirs?: ReadonlySet<string>;
     /**
-     * Skip directories that repository-owned `.gitignore` files exclude. The
-     * check is rooted at the Git root, so workspace packages inherit the
-     * repository root's ignore rules; projects without `.gitignore` files are
-     * unaffected. Off by default: retention scans read build output and
-     * vendored trees even when Git ignores them, because those files can still
-     * load the package's dependencies. Detection (`vp migrate` hints and
-     * prompts) opts in.
+     * Skip directories that `.gitignore` files exclude, such as vendored
+     * `bower_components`. Leave it off for dependency retention: ignored build
+     * output can still load a dependency.
      */
     skipGitignoredDirs?: boolean;
   } = {},
 ): boolean {
   const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
   const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
-  // Fail open: without usable ignore rules, keep scanning instead of missing a
-  // use. `is_directory_gitignored` reads repository-owned `.gitignore` files
-  // only, so results are identical for every contributor.
-  const ignoreRoot = options.skipGitignoredDirs
-    ? (findGitRoot(projectPath) ?? projectPath)
-    : undefined;
-  const isGitignored = (dir: string): boolean => {
-    if (ignoreRoot === undefined) {
-      return false;
-    }
-    try {
-      return isDirectoryGitignored(ignoreRoot, dir);
-    } catch {
-      return false;
-    }
-  };
+  const gitignore = options.skipGitignoredDirs ? createGitignoreMatcher(projectPath) : undefined;
   function scanDir(dir: string, isRoot: boolean): boolean {
     let entries: Array<fs.Dirent>;
     try {
@@ -311,18 +309,16 @@ export function sourceTreeMatches(
     ) {
       return false;
     }
+    const names = entries
+      .filter((entry) => entry.isDirectory() && !skipDirs.has(entry.name))
+      .map((entry) => entry.name);
+    const directories = new Set(
+      gitignore ? gitignore.unignoredChildDirectories(dir, names) : names,
+    );
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) {
-          continue;
-        }
-        // Check before descending: a negation cannot re-include an ignored
-        // parent directory, matching Git's own descent.
-        if (isGitignored(entryPath)) {
-          continue;
-        }
-        if (scanDir(entryPath, false)) {
+        if (directories.has(entry.name) && scanDir(entryPath, false)) {
           return true;
         }
       } else if (

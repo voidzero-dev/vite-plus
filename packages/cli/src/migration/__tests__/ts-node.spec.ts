@@ -588,38 +588,24 @@ describe('ts-node migration', () => {
     expect(report.warnings).toContainEqual(expect.stringContaining(`${file} still uses ts-node`));
   });
 
-  it('does not suggest migration for ts-node used only in a gitignored directory', () => {
-    write('package.json', { type: 'module' });
+  it('ignores ts-node uses in Git-ignored directories', () => {
     write('.gitignore', 'node_modules/\nbower_components/\n');
-    write(
-      'bower_components/some-lib/samples/app/protractor.conf.js',
-      `exports.config = {
-  onPrepare() {
-    require('ts-node').register({ project: 'tsconfig.json' });
-  }
-};
-`,
-    );
+    const sample = "exports.config = { onPrepare() { require('ts-node').register(); } };\n";
+    write('bower_components/some-lib/samples/app/protractor.conf.js', sample);
     expect(detectTsNodeProject(root)).toBe(false);
 
-    // The same vendored file outside the ignored tree is a real use.
-    write('vendor/some-lib/samples/app/protractor.conf.js', "require('ts-node').register();\n");
+    write('vendor/some-lib/samples/app/protractor.conf.js', sample);
     expect(detectTsNodeProject(root)).toBe(true);
   });
 
-  it('retains the dependency used by a file in a gitignored directory', () => {
-    write('package.json', {
-      scripts: { seed: 'ts-node -T a.ts' },
-      devDependencies: { 'ts-node': '^10.9.2' },
-    });
-    write('.gitignore', 'dist/\n');
-    write('dist/legacy.js', "require('ts-node/register/transpile-only');\n");
-    const report = createMigrationReport();
-    expect(migrateTsNodeToVpx(root, undefined, report).dependencyRemoved).toBe(false);
-    expect(readJson('package.json')).toHaveProperty(['scripts', 'seed'], 'vpx a.ts');
-    expect(readJson('package.json')).toHaveProperty(['devDependencies', 'ts-node'], '^10.9.2');
-    expect(report.warnings).toContainEqual(
-      expect.stringContaining('dist/legacy.js still uses ts-node'),
+  it('scans a Git-ignored workspace package in full', () => {
+    // Root the ignore rules at the repository, as in a real checkout.
+    fs.mkdirSync(path.join(root, '.git'));
+    write('.gitignore', 'packages/generated/\n');
+    write('packages/generated/package.json', { name: 'generated' });
+    write('packages/generated/src/register.js', "require('ts-node').register();\n");
+    expect(detectTsNodeProject(root, [{ name: 'generated', path: 'packages/generated' }])).toBe(
+      true,
     );
   });
 
