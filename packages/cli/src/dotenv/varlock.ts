@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-import { satisfies } from 'verkit';
+import { isRangeSubset, normalizeRange, satisfies } from 'verkit';
 
 import type { DotenvArgs } from '../../binding/index.js';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
@@ -221,6 +221,24 @@ function loadedFiles(graph: JsonObject): Array<string> {
 }
 
 /**
+ * The warning for `--env <name>` when varlock loaded neither `.env.<name>` nor
+ * `.env.<name>.local`: varlock accepts any name, so a typo passes silently.
+ */
+export function unmatchedEnvWarning(
+  graph: JsonObject | undefined,
+  env: string,
+): string | undefined {
+  if (!graph) {
+    return undefined;
+  }
+  const names = new Set([`.env.${env}`, `.env.${env}.local`]);
+  if (loadedFiles(graph).some((file) => names.has(path.basename(file)))) {
+    return undefined;
+  }
+  return `varlock loaded no .env.${env} or .env.${env}.local file for \`--env ${env}\`. Check the environment name.`;
+}
+
+/**
  * The pass line of `vp dotenv check`, from the `json-full` graph: the number
  * of config items, how many of them have a value, and the files that varlock
  * loaded, which show the environment that the check covered. A schema can
@@ -371,6 +389,26 @@ export function moveVarlockToDependencies(packageJson: JsonObject, from: Install
 /** The error for a project with a schema and no varlock dependency. */
 export function missingVarlockMessage(projectDir: string): string {
   return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with \`${addVarlockCommand()}\`.`;
+}
+
+/**
+ * The warning for a `varlock` range in a `package.json` that allows versions
+ * outside the range this vite-plus supports, or `undefined`. A range that is
+ * not semver, such as `workspace:*` or `catalog:`, is not checked.
+ */
+export function varlockRangeWarning(
+  range: string,
+  file: string,
+  supported: string = supportedVarlockRange(),
+): string | undefined {
+  try {
+    if (!normalizeRange(range) || isRangeSubset(range, supported)) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return `varlock ${range} in ${file} allows versions that this version of Vite+ does not support (${supported}). Run \`${addVarlockCommand()}\`.`;
 }
 
 /** A warning when the project's varlock is outside the range that Vite+ supports. */

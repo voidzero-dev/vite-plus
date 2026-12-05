@@ -47,6 +47,7 @@ import {
   parseLoadOutput,
   renderMaskedValues,
   supportedVarlockRange,
+  unmatchedEnvWarning,
   varlockDependencyField,
   varlockVersionWarning,
   withVarlockDefaults,
@@ -342,6 +343,10 @@ async function main(): Promise<number> {
   const values = parseLoadOutput(stdout.toString('utf8'));
   if (invocation.output === 'check') {
     passMsg(formatCheckPassMessage(values));
+    const envWarning = args.env ? unmatchedEnvWarning(values, args.env) : undefined;
+    if (envWarning !== undefined) {
+      warnMsg(envWarning);
+    }
     return 0;
   }
   if (!values) {
