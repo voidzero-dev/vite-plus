@@ -343,7 +343,8 @@ export function validationGuardPlugin(
           ),
       });
       if (warning !== undefined) {
-        config.logger.warn(warning, { timestamp: true });
+        // Like Vite, timestamp only the logs of a server, not build output.
+        config.logger.warn(warning, { timestamp: config.command === 'serve' });
       }
     },
   };
@@ -374,7 +375,7 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
       if (removed.length > 0) {
         config.logger.warn(
           `Removed values that varlock treats as sensitive from import.meta.env: ${removed.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.`,
-          { timestamp: true },
+          { timestamp: config.command === 'serve' },
         );
       }
     },
