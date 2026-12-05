@@ -786,12 +786,11 @@ fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
 }
 
 fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain::Manifest> {
-    let manifest_path =
-        if let Some(bin_js) = crate::js_executor::JsExecutor::resolve_local_vite_plus(cwd) {
-            bin_js.parent()?.join("toolchain.json")
-        } else {
-            crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
-        };
+    let manifest_path = if let Some(bin_js) = vp_shared::resolve_local_vite_plus(cwd) {
+        bin_js.parent()?.join("toolchain.json")
+    } else {
+        crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
+    };
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 

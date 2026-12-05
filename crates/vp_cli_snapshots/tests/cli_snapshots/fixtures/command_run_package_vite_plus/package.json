@@ -1,0 +1,13 @@
+{
+  "name": "command-run-package-vite-plus",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:model": "vp -C packages/model build"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@11.24.0"
+}
