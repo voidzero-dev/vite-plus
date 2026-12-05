@@ -49,8 +49,14 @@ When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` 
 
 `vp dotenv init` then adapts the new schema that `varlock init` writes:
 
-- `@generateTsTypes(path=env.d.ts)` gets `importMetaEnv=none`, which leaves `import.meta.env` to Vite's own types, because Vite exposes only `VITE_*` variables there. The generated file still types `ENV` from `varlock/env`. Add it to the `include` of `tsconfig.json`.
-- In a project that serves or builds a client app with Vite (a `vp dev`, `vp build`, `vp preview`, or `vite` script, or an `index.html`), `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`, so that only `VITE_*` variables are public by default, as in Vite.
+- The `EXAMPLE_ITEM` placeholder that `varlock init` writes is removed.
+- `@generateTsTypes(path=env.d.ts)` gets `importMetaEnv=none`, which leaves `import.meta.env` to Vite's own types, because Vite exposes only `VITE_*` variables there. The generated file still types `ENV` from `varlock/env`.
+- In a project that serves or builds a client app with Vite (a `vp dev`, `vp build`, `vp preview`, or `vite` script, or an `index.html`), `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`, so that only `VITE_*` variables are public by default, as in Vite. `init` lists the items that this makes sensitive.
+
+It also sets up the generated types file:
+
+- When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types.
+- `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. When `fmt` is not an object literal that `init` can edit, it prints a warning instead, and you add the pattern yourself.
 
 A server without a client bundle, such as an Express or egg app, keeps `@defaultSensitive=false`, so only the variables that you mark `@sensitive` are secrets. Run its commands through [`vp dotenv exec`](#vp-dotenv-exec).
 
@@ -78,12 +84,12 @@ A schema is a `.env` file with JSDoc-style comments. The comment blocks at the t
 
 Common root decorators:
 
-| Decorator                                               | Meaning                                                                                                                                                                  |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@defaultSensitive=inferFromPrefix('VITE_')`            | The rule of Vite: `VITE_*` is public, everything else is sensitive. `vp dotenv init` writes it.                                                                          |
-| `@defaultSensitive=false`                               | Every variable is public unless marked `@sensitive`. Use `true` to make every variable sensitive.                                                                        |
-| `@currentEnv=$APP_ENV`                                  | The variable that selects the environment, and so which `.env.[env]` files load.                                                                                         |
-| `@generateTsTypes(path='env.d.ts', importMetaEnv=none)` | Write a type declaration for `ENV` from `varlock/env` on every load. Add the file to `tsconfig.json`. `importMetaEnv=none` leaves `import.meta.env` to Vite's own types. |
+| Decorator                                               | Meaning                                                                                                                                                                                                                       |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@defaultSensitive=inferFromPrefix('VITE_')`            | The rule of Vite: `VITE_*` is public, everything else is sensitive. `vp dotenv init` writes it.                                                                                                                               |
+| `@defaultSensitive=false`                               | Every variable is public unless marked `@sensitive`. Use `true` to make every variable sensitive.                                                                                                                             |
+| `@currentEnv=$APP_ENV`                                  | The variable that selects the environment, and so which `.env.[env]` files load.                                                                                                                                              |
+| `@generateTsTypes(path='env.d.ts', importMetaEnv=none)` | Write a type declaration for `ENV` from `varlock/env` on every load. `vp dotenv init` adds the file to the tsconfig `include` and to `fmt.ignorePatterns`. `importMetaEnv=none` leaves `import.meta.env` to Vite's own types. |
 
 Common item decorators:
 
@@ -211,7 +217,7 @@ Create `.env.schema` from the existing `.env` files. See [Quick start](#quick-st
 
 ### `vp dotenv check`
 
-Validate the resolved values against the schema without printing them, which makes it safe in CI logs. On success it prints a `pass:` line. On failure varlock prints the errors and the command exits with a non-zero code:
+Validate the resolved values against the schema without printing them, which makes it safe in CI logs. On success it prints a `pass:` line that names the files it loaded, so you can see which environment it checked. On failure varlock prints the errors and the command exits with a non-zero code:
 
 ```bash
 vp dotenv check
