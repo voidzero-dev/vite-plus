@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft. The first implementation covers local Bingo generators registered in `create.templates`. See [Delivery Plan](#delivery-plan).
+Draft. The first implementation ([PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704)) covers local Bingo generators, by `create.templates` name or by path. See [Delivery Plan](#delivery-plan).
 
 ## Summary
 
@@ -162,17 +162,17 @@ No files changed
 
 Transition repeats the steps that integrate template output and skips one-time decisions about a new project.
 
-| Setup step                                           | Transition                                        |
-| ---------------------------------------------------- | ------------------------------------------------- |
-| Package manager prompt                               | Skipped. The project's package manager applies.   |
-| Target directory prompts, `checkProjectDirExists`    | Replaced by the target and git checks.            |
-| Agent instructions, editor configs                   | Skipped. The template may own these files.        |
-| `create.templates` registration                      | Skipped.                                          |
-| ESLint and Prettier migration                        | Skipped. Run `vp migrate` when you need it.       |
-| `rewriteMonorepoProject`, `rewriteStandaloneProject` | Skipped in the first version. See open questions. |
-| Format                                               | Changed files only, before the summary.           |
-| Install                                              | Only when a `package.json` changed.               |
-| Git init, hooks                                      | Skipped.                                          |
+| Setup step                                           | Transition                                                                                   |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Package manager prompt                               | Skipped. The project's package manager applies.                                              |
+| Target directory prompts, `checkProjectDirExists`    | Replaced by `--directory`, the package around cwd, or a package picker, then the git checks. |
+| Agent instructions, editor configs                   | Skipped. The template may own these files.                                                   |
+| `create.templates` registration                      | Skipped.                                                                                     |
+| ESLint and Prettier migration                        | Skipped. Run `vp migrate` when you need it.                                                  |
+| `rewriteMonorepoProject`, `rewriteStandaloneProject` | Skipped in the first version. See open questions.                                            |
+| Format                                               | Changed files only, before the summary.                                                      |
+| Install                                              | Only when a `package.json` changed.                                                          |
+| Git init, hooks                                      | Skipped.                                                                                     |
 
 ## Generator Contract
 
@@ -209,7 +209,7 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 
 - **Infer the mode like Bingo.** A `.git` directory says nothing about intent, and the inferred transition overwrote a root `package.json` in testing.
 - **A restore-based `--dry-run`.** Running the generator and restoring afterward writes files, and gitignored output cannot be restored. A real dry run needs Bingo's `produceTemplate`, which computes the creation in memory. That needs generator cooperation, so it moves to a later step.
-- **Run npm generators through `vp dlx`.** It works for setup, but transition benefits from a lockfile-pinned generator version. Installed generators already work through `./node_modules/<name>`.
+- **Run npm generators through `vp dlx`.** It works for setup, but transition benefits from a lockfile-pinned generator version. Installed generators with a JavaScript `bin` already work through `./node_modules/<name>`.
 
 ## Delivery Plan
 
@@ -217,6 +217,11 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 2. npm package names in `create.templates`, resolved to the installed package or run through `vp dlx`, with a compiled `bin` for published generators. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today.
 3. Re-run `rewriteMonorepoProject` for monorepo package targets, gated by a test that a second transition reports no changes.
 4. `--dry-run` through `produceTemplate` for generators that opt in.
+5. A shared generator runner. Each generator copies about 140 lines of argument and mode handling from the starter's `bin/index.ts`, and declares each option twice: in the `parseArgs` table and in the zod schema. An option that the table omits fails with `Unknown option`. A helper such as `runGenerator(template)` from `vite-plus` can derive the command-line options from the schema and pass Bingo's refinements and config files, which the starter's transition path does not pass today. Generators then get fixes through a `vite-plus` update instead of a copy. The helper adds a public API, so its name and location need a decision.
+6. A transition test in the starter: `src/template.test.ts` calls `produceTemplate(template, { mode: 'transition', options })` and checks which files a transition writes. The test shows template authors the `produce()` / `setup()` split.
+7. Template author docs for Bingo's `transition()` hook, `previously` for renamed and deleted files, and options passed after `--`, which `vp create` does not store between runs.
+8. A record of the generator and options that created each package. Without it, any generator applies to any package, and a maintainer runs one command for each package. With the record, `--all` or repeated `--directory` can update every package that a generator created. The location of the record (the package's `package.json` or `create.templates`) is open. The record also answers Open Question 2 and removes the limit in [Options Between Runs](#options-between-runs).
+9. Full recovery from Bingo's fork path. A generator built on Bingo's CLI can still reach that path. The `pre-push` hook and the HEAD check stop the push, but Bingo has already amended HEAD and can delete local tags. The error suggests `git reset --soft <sha>`, which leaves the generator output staged. Record the refs before the run (`git for-each-ref`), restore moved and deleted refs, and restore HEAD and the work tree from the snapshot.
 
 ## Open Questions
 

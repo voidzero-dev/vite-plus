@@ -18,7 +18,11 @@ struct CreateCliArgs {
     #[arg(value_name = "TEMPLATE", help = "Builtin, local, or remote template name")]
     template: Option<String>,
 
-    #[arg(long, value_name = "DIR", help = "Target directory for the generated project")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Target directory (with --transition: the package to update)"
+    )]
     directory: Option<String>,
 
     #[arg(
