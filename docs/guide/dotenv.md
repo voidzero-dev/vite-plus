@@ -54,13 +54,13 @@ When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` 
 - In a project that serves or builds a client app with Vite (a `vp dev`, `vp build`, `vp preview`, or `vite` script, or an `index.html`), `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`, so that only `VITE_*` variables are public by default, as in Vite. `init` lists the items that this makes sensitive.
 - When the project already has an `env.d.ts` that varlock did not generate, such as the one of create-vue, the types go to `env.varlock.d.ts` instead, so your file stays as it is.
 
-It also sets up the generated types file, and writes it with `varlock codegen`, which reads the schema without resolving any value:
+It also writes the generated types file with `varlock codegen`, which reads the schema without resolving any value, and sets the file up. When `varlock codegen` writes no file, `init` skips the setup and prints a warning.
 
 - When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types. When the tsconfig inherits `include` through `extends` or lists its files in `files`, `init` cannot tell, and asks you to check.
 - `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. In a workspace package, the setting belongs in the root config, which keeps the format settings of every package, so `init` prints the pattern to add there, relative to the root. When `fmt` is not an object literal that `init` can edit, it prints a warning too, and you add the pattern yourself.
 - The edits keep the quotes, indentation, and comments of each file. When an added entry makes a line too long for the formatter, run `vp fmt`.
 
-When the project has env files of an environment, such as `.env.production`, `init` points out that varlock does not load them yet (see [Vite modes](#vite-modes)). For a project that already has `.env.schema`, `vp dotenv init` leaves the schema as it is and sets up its types file. When that file is one of your own, such as the `env.d.ts` of create-vue, `init` leaves it too, and asks you to point `@generateTsTypes(path=...)` at another file, because varlock would replace it. In a client app, `init` also points out a schema that makes every item public.
+When the project has env files of an environment, such as `.env.production`, `init` points out that varlock does not load them yet (see [Vite modes](#vite-modes)). For a project that already has `.env.schema`, `vp dotenv init` leaves the schema as it is and sets up its types file. When varlock cannot parse the schema, `init` keeps your file and fails, and `vp dotenv check` shows the parse error. When the types file is one of your own, such as the `env.d.ts` of create-vue, `init` leaves it too, and asks you to point `@generateTsTypes(path=...)` at another file, because the next `vp dev`, `vp build`, `vp test`, or `vp dotenv check` would replace it. In a client app, `init` also points out a schema that makes every item public.
 
 A server without a client bundle, such as an Express or egg app, keeps `@defaultSensitive=false`, so only the variables that you mark `@sensitive` are secrets. `init` says so. Run its commands through [`vp dotenv exec`](#vp-dotenv-exec).
 
@@ -136,7 +136,7 @@ When you change an env file, `vp dev` restarts and loads the new values. A resta
 
 varlock selects the environment from the `@currentEnv` variable, not from Vite's mode, so `vp build` does not load `.env.production` by itself. Vite still reads `.env.[mode]` files, but the values that varlock resolves override them, because Vite gives the process environment priority, and varlock does not validate them.
 
-To load the files of one environment, add `@currentEnv` and its variable to the schema header, and set the variable for each run:
+To load the files of one environment, add `@currentEnv` to the schema header, declare its variable as an item, and set the variable for each run:
 
 ```env-spec [.env.schema]
 # @defaultSensitive=inferFromPrefix('VITE_')
