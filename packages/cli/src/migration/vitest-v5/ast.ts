@@ -20,7 +20,7 @@ interface Binding {
 type NodeByType = { [Variant in Node as Variant['type']]: Variant };
 type Visitors = { [Type in keyof NodeByType]?: (node: NodeByType[Type]) => void };
 
-function isNode(value: unknown): value is Node {
+export function isNode(value: unknown): value is Node {
   return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
 }
 

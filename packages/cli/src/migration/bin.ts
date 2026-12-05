@@ -301,8 +301,7 @@ async function checkWorkspaceRolldownCompatibility(
     esbuildMinifierPlan,
     (projectPath, index) => {
       progress('Checking esbuild minification', index, projectPath);
-      // The check after the switch reports the compatibility warnings.
-      return checkRolldownCompatibility(projectPath, createMigrationReport());
+      return checkRolldownCompatibility(projectPath);
     },
   );
   // Switch the esbuild minifiers in every project before the worker resolves
@@ -321,15 +320,23 @@ async function checkWorkspaceRolldownCompatibility(
     ]),
   );
   for (const [index, projectPath] of projectPaths.entries()) {
-    progress('Checking config compatibility', index, projectPath);
-    const esbuildMinify = await checkRolldownCompatibility(projectPath, report);
+    // The switch only replaces esbuild minifiers, so a project that resolved
+    // without one before the switch resolves the same after it.
+    const before = beforeSwitch.get(projectPath);
+    let after = before;
+    if (!before || before.esbuild.minifiers.length > 0) {
+      progress('Checking config compatibility', index, projectPath);
+      after = await checkRolldownCompatibility(projectPath);
+    }
+    for (const warning of after?.warnings ?? []) {
+      addMigrationWarning(report, warning);
+    }
     reportEsbuildMinifiers(
       projectPath,
       workspaceInfo.rootDir,
       esbuildMinifierMigrations.get(projectPath),
-      esbuildMinify,
       report,
-      beforeSwitch.get(projectPath),
+      { before: before?.esbuild, after: after?.esbuild },
     );
   }
 }

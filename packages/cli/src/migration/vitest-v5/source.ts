@@ -14,6 +14,7 @@ import {
   memberName,
   isBoolean,
   isRegExp,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { lookupSetting } from '../migrator/shared.ts';
 import type { RewriteResult, SourceOptions } from './ast.ts';
@@ -385,18 +386,6 @@ function looksLikeConstructorMock(editor: SourceEditor, node: CallExpression): b
     );
   }
   return false;
-}
-
-function unwrapTypeExpression(node: Node): Node {
-  while (
-    node.type === 'TSAsExpression' ||
-    node.type === 'TSSatisfiesExpression' ||
-    node.type === 'TSNonNullExpression' ||
-    node.type === 'TSTypeAssertion'
-  ) {
-    node = node.expression;
-  }
-  return node;
 }
 
 /** Recognize a local promise consumed by a later statement without crossing
