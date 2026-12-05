@@ -178,8 +178,7 @@ cli
         }
         // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
         if (merged.dts) {
-          const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
-          merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
+          merged.plugins = [merged.plugins, externalDtsTypeOnlyPlugin()];
         }
         const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
         for (const config of resolvedConfig) {
