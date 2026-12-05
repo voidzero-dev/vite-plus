@@ -216,6 +216,37 @@ impl ShellProfile {
         let env_file = env_dir.join(self.env_file).display().to_string();
         profile_sources_env(content, self.shell(), &env_file, &home.display().to_string())
     }
+
+    /// The indexes of the lines in `content` that source `<env_dir>/<env_file>`
+    /// and that a removal can take without a change to other commands.
+    ///
+    /// A line qualifies when it sources the env file on its own and each other
+    /// command on it names the env file, as in
+    /// `[ -f "$HOME"/.vite-plus/env ] && . "$HOME"/.vite-plus/env`. Block words
+    /// such as `if`, `then` and `fi` can be on the line when the block opens and
+    /// closes on it. A line that continues a command from the line before or onto
+    /// the next line does not qualify. A command that reads a variable from an
+    /// earlier line, such as `. "$vp_env"`, does not qualify.
+    pub(crate) fn env_source_lines(
+        &self,
+        content: &str,
+        env_dir: &Path,
+        home: &Path,
+    ) -> Vec<usize> {
+        let env_file = env_dir.join(self.env_file).display().to_string();
+        let home = home.display().to_string();
+        let shell = self.shell();
+        let mut continued = false;
+        let mut indexes = Vec::new();
+        for (index, line) in content.lines().enumerate() {
+            let continues = continues_on_next_line(line, shell);
+            if !continued && !continues && line_only_sources_env(line, shell, &env_file, &home) {
+                indexes.push(index);
+            }
+            continued = continues;
+        }
+        indexes
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +285,64 @@ fn profile_sources_env(content: &str, shell: Shell, env_file: &str, home: &str) 
         blocks: 0,
     };
     scan.sources(split_shell_words(content, shell), env_file)
+}
+
+/// Whether the command on `line` continues on the next line, after a trailing
+/// backslash, `&&`, `||` or `|`.
+fn continues_on_next_line(line: &str, shell: Shell) -> bool {
+    let tokens = split_shell_words(&vt_str::format!("{line}\n"), shell);
+    !matches!(tokens.last(), Some(ShellToken::Operator('\n')))
+}
+
+/// Whether `line` sources `env_file` on its own, and each other command on it
+/// names `env_file` or holds only block words that open and close on the line.
+fn line_only_sources_env(line: &str, shell: Shell, env_file: &str, home: &str) -> bool {
+    if !profile_sources_env(line, shell, env_file, home) {
+        return false;
+    }
+    let variables = FxHashMap::from_iter([("HOME".to_owned(), vec![home.to_owned()])]);
+    // The blocks that the line opened and did not close yet.
+    let mut blocks = 0_usize;
+    let mut command_start = true;
+    // Whether the current command has words other than block words, and
+    // whether one of these words is `env_file`.
+    let mut has_words = false;
+    let mut names_env_file = false;
+    for token in split_shell_words(line, shell) {
+        let word = match token {
+            ShellToken::Word(word) => word,
+            ShellToken::Operator(_) => {
+                if has_words && !names_env_file {
+                    return false;
+                }
+                command_start = true;
+                has_words = false;
+                names_env_file = false;
+                continue;
+            }
+        };
+        if command_start {
+            match word.plain_text().unwrap_or_default() {
+                "if" | "case" | "for" | "select" | "while" | "until" | "{" | "begin" => {
+                    blocks += 1;
+                    continue;
+                }
+                "fi" | "esac" | "done" | "}" | "end" => {
+                    let Some(open) = blocks.checked_sub(1) else {
+                        return false;
+                    };
+                    blocks = open;
+                    continue;
+                }
+                "then" | "elif" | "else" | "do" if blocks == 0 => return false,
+                text if COMMAND_PREFIXES.contains(&text) => continue,
+                _ => command_start = false,
+            }
+        }
+        has_words = true;
+        names_env_file |= word.expand(&variables).iter().any(|value| same_path(value, env_file));
+    }
+    (names_env_file || !has_words) && blocks == 0
 }
 
 /// The most values that one word or variable keeps, so that a profile cannot
