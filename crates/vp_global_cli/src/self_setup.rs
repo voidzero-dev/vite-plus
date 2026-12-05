@@ -238,7 +238,12 @@ async fn run(
     // Preferences belong to the user, not to that particular binary.
     let configured = externally_owned && config::get_config_path()?.as_path().is_file();
     let reuse_preferences = reuse_preferences && configured;
-    let (node_override, default_mode) = management_choices(in_place || configured)?;
+    let node_override = node_management_override();
+    let default_mode = if in_place || configured || node_override.is_some() {
+        None
+    } else {
+        management_default()?
+    };
     let version = env!("CARGO_PKG_VERSION");
     let registry = std::env::var(env_vars::NPM_CONFIG_REGISTRY)
         .or_else(|_| std::env::var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
@@ -479,15 +484,11 @@ async fn run(
     Ok(binary)
 }
 
-fn management_choices(
-    skip_prompt: bool,
-) -> Result<(Option<config::ShimMode>, Option<config::ShimMode>), Error> {
+fn node_management_override() -> Option<config::ShimMode> {
     let env = EnvConfig::get();
-    let forbidden = env.env_forbidden.then_some(config::ShimMode::SystemFirst);
-    let node_override = forbidden.or_else(|| shim_mode(env.node_manager));
-    let default_mode =
-        if skip_prompt || node_override.is_some() { None } else { management_default()? };
-    Ok((node_override, default_mode))
+    env.env_forbidden
+        .then_some(config::ShimMode::SystemFirst)
+        .or_else(|| shim_mode(env.node_manager))
 }
 
 async fn configure_shell() {
@@ -535,9 +536,6 @@ async fn apply_mode_change(
 
 async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::Config, Error> {
     let dirs = &EnvConfig::get().dirs;
-    let configured = config::get_config_path()?.as_path().try_exists()?;
-    // Let the user cancel before activating vp in this or future shells.
-    let (node_override, default_mode) = management_choices(configured || scope == EnvScope::All)?;
     #[cfg(unix)]
     setup::ensure_vp_link(binary, &dirs.bin).await?;
     if !dirs.config.join("env").as_path().try_exists()? {
@@ -548,10 +546,16 @@ async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::C
     if scope == EnvScope::All {
         return Ok(config::load_config().await?);
     }
-    let mut settings = if configured {
+    let mut settings = if config::get_config_path()?.as_path().try_exists()? {
         config::load_config().await?
     } else {
-        save_management_preferences(node_override, default_mode).await?
+        // An explicit mode change skips the combined prompt. Detect other tools independently.
+        let node_mode = node_management_override().or_else(|| {
+            (!scope.includes_node()
+                && crate::shim::dispatch::find_tool_outside_vite_plus("node").is_some())
+            .then_some(config::ShimMode::SystemFirst)
+        });
+        save_management_preferences(node_mode, None).await?
     };
     // Detect existing system tools before creating shims for unconfigured families.
     setup::initialize_package_manager_shim_modes(binary, &mut settings).await?;
@@ -600,42 +604,8 @@ fn confirm(prompt: &str, default: bool) -> Result<bool, Error> {
     Confirm::with_theme(&ColorfulTheme::default())
         .with_prompt(prompt)
         .default(default)
-        .interact_on(&confirmation_terminal())
+        .interact()
         .map_err(|error| Error::Other(error.to_string().into()))
-}
-
-fn confirmation_terminal() -> console::Term {
-    #[cfg(unix)]
-    if std::env::var(env_vars::VP_EMIT_MILESTONES).as_deref() == Ok("1") {
-        use std::{io, os::fd::AsRawFd};
-
-        // Dialoguer renders and reads in one call. Signal the PTY only after the prompt is visible.
-        #[derive(Debug)]
-        struct PromptOutput {
-            ready: bool,
-        }
-        impl AsRawFd for PromptOutput {
-            fn as_raw_fd(&self) -> std::os::fd::RawFd {
-                io::stderr().as_raw_fd()
-            }
-        }
-        impl io::Write for PromptOutput {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                io::stderr().write(bytes)
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                io::stderr().flush()?;
-                if !self.ready {
-                    vt_pty_terminal_test_client::mark_milestone("confirm:self-setup:ready");
-                    self.ready = true;
-                }
-                Ok(())
-            }
-        }
-        return console::Term::read_write_pair(io::stdin(), PromptOutput { ready: false });
-    }
-    console::Term::stderr()
 }
 
 fn shim_mode(preference: Option<ManagerPreference>) -> Option<config::ShimMode> {

@@ -14,21 +14,19 @@ skip-platforms = ["windows"]
 steps = [{ argv = ["node", "homebrew.mjs"], timeout = 300000 }]
 
 [[case]]
-name = "command_self_setup_homebrew_cancel_mode"
+name = "command_self_setup_homebrew_scoped_mode"
 vp = "global"
 skip-platforms = ["windows"]
-comment = "Cancelling the first management prompt must leave shell profiles and entrypoints untouched."
+comment = "Scoped Homebrew commands run without prompting. They detect other tools once and preserve saved modes."
 steps = [
-  { argv = ["node", "cancel-mode.mjs", "prepare"], snapshot = false },
-  { argv = ["./brew/bin/vp", "env", "off", "node"], envs = [["HOME", "${workspace}/node"], ["VP_HOME", "${workspace}/node/vp"], ["PATH", "${workspace}/system-bin"]], continue-on-failure = true, interactions = [
-    { "expect-milestone" = "confirm:self-setup:ready" },
-    { "write-key" = "ctrl-c" },
-  ] },
-  { argv = ["./brew/bin/vp", "env", "on", "pnpm"], envs = [["HOME", "${workspace}/pnpm"], ["VP_HOME", "${workspace}/pnpm/vp"], ["PATH", "${workspace}/system-bin"]], continue-on-failure = true, interactions = [
-    { "expect-milestone" = "confirm:self-setup:ready" },
-    { "write-key" = "ctrl-c" },
-  ] },
-  ["node", "cancel-mode.mjs", "verify"],
+  { argv = ["node", "scoped-mode.mjs", "prepare"], snapshot = false },
+  { argv = ["./brew/bin/vp", "env", "off", "node"], envs = [["HOME", "${workspace}/node"], ["VP_HOME", "${workspace}/node/vp"], ["PATH", "${workspace}/system-bin"]], timeout = 10000 },
+  { argv = ["./brew/bin/vp", "env", "on", "pnpm"], envs = [["HOME", "${workspace}/pnpm"], ["VP_HOME", "${workspace}/pnpm/vp"], ["PATH", "${workspace}/system-bin"]], timeout = 10000 },
+  { argv = ["./brew/bin/vp", "env", "off", "pm"], envs = [["HOME", "${workspace}/pm"], ["VP_HOME", "${workspace}/pm/vp"], ["PATH", "${workspace}/brew/bin"]], timeout = 10000, comment = "Without system Node.js, leave Node.js in managed mode." },
+  ["node", "scoped-mode.mjs", "verify"],
+  { argv = ["./brew/bin/vp", "env", "off", "yarn"], envs = [["HOME", "${workspace}/pnpm"], ["VP_HOME", "${workspace}/pnpm/vp"], ["PATH", "${workspace}/brew/bin"]], timeout = 10000, comment = "Removing system tools from PATH must not change the saved Node.js and npm modes." },
+  { argv = ["./brew/bin/vp", "env", "on", "pnpm"], envs = [["HOME", "${workspace}/pm"], ["VP_HOME", "${workspace}/pm/vp"], ["PATH", "${workspace}/system-bin"]], timeout = 10000, comment = "Adding system Node.js to PATH must not override managed mode." },
+  ["node", "scoped-mode.mjs", "verify-saved"],
 ]
 
 [[case]]

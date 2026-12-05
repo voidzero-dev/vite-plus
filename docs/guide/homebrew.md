@@ -32,6 +32,8 @@ vp --help
 
 `vp env off node` saves your preference locally. In system-first mode, `vp --version` and `vp -V` skip setup and report the system Node.js version or `Not found`. Running `vp --help` starts dependency installation.
 
+`vp env on` and `vp env off` skip the management prompt. If you specify a tool, the others keep their saved settings. On first use, Vite+ checks `PATH` for each tool without an explicit preference. It prefers system tools when available and manages the rest.
+
 Setup runs the release's pinned pnpm. In system-first mode, it uses the system Node.js if that version supports both the CLI and pnpm. Otherwise, it uses the release's pinned Node.js. An explicit [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) takes precedence.
 
 Open a new terminal after setup so the shims are available on `PATH`. Later invocations reuse the completed setup.
