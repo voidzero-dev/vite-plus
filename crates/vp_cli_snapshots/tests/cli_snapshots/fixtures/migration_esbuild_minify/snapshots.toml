@@ -1,0 +1,37 @@
+[[case]]
+name = "non_interactive"
+vp = "global"
+comment = "Vite 8 no longer installs esbuild, so the migration switches esbuild minification to the built-in minifiers."
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a non-interactive run switches without a prompt and warns about the esbuild settings that Oxc ignores", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "both minifier options are `true`, and the comment stays", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the migration does not add esbuild", continue-on-failure = true },
+]
+
+[[case]]
+name = "cancel"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-hooks", "--no-agent", "--no-editor"], comment = "the prompt selects Oxc and Lightning CSS by default. Escape cancels the migration before it changes a file", continue-on-failure = true, interactions = [
+    { "expect-milestone" = "select:esbuild-minify:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:esbuild-minify:1" },
+    { "write-key" = "escape" },
+    { "expect-milestone" = "select:esbuild-minify:cancel" },
+  ] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config is unchanged", continue-on-failure = true },
+]
+
+[[case]]
+name = "keep"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-hooks", "--no-agent", "--no-editor"], comment = "the user selects Keep esbuild. The screen after the prompt holds spinner frames, so the step omits it", snapshot = false, continue-on-failure = true, interactions = [
+    { "expect-milestone" = "select:esbuild-minify:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:esbuild-minify:1" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "esbuild is a devDependency again", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config still selects esbuild", continue-on-failure = true },
+]

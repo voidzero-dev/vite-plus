@@ -295,6 +295,17 @@ The migration also skips a package that declares `oxlint` or `@oxlint/plugins` i
 
 The cleanup retains a development dependency on `@oxlint/plugins` when source, package import aliases, or built plugins still reference it. This includes ignored output in directories such as `dist`, `build`, and `out`.
 
+### esbuild Minification
+
+Vite 8 no longer installs esbuild, so `build.minify: 'esbuild'` and `build.cssMinify: 'esbuild'` fail the build after the upgrade. Migration finds these values in `vite.config.*`, at the top level and under `environments.<name>.build`, and asks what to do:
+
+- **Switch** (the default, and the only choice with `--no-interactive`): migration sets each value to `true`. Vite 8 then minifies JavaScript with Oxc and CSS with Lightning CSS.
+- **Keep esbuild**: migration adds `esbuild` to `devDependencies` and leaves the config unchanged.
+
+Oxc does not read the esbuild minify settings in the `esbuild` option, such as `esbuild.drop` or `esbuild.pure`. When migration switches `build.minify` in a config that sets them, it names each one in a warning. Port them to `build.rolldownOptions.output.minify`, or keep esbuild.
+
+Migration skips a project that declares `esbuild` in its own `package.json` or in the workspace root, because its build still works. It edits only literal values that it can read without running the config. When the resolved config selects esbuild through another value, such as a ternary on `mode` or a helper that returns the build options, migration warns and leaves the value for you to change.
+
 ### What Is Never Rewritten
 
 - `declare module 'vitest'` and `declare module '@vitest/browser*'`: module augmentation must retain the upstream module identity.

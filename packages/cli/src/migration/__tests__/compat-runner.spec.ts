@@ -56,11 +56,22 @@ describe('checkRolldownCompatibility', () => {
     expect(args[0]).not.toMatch(/compat[/\\]compat/);
   });
 
+  it('returns the esbuild minifiers that the worker resolved', async () => {
+    mockWorkerOutput(
+      `${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[],"esbuildMinifiers":["minify","unknown","cssMinify"]}\n`,
+    );
+
+    await expect(checkRolldownCompatibility('/project', createMigrationReport())).resolves.toEqual([
+      'minify',
+      'cssMinify',
+    ]);
+  });
+
   it('skips compatibility checking when project config crashes the worker', async () => {
     mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":["incomplete result"]}\n`, 7);
     const report = createMigrationReport();
 
-    await expect(checkRolldownCompatibility('/project', report)).resolves.toBeUndefined();
+    await expect(checkRolldownCompatibility('/project', report)).resolves.toEqual([]);
     expect(report.warnings).toEqual([]);
   });
 
@@ -68,7 +79,7 @@ describe('checkRolldownCompatibility', () => {
     mockRunCommandSilently.mockRejectedValue(new Error('spawn failed'));
     const report = createMigrationReport();
 
-    await expect(checkRolldownCompatibility('/project', report)).resolves.toBeUndefined();
+    await expect(checkRolldownCompatibility('/project', report)).resolves.toEqual([]);
     expect(report.warnings).toEqual([]);
   });
 });
