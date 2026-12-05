@@ -14,6 +14,24 @@ skip-platforms = ["windows"]
 steps = [{ argv = ["node", "homebrew.mjs"], timeout = 300000 }]
 
 [[case]]
+name = "command_self_setup_homebrew_cancel_mode"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "Cancelling the first management prompt must leave shell profiles and entrypoints untouched."
+steps = [
+  { argv = ["node", "cancel-mode.mjs", "prepare"], snapshot = false },
+  { argv = ["./brew/bin/vp", "env", "off", "node"], envs = [["HOME", "${workspace}/node"], ["VP_HOME", "${workspace}/node/vp"], ["PATH", "${workspace}/system-bin"]], continue-on-failure = true, interactions = [
+    { "expect-milestone" = "confirm:self-setup:ready" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["./brew/bin/vp", "env", "on", "pnpm"], envs = [["HOME", "${workspace}/pnpm"], ["VP_HOME", "${workspace}/pnpm/vp"], ["PATH", "${workspace}/system-bin"]], continue-on-failure = true, interactions = [
+    { "expect-milestone" = "confirm:self-setup:ready" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  ["node", "cancel-mode.mjs", "verify"],
+]
+
+[[case]]
 name = "command_self_setup_homebrew_collision"
 vp = "global"
 skip-platforms = ["windows"]

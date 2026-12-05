@@ -480,13 +480,13 @@ async fn run(
 }
 
 fn management_choices(
-    configured: bool,
+    skip_prompt: bool,
 ) -> Result<(Option<config::ShimMode>, Option<config::ShimMode>), Error> {
     let env = EnvConfig::get();
     let forbidden = env.env_forbidden.then_some(config::ShimMode::SystemFirst);
     let node_override = forbidden.or_else(|| shim_mode(env.node_manager));
     let default_mode =
-        if configured || node_override.is_some() { None } else { management_default()? };
+        if skip_prompt || node_override.is_some() { None } else { management_default()? };
     Ok((node_override, default_mode))
 }
 
@@ -536,6 +536,8 @@ async fn apply_mode_change(
 async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::Config, Error> {
     let dirs = &EnvConfig::get().dirs;
     let configured = config::get_config_path()?.as_path().try_exists()?;
+    // Let the user cancel before activating vp in this or future shells.
+    let (node_override, default_mode) = management_choices(configured || scope == EnvScope::All)?;
     #[cfg(unix)]
     setup::ensure_vp_link(binary, &dirs.bin).await?;
     if !dirs.config.join("env").as_path().try_exists()? {
@@ -549,7 +551,6 @@ async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::C
     let mut settings = if configured {
         config::load_config().await?
     } else {
-        let (node_override, default_mode) = management_choices(false)?;
         save_management_preferences(node_override, default_mode).await?
     };
     // Detect existing system tools before creating shims for unconfigured families.
@@ -599,8 +600,42 @@ fn confirm(prompt: &str, default: bool) -> Result<bool, Error> {
     Confirm::with_theme(&ColorfulTheme::default())
         .with_prompt(prompt)
         .default(default)
-        .interact()
+        .interact_on(&confirmation_terminal())
         .map_err(|error| Error::Other(error.to_string().into()))
+}
+
+fn confirmation_terminal() -> console::Term {
+    #[cfg(unix)]
+    if std::env::var(env_vars::VP_EMIT_MILESTONES).as_deref() == Ok("1") {
+        use std::{io, os::fd::AsRawFd};
+
+        // Dialoguer renders and reads in one call. Signal the PTY only after the prompt is visible.
+        #[derive(Debug)]
+        struct PromptOutput {
+            ready: bool,
+        }
+        impl AsRawFd for PromptOutput {
+            fn as_raw_fd(&self) -> std::os::fd::RawFd {
+                io::stderr().as_raw_fd()
+            }
+        }
+        impl io::Write for PromptOutput {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                io::stderr().write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                io::stderr().flush()?;
+                if !self.ready {
+                    vt_pty_terminal_test_client::mark_milestone("confirm:self-setup:ready");
+                    self.ready = true;
+                }
+                Ok(())
+            }
+        }
+        return console::Term::read_write_pair(io::stdin(), PromptOutput { ready: false });
+    }
+    console::Term::stderr()
 }
 
 fn shim_mode(preference: Option<ManagerPreference>) -> Option<config::ShimMode> {
