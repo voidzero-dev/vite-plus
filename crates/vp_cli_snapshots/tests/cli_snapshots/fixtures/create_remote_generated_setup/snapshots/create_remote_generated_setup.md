@@ -20,7 +20,6 @@ generated editor config is merged without a prompt
 ```
 {
   "editor.tabSize": 2,
-  "npm.scriptRunner": "vp",
   "editor.defaultFormatter": "oxc.oxc-vscode",
   "[javascript]": {
     "editor.defaultFormatter": "oxc.oxc-vscode"
