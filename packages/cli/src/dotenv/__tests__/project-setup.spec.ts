@@ -185,6 +185,22 @@ describe('addFmtIgnorePattern', () => {
     );
   });
 
+  it('keeps the comment in an empty ignorePatterns array', () => {
+    expect(
+      add(
+        'export default {\n  fmt: {\n    ignorePatterns: [\n      // generated files\n    ],\n  },\n};\n',
+      ),
+    ).toBe(
+      'export default {\n  fmt: {\n    ignorePatterns: [\n      "env.d.ts",\n      // generated files\n    ],\n  },\n};\n',
+    );
+    expect(add('export default { fmt: { ignorePatterns: [/* none yet */] } };\n')).toBe(
+      'export default { fmt: { ignorePatterns: ["env.d.ts" /* none yet */] } };\n',
+    );
+    expect(add('export default { fmt: { ignorePatterns: [ /* none yet */ ] } };\n')).toBe(
+      'export default { fmt: { ignorePatterns: ["env.d.ts" /* none yet */ ] } };\n',
+    );
+  });
+
   it('keeps the comment at the end of the last pattern with that pattern', () => {
     expect(
       add(
@@ -218,7 +234,7 @@ describe('addFmtIgnorePattern', () => {
   });
 
   it('keeps a config that already ignores the file', () => {
-    for (const pattern of ['env.d.ts', '*.d.ts', '**/*.d.ts']) {
+    for (const pattern of ['env.d.ts', '/env.d.ts', '*.d.ts', '**/*.d.ts']) {
       const source = `export default { fmt: { ignorePatterns: ['${pattern}'] } };\n`;
       expect(add(source)).toBe(source);
     }
@@ -303,6 +319,25 @@ describe('ignoresFile', () => {
     expect(ignoresFile(['!env.d.ts', '*.d.ts'], 'env.d.ts')).toBe(true);
     expect(ignoresFile(['!fixtures/keep.ts'], 'env.d.ts')).toBe(false);
     expect(ignoresFile(['./env.d.ts'], 'env.d.ts')).toBe(false);
+  });
+
+  it('anchors a pattern with a slash to the root', () => {
+    expect(ignoresFile(['/env.d.ts'], 'env.d.ts')).toBe(true);
+    expect(ignoresFile(['env.d.ts'], 'types/env.d.ts')).toBe(true);
+    expect(ignoresFile(['/env.d.ts'], 'types/env.d.ts')).toBe(false);
+    expect(ignoresFile(['/*.d.ts'], 'types/env.d.ts')).toBe(false);
+    expect(ignoresFile(['web/env.d.ts'], 'apps/web/env.d.ts')).toBe(false);
+    expect(ignoresFile(['/apps/web/env.d.ts'], 'apps/web/env.d.ts')).toBe(true);
+  });
+
+  it('ignores the files in an ignored directory', () => {
+    expect(ignoresFile(['types/'], 'types/env.d.ts')).toBe(true);
+    expect(ignoresFile(['apps/web'], 'apps/web/env.d.ts')).toBe(true);
+    expect(ignoresFile(['apps/*'], 'apps/web/env.d.ts')).toBe(true);
+    expect(ignoresFile(['web'], 'apps/web/env.d.ts')).toBe(true);
+    expect(ignoresFile(['/web'], 'apps/web/env.d.ts')).toBe(false);
+    // A pattern that ends in `/` matches directories only.
+    expect(ignoresFile(['env.d.ts/'], 'env.d.ts')).toBe(false);
   });
 });
 
