@@ -98,7 +98,7 @@ If you need to make changes to your schema or values, you can update your files 
 See more docs at https://varlock.dev/guides/schema
 warn: Items of .env.schema are public by default (`@defaultSensitive=false`), so client code can read every item without `@sensitive` through ENV, and the build inlines it. To make only `VITE_*` items public, like in Vite, set `@defaultSensitive=inferFromPrefix('VITE_')`.
 warn: env.d.ts is your own file, but .env.schema writes the ENV types to it, so any command that loads the schema, such as `vp dev`, `vp build`, or `vp dotenv check`, replaces it. Set `path=env.varlock.d.ts` in `@generateTsTypes(...)` in .env.schema, then run `vp dotenv init` again.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and an `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 ```
 
 ## `vpt print-file env.d.ts`

@@ -197,18 +197,39 @@ export function environmentsWithEnvFiles(fileNames: ReadonlyArray<string>): Arra
 const ITEM_LINE = /^([A-Za-z_][\w.-]*)[ \t]*=/;
 const SENSITIVITY_DECORATOR = /@(?:sensitive|public)\b/;
 
+interface SchemaItem {
+  key: string;
+  /** The index of the item line in `lines`. */
+  line: number;
+  /** Whether the item sets `@sensitive` or `@public`. */
+  setsSensitivity: boolean;
+}
+
+interface SchemaItems {
+  /** The offset where the lines after the header start. */
+  start: number;
+  /** The lines after the header. */
+  lines: Array<string>;
+  items: Array<SchemaItem>;
+}
+
+/** The result of `markItemsPublic`. */
+export interface MarkedSchema {
+  schema: string;
+  /** The keys of the items that got `@public`. */
+  marked: Array<string>;
+}
+
 /**
- * The items that `@defaultSensitive=inferFromPrefix(prefix)` makes sensitive:
- * those without the prefix that set neither `@sensitive` nor `@public`. The
- * decorators of an item are the comment lines directly above it and a comment
- * after its value.
+ * The items after the header. The decorators of an item are the comment
+ * lines directly above it and a comment after its value.
  */
-export function itemsSensitiveByDefault(schema: string, prefix: string): Array<string> {
-  const header = findHeader(schema);
-  const lines = schema.slice(header?.end ?? 0).split('\n');
-  const items: Array<string> = [];
+function schemaItems(schema: string): SchemaItems {
+  const start = findHeader(schema)?.end ?? 0;
+  const lines = schema.slice(start).split('\n');
+  const items: Array<SchemaItem> = [];
   let decorators = '';
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (BLANK_LINE.test(line) || DIVIDER_LINE.test(line)) {
       decorators = '';
       continue;
@@ -218,17 +239,57 @@ export function itemsSensitiveByDefault(schema: string, prefix: string): Array<s
       continue;
     }
     const key = ITEM_LINE.exec(line)?.[1];
-    if (
-      key !== undefined &&
-      !key.startsWith(prefix) &&
-      !SENSITIVITY_DECORATOR.test(decorators) &&
-      !SENSITIVITY_DECORATOR.test(line)
-    ) {
-      items.push(key);
+    if (key !== undefined) {
+      const setsSensitivity =
+        SENSITIVITY_DECORATOR.test(decorators) || SENSITIVITY_DECORATOR.test(line);
+      items.push({ key, line: index, setsSensitivity });
     }
     decorators = '';
   }
-  return items;
+  return { start, lines, items };
+}
+
+/**
+ * The items that `@defaultSensitive=inferFromPrefix(prefix)` makes sensitive:
+ * those without the prefix that set neither `@sensitive` nor `@public`.
+ */
+export function itemsSensitiveByDefault(schema: string, prefix: string): Array<string> {
+  return schemaItems(schema)
+    .items.filter((item) => !item.key.startsWith(prefix) && !item.setsSensitivity)
+    .map((item) => item.key);
+}
+
+/**
+ * Keys that Vite or Node.js tools set, not the project: Vite puts `MODE`,
+ * `DEV`, `PROD`, `SSR`, and `BASE_URL` on `import.meta.env`, and tools set
+ * `NODE_ENV`. The code scan of `varlock init` adds them as items when the
+ * code reads them. Sensitive, `NODE_ENV=development` would fail varlock's
+ * leak detection in every module that Vite serves.
+ */
+export const RUNTIME_ENV_KEYS: ReadonlyArray<string> = [
+  'NODE_ENV',
+  'MODE',
+  'DEV',
+  'PROD',
+  'SSR',
+  'BASE_URL',
+];
+
+/**
+ * `schema` with `# @public` above each item in `keys` that sets neither
+ * `@sensitive` nor `@public`, and the keys of those items.
+ */
+export function markItemsPublic(schema: string, keys: ReadonlyArray<string>): MarkedSchema {
+  const { start, lines, items } = schemaItems(schema);
+  const targets = items.filter((item) => keys.includes(item.key) && !item.setsSensitivity);
+  for (const item of targets.toReversed()) {
+    const eol = lines[item.line].endsWith('\r') ? '\r' : '';
+    lines.splice(item.line, 0, `# @public${eol}`);
+  }
+  return {
+    schema: schema.slice(0, start) + lines.join('\n'),
+    marked: targets.map((item) => item.key),
+  };
 }
 
 // A Vite command that serves or builds a client app, as in `vp build`,
@@ -304,7 +365,7 @@ export function modeMismatchWarning(check: ModeCheck): string | undefined {
     if (check.hasCurrentEnv || !check.envFileExists(mode)) {
       return undefined;
     }
-    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and an \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`.`;
+    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and a \`@public\` \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`.`;
   }
   if (value === mode || check.setInEnvironment) {
     return undefined;
