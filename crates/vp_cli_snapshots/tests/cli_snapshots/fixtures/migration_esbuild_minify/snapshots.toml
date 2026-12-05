@@ -258,3 +258,12 @@ steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "const esbuild = { legalComments: 'none' };\n\nexport default { build: { cssMinify: 'esbuild' }, esbuild };\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Lightning CSS keeps legal comments, so the warning names `esbuild.legalComments`", continue-on-failure = true },
 ]
+
+[[case]]
+name = "define_setting"
+vp = "global"
+comment = "esbuild replaces `esbuild.define` in each chunk while it minifies. Oxc applies it only to TypeScript and JSX modules."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: { define: { APP_VERSION: JSON.stringify('1.2.3') } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning points `esbuild.define` to the top-level `define` option", continue-on-failure = true },
+]

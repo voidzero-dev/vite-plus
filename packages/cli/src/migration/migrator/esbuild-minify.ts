@@ -303,11 +303,13 @@ function ignoredSettings(option: EsbuildMinifierOption, settings: Iterable<strin
 
 // The options that replace an esbuild setting. Oxc lowers syntax for
 // `build.target`. Rolldown adds `postBanner` and `postFooter` after it
-// minifies a chunk, as esbuild adds `banner` and `footer`.
+// minifies a chunk, as esbuild adds `banner` and `footer`. The top-level
+// `define` option applies to every module.
 const OXC_REPLACEMENTS = new Map([
   ['supported', '`build.target`'],
   ['banner', '`build.rolldownOptions.output.postBanner`'],
   ['footer', '`build.rolldownOptions.output.postFooter`'],
+  ['define', 'the top-level `define` option'],
 ]);
 
 // The fix for each ignored setting. `paths` are the switched options.
