@@ -4,6 +4,8 @@ extend-ignore-re = [
   '\.vitest-attachements\b',
   # npm ci prints this alias in its help output.
   '\bisntall-clean\b',
+  # varlock prints this misspelling in the `init --agent` text that dotenv snapshots record.
+  '\bself-explanitory\b',
 ]
 
 [default.extend-words]
