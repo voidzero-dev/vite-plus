@@ -1,21 +1,29 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import type { ArrayExpression, ImportDeclaration, Node, Span } from '@oxc-project/types';
+import type {
+  ArrayExpression,
+  CallExpression,
+  ImportDeclaration,
+  Node,
+  Span,
+} from '@oxc-project/types';
 import {
   confirm as promptConfirm,
   isCancel,
   log as promptLog,
 } from '@voidzero-dev/vite-plus-prompts';
 
+import { hasConfigKey, mergeJsonConfig } from '../../../binding/index.js';
 import { supportedVarlockRange } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
-import { parseSource, propertyName } from '../ast-utils.ts';
+import { isString, parseSource, propertyName } from '../ast-utils.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
@@ -223,6 +231,38 @@ export interface VarlockPluginRemoval {
   removed: number;
   /** Calls that stay, because they pass options or are not plugin array items. */
   kept: number;
+  /**
+   * The text of the options object of a removed call, such as
+   * `{ ssrInjectMode: 'resolved-env' }`, which becomes `dotenv` in the config.
+   */
+  dotenvOptions?: string;
+}
+
+/**
+ * The options of a `varlockVitePlugin(...)` call that `dotenv` in the Vite+
+ * config can take over: none, or only `ssrInjectMode` as a string. Returns the
+ * text of the options object, `''` for a call without options, or `undefined`
+ * for options that only the call can pass.
+ */
+function movableOptions(source: string, call: CallExpression): string | undefined {
+  const [options] = call.arguments;
+  if (options === undefined) {
+    return '';
+  }
+  if (call.arguments.length > 1 || options.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  if (options.properties.length === 0) {
+    return '';
+  }
+  const [property] = options.properties;
+  return options.properties.length === 1 &&
+    property.type === 'Property' &&
+    !property.computed &&
+    propertyName(property.key) === 'ssrInjectMode' &&
+    isString(property.value)
+    ? source.slice(options.start, options.end)
+    : undefined;
 }
 
 /**
@@ -230,12 +270,20 @@ export interface VarlockPluginRemoval {
  * Vite config, and their import when nothing else uses it. Vite+ adds the
  * integration for `.env.schema` itself, and two integrations would both load
  * the schema and transform `ENV`.
+ *
+ * With `moveOptions`, a call whose only option is `ssrInjectMode` goes too,
+ * and the result returns its options for `dotenv` in the config.
  */
-export function removeVarlockVitePlugin(file: string, source: string): VarlockPluginRemoval {
+export function removeVarlockVitePlugin(
+  file: string,
+  source: string,
+  { moveOptions = false }: { moveOptions?: boolean } = {},
+): VarlockPluginRemoval {
   const { program, bindings, comments } = parseSource(file, source);
   const edits: Array<Edit> = [];
   let removed = 0;
   let kept = 0;
+  let dotenvOptions: string | undefined;
   for (const statement of program.body) {
     if (statement.type !== 'ImportDeclaration' || statement.source.value !== VITE_INTEGRATION) {
       continue;
@@ -266,9 +314,23 @@ export function removeVarlockVitePlugin(file: string, source: string): VarlockPl
         ) {
           return;
         }
-        if (node.arguments.length > 0 || parent?.type !== 'ArrayExpression') {
+        if (parent?.type !== 'ArrayExpression') {
           kept++;
           return;
+        }
+        const options = movableOptions(source, node);
+        // Calls with different options cannot share one `dotenv` config.
+        const movable =
+          options === '' ||
+          (options !== undefined &&
+            moveOptions &&
+            (dotenvOptions === undefined || dotenvOptions === options));
+        if (!movable) {
+          kept++;
+          return;
+        }
+        if (options) {
+          dotenvOptions = options;
         }
         removable.set(parent, (removable.get(parent) ?? new Set()).add(node));
         removedCalls.add(node.callee.start);
@@ -303,7 +365,55 @@ export function removeVarlockVitePlugin(file: string, source: string): VarlockPl
   for (const edit of edits.toSorted((left, right) => right.start - left.start)) {
     rewritten = rewritten.slice(0, edit.start) + rewritten.slice(edit.end);
   }
-  return { source: rewritten, removed, kept };
+  return dotenvOptions === undefined
+    ? { source: rewritten, removed, kept }
+    : { source: rewritten, removed, kept, dotenvOptions };
+}
+
+function hasDotenvConfig(file: string): boolean {
+  try {
+    return hasConfigKey(file, 'dotenv');
+  } catch {
+    // Without a config object to inspect, the options cannot move.
+    return true;
+  }
+}
+
+/**
+ * `source`, the content of the Vite config `file`, with `dotenv: <options>`
+ * added to the config object, or `undefined` when the config object cannot
+ * take it.
+ */
+function withDotenvConfig(file: string, source: string, options: string): string | undefined {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-migrate-dotenv-'));
+  try {
+    const config = path.join(dir, path.basename(file));
+    const value = path.join(dir, 'dotenv.txt');
+    fs.writeFileSync(config, source);
+    fs.writeFileSync(value, options);
+    // `mergeJsonConfig` inserts the text of `value` as the value of the key.
+    const result = mergeJsonConfig(config, value, 'dotenv');
+    return result.updated ? result.content : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Remove the varlock Vite plugin from the config `file`, and move the options
+ * of a removed call to `dotenv`. The call stays when they cannot move.
+ */
+function migrateViteConfig(file: string, source: string): VarlockPluginRemoval {
+  const result = removeVarlockVitePlugin(file, source, { moveOptions: !hasDotenvConfig(file) });
+  if (result.dotenvOptions === undefined) {
+    return result;
+  }
+  const migrated = withDotenvConfig(file, result.source, result.dotenvOptions);
+  return migrated === undefined
+    ? removeVarlockVitePlugin(file, source)
+    : { ...result, source: migrated };
 }
 
 /** The first file in `dir` whose content matches, as a reason to keep a dependency. */
@@ -372,7 +482,8 @@ function addVarlockDependency(packageJsonPath: string): boolean {
  * Move a varlock Vite setup to Vite+, which adds varlock's Vite integration
  * for `.env.schema` itself:
  *
- * - Remove `varlockVitePlugin()` without options from the Vite config.
+ * - Remove `varlockVitePlugin()` from the Vite config, and move its
+ *   `ssrInjectMode` option to `dotenv` when it has no other options.
  * - Remove `@varlock/vite-integration` when nothing else imports it.
  * - Keep `varlock`, which the project needs for the CLI, `varlock/env`, and
  *   the types, and add it when the project only had it through the
@@ -391,7 +502,7 @@ export function migrateVarlockToVitePlus(
     const isRoot = dir === rootDir;
     for (const file of viteConfigFiles(dir)) {
       const source = fs.readFileSync(file, 'utf8');
-      const result = removeVarlockVitePlugin(file, source);
+      const result = migrateViteConfig(file, source);
       if (result.source !== source) {
         fs.writeFileSync(file, result.source);
         changed = true;
