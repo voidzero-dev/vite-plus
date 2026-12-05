@@ -286,6 +286,8 @@ pub async fn write_upgrade_log(
 pub enum NodeVersion<'a> {
     /// Reuse a CI-selected runtime when it supports the pinned pnpm.
     Preferred(&'a str),
+    /// Use a system Node.js compatible with this CLI if it also supports the pinned pnpm.
+    PreferSystem { binary: AbsolutePathBuf, version: String },
     /// Use the target release's exact runtime or fail before activation.
     Required(&'a str),
     /// Use the system `node` and `pnpm` that [`system_install_tools`] checked.
@@ -389,7 +391,7 @@ fn system_tool(
     ))
 }
 
-/// Install production dependencies with a compatible managed Node.js and pinned pnpm.
+/// Install production dependencies with a compatible Node.js and pinned pnpm.
 ///
 /// Spawns: `node <managed-pnpm>/bin/pnpm.cjs install --ignore-workspace`
 /// with `CI=true`. With [`NodeVersion::System`], which `VP_ENV_FORBIDDEN=1`
@@ -527,6 +529,14 @@ async fn prepare_install_runtime(
         Error::Setup(format!("Failed to read pnpm's Node.js requirement: {error}").into())
     })?;
     let node_version = match node_version {
+        Some(NodeVersion::PreferSystem { binary, version })
+            if supports_pnpm_node(&package, &version) =>
+        {
+            return Ok((
+                vp_js_runtime::JsRuntime::from_system(JsRuntimeType::Node, binary),
+                pnpm_entry,
+            ));
+        }
         Some(NodeVersion::Required(version)) => {
             if !supports_pnpm_node(&package, version) {
                 return Err(Error::Setup(
@@ -1119,7 +1129,20 @@ mod tests {
                 assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 index.assert_calls(0);
 
+                let system_node = env.dirs.data.join("system-node");
+                let prefer_system = || NodeVersion::PreferSystem {
+                    binary: system_node.clone(),
+                    version: "22.23.1".into(),
+                };
+                let (runtime, entry) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.get_binary_path(), system_node);
+                assert_eq!(entry, pnpm.join("bin/pnpm.cjs"));
+
                 tokio::fs::write(manifest, r#"{"engines":{"node":">=24"}}"#).await.unwrap();
+                let (runtime, _) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 let (runtime, _) =
                     prepare_install_runtime(Some(NodeVersion::Preferred("22.23.1")), None)
                         .await
