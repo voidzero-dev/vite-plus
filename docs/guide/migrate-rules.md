@@ -92,7 +92,7 @@ The selected TypeScript version does not support tsgo. Install `typescript@7.1.0
 Make the same changes as the migration:
 
 1. In the pack config, replace `dts.tsgo: true` with `dts.generator: 'tsgo'`.
-2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `@voidzero-dev/vite-plus-core`. Usually it belongs to the workspace root. With pnpm, a package that declares its own `vite-plus` and `typescript` loads its own compiler.
+2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `@voidzero-dev/vite-plus-core`. Usually it belongs to the workspace root. With pnpm, a package that declares its own `vite-plus` and `typescript` loads its own compiler, also when `vp run` starts its `vp pack`.
 3. If nothing needs the classic TypeScript API, upgrade `typescript` in that package to 7.1 or later and keep `generator: 'tsgo'`.
 4. If code that imports `typescript`, a tool such as `knip` or TypeDoc, or a library peer range needs TypeScript 6 or older, keep that version and change `generator: 'tsgo'` to `generator: 'tsc'`.
 5. Remove `@typescript/native-preview` when no script runs `tsgo` and no code imports the package.

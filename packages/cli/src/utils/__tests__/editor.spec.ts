@@ -212,23 +212,6 @@ describe('writeEditorConfigs', () => {
     }
   });
 
-  it('includes additionalSettings in vscode settings.json when provided', async () => {
-    const projectRoot = createTempDir();
-
-    await writeEditorConfigs({
-      projectRoot,
-      editorId: 'vscode',
-      interactive: false,
-      silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
-    });
-
-    const settings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'));
-
-    expect(settings['npm.scriptRunner']).toBe('vp');
-    expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
-  });
-
   it('merges existing vscode JSONC settings (comments, trailing commas)', async () => {
     const projectRoot = createTempDir();
 
@@ -238,6 +221,7 @@ describe('writeEditorConfigs', () => {
       path.join(vscodeDir, 'settings.json'),
       `{
   // JSONC comment
+  "npm.scriptRunner": "pnpm",
   "editor.formatOnSave": false,
   "[typescript]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
@@ -256,7 +240,6 @@ describe('writeEditorConfigs', () => {
       editorId: 'vscode',
       interactive: false,
       silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
     });
 
     const resultText = fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8');
@@ -268,6 +251,7 @@ describe('writeEditorConfigs', () => {
     const settings = asSettings(parseJsonc(resultText));
 
     // Existing key is preserved (merge never overwrites)
+    expect(settings['npm.scriptRunner']).toBe('pnpm');
     expect(settings['editor.formatOnSave']).toBe(false);
     expect(settings['[typescript]']).toEqual({
       'editor.defaultFormatter': 'esbenp.prettier-vscode',
@@ -277,7 +261,6 @@ describe('writeEditorConfigs', () => {
     expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
     expect(settings['oxc.disableNestedConfig']).toBe(true);
     expect(settings['oxc.fmt.disableNestedConfig']).toBe(true);
-    expect(settings['npm.scriptRunner']).toBe('vp');
     for (const lang of ['[javascript]', '[javascriptreact]', '[typescriptreact]']) {
       expect(settings[lang]).toEqual({ 'editor.defaultFormatter': 'oxc.oxc-vscode' });
     }
@@ -529,31 +512,6 @@ describe('writeEditorConfigs', () => {
     );
   });
 
-  it('preserves existing npm.scriptRunner during merge with extraVsCodeSettings', async () => {
-    const projectRoot = createTempDir();
-
-    const vscodeDir = path.join(projectRoot, '.vscode');
-    fs.mkdirSync(vscodeDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(vscodeDir, 'settings.json'),
-      JSON.stringify({ 'npm.scriptRunner': 'npm' }),
-      'utf8',
-    );
-
-    await writeEditorConfigs({
-      projectRoot,
-      editorId: 'vscode',
-      interactive: false,
-      silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
-    });
-
-    const settings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'));
-
-    // deepMerge preserves existing keys — 'npm' is not overwritten by 'vp'
-    expect(settings['npm.scriptRunner']).toBe('npm');
-  });
-
   it('writes zed settings that use the lint and formatter config from vite.config.ts', async () => {
     const projectRoot = createTempDir();
 
@@ -584,16 +542,14 @@ describe('writeEditorConfigs', () => {
       editorId: ['vscode', 'zed'],
       interactive: false,
       silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
     });
 
     const vscodeSettings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'));
     const vscodeExtensions = readJsonFile(path.join(projectRoot, '.vscode', 'extensions.json'));
     const zedSettings = readJsonFile(path.join(projectRoot, '.zed', 'settings.json'));
 
-    expect(vscodeSettings['npm.scriptRunner']).toBe('vp');
+    expect(vscodeSettings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
     expect(vscodeExtensions.recommendations).toContain('VoidZero.vite-plus-extension-pack');
-    expect(zedSettings['npm.scriptRunner']).toBeUndefined();
     expect(zedSettings.lsp).toBeDefined();
   });
 

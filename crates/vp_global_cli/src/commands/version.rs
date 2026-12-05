@@ -12,7 +12,7 @@ use std::{
 use serde::Deserialize;
 use vp_pm_cli::{PackageManagerSource, PackageManagerType, get_package_manager_type_and_version};
 use vp_shared::{PrependOptions, ToolPathEnv};
-use vt_path::AbsolutePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::find_workspace_root;
 
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
         SystemFirstPackageManager,
         env::{
             config::{self, ShimMode, VersionResolution, resolve_version},
-            read_tool_version,
+            node_version,
         },
     },
     error::Error,
@@ -154,6 +154,10 @@ fn format_version(version: Option<String>) -> String {
     }
 }
 
+pub(crate) async fn prefers_system_node() -> bool {
+    config::load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+}
+
 /// The Node.js that commands run, selected as `prepend_js_runtime_to_path_env`
 /// selects it, but without downloading it.
 enum SelectedNode {
@@ -162,12 +166,17 @@ enum SelectedNode {
 }
 
 impl SelectedNode {
-    async fn select(cwd: &AbsolutePathBuf, config: Option<&config::Config>) -> Option<Self> {
-        if config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
-            && let Some(node) = crate::shim::dispatch::find_system_tool("node")
-            && let Some(version) = read_tool_version(&node).await
-        {
-            return Some(Self::System { node, version });
+    async fn select(cwd: &AbsolutePath, config: Option<&config::Config>) -> Option<Self> {
+        if config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst) {
+            if let Some(node) = crate::shim::dispatch::find_system_tool("node")
+                && let Some(version) = node_version(&node, cwd).await
+            {
+                return Some(Self::System { node, version });
+            }
+            // Resolving a managed version can fetch the Node.js index even without installing Node.
+            if crate::homebrew::owns_current_exe() {
+                return None;
+            }
         }
         resolve_version(cwd).await.ok().map(Self::Managed)
     }
@@ -324,6 +333,29 @@ mod tests {
     fn format_version_values() {
         assert_eq!(format_version(Some("1.2.3".to_string())), "v1.2.3");
         assert_eq!(format_version(None), "Not found");
+    }
+
+    #[tokio::test]
+    async fn system_first_without_system_node_keeps_managed_resolution() {
+        use vp_pm_cli::{Config, ShimMode, save_config};
+        use vp_shared::{EnvConfig, env_vars};
+
+        let home = tempfile::tempdir().unwrap();
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                ("PATH", home.path().as_os_str()),
+                (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new("24.0.0")),
+            ],
+            |env| async move {
+                let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };
+                save_config(&config).await.unwrap();
+                let node = super::SelectedNode::select(&env.dirs.data, Some(&config)).await;
+                let (version, _) = super::get_node_version_info(node.as_ref()).unwrap();
+                assert_eq!(version, "24.0.0");
+            },
+        )
+        .await;
     }
 
     // The spawned `node` inherits this process's environment, so hold
