@@ -202,6 +202,9 @@ parse the verified bytes. The fallback follows these rules:
   a trusted `VP_NODE_DIST_MIRROR`, links the signature verification guide, and
   notes that `VP_NODE_SKIP_SIGNATURE_VERIFY` disables the authenticity check.
   Download URLs in the error have their credentials removed.
+- A verification error names the signature as `v<version>/<file>`, for example
+  `v22.13.1/SHASUMS256.txt.asc`, and never as the full URL. A private mirror can
+  carry an access token in its URL path.
 
 Custom mirrors keep the best-effort policy above. They do not try the `.sig`,
 so a mirror without a `.asc` still falls back to the plain `SHASUMS256.txt`
