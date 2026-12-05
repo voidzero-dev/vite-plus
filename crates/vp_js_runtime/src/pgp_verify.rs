@@ -140,7 +140,7 @@ fn verify_detached(
     signature: &[u8],
     trusted_keys: &[SignedPublicKey],
 ) -> Result<(), String> {
-    let (signature, _headers) = DetachedSignature::from_reader_single(signature)
+    let signature = parse_detached_signature(signature)
         .map_err(|e| format!("failed to parse detached signature: {e}"))?;
     let typ = signature.signature.typ();
     if !matches!(typ, Some(SignatureType::Binary | SignatureType::Text)) {
@@ -155,6 +155,48 @@ fn verify_detached(
         Ok(())
     } else {
         Err(UNTRUSTED_SIGNATURE.to_string())
+    }
+}
+
+/// Parse a binary or ASCII-armored detached signature.
+///
+/// A binary signature is armored first, so that it goes through the same
+/// `DetachedSignature::from_string` path as the armored release keys. rPGP's
+/// packet parser is generic over its reader. A direct binary parse compiles
+/// another copy of it, which made the `vp` binary about 400 KiB larger.
+fn parse_detached_signature(signature: &[u8]) -> pgp::errors::Result<DetachedSignature> {
+    // As in rPGP, a set high bit in the first byte marks binary OpenPGP data.
+    if signature.first().is_some_and(|byte| byte & 0x80 != 0) {
+        let mut armored = Vec::new();
+        pgp::armor::write(
+            &RawPackets(signature),
+            pgp::armor::BlockType::Signature,
+            &mut armored,
+            None,
+            false,
+        )?;
+        return parse_armored_signature(&armored);
+    }
+    parse_armored_signature(signature)
+}
+
+fn parse_armored_signature(armored: &[u8]) -> pgp::errors::Result<DetachedSignature> {
+    let armored = std::str::from_utf8(armored)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    DetachedSignature::from_string(armored).map(|(signature, _headers)| signature)
+}
+
+/// Serialized OpenPGP packets, written to an armor body as they are.
+struct RawPackets<'a>(&'a [u8]);
+
+impl pgp::ser::Serialize for RawPackets<'_> {
+    fn to_writer<W: std::io::Write>(&self, writer: &mut W) -> pgp::errors::Result<()> {
+        writer.write_all(self.0)?;
+        Ok(())
+    }
+
+    fn write_len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -404,6 +446,22 @@ mod tests {
             .expect("RSA signature should verify");
         verify_detached(FIXTURE_PLAIN_EDDSA, FIXTURE_DETACHED_EDDSA, node_release_keys())
             .expect("EdDSA signature should verify");
+    }
+
+    #[test]
+    fn verifies_armored_detached_signature() {
+        let mut armored = Vec::new();
+        pgp::armor::write(
+            &RawPackets(FIXTURE_DETACHED),
+            pgp::armor::BlockType::Signature,
+            &mut armored,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(armored.starts_with(b"-----BEGIN PGP SIGNATURE-----"));
+        verify_detached(FIXTURE_PLAIN, &armored, node_release_keys())
+            .expect("armored signature should verify");
     }
 
     #[tokio::test]
