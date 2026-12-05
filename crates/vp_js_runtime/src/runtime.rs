@@ -11,8 +11,8 @@ use crate::{
     cache::remove_dir_best_effort,
     dev_engines::{PackageJson, read_node_version_file, read_nvmrc_file},
     download::{
-        download_file, download_text, extract_archive, lock_installation, move_to_cache,
-        verify_file_hash,
+        download_bytes, download_file, download_text, extract_archive, lock_installation,
+        move_to_cache, verify_file_hash,
     },
     provider::{HashVerification, JsRuntimeProvider, ShasumsSignature},
     providers::NodeProvider,
@@ -158,15 +158,15 @@ pub async fn download_runtime(
 
 /// Fetch the SHASUMS content to parse for the expected archive hash.
 ///
-/// With a signature, fetch and PGP-verify the clearsigned `.asc`. When no
-/// signature is available (the unofficial musl builds, or a custom mirror that
-/// publishes only `SHASUMS256.txt`) it falls back to the plain SHASUMS and warns
-/// that the download is verified by checksum only. The official source requires
-/// the signature, and a downloaded but invalid signature always fails.
+/// With a signature, fetch and PGP-verify it (see [`resolve_signed_shasums`]).
+/// When no signature is available (the unofficial musl builds, or a custom
+/// mirror that publishes only `SHASUMS256.txt`) it falls back to the plain
+/// SHASUMS and logs that the download is verified by checksum only.
 async fn resolve_shasums_content(
     plain_url: &str,
     signature: Option<&ShasumsSignature>,
     archive_filename: &str,
+    version: &str,
 ) -> Result<String, Error> {
     // Escape hatch: skip PGP verification entirely (e.g. to work around a stale
     // keyring or a signature-fetch failure). The SHA-256 checksum still runs, so
@@ -184,15 +184,91 @@ async fn resolve_shasums_content(
         log_checksum_only(archive_filename);
         return download_text(plain_url).await;
     };
+    resolve_signed_shasums(plain_url, signature, archive_filename, version).await
+}
+
+/// Fetch the SHASUMS content through its PGP signature.
+///
+/// The clearsigned `.asc` comes first. If its download fails and the signature
+/// is required (the official source), verify the detached signature over the
+/// plain SHASUMS instead. A custom mirror falls back to the plain SHASUMS
+/// without a signature. A downloaded signature that fails verification always
+/// fails, and no other source is tried.
+async fn resolve_signed_shasums(
+    plain_url: &str,
+    signature: &ShasumsSignature,
+    archive_filename: &str,
+    version: &str,
+) -> Result<String, Error> {
     match download_text(&signature.url).await {
-        Ok(signed) => crate::pgp_verify::verify_signed_shasums(signed, archive_filename).await,
-        Err(e) if signature.required => Err(e),
+        Ok(signed) => {
+            let file = vp_shared::redact_url_credentials(&signature.url);
+            crate::pgp_verify::verify_signed_shasums(signed, &file).await
+        }
+        Err(clearsigned_error) if signature.required => {
+            resolve_detached_shasums(plain_url, signature, version, clearsigned_error).await
+        }
         Err(_) => {
             // A custom mirror may publish only the plain SHASUMS256.txt.
             log_checksum_only(archive_filename);
             download_text(plain_url).await
         }
     }
+}
+
+/// Download the plain SHASUMS and its detached signature after the clearsigned
+/// download failed, and verify the signature over the exact downloaded bytes.
+///
+/// # Errors
+///
+/// Returns [`Error::SignedShasumsUnavailable`] with the cause of each failed
+/// download if either file fails to download.
+async fn resolve_detached_shasums(
+    plain_url: &str,
+    signature: &ShasumsSignature,
+    version: &str,
+    clearsigned_error: Error,
+) -> Result<String, Error> {
+    let detached_url = vp_shared::redact_url_credentials(&signature.detached_url);
+    tracing::debug!("{clearsigned_error}; verifying the detached signature {detached_url} instead");
+
+    let (shasums, detached) =
+        tokio::join!(download_bytes(plain_url), download_bytes(&signature.detached_url));
+    match (shasums, detached) {
+        (Ok(shasums), Ok(detached)) => {
+            crate::pgp_verify::verify_detached_shasums(shasums, detached, &detached_url).await
+        }
+        (shasums, detached) => Err(Error::SignedShasumsUnavailable {
+            version: version.into(),
+            failures: format_download_failures([
+                (signature.url.as_str(), Some(clearsigned_error)),
+                (plain_url, shasums.err()),
+                (signature.detached_url.as_str(), detached.err()),
+            ]),
+        }),
+    }
+}
+
+/// Format each failed download as an indented `<file>: <cause>` line.
+///
+/// The cause is the HTTP status or network error. The file is the last path
+/// segment of its URL, which holds no credentials.
+fn format_download_failures<'a>(
+    downloads: impl IntoIterator<Item = (&'a str, Option<Error>)>,
+) -> Str {
+    use std::fmt::Write;
+
+    let mut lines = String::new();
+    for (url, error) in downloads {
+        let Some(error) = error else { continue };
+        let file = url.rsplit_once('/').map_or(url, |(_, file)| file);
+        let cause = match error {
+            Error::DownloadFailed { reason, .. } => reason,
+            other => other.to_string().into(),
+        };
+        let _ = write!(lines, "\n  {file}: {cause}");
+    }
+    lines.into()
 }
 
 /// Record that a runtime download is verified by SHA-256 checksum only because
@@ -271,9 +347,13 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // retry below.
     let expected_hash: Option<Str> = match &download_info.hash_verification {
         HashVerification::ShasumsFile { url, signature } => {
-            let shasums_content =
-                resolve_shasums_content(url, signature.as_ref(), &download_info.archive_filename)
-                    .await?;
+            let shasums_content = resolve_shasums_content(
+                url,
+                signature.as_ref(),
+                &download_info.archive_filename,
+                version,
+            )
+            .await?;
             Some(provider.parse_shasums(&shasums_content, &download_info.archive_filename)?)
         }
         HashVerification::None => None,
@@ -947,6 +1027,7 @@ mod tests {
     use vp_shared::env_vars;
 
     use super::*;
+    use crate::provider::{ArchiveFormat, DownloadInfo};
 
     /// A fixed version index, so resolved versions don't move with new Node.js releases.
     const NODE_INDEX: &str = r#"[
@@ -2602,5 +2683,245 @@ mod tests {
             },
         )
         .await;
+    }
+
+    /// The release whose real, signed checksum files are vendored in `assets/test`.
+    const SIGNED_VERSION: &str = "22.13.1";
+    const SIGNED_ARCHIVE: &str = "node-v22.13.1-linux-x64.tar.gz";
+    const SIGNED_ARCHIVE_HASH: &str =
+        "666148b9fe0c7e1301cc1b029e33a45e9e4a893f68d2d2bb1cc88a931a88a004";
+    const CLEARSIGNED_SHASUMS: &str = include_str!("assets/test/SHASUMS256-v22.13.1.txt.asc");
+    const PLAIN_SHASUMS: &str = include_str!("assets/test/SHASUMS256-v22.13.1.txt");
+    const DETACHED_SIGNATURE: &[u8] = include_bytes!("assets/test/SHASUMS256-v22.13.1.txt.sig");
+
+    /// Serve one checksum file of [`SIGNED_VERSION`] with `status` and `body`.
+    async fn mock_release_file<'a>(
+        server: &'a httpmock::MockServer,
+        file: &str,
+        status: u16,
+        body: impl AsRef<[u8]>,
+    ) -> httpmock::Mock<'a> {
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET).path(format!("/v{SIGNED_VERSION}/{file}"));
+                then.status(status).body(body);
+            })
+            .await
+    }
+
+    /// The checksum URLs of [`SIGNED_VERSION`] under `base_url`.
+    fn signed_release_urls(base_url: &str, required: bool) -> (Str, ShasumsSignature) {
+        let release = format!("{base_url}/v{SIGNED_VERSION}");
+        let signature = ShasumsSignature {
+            url: format!("{release}/SHASUMS256.txt.asc").into(),
+            detached_url: format!("{release}/SHASUMS256.txt.sig").into(),
+            required,
+        };
+        (format!("{release}/SHASUMS256.txt").into(), signature)
+    }
+
+    /// Resolve the checksums of [`SIGNED_ARCHIVE`] from `base_url`. `required`
+    /// is `true` for the official host and `false` for a custom mirror.
+    ///
+    /// This reads no environment variable, so these tests run in parallel
+    /// without the `EnvConfig` lock while each waits for download retries.
+    async fn resolve_release_shasums(base_url: &str, required: bool) -> Result<String, Error> {
+        let (plain_url, signature) = signed_release_urls(base_url, required);
+        resolve_signed_shasums(&plain_url, &signature, SIGNED_ARCHIVE, SIGNED_VERSION).await
+    }
+
+    fn signed_archive_hash(shasums: &str) -> Str {
+        NodeProvider::new().parse_shasums(shasums, SIGNED_ARCHIVE).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_valid_clearsigned_shasums_skip_detached_files() {
+        let server = httpmock::MockServer::start_async().await;
+        let clearsigned =
+            mock_release_file(&server, "SHASUMS256.txt.asc", 200, CLEARSIGNED_SHASUMS).await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), true).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        clearsigned.assert_hits_async(1).await;
+        plain.assert_hits_async(0).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    /// Issue #3702: a proxy blocks only `SHASUMS256.txt.asc`.
+    #[tokio::test]
+    async fn test_blocked_clearsigned_shasums_use_detached_signature() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), true).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        plain.assert_hits_async(1).await;
+        detached.assert_hits_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn test_invalid_clearsigned_shasums_do_not_fall_back() {
+        let server = httpmock::MockServer::start_async().await;
+        let tampered_hash = format!("7{}", &SIGNED_ARCHIVE_HASH[1..]);
+        let tampered = CLEARSIGNED_SHASUMS.replacen(SIGNED_ARCHIVE_HASH, &tampered_hash, 1);
+        assert_ne!(tampered, CLEARSIGNED_SHASUMS);
+        mock_release_file(&server, "SHASUMS256.txt.asc", 200, tampered).await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        assert!(error.to_string().contains("SHASUMS256.txt.asc"), "{error}");
+        plain.assert_hits_async(0).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn test_tampered_shasums_fail_detached_verification() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        let tampered = PLAIN_SHASUMS.replacen(SIGNED_ARCHIVE_HASH, &"0".repeat(64), 1);
+        assert_ne!(tampered, PLAIN_SHASUMS);
+        mock_release_file(&server, "SHASUMS256.txt", 200, tampered).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        assert!(error.to_string().contains("SHASUMS256.txt.sig"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_invalid_detached_signature_fails() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, "not a signature").await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_unavailable_signed_shasums_report_each_download_failure() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 404, "Not Found").await;
+        let base_url = format!("http://user:secret@{}", server.address());
+
+        let error = resolve_release_shasums(&base_url, true).await.unwrap_err();
+
+        let message = error.to_string();
+        for expected in [
+            "Node.js v22.13.1",
+            "SHASUMS256.txt.asc: HTTP status client error (403 Forbidden)",
+            "SHASUMS256.txt.sig: HTTP status client error (404 Not Found)",
+            env_vars::VP_NODE_DIST_MIRROR,
+            env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY,
+            "https://viteplus.dev/guide/env#node-js-signature-verification",
+        ] {
+            assert!(message.contains(expected), "missing {expected:?} in: {message}");
+        }
+        // The plain checksum file downloaded, so it is not a failure.
+        assert!(!message.contains("SHASUMS256.txt:"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn test_custom_mirror_without_clearsigned_shasums_skips_detached_signature() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 404, "Not Found").await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), false).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        plain.assert_hits_async(1).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    /// Serves [`SIGNED_ARCHIVE`] from a mock server and requires its signature,
+    /// as [`NodeProvider`] does for the official host.
+    struct SignedReleaseProvider {
+        base_url: String,
+    }
+
+    impl JsRuntimeProvider for SignedReleaseProvider {
+        fn name(&self) -> &'static str {
+            "node"
+        }
+
+        fn platform_string(&self, _platform: Platform) -> Str {
+            "linux-x64".into()
+        }
+
+        fn get_download_info(&self, version: &str, _platform: Platform) -> DownloadInfo {
+            let (url, signature) = signed_release_urls(&self.base_url, true);
+            DownloadInfo {
+                archive_url: format!("{}/v{version}/{SIGNED_ARCHIVE}", self.base_url).into(),
+                archive_filename: SIGNED_ARCHIVE.into(),
+                archive_format: ArchiveFormat::TarGz,
+                hash_verification: HashVerification::ShasumsFile {
+                    url,
+                    signature: Some(signature),
+                },
+                extracted_dir_name: format!("node-v{version}-linux-x64").into(),
+            }
+        }
+
+        fn binary_relative_path(&self, _platform: Platform) -> Str {
+            "bin/node".into()
+        }
+
+        fn bin_dir_relative_path(&self, _platform: Platform) -> Str {
+            "bin".into()
+        }
+
+        fn parse_shasums(&self, shasums_content: &str, filename: &str) -> Result<Str, Error> {
+            NodeProvider::new().parse_shasums(shasums_content, filename)
+        }
+    }
+
+    /// The archive is checked against the checksums that the detached
+    /// signature verified.
+    #[tokio::test]
+    async fn test_archive_is_checked_against_detached_checksums() {
+        let vp_home = TempDir::new().unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+        let archive = mock_release_file(&server, SIGNED_ARCHIVE, 200, "not the release").await;
+        let provider = SignedReleaseProvider { base_url: server.base_url() };
+
+        let error = vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, None),
+            ],
+            |_| download_runtime_with_provider(&provider, JsRuntimeType::Node, SIGNED_VERSION),
+        )
+        .await
+        .unwrap_err();
+
+        match error {
+            Error::HashMismatch { expected, .. } => assert_eq!(expected, SIGNED_ARCHIVE_HASH),
+            other => panic!("expected a hash mismatch, got: {other}"),
+        }
+        assert!(archive.hits_async().await > 0);
     }
 }
