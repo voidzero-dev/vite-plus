@@ -7,13 +7,14 @@ vp dotenv init in a create-vue style app: the env.d.ts of the app stays, and the
 
 ## `vp dotenv init --no-interactive`
 
-the types go to env.varlock.d.ts, and HOST and DATABASE_URL become sensitive
+the types go to env.varlock.d.ts, HOST and DATABASE_URL become sensitive, and the items for values that Vite and Node.js set become public
 
 ```
 🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
 
-Your new .env.schema file has been created:
+Your new .env.schema file has been created from scanned source code references:
 📂 <workspace>/app/.env.schema
+Detected 5 env var keys in your codebase.
 
 Agent setup instructions:
 - Initial schema generation uses heuristics, and must be reviewed and confirmed explicitly with the user
@@ -37,11 +38,12 @@ Advanced setup:
 
 Removed the `EXAMPLE_ITEM` placeholder that `varlock init` writes.
 pass: Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.
+Marked BASE_URL, MODE, NODE_ENV, PROD `@public`: Vite or Node.js tools set these values, which are not secrets.
 These items are sensitive now, so Vite+ keeps them out of client code and masks them in logs: HOST, DATABASE_URL.
 Kept your env.d.ts: varlock writes the ENV types to env.varlock.d.ts.
 Added env.varlock.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
 Added env.varlock.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and an `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 Review .env.schema, then run `vp dotenv check` to validate the values.
 ```
 
@@ -71,6 +73,20 @@ VITE_API_URL=
 HOST=
 # @type=url
 DATABASE_URL=
+
+# items added to schema by `varlock init`
+# detected by scanning your source code for env var references
+# PLEASE REVIEW THESE!
+# ---
+# @type=url
+# @public
+BASE_URL=
+# @public
+MODE=
+# @public
+NODE_ENV=
+# @public
+PROD=
 ```
 
 ## `vpt print-file tsconfig.app.json`
@@ -108,7 +124,7 @@ the edited files are still formatted, and the generated types file is ignored
 Checking formatting...
 
 All matched files use the correct format.
-Finished in <duration> on 4 files using <n> threads.
+Finished in <duration> on 5 files using <n> threads.
 ```
 
 ## `vp dotenv init --no-interactive`
@@ -121,6 +137,6 @@ It looks like you already have a .env.schema file 🎉
 This init helper is meant to help you get a new project set up.
 If you need to make changes to your schema or values, you can update your files directly.
 See more docs at https://varlock.dev/guides/schema
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and an `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 Run `vp dotenv check` to validate the values.
 ```

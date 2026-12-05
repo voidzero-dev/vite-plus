@@ -38,4 +38,11 @@ steps = [
   { argv = ["vp", "dotenv", "check"], comment = "loads the schema at varlock.loadPath", continue-on-failure = true },
   { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "the schema at varlock.loadPath selects the environment", continue-on-failure = true },
   { argv = ["vp", "dotenv", "init"], comment = "varlock init would write a schema that varlock does not load", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": [\"./shared/\", \"./config/\"] } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @defaultSensitive=false\n# ---\n\nSHARED_VALUE=base\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "one entry with @currentEnv makes varlock ignore --env for every entry", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./empty/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "empty"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "fails when varlock loads no file", continue-on-failure = true },
 ]

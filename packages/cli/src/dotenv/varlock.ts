@@ -23,7 +23,8 @@ export const DOTENV_SCHEMA_FILE = '.env.schema';
  * The paths of `varlock.loadPath` in the `package.json` of `root`, resolved
  * from `root`, or `undefined` when it sets none. varlock reads the field in
  * its working directory and then loads only these paths: a directory with its
- * `.env.schema` and env files, or a file as an entry.
+ * `.env.schema` and env files, or a file as an entry. An empty list loads the
+ * working directory, as no `loadPath` does.
  */
 export function varlockLoadPaths(root: string): Array<string> | undefined {
   let config: JsonValue | undefined;
@@ -36,9 +37,24 @@ export function varlockLoadPaths(root: string): Array<string> | undefined {
     return undefined;
   }
   const entries = Array.isArray(config.loadPath) ? config.loadPath : [config.loadPath];
-  return entries
+  const paths = entries
     .filter((entry): entry is string => typeof entry === 'string')
     .map((entry) => path.resolve(root, entry));
+  return paths.length > 0 ? paths : undefined;
+}
+
+/**
+ * The `varlock.loadPath` entries of `root` when they name another path than
+ * `root` or its `.env.schema`, so that varlock would not load the schema that
+ * `varlock init` writes in `root`. `undefined` when it would.
+ */
+export function otherLoadPaths(root: string): Array<string> | undefined {
+  const loadPaths = varlockLoadPaths(root);
+  const [entry] = loadPaths ?? [];
+  const loadsRoot =
+    loadPaths?.length === 1 &&
+    (entry === path.resolve(root) || entry === path.resolve(root, DOTENV_SCHEMA_FILE));
+  return loadsRoot ? undefined : loadPaths;
 }
 
 /**
@@ -267,7 +283,7 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
  * graph, a `varlock.loadPath` directory for example, and come out relative
  * to `cwd`.
  */
-function loadedFiles(graph: JsonObject, cwd: string): Array<string> {
+export function loadedFiles(graph: JsonObject, cwd: string): Array<string> {
   const sources = graph.sources;
   if (!Array.isArray(sources)) {
     return [];
