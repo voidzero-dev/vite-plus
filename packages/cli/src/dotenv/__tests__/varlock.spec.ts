@@ -15,9 +15,12 @@ import {
   moveVarlockToDependencies,
   parseLoadOutput,
   renderMaskedValues,
+  schemaDirectory,
+  schemaEntryFiles,
   supportedVarlockRange,
   unmatchedEnvWarning,
   varlockDependencyField,
+  varlockLoadPaths,
   varlockRangeWarning,
   varlockVersionWarning,
   withVarlockDefaults,
@@ -200,19 +203,21 @@ describe('parseLoadOutput', () => {
   });
 });
 
+const cwd = path.resolve('/project');
+
 function graph(config: JsonObject): JsonObject {
   return { config };
 }
 
 describe('formatCheckPassMessage', () => {
   it('counts config items', () => {
-    expect(formatCheckPassMessage(graph({ A: { value: 1 }, B: { isSensitive: false } }))).toBe(
+    expect(formatCheckPassMessage(graph({ A: { value: 1 }, B: { isSensitive: false } }), cwd)).toBe(
       'Found no errors in 2 config items (1 has a value)',
     );
-    expect(formatCheckPassMessage(graph({ A: { isSensitive: false } }))).toBe(
+    expect(formatCheckPassMessage(graph({ A: { isSensitive: false } }), cwd)).toBe(
       'Found no errors in 1 config item (0 have a value)',
     );
-    expect(formatCheckPassMessage(undefined)).toBe('Found no errors in the env config');
+    expect(formatCheckPassMessage(undefined, cwd)).toBe('Found no errors in the env config');
   });
 
   it('lists the loaded files in load order', () => {
@@ -224,8 +229,19 @@ describe('formatCheckPassMessage', () => {
       { type: 'values', path: '.env', enabled: true },
       { type: 'schema', path: '.env.schema', enabled: true },
     ];
-    expect(formatCheckPassMessage({ config: { A: { value: 1 } }, sources })).toBe(
+    expect(formatCheckPassMessage({ config: { A: { value: 1 } }, sources }, cwd)).toBe(
       'Found no errors in 1 config item (1 has a value), loaded from .env.schema, .env, .env.production, .env.production.local',
+    );
+  });
+
+  it('names the files relative to the working directory', () => {
+    const sources = [
+      { type: 'values', path: '.env', enabled: true },
+      { type: 'schema', path: '.env.schema', enabled: true },
+    ];
+    const basePath = path.join(cwd, 'config');
+    expect(formatCheckPassMessage({ config: {}, basePath, sources }, cwd)).toBe(
+      `Found no errors in 0 config items (0 have a value), loaded from ${path.join('config', '.env.schema')}, ${path.join('config', '.env')}`,
     );
   });
 });
@@ -263,6 +279,34 @@ describe('package lookups', () => {
     fs.rmSync(path.join(dir, 'package.json'));
     fs.writeFileSync(path.join(dir, '.env.schema'), '# @defaultSensitive=false\n# ---\n');
     expect(hasDotenvSchema(dir)).toBe(true);
+  });
+
+  it('resolves varlock.loadPath from the project root', () => {
+    expect(varlockLoadPaths(dir)).toBeUndefined();
+    expect(schemaEntryFiles(dir)).toEqual([path.join(dir, '.env.schema')]);
+    expect(schemaDirectory(dir)).toBe(dir);
+
+    // A directory loads its .env.schema and env files; a file is an entry of its own.
+    fs.mkdirSync(path.join(dir, 'env'));
+    fs.writeFileSync(path.join(dir, 'shared.env'), '');
+    const writeLoadPath = (loadPath: unknown) =>
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ varlock: { loadPath } }));
+
+    writeLoadPath('./env/');
+    expect(varlockLoadPaths(dir)).toEqual([path.join(dir, 'env')]);
+    expect(schemaEntryFiles(dir)).toEqual([path.join(dir, 'env', '.env.schema')]);
+    expect(schemaDirectory(dir)).toBe(path.join(dir, 'env'));
+
+    writeLoadPath(['./env', './shared.env']);
+    expect(schemaEntryFiles(dir)).toEqual([
+      path.join(dir, 'env', '.env.schema'),
+      path.join(dir, 'shared.env'),
+    ]);
+    expect(schemaDirectory(dir)).toBeUndefined();
+
+    // varlock loads no `.env.[env]` files next to a file entry.
+    writeLoadPath('./shared.env');
+    expect(schemaDirectory(dir)).toBeUndefined();
   });
 
   it('finds the package root by name', () => {
@@ -312,14 +356,16 @@ function loaded(...paths: Array<string>) {
 
 describe('unmatchedEnvWarning', () => {
   it('warns when --env loaded no file of that environment', () => {
-    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'staging')).toBeUndefined();
     expect(
-      unmatchedEnvWarning(loaded('.env.schema', 'config/.env.staging.local'), 'staging'),
+      unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'staging', cwd),
     ).toBeUndefined();
-    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'stagign')).toBe(
+    expect(
+      unmatchedEnvWarning(loaded('.env.schema', 'config/.env.staging.local'), 'staging', cwd),
+    ).toBeUndefined();
+    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'stagign', cwd)).toBe(
       'varlock loaded no .env.stagign or .env.stagign.local file for `--env stagign`. Check the environment name.',
     );
-    expect(unmatchedEnvWarning(undefined, 'staging')).toBeUndefined();
+    expect(unmatchedEnvWarning(undefined, 'staging', cwd)).toBeUndefined();
   });
 });
 
