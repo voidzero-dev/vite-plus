@@ -27,3 +27,15 @@ steps = [
   { argv = ["vp", "dotenv", "print"], comment = "the secret is masked", continue-on-failure = true },
   { argv = ["vp", "dotenv", "print", "--format", "json"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_dotenv_load_path"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./config/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "config"], snapshot = false },
+  { argv = ["vpt", "write-file", "config/.env.schema", "# @defaultSensitive=false @currentEnv=$APP_ENV\n# ---\n\n# @type=enum(development, production)\nAPP_ENV=development\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "loads the schema at varlock.loadPath", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "the schema at varlock.loadPath selects the environment", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock init would write a schema that varlock does not load", continue-on-failure = true },
+]

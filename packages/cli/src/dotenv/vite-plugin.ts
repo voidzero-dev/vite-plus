@@ -18,6 +18,7 @@ import {
   findVarlockPackage,
   hasDotenvSchema,
   missingVarlockMessage,
+  schemaDirectory,
   varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -352,8 +353,11 @@ export function validationGuardPlugin(
       if (modeCommand === undefined) {
         return;
       }
-      // A schema at `varlock.loadPath` is not read here, so its header is unknown.
-      const schemaFile = path.join(schemaRoot, DOTENV_SCHEMA_FILE);
+      const schemaDir = schemaDirectory(schemaRoot);
+      if (schemaDir === undefined) {
+        return;
+      }
+      const schemaFile = path.join(schemaDir, DOTENV_SCHEMA_FILE);
       if (!fs.existsSync(schemaFile)) {
         return;
       }
@@ -367,7 +371,7 @@ export function validationGuardPlugin(
         setInEnvironment: variable !== undefined && userEnv()[variable] !== undefined,
         envFileExists: (name) =>
           [`.env.${name}`, `.env.${name}.local`].some((file) =>
-            fs.existsSync(path.join(schemaRoot, file)),
+            fs.existsSync(path.join(schemaDir, file)),
           ),
       });
       if (warning !== undefined) {
