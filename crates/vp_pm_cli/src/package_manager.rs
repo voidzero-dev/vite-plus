@@ -2274,7 +2274,7 @@ async fn fetch_registry_integrity(
             name: package_manager_type.to_string().into(),
             version: version.clone(),
             package: package_name.into(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
             hint: hint.into(),
         }))
     };
@@ -4841,10 +4841,12 @@ mod tests {
             );
             let tarball = mount_tarball(&server, &package, version, tgz);
             let vp_home = create_temp_dir();
+            // Credentials in the registry URL must not appear in errors.
+            let registry = format!("http://user:secret@{}", server.address());
             let result = EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async { download_package_manager(kind, version, None).await },
             )
@@ -4880,6 +4882,8 @@ mod tests {
                     };
                     assert_eq!(unavailable.package, package.as_str(), "{case}");
                     assert_eq!(unavailable.hint, hint, "{case}");
+                    assert!(unavailable.url.contains("***@"), "{case}: {}", unavailable.url);
+                    assert!(!unavailable.url.contains("secret"), "{case}: {}", unavailable.url);
                     tarball.assert_hits(0);
                 }
             }
