@@ -254,8 +254,8 @@ async fn resolve_detached_shasums(
 /// Name a release file in diagnostics as `v<version>/<file>`, for example
 /// `v22.13.1/SHASUMS256.txt.asc`.
 ///
-/// A private mirror can carry an access token in its URL path, so errors and
-/// logs name the file without the mirror URL.
+/// A private mirror can carry an access token in its URL path, so signature
+/// verification errors use this name and not the mirror URL.
 fn release_file_name(version: &str, url: &str) -> Str {
     vt_str::format!("v{version}/{}", url_file_name(url))
 }

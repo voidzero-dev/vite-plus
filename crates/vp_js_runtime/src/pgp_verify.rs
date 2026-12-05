@@ -53,9 +53,6 @@ use crate::Error;
 /// concatenated from <https://github.com/nodejs/release-keys/tree/main/keys>.
 const NODE_RELEASE_KEYS_ARMOR: &str = include_str!("assets/node-release-keys.asc");
 
-/// The reason when no trusted, non-revoked release key made the signature.
-const UNTRUSTED_SIGNATURE: &str = "signature does not match a trusted Node.js release key";
-
 /// Verify a clearsigned `SHASUMS256.txt.asc` against the Node.js release keys.
 ///
 /// On success returns the verified plaintext (the `SHASUMS256.txt` content that
@@ -112,7 +109,7 @@ pub async fn verify_detached_shasums(
 /// Verify a clearsigned message against a set of trusted public keys.
 ///
 /// Returns the verified, normalized plaintext on success. See
-/// [`signed_by_trusted_key`] for which keys are trusted.
+/// [`verify_trusted_signer`] for which keys are trusted.
 fn verify_clearsigned(
     signed_armor: &str,
     trusted_keys: &[SignedPublicKey],
@@ -120,19 +117,16 @@ fn verify_clearsigned(
     let (message, _headers) = CleartextSignedMessage::from_string(signed_armor)
         .map_err(|e| format!("failed to parse clearsigned message: {e}"))?;
 
-    if signed_by_trusted_key(
+    verify_trusted_signer(
         trusted_keys,
         |key| message.verify(key).is_ok(),
         |subkey| message.verify(subkey).is_ok(),
-    ) {
-        Ok(message.signed_text())
-    } else {
-        Err(UNTRUSTED_SIGNATURE.to_string())
-    }
+    )?;
+    Ok(message.signed_text())
 }
 
 /// Verify a detached signature over `data` against a set of trusted public
-/// keys. See [`signed_by_trusted_key`] for which keys are trusted.
+/// keys. See [`verify_trusted_signer`] for which keys are trusted.
 ///
 /// The signature can be binary, as Node.js publishes it, or ASCII-armored. It
 /// must be a binary or text document signature: other types, such as key
@@ -149,15 +143,11 @@ fn verify_detached(
         return Err(format!("unexpected signature type {typ:?}"));
     }
 
-    if signed_by_trusted_key(
+    verify_trusted_signer(
         trusted_keys,
         |key| signature.verify(key, data).is_ok(),
         |subkey| signature.verify(subkey, data).is_ok(),
-    ) {
-        Ok(())
-    } else {
-        Err(UNTRUSTED_SIGNATURE.to_string())
-    }
+    )
 }
 
 /// Parse a binary or ASCII-armored detached signature.
@@ -202,7 +192,7 @@ impl pgp::ser::Serialize for RawPackets<'_> {
     }
 }
 
-/// Whether a trusted key made a signature. `verify_primary` and
+/// Check that a trusted key made a signature. `verify_primary` and
 /// `verify_subkey` check the signature against one key.
 ///
 /// Each key is tried against its primary key and every subkey, because Node.js
@@ -216,12 +206,12 @@ impl pgp::ser::Serialize for RawPackets<'_> {
 /// `gpgv` treats it as advisory and still reports such signatures good, so
 /// enforcing it would reject legitimate releases signed near a key's expiry
 /// while not stopping a backdating attacker.
-fn signed_by_trusted_key(
+fn verify_trusted_signer(
     trusted_keys: &[SignedPublicKey],
     verify_primary: impl Fn(&SignedPublicKey) -> bool,
     verify_subkey: impl Fn(&SignedPublicSubKey) -> bool,
-) -> bool {
-    trusted_keys
+) -> Result<(), String> {
+    let signed = trusted_keys
         .iter()
         // A revoked primary key (and, with it, all its subkeys) is never trusted.
         .filter(|key| !primary_key_revoked(key))
@@ -231,7 +221,12 @@ fn signed_by_trusted_key(
                     .public_subkeys
                     .iter()
                     .any(|subkey| verify_subkey(subkey) && subkey_is_valid_signer(key, subkey))
-        })
+        });
+    if signed {
+        Ok(())
+    } else {
+        Err("signature does not match a trusted Node.js release key".to_owned())
+    }
 }
 
 /// Whether the primary key carries a valid self-revocation certificate.
