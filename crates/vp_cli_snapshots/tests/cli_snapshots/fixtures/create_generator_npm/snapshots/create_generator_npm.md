@@ -24,6 +24,7 @@ A generator added to an npm workspace uses installable dependency ranges instead
   },
   "dependencies": {
     "bingo": "^0.16.0",
+    "bingo-fs": "^0.8.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

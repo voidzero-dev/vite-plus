@@ -254,6 +254,9 @@ catalogs:
     bingo:
       specifier: ^0.16.0
       version: 0.16.0
+    bingo-fs:
+      specifier: ^0.8.0
+      version: 0.8.0
     cac:
       specifier: ^7.1.0
       version: 7.1.1
@@ -526,6 +529,9 @@ importers:
       bingo:
         specifier: 'catalog:'
         version: 0.16.0(zod@4.6.7)
+      bingo-fs:
+        specifier: 'catalog:'
+        version: 0.8.0
       cac:
         specifier: 'catalog:'
         version: 7.1.1

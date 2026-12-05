@@ -58,6 +58,7 @@ generator package (bingo dependency is the run hint; no marker keyword)
   },
   "dependencies": {
     "bingo": "^0.16.0",
+    "bingo-fs": "^0.8.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -101,16 +102,7 @@ missing required template option fails before creating its directory
 ```
 ◇ Generating project…
 ● Running: node <workspace>/tools/my-generator/bin/index.ts --directory missing-name --skip-requests
-[
-  {
-    "expected": "string",
-    "code": "invalid_type",
-    "path": [
-      "name"
-    ],
-    "message": "Invalid input: expected string, received undefined"
-  }
-]
+Missing or invalid template options: --name. Pass them after -- in vp create.
 ```
 
 ## `vpt stat-file tools/missing-name --assert missing`
@@ -153,4 +145,68 @@ generated next to the generator under tools/, not the apps/ parent
 
 ```
 export const name = "demo-pkg";
+```
+
+## `vpt write-file .gitignore 'node_modules
+'`
+
+
+## `git init -q`
+
+
+## `git add -A`
+
+
+## `git -c user.name=vp -c user.email=vp@example.com -c commit.gpgsign=false commit -qm init`
+
+
+## `vp create my-generator --transition --no-interactive --directory tools/demo-pkg`
+
+the generated project is up to date with its generator
+
+```
+◇ Re-applying my-generator (./tools/my-generator) to tools/demo-pkg
+● Running: node <workspace>/tools/my-generator/bin/index.ts --skip-requests --mode transition
+◇ tools/demo-pkg is up to date with my-generator
+```
+
+## `vpt replace-file-content tools/demo-pkg/tsconfig.json '"strict": true' '"strict": false'`
+
+
+## `vp create my-generator --transition --no-interactive --directory tools/demo-pkg`
+
+uncommitted changes stop the transition before the generator runs
+
+**Exit code:** 1
+
+```
+■ Cannot re-apply a template with uncommitted changes
+● M tools/demo-pkg/tsconfig.json
+● Commit or stash them, or pass --allow-dirty.
+No files changed
+```
+
+## `git -c user.name=vp -c user.email=vp@example.com -c commit.gpgsign=false commit -qam 'loosen strict'`
+
+
+## `vp create my-generator --transition --no-interactive --directory tools/demo-pkg`
+
+the transition writes the files from produce() again
+
+```
+◇ Re-applying my-generator (./tools/my-generator) to tools/demo-pkg
+● Running: node <workspace>/tools/my-generator/bin/index.ts --skip-requests --mode transition
+◇ 1 file changed
+  M tools/demo-pkg/tsconfig.json
+◇ Re-applied my-generator to tools/demo-pkg
+→ Review: git diff
+→ Undo: git restore --source=HEAD --staged --worktree :/ && git clean -fd :/
+```
+
+## `git status --short`
+
+only tsconfig.json changed; package.json and src/ come from setup() and stay
+
+```
+ M tools/demo-pkg/tsconfig.json
 ```

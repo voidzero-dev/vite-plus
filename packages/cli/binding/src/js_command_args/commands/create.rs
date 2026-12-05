@@ -133,6 +133,33 @@ struct CreateCliArgs {
     list: bool,
 
     #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        conflicts_with_all = [
+            "agent",
+            "no_agent",
+            "editor",
+            "no_editor",
+            "git",
+            "no_git",
+            "hooks",
+            "no_hooks",
+            "package_manager",
+            "list",
+        ],
+        help = "Re-apply a Bingo generator to an existing project"
+    )]
+    transition: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        requires = "transition",
+        help = "Allow --transition with uncommitted changes"
+    )]
+    allow_dirty: bool,
+
+    #[arg(
         last = true,
         allow_hyphen_values = true,
         value_name = "TEMPLATE_OPTIONS",
@@ -167,6 +194,8 @@ pub struct CreateArgs {
     pub verbose: Option<bool>,
     pub interactive: Option<bool>,
     pub list: Option<bool>,
+    pub transition: Option<bool>,
+    pub allow_dirty: Option<bool>,
     pub template_args: Vec<String>,
 }
 
@@ -186,6 +215,8 @@ impl From<CreateCliArgs> for CreateArgs {
             verbose: value.verbose.then_some(true),
             interactive: boolean_option(value.interactive, value.no_interactive),
             list: value.list.then_some(true),
+            transition: value.transition.then_some(true),
+            allow_dirty: value.allow_dirty.then_some(true),
             template_args: value.template_args,
         }
     }
@@ -219,6 +250,8 @@ pub fn parse_create_args(argv: Vec<String>) -> ParseCreateArgsOutcome {
                     "  vp create github:user/repo                     # Use a GitHub template"
                         .into(),
                     "  vp create @your-org                            # Open an org template picker"
+                        .into(),
+                    "  vp create my-generator --transition            # Re-apply a generator here"
                         .into(),
                 ],
             });
@@ -329,6 +362,40 @@ mod tests {
             "argument-conflict"
         );
         assert_eq!(parse_error(&["--verbose", "--verbose"]).kind, "argument-conflict");
+    }
+
+    #[test]
+    fn parses_transition_options() {
+        let args =
+            parsed(&["base", "--transition", "--allow-dirty", "--directory", "packages/web"]);
+        assert_eq!(args.template_name.as_deref(), Some("base"));
+        assert_eq!(args.transition, Some(true));
+        assert_eq!(args.allow_dirty, Some(true));
+        assert_eq!(args.directory.as_deref(), Some("packages/web"));
+
+        let args = parsed(&["base"]);
+        assert_eq!(args.transition, None);
+        assert_eq!(args.allow_dirty, None);
+    }
+
+    #[test]
+    fn rejects_new_project_options_with_transition() {
+        for option in [
+            &["--agent", "claude"][..],
+            &["--no-agent"],
+            &["--editor", "vscode"],
+            &["--no-editor"],
+            &["--git"],
+            &["--no-git"],
+            &["--hooks"],
+            &["--no-hooks"],
+            &["--package-manager", "pnpm"],
+            &["--list"],
+        ] {
+            let argv = [&["base", "--transition"][..], option].concat();
+            assert_eq!(parse_error(&argv).kind, "argument-conflict", "{option:?}");
+        }
+        assert_eq!(parse_error(&["base", "--allow-dirty"]).kind, "missing-argument");
     }
 
     #[test]
