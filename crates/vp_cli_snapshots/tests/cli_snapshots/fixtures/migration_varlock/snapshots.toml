@@ -10,11 +10,20 @@ steps = [
 ]
 
 [[case]]
-name = "migration_varlock_kept"
+name = "migration_varlock_ssr_inject_mode"
 vp = "local"
 steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })],\n});\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options stays, and so does the integration dependency, with a warning for each", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "ssrInjectMode moves to dotenv, and the plugin call is gone", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_kept"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrEntryModuleIds: ['src/server.ts'] })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options that dotenv does not take stays, and so does the integration dependency, with a warning for each", continue-on-failure = true },
   { argv = ["vpt", "print-file", "package.json"], comment = "both dependencies stay", continue-on-failure = true },
 ]
 

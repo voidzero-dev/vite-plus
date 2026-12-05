@@ -430,7 +430,9 @@ As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and 
 
 The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to Vite+, which includes the integration and adds it for `.env.schema`. The prompt defaults to yes, and `--no-interactive` migrates without asking. Migration:
 
-- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too. A call with options stays, with a warning, because both integrations would run. Move `ssrInjectMode` to [`dotenv.ssrInjectMode`](/config/dotenv#ssrinjectmode) and remove the call, or set `dotenv: { schema: false }` to keep only yours.
+- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too.
+- Moves the options of a call whose only option is `ssrInjectMode`, such as `varlockVitePlugin({ ssrInjectMode: 'resolved-env' })`, to [`dotenv.ssrInjectMode`](/config/dotenv#ssrinjectmode), and removes the call.
+- Keeps any other call with options, with a warning, because both integrations would run. This includes a call with options other than `ssrInjectMode`, and a config that already sets `dotenv`. Move `ssrInjectMode` to `dotenv.ssrInjectMode` and remove the call, or set `dotenv: { schema: false }` to keep only yours.
 - Removes the `@varlock/vite-integration` dependency when no source file imports it.
 - Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports.
 
