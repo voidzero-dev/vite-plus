@@ -56,11 +56,22 @@ function envArgs(env: string | undefined | null): Array<string> {
   return env ? ['--env', env] : [];
 }
 
-export function buildVarlockInvocation(args: DotenvArgs): VarlockInvocation {
+/**
+ * `hasSchema` tells whether the project has a `.env.schema`, which `init`
+ * needs to know.
+ */
+export function buildVarlockInvocation(args: DotenvArgs, hasSchema = false): VarlockInvocation {
   switch (args.command) {
     case 'init':
-      // `--agent` is varlock's non-interactive mode: default answers, no prompts.
-      return { argv: args.interactive ? ['init'] : ['init', '--agent'], output: 'inherit' };
+      // `--agent` is varlock's non-interactive mode: default answers, no
+      // prompts. With a schema, `varlock init` writes a new one only over a
+      // schema that it cannot parse, and its prompts then offer to delete the
+      // example file and the values of other env files that went into the new
+      // schema. Vite+ puts the original schema back, so it must not prompt.
+      return {
+        argv: args.interactive && !hasSchema ? ['init'] : ['init', '--agent'],
+        output: 'inherit',
+      };
     case 'check':
       // The full graph lists every item, also the ones without a value.
       return {

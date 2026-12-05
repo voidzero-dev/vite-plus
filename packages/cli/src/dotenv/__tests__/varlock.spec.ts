@@ -49,6 +49,14 @@ describe('buildVarlockInvocation', () => {
     });
   });
 
+  it('never lets varlock init prompt over an existing schema', () => {
+    // Its prompts delete files that only the schema it writes would keep.
+    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }), true)).toEqual({
+      argv: ['init', '--agent'],
+      output: 'inherit',
+    });
+  });
+
   it('validates with redacted JSON so check never prints values', () => {
     expect(buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }))).toEqual({
       argv: ['load', '--format', 'json-full', '--compact', '--agent', '--env', 'production'],
