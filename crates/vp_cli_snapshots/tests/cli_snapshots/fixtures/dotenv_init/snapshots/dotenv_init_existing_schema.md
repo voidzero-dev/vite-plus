@@ -47,7 +47,7 @@ Advanced setup:
 - If user wants to load secrets from external sources, help install and configure plugins - see https://varlock.dev/guides/plugins/
 - If user has any sensitive values in plaintext, can use local encryption, see https://varlock.dev/guides/local-encryption/
 
-error: varlock could not parse .env.schema and replaced it with a new one, so Vite+ put your file back. Fix it, then run `vp dotenv init` again. `vp dotenv check` shows the parse error.
+error: varlock could not parse .env.schema and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above, which are about the new schema. Fix the file, then run `vp dotenv init` again. `vp dotenv check` shows the parse error.
 ```
 
 ## `vpt print-file .env.schema`
@@ -75,7 +75,7 @@ DATABASE_URL=
 
 ## `vp dotenv init --no-interactive`
 
-varlock would replace env.d.ts, and every item is public
+varlock would replace env.d.ts, and items are public by default
 
 ```
 🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
@@ -84,7 +84,7 @@ This init helper is meant to help you get a new project set up.
 If you need to make changes to your schema or values, you can update your files directly.
 See more docs at https://varlock.dev/guides/schema
 warn: Items of .env.schema are public by default (`@defaultSensitive=false`), so client code can read every item without `@sensitive` through ENV, and the build inlines it. To make only `VITE_*` items public, like in Vite, set `@defaultSensitive=inferFromPrefix('VITE_')`.
-warn: env.d.ts is your own file, but .env.schema writes the ENV types to it, so the next `vp dev`, `vp build`, `vp test`, or `vp dotenv check` replaces it. Set `path=env.varlock.d.ts` in `@generateTsTypes(...)` in .env.schema, then run `vp dotenv init` again.
+warn: env.d.ts is your own file, but .env.schema writes the ENV types to it, so any command that loads the schema, such as `vp dev`, `vp build`, or `vp dotenv check`, replaces it. Set `path=env.varlock.d.ts` in `@generateTsTypes(...)` in .env.schema, then run `vp dotenv init` again.
 warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and an `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 ```
 
