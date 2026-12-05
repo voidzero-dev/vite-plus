@@ -393,6 +393,10 @@ jobs:
       #   would change. The step warns and passes, and the daily upgrade-deps
       #   workflow refreshes the lockfile with `pnpm dedupe`.
       - name: Deduplicate dependencies
+        # The tsdown 1.0 preview depends on pkg.pr.new tarballs. Allow URL
+        # subdependencies only for this read-only check until the preview pins go.
+        env:
+          pnpm_config_block_exotic_subdeps: 'false'
         run: |
           log="$RUNNER_TEMP/dedupe-check.log"
           check() { pnpm dedupe --check 2>&1 | tee "$log"; }
