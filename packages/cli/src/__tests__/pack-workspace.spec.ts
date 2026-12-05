@@ -1,0 +1,141 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { InlineConfig } from 'vite/pack';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { expandWorkspaceConfigs } from '../pack-workspace.js';
+
+const tempDirs: Array<string> = [];
+
+function createProject(files: Record<string, string>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-pack-workspace-'));
+  tempDirs.push(dir);
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function packageJson(name: string) {
+  return `${JSON.stringify({ name, type: 'module' })}\n`;
+}
+
+function packageNames(configs: Array<InlineConfig>, root: string) {
+  return configs.map((config) => path.relative(root, config.cwd ?? '')).toSorted();
+}
+
+describe('expandWorkspaceConfigs', () => {
+  it('returns the config unchanged without a workspace option', async () => {
+    const config: InlineConfig = { dts: false };
+
+    await expect(expandWorkspaceConfigs(config)).resolves.toEqual([config]);
+  });
+
+  it('expands a glob into one config per package', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+      'packages/b/package.json': packageJson('b'),
+      'packages/b/src/index.ts': 'export const b = 1;',
+    });
+
+    const configs = await expandWorkspaceConfigs({
+      cwd: root,
+      workspace: ['packages/*'],
+      dts: false,
+    });
+
+    expect(packageNames(configs, root)).toEqual(['packages/a', 'packages/b']);
+    for (const config of configs) {
+      // The workspace option stays set, so tsdown defaults the config name
+      // from each package's package.json and logs it as the `[name]` label.
+      expect(config.workspace).toEqual(['packages/*']);
+      expect(config.dts).toBe(false);
+    }
+  });
+
+  it('auto-detects packages with workspace: true, skipping the root', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+      'packages/nested/b/package.json': packageJson('b'),
+      'packages/nested/b/src/index.ts': 'export const b = 1;',
+    });
+
+    const configs = await expandWorkspaceConfigs({ cwd: root, workspace: true });
+
+    expect(packageNames(configs, root)).toEqual(['packages/a', 'packages/nested/b']);
+  });
+
+  it('honors the default excludes in auto mode', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+      'packages/b/dist/package.json': packageJson('b-dist'),
+      'packages/c/test/package.json': packageJson('c'),
+      'packages/d/tmp/package.json': packageJson('d'),
+    });
+
+    const configs = await expandWorkspaceConfigs({ cwd: root, workspace: true });
+
+    expect(packageNames(configs, root)).toEqual(['packages/a']);
+  });
+
+  it('keeps the default entry file and drops packages without one', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      // `src/index.ts` default entry.
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+      // Neither an entry nor the default entry file.
+      'packages/b/package.json': packageJson('b'),
+      'packages/b/src/main.ts': 'export const b = 1;',
+    });
+
+    const configs = await expandWorkspaceConfigs({ cwd: root, workspace: ['packages/*'] });
+
+    expect(packageNames(configs, root)).toEqual(['packages/a']);
+  });
+
+  it('keeps every package when the pack block sets an entry', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/main.ts': 'export const a = 1;',
+      'packages/b/package.json': packageJson('b'),
+    });
+
+    const configs = await expandWorkspaceConfigs({
+      cwd: root,
+      workspace: ['packages/*'],
+      entry: ['src/main.ts'],
+    });
+
+    expect(packageNames(configs, root)).toEqual(['packages/a', 'packages/b']);
+    for (const config of configs) {
+      // Like tsdown, the root entry is inherited by every package.
+      expect(config.entry).toEqual(['src/main.ts']);
+    }
+  });
+
+  it('throws when no package matches the workspace', async () => {
+    const root = createProject({ 'package.json': packageJson('root') });
+
+    await expect(expandWorkspaceConfigs({ cwd: root, workspace: ['packages/*'] })).rejects.toThrow(
+      'No workspace packages found, please check your config',
+    );
+  });
+});

@@ -20,6 +20,7 @@ import {
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
 import { camelizeFlags } from './pack-flags.ts';
+import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
@@ -164,50 +165,57 @@ cli
         // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
         // Spread first, as tsdown does for config files: the merge drops non-plain objects.
         const merged = mergeConfig({ ...packConfig }, flags);
-        // Default after merging so `pack.envPrefix` from the config file is kept.
-        merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
-        // When Vite+ supplies its own tsrs, the plugin's experimental notice must
-        // not fail a `failOnWarn` build, and an info line replaces it. tsdown builds
-        // its logger during resolution, so add the entry before resolution.
-        if (usesBundledTsrs(merged.dts)) {
-          merged.suppressWarnings = withTsrsWarningSuppressed(merged.suppressWarnings);
-        }
-        // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
-        if (merged.dts) {
-          merged.plugins = [merged.plugins, externalDtsTypeOnlyPlugin()];
-        }
-        // --from-vite reads the file again for top-level plugins and aliases.
-        // Defer factories so tsdown only initializes the plugins it consumes.
-        const resolvedConfig = await rawConfigScope.run('pack', () =>
-          resolveUserConfig(merged, flags, configDeps),
-        );
-        for (const config of resolvedConfig) {
-          config.configDeps.forEach((dep) => configDeps.add(dep));
-          // tsdown has resolved declaration enablement, including inference from package.json.
-          const selection = selectDtsGenerator(config, dtsEnvironment);
-          config.dts = selection.dts;
-          if (selection.kind === 'tsrs' || selection.kind === 'explicit-tsrs') {
-            const reason =
-              selection.kind === 'tsrs' ? ' because `typescript` is not installed' : '';
-            if (selection.bundled) {
-              tsrsNotice ??= {
-                config,
-                message: () =>
-                  `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${reason}`,
-              };
-            } else if (reason) {
-              // The user's tsrs keeps the upstream warning. Still name the reason.
-              tsrsNotice ??= {
-                config,
-                message: () =>
-                  `Generating declarations with the tsrs in dts.tsrs.moduleUrl (experimental)${reason}`,
-              };
-            }
-          } else if (selection.kind === 'unchanged') {
-            typescriptPath ??= selection.typescriptPath;
+        for (const expanded of await expandWorkspaceConfigs(merged)) {
+          // Default after merging so `pack.envPrefix` from the config file is kept.
+          expanded.envPrefix ??= DEFAULT_ENV_PREFIXES;
+          // When Vite+ supplies its own tsrs, the plugin's experimental notice must
+          // not fail a `failOnWarn` build, and an info line replaces it. tsdown builds
+          // its logger during resolution, so add the entry before resolution.
+          if (usesBundledTsrs(expanded.dts)) {
+            expanded.suppressWarnings = withTsrsWarningSuppressed(expanded.suppressWarnings);
           }
+          // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
+          if (expanded.dts) {
+            expanded.plugins = [expanded.plugins, externalDtsTypeOnlyPlugin()];
+          }
+          // --from-vite reads the file again for top-level plugins and aliases.
+          // Defer factories so tsdown only initializes the plugins it consumes.
+          const resolvedConfig = await rawConfigScope.run('pack', () =>
+            resolveUserConfig(expanded, flags, configDeps),
+          );
+          for (const config of resolvedConfig) {
+            config.configDeps.forEach((dep) => configDeps.add(dep));
+            // tsdown has resolved declaration enablement, including inference from package.json.
+            const selection = selectDtsGenerator(config, dtsEnvironment);
+            config.dts = selection.dts;
+            if (selection.kind === 'tsrs' || selection.kind === 'explicit-tsrs') {
+              const reason =
+                selection.kind === 'tsrs' ? ' because `typescript` is not installed' : '';
+              if (selection.bundled) {
+                tsrsNotice ??= {
+                  config,
+                  message: () =>
+                    `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${reason}`,
+                };
+              } else if (reason) {
+                // The user's tsrs keeps the upstream warning. Still name the reason.
+                tsrsNotice ??= {
+                  config,
+                  message: () =>
+                    `Generating declarations with the tsrs in dts.tsrs.moduleUrl (experimental)${reason}`,
+                };
+              }
+            } else if (selection.kind === 'unchanged') {
+              typescriptPath ??= selection.typescriptPath;
+            }
+          }
+          configs.push(...resolvedConfig);
         }
-        configs.push(...resolvedConfig);
+      }
+      if (configs.length === 0) {
+        // Mirrors tsdown's `resolveConfig`, so a `--filter` that matches nothing
+        // or a workspace without buildable packages is not a silent no-op build.
+        throw new Error('No valid configuration found.');
       }
       if (tsrsNotice) {
         tsrsNotice.config.logger.info(tsrsNotice.message());
