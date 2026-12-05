@@ -147,7 +147,7 @@ pub(crate) async fn prefers_system_node() -> bool {
     load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
 }
 
-async fn get_node_version_info(cwd: &AbsolutePathBuf) -> Option<(String, String)> {
+async fn get_node_version_info(cwd: &vt_path::AbsolutePath) -> Option<(String, String)> {
     // Resolving a managed version can fetch the Node.js index even without installing Node.
     if crate::homebrew::owns_current_exe() && prefers_system_node().await {
         let (_, version) = crate::commands::env::system_node(cwd).await?;
@@ -271,11 +271,10 @@ mod tests {
                 (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new("24.0.0")),
             ],
             |env| async move {
-                let cwd = &env.dirs.data;
                 let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };
                 save_config(&config).await.unwrap();
-                let managed = super::get_node_version_info(cwd).await.unwrap();
-                assert_eq!(managed.0, "24.0.0");
+                let (version, _) = super::get_node_version_info(&env.dirs.data).await.unwrap();
+                assert_eq!(version, "24.0.0");
             },
         )
         .await;

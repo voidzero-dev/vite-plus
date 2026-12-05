@@ -53,6 +53,15 @@ pub(crate) async fn system_node(cwd: &AbsolutePath) -> Option<(AbsolutePathBuf, 
     (output.status.success() && !version.is_empty()).then(|| (node, version.to_owned()))
 }
 
+fn management_component(scope: EnvScope) -> String {
+    match scope {
+        EnvScope::All => "Node.js and package-manager management".into(),
+        EnvScope::Node => "Node.js management".into(),
+        EnvScope::PackageManagers => "Package-manager management".into(),
+        EnvScope::PackageManager(package_manager) => format!("{package_manager} management"),
+    }
+}
+
 fn print_env_header() {
     vp_shared::header::print_header();
 }

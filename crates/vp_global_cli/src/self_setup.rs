@@ -7,6 +7,7 @@ mod shell;
 use std::{path::Path, process::ExitCode};
 
 use dialoguer::{Confirm, theme::ColorfulTheme};
+use external::SetupStatus;
 pub(crate) use external::package_complete;
 use vp_pm_cli::PackageManagerType;
 use vp_setup::{SELF_SETUP_MARKER, VP_BINARY_NAME, install, is_commit_preview_version};
@@ -76,45 +77,34 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
     let bundled = external.is_some() && has_bundled_package(&binary);
     let user_package = crate::homebrew::user_package_dir()?;
     let retains_binary = bundled || user_package.is_some();
-    let reuse =
-        shell.is_none() && std::env::var_os(env_vars::VP_SELF_SETUP_REPLACE_EXISTING).is_none();
     // Installers explicitly request setup, including same-version reinstalls.
-    if reuse
-        && let Some(state) = &external
-        && let Some(installed_binary) =
-            completed_external(state, retains_binary, user_package.as_deref()).await?
-    {
-        if installed_binary.as_path() == binary {
-            return Ok(None);
+    let explicit_setup =
+        shell.is_some() || std::env::var_os(env_vars::VP_SELF_SETUP_REPLACE_EXISTING).is_some();
+    let setup_status = async || match &external {
+        Some(state) if !explicit_setup => {
+            state.status(retains_binary, user_package.as_deref()).await
         }
-        return execute_installed(&installed_binary, false);
+        _ => Ok(SetupStatus::Missing),
+    };
+    if let SetupStatus::Complete(installed) = setup_status().await? {
+        return reuse_installed(&binary, &installed);
     }
     // Claim fresh roots before the setup lock, preferences, or payload make them nonempty.
     crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
     let lock = if let Some(state) = &external { Some(state.lock().await?) } else { None };
-    // Another invocation may have finished while this one waited for setup.
-    if reuse
-        && let Some(state) = &external
-        && let Some(installed_binary) =
-            completed_external(state, retains_binary, user_package.as_deref()).await?
-    {
-        drop(lock);
-        if installed_binary.as_path() == binary {
-            return Ok(None);
+    // Another invocation may have completed setup or saved a mode change while we waited.
+    let reuse_preferences = match setup_status().await? {
+        SetupStatus::Complete(installed) => {
+            drop(lock);
+            return reuse_installed(&binary, &installed);
         }
-        return execute_installed(&installed_binary, false);
-    }
+        SetupStatus::PreferencesSaved => {
+            crate::homebrew::owns_current_exe() && !EnvConfig::get().env_forbidden
+        }
+        SetupStatus::Missing => false,
+    };
     // Setup diagnostics must not pollute the original command's machine-readable stdout.
     output::route_user_output_to_stderr();
-    // A mode change or earlier setup already saved preferences for this Homebrew binary.
-    // Reuse them during deferred installation and repair. Explicit installers can override them.
-    let reuse_preferences = reuse
-        && crate::homebrew::owns_current_exe()
-        && !EnvConfig::get().env_forbidden
-        && match &external {
-            Some(state) => state.has_preferences().await?,
-            None => false,
-        };
     let installed_binary =
         run(&binary, bundled, user_package.as_deref(), reuse_preferences).await?;
     if let Some(state) = external {
@@ -129,20 +119,11 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
     execute_installed(&installed_binary, true)
 }
 
-async fn completed_external(
-    state: &external::SetupState,
-    retains_binary: bool,
-    user_package: Option<&AbsolutePath>,
-) -> Result<Option<AbsolutePathBuf>, Error> {
-    let Some(binary) = state.completed_binary(retains_binary).await? else {
-        return Ok(None);
-    };
-    if let Some(package) = user_package
-        && !external::package_complete(&binary, package).await?
-    {
+fn reuse_installed(current: &Path, installed: &AbsolutePath) -> Result<Option<ExitCode>, Error> {
+    if installed.as_path() == current {
         return Ok(None);
     }
-    Ok(Some(binary))
+    execute_installed(installed, false)
 }
 
 fn execute_installed(
@@ -320,15 +301,18 @@ async fn run(
 
     // 1. Prepare the payload before activating it. Upgrade has already done this in the in-place case.
     let previous_version = install::read_current_version(&dirs.data).await;
-    let mut prefer_system_node = false;
-    let version_dir = if let Some(package) = user_package {
-        // Save choices before network work so a failed install does not ask again.
+    // Homebrew saves preferences before network work so a retry does not ask again.
+    let install_node_mode = if user_package.is_some() {
         let settings = if reuse_preferences {
             config::load_config().await?
         } else {
             save_management_preferences(node_override, default_mode).await?
         };
-        prefer_system_node = settings.node_shim_mode == config::ShimMode::SystemFirst;
+        settings.node_shim_mode
+    } else {
+        config::ShimMode::Managed
+    };
+    let version_dir = if let Some(package) = user_package {
         tokio::fs::create_dir_all(package.join("bin")).await?;
         package.to_absolute_path_buf()
     } else if deploy {
@@ -377,38 +361,23 @@ async fn run(
     if needs_deps {
         output::info(&format!("installing vite-plus@{version}..."));
         install::generate_wrapper_package_json(&version_dir, version).await?;
-        if !skip_deps && env.env_forbidden {
-            // Normally checked above, before any change; check now if that was skipped.
+        if !skip_deps {
+            // Setup can discover an incomplete installation after the initial check.
             let tools = match system_tools {
-                Some(tools) => tools,
-                None => install::system_install_tools(Some(&runtime::cli_node_range())).await?,
-            };
-            install::install_production_deps(
-                &version_dir,
-                registry,
-                true,
-                Some(install::NodeVersion::System(&tools)),
-            )
-            .await?;
-        } else if !skip_deps {
-            // An explicit setup selector takes precedence over the Homebrew preference.
-            let preferred = if let Some(version) = node_version.as_deref() {
-                if runtime::supports_cli(version) {
-                    Some(install::NodeVersion::Preferred(version))
-                } else {
-                    output::info(&format!(
-                        "Requested Node.js {version} does not support this Vite+ release; using a separate installation runtime."
-                    ));
-                    None
+                None if env.env_forbidden => {
+                    Some(install::system_install_tools(Some(&runtime::cli_node_range())).await?)
                 }
-            } else if prefer_system_node
-                && let Some((binary, version)) =
-                    crate::commands::env::system_node(&version_dir).await
-                && runtime::supports_cli(&version)
-            {
-                Some(install::NodeVersion::PreferSystem { binary, version })
+                tools => tools,
+            };
+            let preferred = if let Some(tools) = &tools {
+                Some(install::NodeVersion::System(tools))
             } else {
-                None
+                runtime::preferred_for_install(
+                    node_version.as_deref(),
+                    install_node_mode,
+                    &version_dir,
+                )
+                .await
             };
             install::install_production_deps(&version_dir, registry, true, preferred).await?;
         }
@@ -535,31 +504,32 @@ async fn configure_shell() {
 /// Serialize Homebrew mode changes with first-start setup without installing dependencies.
 pub(crate) async fn change_mode(scope: EnvScope, mode: config::ShimMode) -> Result<(), Error> {
     let binary = std::env::current_exe()?;
-    let state = if let Some(homebrew) = crate::homebrew::current() {
-        crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
-        Some(external::SetupState::new(
-            homebrew.binary.as_path(),
-            local_install_version().as_deref(),
-        )?)
-    } else {
-        None
+    let Some(homebrew) = crate::homebrew::current() else {
+        return apply_mode_change(&binary, config::load_config().await?, scope, mode).await;
     };
-    let _lock = if let Some(state) = &state { Some(state.lock().await?) } else { None };
-    let mut settings = if state.is_some() {
-        prepare_mode_change(scope, &binary).await?
-    } else {
-        config::load_config().await?
-    };
+
+    crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
+    let state =
+        external::SetupState::new(homebrew.binary.as_path(), local_install_version().as_deref())?;
+    let _lock = state.lock().await?;
+    let settings = prepare_mode_change(scope, &binary).await?;
+    apply_mode_change(&binary, settings, scope, mode).await?;
+    state.save_preferences().await
+}
+
+async fn apply_mode_change(
+    binary: &Path,
+    mut settings: config::Config,
+    scope: EnvScope,
+    mode: config::ShimMode,
+) -> Result<(), Error> {
     if let EnvScope::PackageManager(package_manager) = scope {
         settings.set_package_manager_shim_mode(package_manager, mode);
     } else {
         settings.set_shim_modes(scope.includes_node(), scope.includes_package_managers(), mode);
     }
-    setup::refresh_shims(&binary, &settings, false, false).await?;
+    setup::refresh_shims(binary, &settings, false, false).await?;
     config::save_config(&settings).await?;
-    if let Some(state) = state {
-        state.save_preferences().await?;
-    }
     Ok(())
 }
 
@@ -567,16 +537,7 @@ async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::C
     let dirs = &EnvConfig::get().dirs;
     let configured = config::get_config_path()?.as_path().try_exists()?;
     #[cfg(unix)]
-    {
-        // Shell startup can load completions before Homebrew is on PATH.
-        let target = setup::resolve_unix_vp_shim_target(binary).await?;
-        tokio::fs::create_dir_all(&dirs.bin).await?;
-        if let Err(error) = tokio::fs::symlink(target, dirs.bin.join("vp")).await
-            && error.kind() != std::io::ErrorKind::AlreadyExists
-        {
-            return Err(error.into());
-        }
-    }
+    setup::ensure_vp_link(binary, &dirs.bin).await?;
     if !dirs.config.join("env").as_path().try_exists()? {
         setup::create_env_files().await?;
         configure_shell().await;

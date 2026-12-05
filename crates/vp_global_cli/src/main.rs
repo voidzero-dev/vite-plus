@@ -340,10 +340,11 @@ fn dump_dirs_from_env_config() -> bool {
 }
 
 async fn is_homebrew_recovery_command(args: &[String]) -> bool {
+    use cli::EnvSubcommands::{Doctor, Off, On};
+
     // A shim's arguments belong to the wrapped tool, even when they look like vp commands.
-    if !args.first().is_some_and(|name| {
-        std::path::Path::new(name).file_name().is_some_and(|name| name == "vp" || name == "vp.exe")
-    }) {
+    let executable = args.first().and_then(|arg| std::path::Path::new(arg).file_name());
+    if !executable.is_some_and(|name| name == "vp" || name == "vp.exe") {
         return false;
     }
     let Ok(args) = try_parse_args_from(args.iter().cloned()) else { return false };
@@ -351,17 +352,13 @@ async fn is_homebrew_recovery_command(args: &[String]) -> bool {
         // A fresh Homebrew install relies on `vp --version` to run first-start setup.
         return args.command.is_none() && commands::version::prefers_system_node().await;
     }
-    matches!(
-        args.command,
-        Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. })
-            | Some(cli::Commands::Env(cli::EnvArgs {
-                command: Some(
-                    cli::EnvSubcommands::Doctor { .. }
-                        | cli::EnvSubcommands::On { .. }
-                        | cli::EnvSubcommands::Off { .. },
-                ),
-            }))
-    )
+    match args.command {
+        Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. }) => true,
+        Some(cli::Commands::Env(env)) => {
+            matches!(env.command, Some(Doctor { .. } | On { .. } | Off { .. }))
+        }
+        _ => false,
+    }
 }
 
 fn main() -> ExitCode {

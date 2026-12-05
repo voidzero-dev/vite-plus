@@ -5,7 +5,7 @@
 
 use std::process::ExitStatus;
 
-use super::{config::ShimMode, spec::EnvScope};
+use super::{EnvScope, config::ShimMode, management_component};
 use crate::{error::Error, help};
 
 /// Execute the `vp env off` command.
@@ -13,12 +13,7 @@ pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
     let scope = EnvScope::parse(scope.as_deref())?;
     crate::self_setup::change_mode(scope, ShimMode::SystemFirst).await?;
 
-    let component = match scope {
-        EnvScope::All => "Node.js and package-manager management".into(),
-        EnvScope::Node => "Node.js management".into(),
-        EnvScope::PackageManagers => "Package-manager management".into(),
-        EnvScope::PackageManager(package_manager) => format!("{package_manager} management"),
-    };
+    let component = management_component(scope);
     vp_shared::output::print_stdout_line(format_args!("\u{2713} {component} set to system-first."));
     vp_shared::output::print_stdout_line(format_args!(""));
     vp_shared::output::print_stdout_line(format_args!(

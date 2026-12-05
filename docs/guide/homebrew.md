@@ -30,9 +30,9 @@ vp --version
 vp --help
 ```
 
-The first command saves your preference locally. In system-first mode, `vp --version` and `vp -V` skip installation and report the system Node.js version or `Not found`. The last command starts dependency setup.
+`vp env off node` saves your preference locally. In system-first mode, `vp --version` and `vp -V` skip setup and report the system Node.js version or `Not found`. Running `vp --help` starts dependency installation.
 
-Setup runs the release's pinned pnpm with the system Node.js if it meets the requirements of both the CLI and pnpm. If Node.js is missing or incompatible, setup uses the release's pinned Node.js. An explicit [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) takes precedence over system-first selection.
+Setup runs the release's pinned pnpm. In system-first mode, it uses the system Node.js if that version supports both the CLI and pnpm. Otherwise, it uses the release's pinned Node.js. An explicit [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) takes precedence.
 
 Open a new terminal after setup so the shims are available on `PATH`. Later invocations reuse the completed setup.
 Use [`vp env on` and `vp env off`](/guide/env) to change which tools `vp` manages, even if dependency installation failed.

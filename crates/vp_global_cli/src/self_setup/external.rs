@@ -33,6 +33,12 @@ pub(super) struct SetupState {
     path: AbsolutePathBuf,
 }
 
+pub(super) enum SetupStatus {
+    Missing,
+    PreferencesSaved,
+    Complete(AbsolutePathBuf),
+}
+
 impl SetupState {
     /// Serialize external setup before reading or changing preferences and shims.
     pub(super) async fn lock(&self) -> Result<std::fs::File, Error> {
@@ -72,30 +78,46 @@ impl SetupState {
         Ok((receipt.source == self.source).then_some(receipt))
     }
 
-    pub(super) async fn has_preferences(&self) -> Result<bool, Error> {
-        Ok(self.receipt().await?.is_some())
-    }
-
     pub(super) async fn completed_binary(
         &self,
         retains_binary: bool,
     ) -> Result<Option<AbsolutePathBuf>, Error> {
-        let Some(binary) = self.receipt().await?.and_then(|receipt| receipt.binary) else {
-            return Ok(None);
-        };
-        if !binary.is_file() {
-            return Ok(None);
+        match self.status(retains_binary, None).await? {
+            SetupStatus::Complete(binary) => Ok(Some(binary)),
+            _ => Ok(None),
         }
-        let complete = if retains_binary {
-            binary == self.source.path
+    }
+
+    /// A missing payload requires setup again, but the saved modes still apply.
+    pub(super) async fn status(
+        &self,
+        retains_binary: bool,
+        user_package: Option<&AbsolutePath>,
+    ) -> Result<SetupStatus, Error> {
+        let Some(receipt) = self.receipt().await? else {
+            return Ok(SetupStatus::Missing);
+        };
+        let Some(binary) = receipt.binary.and_then(AbsolutePathBuf::new) else {
+            return Ok(SetupStatus::PreferencesSaved);
+        };
+        let same_binary = binary.as_path() == self.source.path;
+        let valid_target = if retains_binary {
+            same_binary
         } else {
-            binary != self.source.path
-                && binary.parent().is_some_and(|bin| bin.join(SELF_SETUP_MARKER).is_file())
+            !same_binary
+                && binary
+                    .parent()
+                    .is_some_and(|bin| bin.join(SELF_SETUP_MARKER).as_path().is_file())
         };
-        if !complete {
-            return Ok(None);
+        if !valid_target || !binary.as_path().is_file() {
+            return Ok(SetupStatus::PreferencesSaved);
         }
-        Ok(AbsolutePathBuf::new(binary))
+        if let Some(package) = user_package
+            && !package_complete(&binary, package).await?
+        {
+            return Ok(SetupStatus::PreferencesSaved);
+        }
+        Ok(SetupStatus::Complete(binary))
     }
 
     pub(super) async fn save(self, binary: &AbsolutePath) -> Result<(), Error> {
@@ -104,7 +126,7 @@ impl SetupState {
 
     pub(super) async fn save_preferences(self) -> Result<(), Error> {
         // Never downgrade an existing completion receipt.
-        if self.has_preferences().await? {
+        if self.receipt().await?.is_some() {
             return Ok(());
         }
         self.write_receipt(None).await
@@ -184,7 +206,10 @@ mod tests {
             tokio::fs::write(&binary, b"vp").await.unwrap();
             let state = || SetupState::new(binary.as_path(), None).unwrap();
             state().save_preferences().await.unwrap();
-            assert!(state().has_preferences().await.unwrap());
+            assert!(matches!(
+                state().status(true, None).await.unwrap(),
+                SetupStatus::PreferencesSaved
+            ));
             assert!(state().completed_binary(true).await.unwrap().is_none());
 
             state().save(&binary).await.unwrap();
@@ -192,7 +217,7 @@ mod tests {
             assert_eq!(state().completed_binary(true).await.unwrap(), Some(binary.clone()));
 
             tokio::fs::write(&binary, b"replacement").await.unwrap();
-            assert!(!state().has_preferences().await.unwrap());
+            assert!(matches!(state().status(true, None).await.unwrap(), SetupStatus::Missing));
         })
         .await;
     }

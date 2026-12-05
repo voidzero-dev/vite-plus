@@ -1,10 +1,15 @@
-//! Opt in to a compatible Node runtime for first-start dependency installation.
+//! Select the Node.js runtime for first-start dependency installation.
 
 use js_semver::{Range, Version};
 use vp_js_runtime::NodeProvider;
+use vp_setup::install::NodeVersion;
 use vp_shared::{EnvConfig, env_vars, output};
+use vt_path::AbsolutePath;
 
-use crate::{commands::env::config, error::Error};
+use crate::{
+    commands::env::{config, system_node},
+    error::Error,
+};
 
 pub(super) async fn resolve() -> Result<Option<String>, Error> {
     let env = EnvConfig::get();
@@ -34,12 +39,36 @@ pub(super) fn cli_node_range() -> String {
     package["engines"]["node"].as_str().expect("CLI must declare engines.node").to_owned()
 }
 
-pub(super) fn supports_cli(version: &str) -> bool {
+fn supports_cli(version: &str) -> bool {
     // This binary installs its own release.
     let range = cli_node_range();
     Version::parse(version).is_ok_and(|version| {
         Range::parse(&range).expect("CLI Node range must be valid").satisfies(&version)
     })
+}
+
+/// An explicit setup selector takes precedence over the Homebrew preference.
+/// `None` lets the installer use its pinned runtime.
+pub(super) async fn preferred_for_install<'a>(
+    requested: Option<&'a str>,
+    mode: config::ShimMode,
+    install_dir: &AbsolutePath,
+) -> Option<NodeVersion<'a>> {
+    if let Some(version) = requested {
+        if supports_cli(version) {
+            return Some(NodeVersion::Preferred(version));
+        }
+        output::info(&format!(
+            "Requested Node.js {version} does not support this Vite+ release; using a separate installation runtime."
+        ));
+        return None;
+    }
+
+    if mode != config::ShimMode::SystemFirst {
+        return None;
+    }
+    let (binary, version) = system_node(install_dir).await?;
+    supports_cli(&version).then_some(NodeVersion::PreferSystem { binary, version })
 }
 
 pub(super) async fn write_resolution(version: &str) -> Result<(), Error> {
