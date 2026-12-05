@@ -27,7 +27,7 @@ steps = [
   { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "varlock cannot parse the schema and writes a new one, so init puts the file back and fails", continue-on-failure = true },
   { argv = ["vpt", "print-file", ".env.schema"], comment = "unchanged" },
   { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=url\nVITE_API_URL=\nHOST=\n# @sensitive\nDATABASE_URL=\n"], snapshot = false },
-  { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "varlock would replace env.d.ts, and every item is public" },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "varlock would replace env.d.ts, and items are public by default" },
   { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
 ]

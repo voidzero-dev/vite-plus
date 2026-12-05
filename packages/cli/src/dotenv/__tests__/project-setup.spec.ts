@@ -339,6 +339,11 @@ describe('ignoresFile', () => {
     // A pattern that ends in `/` matches directories only.
     expect(ignoresFile(['env.d.ts/'], 'env.d.ts')).toBe(false);
   });
+
+  it('reads no extglobs, like the formatter', () => {
+    expect(ignoresFile(['@(env).d.ts'], 'env.d.ts')).toBe(false);
+    expect(ignoresFile(['+(env).d.ts'], 'env.d.ts')).toBe(false);
+  });
 });
 
 describe('ignoreInFormatter', () => {
@@ -399,6 +404,16 @@ describe('ignoreInFormatter', () => {
   it('asks the user when the workspace root is unknown', () => {
     write('vite.config.ts', 'export default {};\n');
     expect(ignoreInFormatter(dir, 'env.d.ts', null)).toEqual({ status: 'unknown-root' });
+    expect(read('vite.config.ts')).toBe('export default {};\n');
+  });
+
+  it('leaves out a file outside the root, which the formatter does not look at', () => {
+    // The formatter fails on a `..` pattern.
+    write('vite.config.ts', 'export default {};\n');
+    expect(ignoreInFormatter(dir, '../shared/env.d.ts')).toEqual({ status: 'outside-root' });
+    expect(ignoreInFormatter(dir, path.join(os.tmpdir(), 'env.d.ts'))).toEqual({
+      status: 'outside-root',
+    });
     expect(read('vite.config.ts')).toBe('export default {};\n');
   });
 });

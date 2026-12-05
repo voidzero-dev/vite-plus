@@ -220,10 +220,10 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and an \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
 }
 
-/** The content of `file`, or `undefined` when it cannot be read. */
-function readFileIfExists(file: string): string | undefined {
+/** The bytes of `file`, or `undefined` when it cannot be read. */
+function readFileIfExists(file: string): Buffer | undefined {
   try {
-    return fs.readFileSync(file, 'utf8');
+    return fs.readFileSync(file);
   } catch {
     return undefined;
   }
@@ -246,10 +246,10 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
   const { exitCode } = await runCommand(options);
   // `varlock init` skips a schema that it cannot parse and writes a new one
   // in its place.
-  if (hadSchema && readFileIfExists(schemaFile) !== originalSchema) {
+  if (hadSchema && !readFileIfExists(schemaFile)?.equals(originalSchema)) {
     fs.writeFileSync(schemaFile, originalSchema);
     errorMsg(
-      `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Fix it, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
+      `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above, which are about the new schema. Fix the file, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
     );
     return 1;
   }
@@ -295,7 +295,7 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     // this schema existed before.
     const decorator = typesDecoratorName(schema) ?? '@generateTsTypes';
     warnMsg(
-      `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so the next \`vp dev\`, \`vp build\`, \`vp test\`, or \`vp dotenv check\` replaces it. Set \`path=${types.ownFile}\` in \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
+      `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so any command that loads the schema, such as \`vp dev\`, \`vp build\`, or \`vp dotenv check\`, replaces it. Set \`path=${types.ownFile}\` in \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
     );
   } else if (hadSchema) {
     const typesFile = isUserFile(path.join(cwd, 'env.d.ts'))
@@ -323,8 +323,9 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
 
 async function main(): Promise<number> {
   const args = unwrapCliParseOutcome(parseDotenvArgs(process.argv.slice(3)));
-  const invocation = buildVarlockInvocation(args);
   const cwd = process.cwd();
+  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
+  const invocation = buildVarlockInvocation(args, fs.existsSync(schemaFile));
 
   // Without a schema, varlock loads an empty config and every command
   // succeeds, so a misplaced `check` or `scan` would pass without checking.
@@ -344,7 +345,6 @@ async function main(): Promise<number> {
 
   // varlock reads `--env` only for a schema without `@currentEnv`, and would
   // otherwise load the default environment without a word.
-  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
   if (args.env && fs.existsSync(schemaFile)) {
     const schema = fs.readFileSync(schemaFile, 'utf8');
     if (setsCurrentEnv(schema)) {
