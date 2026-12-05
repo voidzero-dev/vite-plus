@@ -17,10 +17,7 @@ use super::{
     spec::EnvScope,
 };
 use crate::{
-    commands::shell::{
-        ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, profile_sources_env,
-        resolve_profile_path,
-    },
+    commands::shell::{ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path},
     error::Error,
     shim,
 };
@@ -733,15 +730,13 @@ fn check_profile_files(
 ) -> Option<String> {
     let config = vp_shared::EnvConfig::get();
     let user_home = &config.user_home;
-    let home = user_home.as_path().display().to_string();
 
     for profile in profile_files {
         let full_path = resolve_profile_path(profile, user_home);
-        if let Ok(content) = std::fs::read_to_string(&full_path) {
-            let env_file = env_dir.join(profile.env_file).display().to_string();
-            if profile_sources_env(&content, profile.shell(), &env_file, &home) {
-                return Some(abbreviate_home(&full_path.as_path().display().to_string()));
-            }
+        if let Ok(content) = std::fs::read_to_string(&full_path)
+            && profile.sources_env(&content, env_dir, user_home.as_path())
+        {
+            return Some(abbreviate_home(&full_path.as_path().display().to_string()));
         }
     }
 
@@ -2037,18 +2032,13 @@ mod tests {
         std::fs::create_dir_all(&fake_home).unwrap();
         let profile = fake_home.join(".profile");
 
-        // (profile content, whether the env sourcing must be reported)
+        // (profile content, whether the env sourcing must be reported). The matcher tests in
+        // `commands::shell` cover the other spellings.
         let cases = [
-            // Any line that sources the env file counts, however the path is quoted.
-            (". \"$HOME\"/.vite-plus/env\n", true),
-            (". ${HOME}/.vite-plus/env\n", true),
-            (". \"${HOME}/.vite-plus/env\"\n", true),
+            // Quotes that close around `$HOME` still source the env file.
             ("[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env\n", true),
             // A commented-out line does not configure the profile.
             ("# . \"$HOME/.vite-plus/env\"\n", false),
-            // A mention without a sourcing command does not configure it either.
-            ("[ -f \"$HOME/.vite-plus/env\" ]\n", false),
-            ("echo . \"$HOME/.vite-plus/env\"\n", false),
         ];
 
         for (content, expected) in cases {

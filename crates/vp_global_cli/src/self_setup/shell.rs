@@ -7,10 +7,7 @@ use vp_shared::EnvConfig;
 use crate::{
     commands::{
         env::setup,
-        shell::{
-            ALL_SHELL_PROFILES, ShellProfileKind, ShellProfileRoot, profile_sources_env,
-            resolve_profile_path,
-        },
+        shell::{ALL_SHELL_PROFILES, ShellProfileKind, ShellProfileRoot, resolve_profile_path},
     },
     error::Error,
 };
@@ -75,11 +72,10 @@ pub(super) async fn configure() -> Result<(), Error> {
                     Err(error) => return Err(error.into()),
                 };
                 // Skip a profile that already sources the env file.
-                if profile_sources_env(
+                if profile.sources_env(
                     &existing,
-                    profile.shell(),
-                    &env,
-                    &config.user_home.to_string(),
+                    config.dirs.config.as_path(),
+                    config.user_home.as_path(),
                 ) {
                     continue;
                 }

@@ -25,9 +25,7 @@ use crate::{
     commands::{
         env::{bin_config::BinConfig, package_metadata::PackageMetadata},
         global::{LEGACY_PACKAGE_MANAGER_PACKAGES, install::uninstall},
-        shell::{
-            ALL_SHELL_PROFILES, Shell, ShellProfileRoot, profile_sources_env, resolve_profile_path,
-        },
+        shell::{ALL_SHELL_PROFILES, Shell, ShellProfileRoot, resolve_profile_path},
     },
     error::Error,
     help,
@@ -1529,9 +1527,7 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
         }
         let path = resolve_profile_path(profile, &config.user_home);
         let Ok(content) = std::fs::read_to_string(path) else { continue };
-        let env_file = config.dirs.config.join(profile.env_file).to_string();
-        if profile_sources_env(&content, profile.shell(), &env_file, &config.user_home.to_string())
-        {
+        if profile.sources_env(&content, config.dirs.config.as_path(), config.user_home.as_path()) {
             return true;
         }
     }
@@ -1765,22 +1761,12 @@ mod tests {
                     ". ~/.vite-plus/env",
                     // Quoting that closes around $HOME still sources the env file.
                     "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
-                    ". ${HOME}/.vite-plus/env",
-                    ". \"${HOME}/.vite-plus/env\"",
-                    "source -- \"$HOME/.vite-plus/env\"",
-                    "vp_env=\"$HOME/.vite-plus/env\"\n. \"$vp_env\"",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(has_configured_profile(&config), "{line}");
                 }
-                // Mentions without a sourcing command never configure the profile.
-                for line in [
-                    "# . \"$HOME\"/.vite-plus/env",
-                    "[ -f \"$HOME/.vite-plus/env\" ]",
-                    "echo . \"$HOME/.vite-plus/env\"",
-                    // Zsh keeps a quoted `~` literal.
-                    "source \"~/.vite-plus/env\"",
-                ] {
+                // A comment never configures the profile, and Zsh keeps a quoted `~` literal.
+                for line in ["# . \"$HOME\"/.vite-plus/env", "source \"~/.vite-plus/env\""] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(!has_configured_profile(&config), "{line}");
                 }
