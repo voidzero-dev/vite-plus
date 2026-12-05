@@ -141,27 +141,70 @@ steps = [
 [[case]]
 name = "workspace_app_first"
 vp = "global"
-comment = "The `app` package spreads the config of the `shared` package. The migration visits `app` first, before it switches `shared`."
+comment = "The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves `app` after the migration switches `shared`, so it does not warn", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`app` gets the `esbuild.drop` warning, because the switch in `shared` changes its minifier. `lib` gets no warning", continue-on-failure = true },
 ]
 
 [[case]]
 name = "workspace_shared_first"
 vp = "global"
-comment = "The `web` package spreads the config of the `shared` package. The migration visits `shared` first."
+comment = "The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
   { argv = ["vpt", "write-file", "packages/web/package.json", "{ \"name\": \"web\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/web/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/web/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves `web` after the switch in `shared`, so it does not warn", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warnings are the same as with `app` first", continue-on-failure = true },
+]
+
+[[case]]
+name = "environment_settings"
+vp = "global"
+comment = "Only the client environment selects esbuild, and the config sets `esbuild.drop`."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "to keep esbuild, the warning points to `environments.client.build.minify`", continue-on-failure = true },
+]
+
+[[case]]
+name = "environments_override_inherited"
+vp = "global"
+comment = "A spread selects esbuild at the top level, and every environment overrides it."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { build: { minify: 'esbuild' } };\n\nexport default {\n  ...shared,\n  environments: {\n    client: { build: { minify: true } },\n    ssr: { build: { minify: false } },\n  },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "no environment uses esbuild, so the check does not warn", continue-on-failure = true },
+]
+
+[[case]]
+name = "commonjs_config_runs_once"
+vp = "global"
+comment = "A CommonJS config appends to an environment variable each time it runs, and logs the value."
+steps = [
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", "process.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';\nrequire('node:fs').appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\\n`);\n\nmodule.exports = { build: { minify: 'esbuild' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "config-runs.log"], comment = "each config worker runs the config once, so each line is `x`", continue-on-failure = true },
+]
+
+[[case]]
+name = "esm_config_error_runs_once"
+vp = "global"
+comment = "An ES module config logs each run, and then throws."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import fs from 'node:fs';\n\nprocess.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';\nfs.appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\\n`);\n\nthrow new Error('VITE_API_URL is not set');\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "config-runs.log"], comment = "the check does not run a failed config again in the same process, so each line is `x`", continue-on-failure = true },
 ]

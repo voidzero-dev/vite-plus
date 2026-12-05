@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../utils/command.ts', () => ({
@@ -55,6 +59,38 @@ describe('checkRolldownCompatibility', () => {
     const [{ args }] = mockRunCommandSilently.mock.calls[0];
     expect(args[0]).not.toMatch(/compat[/\\]compat/);
   });
+
+  it.each([
+    ['vite.config.cjs', `module.exports = { build: { minify: 'esbuild' } };\n`, ['bundle']],
+    ['vite.config.js', `module.exports = { build: { minify: 'esbuild' } };\n`, ['bundle']],
+    ['vite.config.js', `export default { build: { minify: 'esbuild' } };\n`, []],
+    [
+      'vite.config.ts',
+      `import { defineConfig } from 'vite';\nexport default defineConfig({});\n`,
+      [],
+    ],
+  ])(
+    'chooses the config loader for %s before the config runs',
+    async (file, config, loaderArgs) => {
+      const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-compat-loader-'));
+      try {
+        fs.writeFileSync(path.join(rootDir, file), config);
+        mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[]}\n`);
+
+        await checkRolldownCompatibility(rootDir, createMigrationReport());
+
+        // The runner loader cannot run CommonJS, and a retry in the same
+        // process would run the config twice.
+        expect(mockRunCommandSilently).toHaveBeenCalledTimes(1);
+        expect(mockRunCommandSilently.mock.calls[0][0].args.slice(1)).toEqual([
+          rootDir,
+          ...loaderArgs,
+        ]);
+      } finally {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('returns the esbuild minifiers and settings that the worker resolved', async () => {
     mockWorkerOutput(
