@@ -18,7 +18,6 @@ const TOOL_DISPLAY_ORDER = [
   'oxlint',
   'tsrs',
   'tsdown',
-  'varlock',
 ] as const;
 
 interface LocalPackageMetadata {

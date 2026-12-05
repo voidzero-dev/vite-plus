@@ -4166,7 +4166,6 @@ export interface DotenvArgs {
     | 'lock'
     | 'keychain';
   env?: string;
-  mode?: string;
   format: 'env' | 'json' | 'shell';
   reveal: boolean;
   key?: string;

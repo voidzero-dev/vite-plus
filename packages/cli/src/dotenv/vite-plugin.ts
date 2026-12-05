@@ -11,19 +11,14 @@ import type {
 import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
-import { pkgRoot } from '../utils/path.ts';
-import { setVarlockIntegrationEnv } from './integration.ts';
 import type { ModeCheck } from './schema-header.ts';
-import {
-  currentEnvVariable,
-  followsViteMode,
-  modeMismatchWarning,
-  VITE_MODE_ENV,
-} from './schema-header.ts';
+import { currentEnvVariable, modeMismatchWarning, setsCurrentEnv } from './schema-header.ts';
 import {
   DOTENV_SCHEMA_FILE,
+  findVarlockPackage,
   hasDotenvSchema,
-  resolveVarlockCli,
+  missingVarlockMessage,
+  varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
 
@@ -41,13 +36,16 @@ export interface DotenvOptions {
    * @default true
    */
   scanBuildOutput?: boolean;
+
+  /**
+   * How the built SSR code gets its env, passed to varlock's Vite
+   * integration: `'init-only'` expects a process started by `varlock run`,
+   * `'auto-load'` loads the schema when the server starts, and
+   * `'resolved-env'` embeds the resolved values in the server bundle.
+   * @default 'init-only'
+   */
+  ssrInjectMode?: 'init-only' | 'auto-load' | 'resolved-env';
 }
-
-const VITE_PLUS_DOTENV = 'vite-plus/dotenv';
-const VARLOCK_IMPORT = /^(?:varlock(?:\/|$)|vite-plus\/dotenv$)/;
-
-/** Resolving from vite-plus's own manifest reaches its direct dependencies under pnpm. */
-const VITE_PLUS_ANCHOR = path.join(pkgRoot, 'package.json');
 
 /** The parts of `@varlock/vite-integration` that Vite+ uses. */
 interface VarlockIntegration {
@@ -58,17 +56,34 @@ interface VarlockIntegration {
 let varlockIntegration: Promise<VarlockIntegration> | undefined;
 
 /**
- * Import the varlock Vite integration with the environment it needs (see
- * `setVarlockIntegrationEnv`). A config file that reads `ENV` from
- * `vite-plus/dotenv` may have loaded it already (`dotenv-node.ts`).
+ * Import the varlock Vite integration, which Vite+ bundles. Its import runs
+ * `varlock load` through the project's varlock CLI, so it fails early with a
+ * clear message when the project has no varlock. The integration copies
+ * `process.env` at import and passes the copy to every CLI call, so varlock
+ * telemetry is off in that copy unless the user set it.
  */
-async function importVarlockIntegration(): Promise<VarlockIntegration> {
+async function importVarlockIntegration(schemaRoot: string): Promise<VarlockIntegration> {
+  const varlock = findVarlockPackage(schemaRoot);
+  if (varlock === undefined) {
+    throw new Error(missingVarlockMessage(schemaRoot));
+  }
+  const versionWarning = varlockVersionWarning(varlock.version);
+  if (versionWarning !== undefined) {
+    // oxlint-disable-next-line no-console -- no Vite logger exists before the config resolves.
+    console.warn(versionWarning);
+  }
+  // varlock's runtime copies `process.env` when `varlock/env` first loads.
   await import('varlock/env');
-  const restoreEnv = setVarlockIntegrationEnv();
+  const savedTelemetry = process.env.VARLOCK_TELEMETRY_DISABLED;
+  process.env.VARLOCK_TELEMETRY_DISABLED ??= '1';
   try {
     return await import('@varlock/vite-integration');
   } finally {
-    restoreEnv();
+    if (savedTelemetry === undefined) {
+      delete process.env.VARLOCK_TELEMETRY_DISABLED;
+    } else {
+      process.env.VARLOCK_TELEMETRY_DISABLED = savedTelemetry;
+    }
   }
 }
 
@@ -81,6 +96,7 @@ async function importVarlockIntegration(): Promise<VarlockIntegration> {
 /** One `defineConfig` call's dotenv plugins, and the schema root they load. */
 interface DotenvGroup {
   schemaRoot: string;
+  ssrInjectMode?: DotenvOptions['ssrInjectMode'];
 }
 
 const resolutionOwners = new WeakMap<ConfigEnv, DotenvGroup>();
@@ -179,41 +195,6 @@ export function gateDotenvPlugin(
   return plugin;
 }
 
-/**
- * Resolve `varlock`, `varlock/*`, and `vite-plus/dotenv` to the varlock that
- * vite-plus depends on, not from the importer.
- *
- * - The integration's SSR init code and user code that follows the varlock
- *   docs import `varlock/env`, which a pnpm project cannot resolve when only
- *   vite-plus depends on varlock.
- * - `vite-plus/dotenv` re-exports `varlock/env`. Resolving it to the same module
- *   keeps one varlock runtime per environment, the one that the SSR init code
- *   initializes.
- * - Server environments externalize dependencies and resolve them again from
- *   the importer at run time, which skips this hook. varlock is therefore
- *   bundled (`noExternal`) in server environments, so the server output does
- *   not import it at run time.
- */
-export function varlockResolvePlugin(): Plugin {
-  return {
-    name: 'vite-plus:dotenv-resolve',
-    enforce: 'pre',
-    configEnvironment(name, config) {
-      if (name === 'client' || config.consumer === 'client') {
-        return undefined;
-      }
-      return { resolve: { noExternal: ['varlock'] } };
-    },
-    resolveId: {
-      filter: { id: VARLOCK_IMPORT },
-      handler(source, _importer, options) {
-        const target = source === VITE_PLUS_DOTENV ? 'varlock/env' : source;
-        return this.resolve(target, VITE_PLUS_ANCHOR, { ...options, skipSelf: true });
-      },
-    },
-  };
-}
-
 export function scanFailureMessage(
   result: Pick<SpawnSyncReturns<Buffer>, 'status' | 'signal' | 'error'>,
   target: string,
@@ -251,10 +232,14 @@ function scanBuildOutputPlugin(schemaRoot: string): Plugin {
           return;
         }
         const target = path.relative(schemaRoot, outDir) || '.';
+        const varlock = findVarlockPackage(schemaRoot);
+        if (varlock === undefined) {
+          this.error(missingVarlockMessage(schemaRoot));
+        }
         // Build output is usually git-ignored, which `varlock scan` skips by default.
         const result = spawnSync(
           process.execPath,
-          [resolveVarlockCli(), 'scan', '--include-ignored', target],
+          [varlock.cli, 'scan', '--include-ignored', target],
           { cwd: schemaRoot, env: withVarlockDefaults(process.env), stdio: 'inherit' },
         );
         const message = scanFailureMessage(result, target);
@@ -288,9 +273,9 @@ function loadedValue(state: VarlockLoadState, variable: string): string | undefi
  * installs a dev-server error page instead of exiting. Preview never calls
  * `configureServer`, and tests that never read the invalid value would pass.
  *
- * Also warn when the Vite mode does not select the varlock environment:
- * varlock picks `.env.[env]` files from its `@currentEnv` variable, and its
- * values override Vite's `.env.[mode]` files (see `modeMismatchWarning`).
+ * Also warn when varlock and Vite load the env files of different
+ * environments: varlock picks `.env.[env]` files from its `@currentEnv`
+ * variable, which the Vite mode does not set (see `modeMismatchWarning`).
  * `userEnv` returns the environment before varlock added resolved values.
  *
  * The checks run in `configResolved`, after the integration's `config` hook
@@ -346,17 +331,16 @@ export function validationGuardPlugin(
       }
       const schema = fs.readFileSync(schemaFile, 'utf8');
       const variable = currentEnvVariable(schema);
-      const { mode } = modeCommand;
       const warning = modeMismatchWarning({
         ...modeCommand,
+        hasCurrentEnv: setsCurrentEnv(schema),
         currentEnvVariable: variable,
         currentEnvValue: variable === undefined ? undefined : loadedValue(state, variable),
-        followsMode: followsViteMode(schema),
-        modeFileExists: [`.env.${mode}`, `.env.${mode}.local`].some((file) =>
-          fs.existsSync(path.join(schemaRoot, file)),
-        ),
         setInEnvironment: variable !== undefined && userEnv()[variable] !== undefined,
-        viteModeValue: userEnv()[VITE_MODE_ENV],
+        envFileExists: (name) =>
+          [`.env.${name}`, `.env.${name}.local`].some((file) =>
+            fs.existsSync(path.join(schemaRoot, file)),
+          ),
       });
       if (warning !== undefined) {
         config.logger.warn(warning, { timestamp: true });
@@ -389,7 +373,7 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
       }
       if (removed.length > 0) {
         config.logger.warn(
-          `Removed values that varlock treats as sensitive from import.meta.env: ${removed.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from vite-plus/dotenv.`,
+          `Removed values that varlock treats as sensitive from import.meta.env: ${removed.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.`,
           { timestamp: true },
         );
       }
@@ -426,7 +410,7 @@ async function loadDotenvPlugins(
 ): Promise<Array<PluginOption>> {
   // Importing the integration runs `varlock load` at once, so import it only
   // when a schema is present.
-  varlockIntegration ??= importVarlockIntegration();
+  varlockIntegration ??= importVarlockIntegration(group.schemaRoot);
   const integration = await varlockIntegration;
   const { getPreInjectionProcessEnv } = await import('varlock/env');
   // The integration reloads whenever `rootDir ?? config.root` differs from the
@@ -434,10 +418,12 @@ async function loadDotenvPlugins(
   // see, and a reload would replace the env of every project, so the
   // integration stays on the root where the schema was detected.
   const varlockPlugins = flattenPlugins(
-    integration.varlockVitePlugin({ rootDir: group.schemaRoot }),
+    integration.varlockVitePlugin({
+      rootDir: group.schemaRoot,
+      ssrInjectMode: group.ssrInjectMode,
+    }),
   );
   const shared = [
-    gateDotenvPlugin(varlockResolvePlugin(), group),
     ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { claimProcess: true })),
     gateDotenvPlugin(clientEnvFilterPlugin(integration), group),
   ];
@@ -542,7 +528,7 @@ export function dotenvPlugins(config: UserConfig): Array<PluginOption> {
       ? [requireSchemaPlugin(path.resolve(config.root ?? process.cwd()))]
       : [];
   }
-  return [lazyDotenvEntry({ schemaRoot }, 'root')];
+  return [lazyDotenvEntry({ schemaRoot, ssrInjectMode: config.dotenv?.ssrInjectMode }, 'root')];
 }
 
 /**
@@ -559,5 +545,7 @@ export function dotenvProjectPlugins(
     return [];
   }
   const schemaRoot = enclosingSchemaRoot ?? integrationOwner();
-  return schemaRoot === undefined ? [] : [lazyDotenvEntry({ schemaRoot }, 'follower')];
+  return schemaRoot === undefined
+    ? []
+    : [lazyDotenvEntry({ schemaRoot, ssrInjectMode: config.dotenv?.ssrInjectMode }, 'follower')];
 }

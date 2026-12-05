@@ -66,12 +66,6 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
-    "./dotenv": {
-      "types": "./dist/dotenv.d.ts",
-      "node": "./dist/dotenv-node.js",
-      "default": "./dist/dotenv.js"
-    },
-    "./plugin": "./dist/dotenv/varlock-plugin.cjs",
     "./fmt": {
       "types": "./dist/fmt.d.ts",
       "import": "./dist/fmt.js"
@@ -365,7 +359,6 @@
     "@oxc-project/runtime": "catalog:",
     "@oxc-project/types": "catalog:",
     "@oxlint/plugins": "catalog:",
-    "@varlock/vite-integration": "catalog:",
     "@vitest/browser": "catalog:",
     "@vitest/browser-preview": "catalog:",
     "@vitest/mocker": "catalog:",
@@ -376,7 +369,6 @@
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "tsrs": "catalog:",
-    "varlock": "catalog:",
     "vite": "workspace:@voidzero-dev/vite-plus-core@*",
     "vitest": "catalog:"
   },
@@ -388,6 +380,7 @@
     "@nkzw/safe-word-list": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
+    "@varlock/vite-integration": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "catalog:",
     "@voidzero-dev/vite-plus-prompts": "workspace:*",
@@ -406,6 +399,7 @@
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",
+    "varlock": "catalog:",
     "verkit": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
@@ -413,7 +407,8 @@
   "peerDependencies": {
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "^5.0.0-beta.5 || >=5.0.0",
-    "playwright": "*"
+    "playwright": "*",
+    "varlock": "^1.25.0"
   },
   "peerDependenciesMeta": {
     "@vitest/browser-playwright": {
@@ -423,6 +418,9 @@
       "optional": true
     },
     "playwright": {
+      "optional": true
+    },
+    "varlock": {
       "optional": true
     }
   },

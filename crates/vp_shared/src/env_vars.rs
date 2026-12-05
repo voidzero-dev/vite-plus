@@ -246,15 +246,6 @@ pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 /// `npm_config_user_agent`, which the underlying package manager overwrites.
 pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 
-/// The Vite mode of the `vp dev`, `vp build`, `vp preview`, or `vp test`
-/// command that starts the process: the `--mode` value, or else the default
-/// mode of the command (`development`, `production`, or `test`).
-///
-/// The local CLI sets it for each of these commands, and replaces an inherited
-/// value. The `viteMode()` function of the vite-plus varlock plugin reads it,
-/// so `.env.schema` can select its environment from the Vite mode.
-pub const VP_VITE_MODE: &str = "VP_VITE_MODE";
-
 // ── HTTP client configuration ───────────────────────────────────────────
 
 /// Override the per-request timeout (in seconds) for large file downloads

@@ -8,14 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defineConfig } from '../../define-config.ts';
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
-import { pkgRoot } from '../../utils/path.ts';
-import { findDependencyBinDir, prependPathEntry } from '../integration.ts';
 import {
   dotenvPlugins,
   dotenvProjectPlugins,
   isDotenvEntry,
   scanFailureMessage,
-  varlockResolvePlugin,
   clientEnvFilterPlugin,
   validationGuardPlugin,
 } from '../vite-plugin.ts';
@@ -154,7 +151,6 @@ describe('dotenv Vite plugins', () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     const plugins = await loadPlugins({ root });
     expect(plugins.map((plugin) => plugin.name)).toEqual([
-      'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
@@ -179,7 +175,6 @@ describe('dotenv Vite plugins', () => {
     const second = await loadPlugins({ root });
     const plugins = [...first, ...second];
     const expected = [
-      'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
@@ -223,7 +218,6 @@ describe('dotenv Vite plugins', () => {
     expect(isDotenvEntry(entry)).toBe(true);
     const plugins = flattenPlugins(await Promise.resolve(entry));
     expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toEqual([
-      'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
@@ -235,12 +229,18 @@ describe('dotenv Vite plugins', () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     const plugins = await loadPlugins({ root });
     // The integration loads from rootDir, so another Vite root does not reload it.
-    expect(importTime.pluginOptions.at(-1)).toEqual({ rootDir: root });
+    expect(importTime.pluginOptions.at(-1)).toEqual({ rootDir: root, ssrInjectMode: undefined });
     expect(applied(plugins, { root }, buildEnv())).toContain('varlock-main');
     // An inherited project with its own root keeps the transforms and ENV setup.
     expect(applied(plugins, { root: path.join(root, 'packages/a') }, buildEnv())).toContain(
       'varlock-main',
     );
+  });
+
+  it('passes dotenv.ssrInjectMode to the integration', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    await loadPlugins({ root, dotenv: { ssrInjectMode: 'auto-load' } });
+    expect(importTime.pluginOptions.at(-1)).toEqual({ rootDir: root, ssrInjectMode: 'auto-load' });
   });
 
   it('accepts a config evaluated again for another root with the same schema', async () => {
@@ -258,7 +258,6 @@ describe('dotenv Vite plugins', () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     const plugins = await loadPlugins({ root });
     expect(applied(plugins, { root, dotenv: { scanBuildOutput: false } }, buildEnv())).toEqual([
-      'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
@@ -268,7 +267,6 @@ describe('dotenv Vite plugins', () => {
     expect(
       applied(plugins, { root }, { ...buildEnv(), command: 'serve', mode: 'development' }),
     ).toEqual([
-      'vite-plus:dotenv-resolve',
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
@@ -304,77 +302,6 @@ function resolveWith(plugin: Plugin, config: UserConfig & { root: string }): voi
   const hook = plugin.configResolved as (config: unknown) => void;
   hook(config);
 }
-
-describe('varlockResolvePlugin', () => {
-  it('resolves varlock imports from the vite-plus package', async () => {
-    const plugin = varlockResolvePlugin();
-    const hook = plugin.resolveId as {
-      filter: { id: RegExp };
-      handler: (
-        this: unknown,
-        source: string,
-        importer: string,
-        options: { ssr?: boolean },
-      ) => Promise<{ id: string } | null>;
-    };
-    expect(hook.filter.id.test('varlock')).toBe(true);
-    expect(hook.filter.id.test('varlock/env')).toBe(true);
-    expect(hook.filter.id.test('vite-plus/dotenv')).toBe(true);
-    expect(hook.filter.id.test('varlock-plugin')).toBe(false);
-    expect(hook.filter.id.test('vite-plus/test')).toBe(false);
-
-    const resolve = vi.fn<
-      (
-        id: string,
-        importer: string,
-        options: { ssr?: boolean; skipSelf?: boolean },
-      ) => Promise<{ id: string }>
-    >(async () => ({ id: '/resolved/env.js' }));
-    const result = await hook.handler.call({ resolve }, 'varlock/env', '/app/src/main.ts', {
-      ssr: true,
-    });
-    expect(result).toEqual({ id: '/resolved/env.js' });
-    expect(resolve).toHaveBeenCalledWith('varlock/env', path.join(pkgRoot, 'package.json'), {
-      ssr: true,
-      skipSelf: true,
-    });
-  });
-
-  it('resolves vite-plus/dotenv to the same varlock/env module', async () => {
-    const hook = varlockResolvePlugin().resolveId as {
-      handler: (
-        this: unknown,
-        source: string,
-        importer: string,
-        options: { ssr?: boolean },
-      ) => Promise<{ id: string } | null>;
-    };
-    const resolve = vi.fn<
-      (
-        id: string,
-        importer: string,
-        options: { ssr?: boolean; skipSelf?: boolean },
-      ) => Promise<{ id: string }>
-    >(async () => ({ id: '/resolved/env.js' }));
-    await hook.handler.call({ resolve }, 'vite-plus/dotenv', '/app/src/main.ts', {});
-    expect(resolve).toHaveBeenCalledWith('varlock/env', path.join(pkgRoot, 'package.json'), {
-      skipSelf: true,
-    });
-  });
-
-  it('bundles varlock in server environments only', () => {
-    const configEnvironment = varlockResolvePlugin().configEnvironment as (
-      name: string,
-      config: { consumer?: 'client' | 'server' },
-    ) => { resolve: { noExternal: Array<string> } } | undefined;
-    expect(configEnvironment('ssr', {})).toEqual({ resolve: { noExternal: ['varlock'] } });
-    expect(configEnvironment('worker', { consumer: 'server' })).toEqual({
-      resolve: { noExternal: ['varlock'] },
-    });
-    expect(configEnvironment('client', {})).toBeUndefined();
-    expect(configEnvironment('browser', { consumer: 'client' })).toBeUndefined();
-  });
-});
 
 describe('scanFailureMessage', () => {
   it('passes on exit code 0', () => {
@@ -470,17 +397,20 @@ describe('validationGuardPlugin mode check', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('warns when a Vite mode does not match the varlock environment', () => {
+  it('warns when varlock loads the env files of another environment', () => {
     const warnings: Array<string> = [];
+    fs.writeFileSync(path.join(root, '.env.staging'), 'API_URL=https://staging.example.com\n');
     resolveGuard(loadedAs('development'), 'build', {
       mode: 'staging',
       schemaRoot: root,
       warnings,
     })();
-    expect(warnings).toEqual([expect.stringContaining('or run `APP_ENV=staging vp build`')]);
+    expect(warnings).toEqual([
+      expect.stringContaining('run `APP_ENV=staging vp build --mode staging`'),
+    ]);
   });
 
-  it('warns for the default mode only when Vite would read .env.[mode]', () => {
+  it('warns only when an env file of either environment exists', () => {
     const warnings: Array<string> = [];
     const build = { mode: 'production', schemaRoot: root, warnings };
     resolveGuard(loadedAs('development'), 'build', build)();
@@ -494,8 +424,20 @@ describe('validationGuardPlugin mode check', () => {
     expect(warnings).toEqual([]);
     resolveGuard(loadedAs('development'), 'build', build)();
     expect(warnings).toEqual([
-      expect.stringContaining('Vite mode "production" does not select the varlock environment'),
+      expect.stringContaining('varlock loads .env.development for Vite mode "production"'),
     ]);
+  });
+
+  it('points a schema without @currentEnv to it when .env.[mode] exists', () => {
+    const warnings: Array<string> = [];
+    fs.writeFileSync(path.join(root, '.env.schema'), '# @defaultSensitive=false\n# ---\nA=1\n');
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    resolveGuard({ varlockLoadedEnv: { config: {} } }, 'build', {
+      mode: 'production',
+      schemaRoot: root,
+      warnings,
+    })();
+    expect(warnings).toEqual([expect.stringContaining('.env.schema has no @currentEnv')]);
   });
 
   it('stays quiet for a matching environment', () => {
@@ -574,43 +516,5 @@ describe('defineConfig and dotenv entries', () => {
   it('drops the entry when an outer defineConfig disables the schema', () => {
     const config = defineConfig(mergeConfig(defineConfig({ root }), { dotenv: { schema: false } }));
     expect(dotenvEntries(config)).toEqual([]);
-  });
-});
-
-describe('findDependencyBinDir', () => {
-  let packageRoot: string;
-
-  beforeEach(() => {
-    packageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-bin-'));
-    fs.mkdirSync(path.join(packageRoot, 'node_modules', '.bin'), { recursive: true });
-  });
-
-  afterEach(() => {
-    fs.rmSync(packageRoot, { recursive: true, force: true });
-  });
-
-  it('finds the package-local bin link that pnpm creates', () => {
-    const binDir = path.join(packageRoot, 'node_modules', '.bin');
-    expect(findDependencyBinDir(packageRoot, 'varlock', 'linux')).toBeUndefined();
-    fs.writeFileSync(path.join(binDir, 'varlock'), '');
-    expect(findDependencyBinDir(packageRoot, 'varlock', 'linux')).toBe(binDir);
-    expect(findDependencyBinDir(packageRoot, 'varlock', 'win32')).toBeUndefined();
-    fs.writeFileSync(path.join(binDir, 'varlock.cmd'), '');
-    expect(findDependencyBinDir(packageRoot, 'varlock', 'win32')).toBe(binDir);
-  });
-});
-
-describe('prependPathEntry', () => {
-  it('prepends once and keeps the existing key casing', () => {
-    const env: NodeJS.ProcessEnv = { Path: String.raw`C:\bin;C:\tools` };
-    prependPathEntry(env, String.raw`C:\vp\.bin`, ';');
-    prependPathEntry(env, String.raw`C:\vp\.bin`, ';');
-    expect(env).toEqual({ Path: String.raw`C:\vp\.bin;C:\bin;C:\tools` });
-  });
-
-  it('creates PATH when it is missing', () => {
-    const env: NodeJS.ProcessEnv = {};
-    prependPathEntry(env, '/vp/.bin', ':');
-    expect(env).toEqual({ PATH: '/vp/.bin' });
   });
 });

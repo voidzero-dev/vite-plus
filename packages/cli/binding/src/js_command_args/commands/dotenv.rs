@@ -4,8 +4,8 @@ use vp_cli_help::{HelpSection, help_doc_from_command, print_help_doc};
 
 use crate::js_command_args::parser::{CliParseError, ParseResult, help_arg, parse_args};
 
-const ENV_HELP: &str = "Environment to load, such as production (@currentEnv takes priority)";
-const MODE_HELP: &str = "Vite mode for viteMode() in .env.schema, as in vp build --mode";
+const ENV_HELP: &str =
+    "Environment whose .env.[name] files to load, for a schema without @currentEnv";
 
 #[derive(Debug, Args)]
 struct DotenvCliArgs {
@@ -62,9 +62,6 @@ struct CheckArgs {
     #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = ENV_HELP)]
     env: Option<String>,
 
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
-
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 }
@@ -73,9 +70,6 @@ struct CheckArgs {
 struct PrintArgs {
     #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = ENV_HELP)]
     env: Option<String>,
-
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
 
     #[arg(
         long,
@@ -101,9 +95,6 @@ struct ExplainArgs {
     #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = ENV_HELP)]
     env: Option<String>,
 
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
-
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 }
@@ -115,9 +106,6 @@ struct ScanArgs {
         help = "Files, directories, or globs to scan (default: the current directory)"
     )]
     targets: Vec<String>,
-
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
 
     #[arg(long, action = ArgAction::SetTrue, help = "Scan only the files staged in Git")]
     staged: bool,
@@ -131,9 +119,6 @@ struct ScanArgs {
 
 #[derive(Debug, Args)]
 struct ExecArgs {
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
-
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 
@@ -156,9 +141,6 @@ struct EncryptArgs {
         help = "Encrypt the sensitive plaintext values in this env file in place"
     )]
     file: Option<String>,
-
-    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = MODE_HELP)]
-    mode: Option<String>,
 
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
@@ -205,7 +187,6 @@ pub struct DotenvArgs {
     )]
     pub command: String,
     pub env: Option<String>,
-    pub mode: Option<String>,
     #[napi(ts_type = "'env' | 'json' | 'shell'")]
     pub format: String,
     pub reveal: bool,
@@ -224,7 +205,6 @@ impl DotenvArgs {
         Self {
             command: command.into(),
             env: None,
-            mode: None,
             format: "env".into(),
             reveal: false,
             key: None,
@@ -245,32 +225,26 @@ impl From<DotenvCliArgs> for DotenvArgs {
             DotenvSubcommand::Init(args) => {
                 Self { interactive: !args.no_interactive, ..Self::new("init") }
             }
-            DotenvSubcommand::Check(args) => {
-                Self { env: args.env, mode: args.mode, ..Self::new("check") }
-            }
+            DotenvSubcommand::Check(args) => Self { env: args.env, ..Self::new("check") },
             DotenvSubcommand::Print(args) => Self {
                 env: args.env,
-                mode: args.mode,
                 format: args.format,
                 reveal: args.reveal,
                 ..Self::new("print")
             },
             DotenvSubcommand::Explain(args) => {
-                Self { env: args.env, mode: args.mode, key: args.key, ..Self::new("explain") }
+                Self { env: args.env, key: args.key, ..Self::new("explain") }
             }
             DotenvSubcommand::Scan(args) => Self {
-                mode: args.mode,
                 targets: args.targets,
                 staged: args.staged,
                 include_ignored: args.include_ignored,
                 ..Self::new("scan")
             },
             DotenvSubcommand::Exec(args) => {
-                Self { mode: args.mode, exec_command: args.command, ..Self::new("exec") }
+                Self { exec_command: args.command, ..Self::new("exec") }
             }
-            DotenvSubcommand::Encrypt(args) => {
-                Self { mode: args.mode, file: args.file, ..Self::new("encrypt") }
-            }
+            DotenvSubcommand::Encrypt(args) => Self { file: args.file, ..Self::new("encrypt") },
             DotenvSubcommand::Lock(_) => Self::new("lock"),
             DotenvSubcommand::Keychain(args) => {
                 Self { keychain_args: args.args, ..Self::new("keychain") }
@@ -354,22 +328,20 @@ mod tests {
         let args = parsed(&["check", "--env", "production"]);
         assert_eq!(args.command, "check");
         assert_eq!(args.env.as_deref(), Some("production"));
-        assert_eq!(args.mode, None);
     }
 
     #[test]
-    fn loading_commands_accept_a_vite_mode() {
-        for argv in [
-            &["check", "--mode", "staging"][..],
-            &["print", "--mode", "staging"][..],
-            &["explain", "--mode", "staging"][..],
-            &["scan", "--mode", "staging"][..],
-            &["exec", "--mode", "staging", "--", "node"][..],
-        ] {
-            assert_eq!(parsed(argv).mode.as_deref(), Some("staging"), "argv: {argv:?}");
+    fn env_is_only_for_commands_that_load_values() {
+        for argv in [&["print", "--env", "staging"][..], &["explain", "--env", "staging"][..]] {
+            assert_eq!(parsed(argv).env.as_deref(), Some("staging"), "argv: {argv:?}");
         }
-        assert_eq!(parse_error(&["check", "--mode", ""]).kind, "invalid-value");
-        assert_eq!(parse_error(&["init", "--mode", "staging"]).kind, "unknown-argument");
+        for argv in [
+            &["scan", "--env", "staging"][..],
+            &["init", "--env", "staging"][..],
+            &["check", "--mode", "staging"][..],
+        ] {
+            assert_eq!(parse_error(argv).kind, "unknown-argument", "argv: {argv:?}");
+        }
     }
 
     #[test]
@@ -417,9 +389,8 @@ mod tests {
         let args = parsed(&["encrypt"]);
         assert_eq!(args.command, "encrypt");
         assert_eq!(args.file, None);
-        let args = parsed(&["encrypt", "--file", ".env.local", "--mode", "production"]);
+        let args = parsed(&["encrypt", "--file", ".env.local"]);
         assert_eq!(args.file.as_deref(), Some(".env.local"));
-        assert_eq!(args.mode.as_deref(), Some("production"));
         assert_eq!(parsed(&["lock"]).command, "lock");
         assert_eq!(parse_error(&["encrypt", "--file", ""]).kind, "invalid-value");
         assert_eq!(parse_error(&["lock", "extra"]).kind, "unknown-argument");

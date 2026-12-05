@@ -428,16 +428,13 @@ As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and 
 
 ## varlock Rules
 
-The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to the varlock support that Vite+ bundles (see [Env Files](/guide/dotenv)). The prompt defaults to yes, and `--no-interactive` migrates without asking. Vite+ loads `.env.schema` and adds the integration itself, so migration:
+The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to Vite+, which includes the integration and adds it for `.env.schema`. The prompt defaults to yes, and `--no-interactive` migrates without asking. Migration:
 
-- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too. A call with options stays, with a warning: Vite+ adds the integration without options, so both would run. Remove the call, or set `dotenv: { schema: false }` to keep only yours.
-- Replaces `@generateTsTypes(...)` in `.env.schema` with `@plugin(vite-plus) @generateVitePlusTypes(...)` and the same options, so that the generated types also apply to `ENV` from `vite-plus/dotenv`. Other root decorators, such as `@defaultSensitive` and `@currentEnv`, stay unchanged, so the project loads the same values as before.
+- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too. A call with options stays, with a warning, because both integrations would run. Move `ssrInjectMode` to [`dotenv.ssrInjectMode`](/config/dotenv#ssrinjectmode) and remove the call, or set `dotenv: { schema: false }` to keep only yours.
 - Removes the `@varlock/vite-integration` dependency when no source file imports it.
-- Removes the `varlock` dependency when nothing uses it: no import of `varlock` or a subpath such as `varlock/env` in source (the generated types file does not count), no varlock command in `package.json` scripts, CI workflows, git hooks, or shell scripts, no other `@varlock/*` plugin package, and no other `@plugin(...)` in the schema. The root's dependency stays while any workspace package still uses varlock.
+- Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports.
 
-When a dependency stays, the warning names what uses it. For `varlock`, the warning also names the version that Vite+ bundles: the Vite integration runs the varlock CLI from the project's `node_modules/.bin`, so keep the project's copy at that version.
-
-Imports from `varlock/env` are not rewritten to `vite-plus/dotenv`. Server code that Vite does not bundle would then need `vite-plus`, which is usually a devDependency, at run time. A project without these imports and commands also stops seeing pnpm 12's "Agent skills awaiting approval: varlock" prompt, which pnpm shows only for a direct dependency.
+`.env.schema` stays unchanged, so the project loads the same values as before, and code that imports `varlock/env` keeps working.
 
 ## Continuous Integration Rules
 

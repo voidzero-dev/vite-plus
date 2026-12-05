@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveVarlockPackage } from '../../dotenv/varlock.ts';
+import { supportedVarlockRange } from '../../dotenv/varlock.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 
@@ -158,85 +158,37 @@ describe('migrateVarlockToVitePlus', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('moves the setup to Vite+ and removes the varlock dependencies', () => {
+  it('removes the plugin and the integration, and keeps varlock and the schema', () => {
     expect(detectVarlockProject(dir)).toBe(true);
+    const schema = read('.env.schema');
     const report = createMigrationReport();
 
     expect(migrateVarlockToVitePlus(dir, undefined, report)).toEqual({
       changed: true,
-      dependencyRemoved: true,
+      dependencyChanged: true,
     });
 
     expect(read('vite.config.ts')).not.toContain('varlock');
-    // The types also cover vite-plus/dotenv; sensitivity and environment stay as they were.
-    expect(read('.env.schema')).toBe(
-      '# @defaultSensitive=false @currentEnv=$APP_ENV\n# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts)\n# ---\nAPP_ENV=development\n',
-    );
+    expect(read('.env.schema')).toBe(schema);
     const pkg = readJsonFile(path.join(dir, 'package.json'));
-    expect(pkg).not.toHaveProperty('dependencies');
-    expect(pkg).toMatchObject({ devDependencies: { vite: '^7.0.0' } });
+    expect(pkg).toMatchObject({
+      dependencies: { varlock: '^1.20.0' },
+      devDependencies: { vite: '^7.0.0' },
+    });
+    expect(pkg.devDependencies).not.toHaveProperty('@varlock/vite-integration');
     expect(report.varlockMigrated).toBe(true);
     expect(report.warnings).toEqual([]);
     expect(detectVarlockProject(dir)).toBe(false);
   });
 
-  it('keeps varlock for code that imports it, but not for its generated types', () => {
-    write('src/env.ts', "export { ENV } from 'varlock/env';\n");
-    write('env.d.ts', "import { ENV as _ENV } from 'varlock/env';\n");
-    const report = createMigrationReport();
+  it('adds varlock when the project had it only through the integration', () => {
+    packageJson({ dependencies: { react: '^19.0.0' } });
 
-    migrateVarlockToVitePlus(dir, undefined, report);
+    migrateVarlockToVitePlus(dir);
 
     const pkg = readJsonFile(path.join(dir, 'package.json'));
-    expect(pkg).toMatchObject({ dependencies: { varlock: '^1.20.0' } });
+    expect(pkg.dependencies).toEqual({ react: '^19.0.0', varlock: supportedVarlockRange() });
     expect(pkg.devDependencies).not.toHaveProperty('@varlock/vite-integration');
-    expect(report.warnings).toEqual([
-      `Kept the varlock dependency in package.json: src/env.ts still uses it. Keep it at ${resolveVarlockPackage().version}, the version that Vite+ bundles.`,
-    ]);
-  });
-
-  it('keeps varlock for a framework component that imports it', () => {
-    write('src/App.vue', "<script setup>\nimport { ENV } from 'varlock/env';\n</script>\n");
-    const report = createMigrationReport();
-
-    migrateVarlockToVitePlus(dir, undefined, report);
-
-    expect(report.warnings).toEqual([
-      expect.stringContaining(
-        'Kept the varlock dependency in package.json: src/App.vue still uses it.',
-      ),
-    ]);
-  });
-
-  it('keeps varlock for scripts that run its CLI and for varlock plugins', () => {
-    packageJson({ scripts: { start: 'varlock run -- node server.js' } });
-    const report = createMigrationReport();
-    migrateVarlockToVitePlus(dir, undefined, report);
-    expect(report.warnings).toEqual([
-      expect.stringContaining(
-        'Kept the varlock dependency in package.json: `scripts` in package.json still uses it.',
-      ),
-    ]);
-
-    packageJson();
-    write('.husky/pre-commit', 'npx varlock load\n');
-    const hook = createMigrationReport();
-    migrateVarlockToVitePlus(dir, undefined, hook);
-    expect(hook.warnings).toEqual([
-      expect.stringContaining(
-        'Kept the varlock dependency in package.json: .husky/pre-commit still uses it.',
-      ),
-    ]);
-    fs.rmSync(path.join(dir, '.husky'), { recursive: true });
-
-    packageJson({ dependencies: { varlock: '^1.20.0', '@varlock/1password-plugin': '^1.0.0' } });
-    const second = createMigrationReport();
-    migrateVarlockToVitePlus(dir, undefined, second);
-    expect(second.warnings).toEqual([
-      expect.stringContaining(
-        'Kept the varlock dependency in package.json: @varlock/1password-plugin needs it.',
-      ),
-    ]);
   });
 
   it('warns about a plugin call with options and keeps the integration', () => {
@@ -258,7 +210,7 @@ describe('migrateVarlockToVitePlus', () => {
       devDependencies: { '@varlock/vite-integration': '^1.5.0' },
     });
     expect(report.warnings).toEqual([
-      'Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration without options, so both would run. Remove the call, or set `dotenv: { schema: false }` to keep only yours.',
+      'Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration itself, so both would run. Move `ssrInjectMode` to `dotenv: { ssrInjectMode }` and remove the call, or set `dotenv: { schema: false }` to keep only yours.',
       'Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.',
     ]);
   });

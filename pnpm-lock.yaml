@@ -456,9 +456,6 @@ importers:
       '@oxlint/plugins':
         specifier: 'catalog:'
         version: 1.97.0
-      '@varlock/vite-integration':
-        specifier: 'catalog:'
-        version: 1.5.6(varlock@1.25.0)(vite@packages+core)
       '@vitest/browser':
         specifier: 'catalog:'
         version: 5.1.2(vite@packages+core)(vitest@5.1.2)
@@ -492,9 +489,6 @@ importers:
       tsrs:
         specifier: 'catalog:'
         version: 7.1.0-rc.2
-      varlock:
-        specifier: 'catalog:'
-        version: 1.25.0
       vite:
         specifier: workspace:@voidzero-dev/vite-plus-core@*
         version: link:../core
@@ -523,6 +517,9 @@ importers:
       '@types/validate-npm-package-name':
         specifier: 'catalog:'
         version: 4.0.2
+      '@varlock/vite-integration':
+        specifier: 'catalog:'
+        version: 1.5.6(varlock@1.25.0)(vite@packages+core)
       '@vitest/browser-playwright':
         specifier: 'catalog:'
         version: 5.1.2(playwright@1.62.1)(vite@packages+core)(vitest@5.1.2)
@@ -577,6 +574,9 @@ importers:
       validate-npm-package-name:
         specifier: 'catalog:'
         version: 8.0.0
+      varlock:
+        specifier: 'catalog:'
+        version: 1.25.0
       verkit:
         specifier: 'catalog:'
         version: 0.5.0

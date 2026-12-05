@@ -1,10 +1,13 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { satisfies } from 'verkit';
+
 import type { DotenvArgs } from '../../binding/index.js';
-import { resolveBundled } from '../utils/constants.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-value.ts';
+import { pkgRoot } from '../utils/path.ts';
 
 export type DotenvFormat = 'env' | 'json' | 'shell';
 
@@ -236,24 +239,14 @@ export function findPackageRoot(start: string, name: string): string | undefined
   }
 }
 
-/**
- * The bundled varlock package: its CLI script and its version.
- *
- * varlock does not export `./package.json`, so resolve a public entry and walk
- * up to the package root.
- */
-/** The bundled varlock CLI script and the version of its package. */
+/** The varlock package that a project uses: its root, its CLI script, and its version. */
 export interface VarlockPackage {
+  root: string;
   cli: string;
   version: string;
 }
 
-export function resolveVarlockPackage(): VarlockPackage {
-  const entry = resolveBundled('varlock/env');
-  const root = findPackageRoot(entry, 'varlock');
-  if (!root) {
-    throw new Error(`Could not find the varlock package root from ${entry}`);
-  }
+function readVarlockPackage(root: string): VarlockPackage {
   const manifest = readJsonObject(path.join(root, 'package.json'));
   const bins = manifest.bin;
   const bin = typeof bins === 'string' ? bins : isObjectValue(bins) ? bins.varlock : undefined;
@@ -261,12 +254,68 @@ export function resolveVarlockPackage(): VarlockPackage {
     throw new Error(`Could not find the 'varlock' bin entry in ${root}/package.json`);
   }
   const version = typeof manifest.version === 'string' ? manifest.version : 'unknown';
-  return { cli: path.join(root, bin), version };
+  return { root, cli: path.join(root, bin), version };
 }
 
-/** Absolute path of the bundled varlock CLI script. */
-export function resolveVarlockCli(): string {
-  return resolveVarlockPackage().cli;
+/** The root of the varlock package that `from` resolves, or none. */
+function resolveVarlockRoot(from: string): string | undefined {
+  try {
+    // varlock does not export `./package.json`, so resolve a public entry.
+    const entry = createRequire(from).resolve('varlock/env');
+    return findPackageRoot(entry, 'varlock');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The varlock package of the project in `projectDir`, or `undefined` when the
+ * project does not depend on it.
+ *
+ * varlock is a dependency of the project and an optional peer dependency of
+ * vite-plus, so both resolve to the same copy. The project is searched first,
+ * like `@varlock/vite-integration` searches `node_modules/.bin` from the
+ * project root, so `vp dotenv`, the Vite plugin, and the build-output scan run
+ * one CLI.
+ */
+export function findVarlockPackage(projectDir: string): VarlockPackage | undefined {
+  const root =
+    resolveVarlockRoot(path.join(path.resolve(projectDir), 'package.json')) ??
+    resolveVarlockRoot(path.join(pkgRoot, 'package.json'));
+  return root === undefined ? undefined : readVarlockPackage(root);
+}
+
+/** The varlock versions that this vite-plus supports: its peer dependency range. */
+export function supportedVarlockRange(): string {
+  const peers = readJsonObject(path.join(pkgRoot, 'package.json')).peerDependencies;
+  const range = isObjectValue(peers) ? peers.varlock : undefined;
+  return typeof range === 'string' ? range : '*';
+}
+
+/** The command that adds varlock to a project, for messages. */
+export function addVarlockCommand(): string {
+  return `vp add varlock@${supportedVarlockRange()}`;
+}
+
+/** The error for a project with a schema and no varlock dependency. */
+export function missingVarlockMessage(projectDir: string): string {
+  return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with \`${addVarlockCommand()}\`.`;
+}
+
+/** A warning when the project's varlock is outside the range that Vite+ supports. */
+export function varlockVersionWarning(
+  installed: string,
+  range: string = supportedVarlockRange(),
+): string | undefined {
+  try {
+    if (range === '*' || installed === 'unknown' || satisfies(installed, range)) {
+      return undefined;
+    }
+  } catch {
+    // An unparsable version or range: nothing to compare.
+    return undefined;
+  }
+  return `varlock ${installed} is installed, but this version of Vite+ supports varlock ${range}. Run \`${addVarlockCommand()}\`.`;
 }
 
 /** varlock telemetry is opt-out. Vite+ turns it off unless the user set the variable. */
@@ -275,8 +324,3 @@ export function withVarlockDefaults(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     ? { ...env, VARLOCK_TELEMETRY_DISABLED: '1' }
     : env;
 }
-
-/**
- * `varlock init` installs varlock unless `dependencies.varlock` already exists.
- * Vite+ bundles varlock, so the caller warns when init adds the dependency.
- */
