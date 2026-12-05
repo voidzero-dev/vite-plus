@@ -139,25 +139,38 @@ if (scenario === 'managed-node-later') {
   // must not move that directory ahead of the Node.js that this project selects.
   // `js_runtime` links to the shared seed, so the fake lives in the case-owned
   // `package_manager` directory, which is also a managed install.
+  // Its npm has another version, so `vp --version` must report the npm that `vp install` runs.
   writeFileSync(
     'package.json',
-    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
+    JSON.stringify({
+      name: 'system-first-path',
+      private: true,
+      packageManager: 'npm@10.9.0',
+      scripts: { preinstall: 'node -p "\'npm-agent:\' + process.env.npm_config_user_agent"' },
+    }),
   );
   writeFileSync('.nvmrc', `${process.versions.node}\n`);
   run(['env', 'on', 'node']);
   const otherRuntime = join(process.env.VP_HOME, 'package_manager/npm/0.0.1/npm/bin');
   mkdirSync(otherRuntime, { recursive: true });
+  writeFileSync(join(otherRuntime, '../package.json'), '{"name":"npm","version":"0.0.1"}');
   executable(
     join(otherRuntime, 'npm'),
-    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.9.0; else node -p "\'npm-node:\' + process.version"; fi\n',
+    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 0.0.1; else node -p "\'npm-node:\' + process.version"; fi\n',
   );
   executable(join(otherRuntime, 'node'), '#!/bin/sh\necho shadowed-by-other-runtime\nexit 1\n');
-  const result = spawnSync('vp', ['install'], {
-    env: { ...env, PATH: [otherRuntime, env.PATH].join(delimiter) },
-    encoding: 'utf8',
-  });
+  const otherEnv = { ...env, PATH: [otherRuntime, env.PATH].join(delimiter) };
+  const result = spawnSync('vp', ['install'], { env: otherEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.doesNotMatch(result.stdout, /shadowed-by-other-runtime/);
+  const installed = /npm-agent:npm\/(\S+)/.exec(result.stdout)?.[1];
+  assert.ok(installed, result.stdout);
+  const version = spawnSync('vp', ['--version'], { env: otherEnv, encoding: 'utf8' });
+  assert.equal(version.status, 0, `${version.stdout}\n${version.stderr}`);
+  const reported = /^\s*Package manager\s{2,}(.+)$/m
+    .exec(version.stdout.replace(/\x1b\[[0-9;]*m/g, ''))?.[1]
+    .trim();
+  assert.equal(reported, `npm v${installed}`);
 } else if (scenario === 'relative-system-npm') {
   // A system npm found through a relative PATH entry must not move that entry,
   // and its node, ahead of the selected managed Node.js.

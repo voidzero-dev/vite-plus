@@ -1459,14 +1459,33 @@ pub(crate) fn find_tool_outside_vite_plus(tool: &str) -> Option<AbsolutePathBuf>
     })
 }
 
+/// Like [`find_system_tool`], but searches `path` instead of the process PATH.
+///
+/// Use it to select a tool as a child PATH would, without changing the process PATH.
+pub(crate) fn find_system_tool_on_path(
+    tool: &str,
+    path: &std::ffi::OsStr,
+) -> Option<AbsolutePathBuf> {
+    let cwd = current_dir().ok()?;
+    find_system_tool_on_path_in(tool, path, &cwd)
+}
+
 /// `cwd` only resolves relative PATH entries; it is a parameter so tests can
 /// exercise them without mutating the process-wide working directory.
 fn find_system_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
+    find_system_tool_on_path_in(tool, &std::env::var_os("PATH")?, cwd)
+}
+
+fn find_system_tool_on_path_in(
+    tool: &str,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
     // Under VP_ENV_FORBIDDEN=1 a core tool is the first PATH match, which must
     // be a system tool. Nothing managed is reused, and VP_BYPASS does not
     // search past the shims either.
     if is_env_forbidden_tool(tool) {
-        return match first_path_match(tool, cwd) {
+        return match first_path_match_in(tool, path, cwd) {
             FirstPathMatch::System(path) => Some(path),
             FirstPathMatch::VpOwned(_) | FirstPathMatch::ViteShim(_) | FirstPathMatch::NotFound => {
                 None
@@ -1474,9 +1493,9 @@ fn find_system_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf
         };
     }
     if std::env::var_os(env_vars::VP_BYPASS).is_some() {
-        return find_external_tool_in(tool, cwd);
+        return find_external_tool_on_path_in(tool, path, cwd);
     }
-    match first_path_match(tool, cwd) {
+    match first_path_match_in(tool, path, cwd) {
         // A managed install first on PATH is a parent's selection, which system-first reuses.
         FirstPathMatch::System(path) | FirstPathMatch::VpOwned(path) => Some(path),
         FirstPathMatch::ViteShim(_) | FirstPathMatch::NotFound => None,
@@ -1614,8 +1633,19 @@ impl ExternalToolInputs {
 }
 
 /// Explicit bypass skips Vite+ installations and the directories listed by the caller.
+#[cfg(test)]
 fn find_external_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
-    let inputs = ExternalToolInputs::from_process_env()?;
+    find_external_tool_on_path_in(tool, &std::env::var_os("PATH")?, cwd)
+}
+
+/// Like `find_external_tool_in`, but searches `path` instead of the process PATH.
+fn find_external_tool_on_path_in(
+    tool: &str,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
+    let mut inputs = ExternalToolInputs::from_process_env()?;
+    inputs.path = path.to_owned();
     vp_command::find_external_tool(tool, &inputs.query(), cwd)
 }
 

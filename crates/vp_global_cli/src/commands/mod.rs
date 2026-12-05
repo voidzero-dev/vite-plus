@@ -109,6 +109,51 @@ pub(crate) fn warn_missing_local_cli_if_project(cwd: &AbsolutePath) {
     }
 }
 
+/// A system-first package manager, looked up as delegated package-manager commands run it.
+///
+/// Create it before the selected Node.js bin directory goes on PATH. That directory also
+/// contains npm, and a managed install first on PATH can belong to another managed Node.js,
+/// so only a package manager outside Vite+ is kept from before the change.
+pub(crate) struct SystemFirstPackageManager {
+    kind: vp_pm_cli::PackageManagerType,
+    outside_vite_plus: Option<AbsolutePathBuf>,
+}
+
+impl SystemFirstPackageManager {
+    /// Returns `None` unless `kind` is in system-first mode.
+    pub(crate) fn new(
+        kind: vp_pm_cli::PackageManagerType,
+        config: &env::config::Config,
+    ) -> Option<Self> {
+        (config.package_manager_shim_mode_for(kind) == env::config::ShimMode::SystemFirst).then(
+            || Self {
+                kind,
+                outside_vite_plus: crate::shim::dispatch::find_tool_outside_vite_plus(
+                    &kind.to_string(),
+                ),
+            },
+        )
+    }
+
+    pub(crate) const fn kind(&self) -> vp_pm_cli::PackageManagerType {
+        self.kind
+    }
+
+    /// The executable once `path` lists the selected Node.js bin directory. Without a system
+    /// package manager, this is the one that directory supplies, such as the npm of a managed
+    /// Node.js.
+    pub(crate) fn executable(&self, path: &std::ffi::OsStr) -> Option<AbsolutePathBuf> {
+        self.outside_vite_plus.clone().or_else(|| {
+            crate::shim::dispatch::find_system_tool_on_path(&self.kind.to_string(), path)
+        })
+    }
+
+    /// Like [`Self::executable`], after the selected Node.js bin directory went on the process PATH.
+    pub(crate) fn executable_on_process_path(&self) -> Option<AbsolutePathBuf> {
+        self.executable(&std::env::var_os("PATH").unwrap_or_default())
+    }
+}
+
 /// Select the configured JS runtime and prepend its bin directory to PATH.
 /// This should be called before executing any package manager command.
 ///
@@ -121,20 +166,12 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
     // Report a spec error after the runtime selection, as before. For an
     // invalid package.json, the runtime selection gives the parse position.
     let spec = env::package_manager::resolve_current_spec(project_path).await;
-    let system_first_tool = match &spec {
-        Ok(Some(package_manager))
-            if config.package_manager_shim_mode_for(package_manager.package_manager_type)
-                == env::config::ShimMode::SystemFirst =>
-        {
-            Some(package_manager.package_manager_type.to_string())
+    let system_first = match &spec {
+        Ok(Some(package_manager)) => {
+            SystemFirstPackageManager::new(package_manager.package_manager_type, &config)
         }
         _ => None,
     };
-    // A managed Node.js bin directory also contains npm. Look up the system
-    // package manager before that directory is prepended, so its npm does not
-    // replace the system one.
-    let system_path_before_prepend =
-        system_first_tool.as_deref().and_then(crate::shim::dispatch::find_tool_outside_vite_plus);
 
     let (node_bin_prefix, system_runtime) = if config.node_shim_mode
         == env::config::ShimMode::SystemFirst
@@ -163,16 +200,13 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         PrependOptions { dedupe_anywhere: system_runtime },
     )?;
     spec?;
-    // Without a system package manager, keep the one that the prepended
-    // directory supplies, such as the npm of the managed Node.js.
-    if let Some(tool) = &system_first_tool
-        && let Some(system_path) =
-            system_path_before_prepend.or_else(|| crate::shim::dispatch::find_system_tool(tool))
+    if let Some(system_first) = &system_first
+        && let Some(system_path) = system_first.executable_on_process_path()
         && let Some(bin_dir) = system_path.parent()
     {
         prepend_tools_to_path_env(
             bin_dir,
-            &[tool.as_str()],
+            &[system_first.kind().to_string().as_str()],
             PrependOptions { dedupe_anywhere: true },
         )?;
         return Ok(());

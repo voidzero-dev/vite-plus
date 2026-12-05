@@ -1,18 +1,19 @@
 # command_version_system_first
 
-In system-first mode, as VP_ENV_FORBIDDEN=1 installs it, `vp --version` reports the system Node.js and pnpm that commands run, not the versions that the project pins.
+In system-first mode, as VP_ENV_FORBIDDEN=1 installs it, `vp --version` reports the system Node.js and pnpm that commands run, not the versions that the project selects. It reads the pnpm version from its manifest and never runs it.
 
 ## `node setup-system-tools.cjs`
 
 
-## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} node version-environment.cjs`
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} node version-environment.cjs managed`
 
-Managed mode reports the pinned versions.
+Managed mode reports the pinned Node.js and the lockfile's pnpm.
 
 ```
 Environment:
-  Package manager  pnpm <version>
+  Package manager  pnpm default
   Node.js          <version> (.node-version)
+managed: the rows match
 ```
 
 ## `vp env off`
@@ -27,20 +28,34 @@ Selected commands and shims will now prefer system tools, falling back to manage
 Run `vp env on` to always use Vite+ managed tools.
 ```
 
-## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 node version-environment.cjs --assert-system`
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 node version-environment.cjs system`
 
-System-first mode reports the system Node.js first on PATH and the system pnpm version, without a source suffix.
+System-first mode reports the system Node.js first on PATH and the version in the system pnpm manifest, without a source suffix.
 
 ```
 Environment:
   Package manager  pnpm <version>
   Node.js          <version>
-The rows report the system Node.js and pnpm.
+system: the rows match
+```
+
+## `vpt write-file package.json '{"name":"command-version-system-first","private":true,"packageManager":"pnpm@10.18.0"}'`
+
+
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 node version-environment.cjs pinned`
+
+pnpm switches to the version that packageManager pins, so that pin is reported.
+
+```
+Environment:
+  Package manager  pnpm <version>
+  Node.js          <version>
+pinned: the rows match
 ```
 
 ## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp install`
 
-Commands run that system pnpm, not the pinned version.
+Commands run that system pnpm.
 
 ```
 VITE+ - The Unified Toolchain for the Web
