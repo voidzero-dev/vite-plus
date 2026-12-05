@@ -1000,7 +1000,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       editorId: selectedEditors,
       interactive: options.interactive,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {
@@ -1189,7 +1188,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       // Editor configs a `create-xxx` CLI generated are merged without asking per file.
       interactive: options.interactive && isDirectScaffoldTemplate,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {

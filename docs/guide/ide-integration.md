@@ -9,7 +9,7 @@ For the best VS Code experience with Vite+, install the [Vite Plus Extension Pac
 - `Oxc` for formatting and linting via `vp check`
 - `Vitest` for test runs via `vp test`
 
-When you create or migrate a project, Vite+ prompts whether you want editor config written for VS Code. `vp create` additionally sets `npm.scriptRunner` to `vp` so the VS Code NPM Scripts panel runs scripts through the Vite+ task runner. For migrated or existing projects, you can add this setting manually (see below).
+When you create or migrate a project, Vite+ prompts whether you want editor config written for VS Code.
 
 You can also manually set up the VS Code config:
 
@@ -38,15 +38,13 @@ You can also manually set up the VS Code config:
 
 This gives the project a shared default formatter and enables Oxc-powered fix actions on save. The language-specific override blocks (`[javascript]`, `[typescript]`, etc.) are required because VS Code prioritizes user-level `[language]` settings over the workspace-level `editor.defaultFormatter` — without them, a global Prettier configuration would silently take over. Setting `oxc.disableNestedConfig` and `oxc.fmt.disableNestedConfig` prevents nested Oxlint and Oxfmt configs from diverging from the root Vite+ config. Vite+ uses `formatOnSaveMode: "file"` because Oxfmt does not support partial formatting.
 
-To let the VS Code NPM Scripts panel run scripts through `vp`, add the following to your `.vscode/settings.json`:
+If `vp` is on your PATH and you want the VS Code NPM Scripts panel to use `vp run`, set the script runner in your VS Code settings or in the project’s `.vscode/settings.json`:
 
 ```json [.vscode/settings.json]
 {
   "npm.scriptRunner": "vp"
 }
 ```
-
-This is included automatically by `vp create` but not by `vp migrate`, since existing projects may have team members who do not have `vp` installed locally.
 
 ## Zed
 
