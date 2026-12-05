@@ -40,11 +40,13 @@ import {
 } from '../utils/tsconfig.ts';
 import type { PackageDependencies } from '../utils/types.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
+import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
 import { handleInstallResult } from './install-result.ts';
 import type {
+  EsbuildMinifierPlan,
   Framework,
   NodeVersionManagerDetection,
   VitestV5MigrationPlan,
@@ -59,10 +61,12 @@ import {
   collectOxlintOwnerDirs,
   collectRetainedImportDependencies,
   collectToolchainVersionChanges,
+  confirmEsbuildMinifierMigration,
   confirmPrettierMigration,
   confirmTsxMigration,
   confirmOxnodeMigration,
   confirmTsNodeMigration,
+  detectEsbuildMinifiers,
   detectEslintProject,
   detectFramework,
   detectNodeVersionManagerFile,
@@ -86,6 +90,7 @@ import {
   installGitHooks,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
+  migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
   migrateNodeVersionManagerFile,
@@ -108,6 +113,7 @@ import {
   removeMigratedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
   warnPackageLevelPrettier,
+  warnUnhandledEsbuildMinifiers,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
 } from './migrator.ts';
@@ -279,6 +285,7 @@ async function checkWorkspaceRolldownCompatibility(
   workspaceInfo: { rootDir: string; packages?: Array<WorkspacePackage> },
   report: MigrationReport,
   updateProgress?: (message: string) => void,
+  esbuildMinifierPlan?: EsbuildMinifierPlan,
 ): Promise<void> {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   for (const [index, projectPath] of projectPaths.entries()) {
@@ -287,7 +294,14 @@ async function checkWorkspaceRolldownCompatibility(
     // package's relative path.
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
     updateProgress?.(`Checking config compatibility${counter}${label ? `: ${label}` : ''}`);
-    await checkRolldownCompatibility(projectPath, report);
+    const esbuildMinifiers = await checkRolldownCompatibility(projectPath, report);
+    warnUnhandledEsbuildMinifiers(
+      projectPath,
+      workspaceInfo.rootDir,
+      esbuildMinifiers,
+      esbuildMinifierPlan,
+      report,
+    );
   }
 }
 
@@ -319,6 +333,7 @@ interface MigrationPlan extends MigrationSetupPlan {
   migrateTsx: boolean;
   migrateOxnode: boolean;
   migrateTsNode: boolean;
+  esbuildMinifiers: EsbuildMinifierPlan;
   fixBaseUrl: boolean;
   migrateNodeVersionFile: boolean;
   nodeVersionDetection?: NodeVersionManagerDetection;
@@ -487,6 +502,20 @@ async function collectMigrationPlan(
   const migrateTsNode =
     detectTsNodeProject(rootDir, packages) && (await confirmTsNodeMigration(options.interactive));
 
+  // 3d. esbuild minifier detection + prompt (Vite 8 no longer installs esbuild)
+  const esbuildMinifierProjects = detectEsbuildMinifiers(
+    getWorkspaceProjectPaths({ rootDir, packages }),
+    rootDir,
+  );
+  const esbuildMinifiers = {
+    projects: esbuildMinifierProjects,
+    keepEsbuild: await confirmEsbuildMinifierMigration(
+      esbuildMinifierProjects,
+      rootDir,
+      options.interactive,
+    ),
+  };
+
   // 9. tsconfig baseUrl prompt
   const fixBaseUrl = hasBaseUrlInWorkspace({ rootDir, packages })
     ? await confirmBaseUrlFix(options.interactive)
@@ -520,6 +549,7 @@ async function collectMigrationPlan(
     migrateTsx,
     migrateOxnode,
     migrateTsNode,
+    esbuildMinifiers,
     fixBaseUrl,
     migrateNodeVersionFile,
     nodeVersionDetection,
@@ -562,7 +592,7 @@ function showMigrationSummary(options: {
     report.tsdownImportCount +
     report.wrappedPluginConfigCount +
     report.migratedTaskCacheConfigCount +
-    report.esbuildMinifyMigrationCount;
+    report.switchedEsbuildMinifierConfigCount;
 
   log(
     `${styleText('magenta', '◇')} ${updatedExistingVitePlus ? 'Updated' : 'Migrated'} ${accent(projectLabel)} to Vite+ ${VITE_PLUS_VERSION}`,
@@ -654,6 +684,14 @@ function showMigrationSummary(options: {
   }
   if (report.migratedTaskCacheConfigCount > 0) {
     log(`${styleText('gray', '•')} Task cache settings moved under \`cache\``);
+  }
+  if (report.switchedEsbuildMinifiers.length > 0) {
+    log(
+      `${styleText('gray', '•')} Minification switched from esbuild to ${builtInMinifiers(report.switchedEsbuildMinifiers)}`,
+    );
+  }
+  if (report.addedEsbuildDependency) {
+    log(`${styleText('gray', '•')} esbuild added to devDependencies for esbuild minification`);
   }
   if (report.gitHooksConfigured) {
     log(`${styleText('gray', '•')} Git hooks configured`);
@@ -874,7 +912,12 @@ async function executeMigrationPlan(
   }
 
   // 5. Check for Rolldown-incompatible config patterns (root + workspace packages)
-  await checkWorkspaceRolldownCompatibility(workspaceInfo, report, updateMigrationProgress);
+  await checkWorkspaceRolldownCompatibility(
+    workspaceInfo,
+    report,
+    updateMigrationProgress,
+    plan.esbuildMinifiers,
+  );
 
   await fixBaseUrlForWorkspace(workspaceInfo, plan.fixBaseUrl, updateMigrationProgress, report);
 
@@ -967,6 +1010,14 @@ async function executeMigrationPlan(
       true,
       report,
       importRuleConfig,
+    );
+  }
+  for (const projectPath of getWorkspaceProjectPaths(workspaceInfo)) {
+    migrateEsbuildMinifiers(
+      projectPath,
+      workspaceInfo.rootDir,
+      plan.esbuildMinifiers.keepEsbuild,
+      report,
     );
   }
 
@@ -1289,8 +1340,7 @@ async function main() {
       coreMigrationResult.tsconfigTypes ||
       coreMigrationResult.imports ||
       coreMigrationResult.tsdownConfig ||
-      coreMigrationResult.taskCacheConfig ||
-      coreMigrationResult.esbuildMinifyConfig
+      coreMigrationResult.taskCacheConfig
     ) {
       didMigrate = true;
     }

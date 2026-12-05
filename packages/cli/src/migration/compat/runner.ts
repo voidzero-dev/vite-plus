@@ -8,6 +8,8 @@ import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
+import type { EsbuildMinifierOption } from './esbuild-minify.ts';
+import { isEsbuildMinifierOption } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
 export { ROLLDOWN_COMPAT_RESULT_PREFIX };
@@ -65,21 +67,30 @@ function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefin
   }
 }
 
+/**
+ * Add the worker's compatibility warnings to `report`. Return the minifier
+ * options that select esbuild in the resolved config: the caller decides
+ * whether the migration handles them.
+ */
 export async function checkRolldownCompatibility(
   rootDir: string,
   report: MigrationReport,
-): Promise<void> {
+): Promise<Array<EsbuildMinifierOption>> {
   try {
     const stdout = await runConfigWorker(rootDir);
-    const warnings = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX)?.warnings;
+    const result = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX);
+    const warnings = result?.warnings;
     if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
-      return;
+      return [];
     }
     for (const warning of warnings) {
       addMigrationWarning(report, warning);
     }
+    const esbuildMinifiers = result?.esbuildMinifiers;
+    return Array.isArray(esbuildMinifiers) ? esbuildMinifiers.filter(isEsbuildMinifierOption) : [];
   } catch {
     // Config resolution is best-effort. Skip failures silently.
+    return [];
   }
 }
 

@@ -4,6 +4,7 @@ import type { OxlintConfig } from 'oxlint';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
 import { createMigrationReport } from '../report.ts';
+import { resolvedEsbuildMinifiers } from './esbuild-minify.ts';
 import { checkManualChunksCompat } from './manual-chunks.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
@@ -23,7 +24,9 @@ function importRuleMetadata(lint: OxlintConfig): OxlintConfig {
 
 function writeWorkerResult(
   prefix: string,
-  result: { lint: OxlintConfig | null } | { warnings: Array<string> },
+  result:
+    | { lint: OxlintConfig | null }
+    | { warnings: Array<string>; esbuildMinifiers: Array<string> },
 ): void {
   writeSync(process.stdout.fd, `${prefix}${JSON.stringify(result)}\n`);
 }
@@ -53,7 +56,10 @@ async function main(): Promise<void> {
 
   const report = createMigrationReport();
   checkManualChunksCompat(config.build?.rollupOptions?.output, report);
-  writeWorkerResult(ROLLDOWN_COMPAT_RESULT_PREFIX, { warnings: report.warnings });
+  writeWorkerResult(ROLLDOWN_COMPAT_RESULT_PREFIX, {
+    warnings: report.warnings,
+    esbuildMinifiers: resolvedEsbuildMinifiers(config),
+  });
 }
 
 // Exit even if project plugins left active handles. On failure, the parent

@@ -68,7 +68,6 @@ import {
   workspaceSupportsCatalog,
   workspaceUsesWebdriverioProvider,
   yarnSupportsPreapprovedPackages,
-  migrateEsbuildConfigInViteConfig,
   wrapLazyPluginsInViteConfig,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -370,7 +369,6 @@ export function rewriteStandaloneProject(
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportVitePeerDependencyRuleRemoval();
-  migrateEsbuildConfigInViteConfig(projectPath, silent, report);
 }
 
 /**
@@ -557,12 +555,10 @@ export function rewriteMonorepo(
   );
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
-  migrateEsbuildConfigInViteConfig(workspaceInfo.rootDir, silent, report);
   for (const pkg of workspaceInfo.packages) {
     const projectPath = path.join(workspaceInfo.rootDir, pkg.path);
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
-    migrateEsbuildConfigInViteConfig(projectPath, silent, report);
   }
   reportVitePeerDependencyRuleRemoval();
 }
@@ -698,6 +694,5 @@ export function rewriteMonorepoProject(
     rewriteAllImports(projectPath, silent, report);
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
-    migrateEsbuildConfigInViteConfig(projectPath, silent, report);
   }
 }
