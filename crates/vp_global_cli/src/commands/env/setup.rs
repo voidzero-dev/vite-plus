@@ -227,7 +227,7 @@ pub(crate) async fn execute_for_binary(
 /// Existing main-bin shims must stay there: a parent shell can have cached them.
 /// `VP_ENV_FORBIDDEN=1` is the exception: every package manager becomes
 /// system-first, and a cached main-bin shim fails without running anything.
-async fn initialize_package_manager_shim_modes(
+pub(crate) async fn initialize_package_manager_shim_modes(
     current_exe: &std::path::Path,
     settings: &mut super::config::Config,
 ) -> Result<(), Error> {
@@ -402,6 +402,23 @@ async fn cleanup_legacy_package_manager_installs(bin_dir: &vt_path::AbsolutePath
         remove_or_rename_to_old(&bin_dir.join("corepack.exe")).await;
         cleanup_legacy_windows_shim(bin_dir, "corepack").await;
     }
+}
+
+/// Shell startup can load completions before Homebrew is on PATH. A mode change
+/// must leave any existing entrypoint in a shared bin directory alone.
+#[cfg(unix)]
+pub(crate) async fn ensure_vp_link(
+    binary: &std::path::Path,
+    bin_dir: &vt_path::AbsolutePath,
+) -> Result<(), Error> {
+    let target = resolve_unix_vp_shim_target(binary).await?;
+    tokio::fs::create_dir_all(bin_dir).await?;
+    if let Err(error) = tokio::fs::symlink(target, bin_dir.join("vp")).await
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// Create symlink in bin/ that points to the active vp binary.
@@ -1469,7 +1486,7 @@ fn render_env_content(
 /// - `env.fish` (fish shell) with `vp` wrapper function
 /// - `env.nu` (Nushell) with `vp env use` wrapper function
 /// - `env.ps1` (PowerShell) with PATH setup + alias to the `vp.ps1` wrapper
-async fn create_env_files() -> Result<(), Error> {
+pub(crate) async fn create_env_files() -> Result<(), Error> {
     let config = vp_shared::EnvConfig::get();
     let ps1_wrapper = VP_WRAPPER_PS1.replace(
         "__VP_BIN_WIN__",
