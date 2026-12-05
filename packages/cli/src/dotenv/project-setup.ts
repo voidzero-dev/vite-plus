@@ -185,7 +185,7 @@ function ignorePatternMatches(pattern: string, file: string): boolean {
   }
   const candidates = directoryOnly ? parentDirectories(file) : [file, ...parentDirectories(file)];
   return candidates.some((candidate) =>
-    minimatch(candidate, glob, { dot: true, matchBase: !anchored }),
+    minimatch(candidate, glob, { dot: true, matchBase: !anchored, noext: true }),
   );
 }
 
@@ -276,7 +276,9 @@ export type FormatterIgnoreResult =
   /** The user adds `pattern` to `configFile`, which Vite+ could not edit or must not edit. */
   | { status: 'manual'; configFile: string; pattern: string }
   /** Vite+ could not find the workspace root, whose config holds the setting. */
-  | { status: 'unknown-root' };
+  | { status: 'unknown-root' }
+  /** The file is outside the workspace root, where the formatter does not look. */
+  | { status: 'outside-root' };
 
 function findViteConfig(dir: string): string | undefined {
   return VITE_CONFIG_FILES.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
@@ -304,6 +306,10 @@ export function ignoreInFormatter(
   const configPath = findViteConfig(root);
   const configFile = path.relative(cwd, configPath ?? path.join(root, 'vite.config.ts'));
   const pattern = path.relative(root, path.resolve(cwd, typesFile)).split(path.sep).join('/');
+  // The formatter rejects `..` in `ignorePatterns`.
+  if (pattern === '..' || pattern.startsWith('../') || path.isAbsolute(pattern)) {
+    return { status: 'outside-root' };
+  }
   if (configPath === undefined) {
     return { status: 'manual', configFile, pattern };
   }
