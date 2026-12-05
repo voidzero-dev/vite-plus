@@ -84,7 +84,7 @@ If no suitable template is available through `vp create`, use your framework or 
 
 ## Options
 
-- `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option.
+- `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
 - `--agent <name>` creates agent instructions files during scaffolding
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files

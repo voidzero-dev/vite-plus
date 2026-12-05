@@ -16,7 +16,7 @@ Arguments:
   [TEMPLATE_OPTIONS]...  Arguments passed to the template without changes
 
 Options:
-  --directory <DIR>                      Target directory for the generated project
+  --directory <DIR>                      Target directory (with --transition: the package to update)
   --agent <NAME>                         Write coding agent instructions to AGENTS.md, CLAUDE.md, etc.
   --no-agent                             Skip writing coding agent instructions
   --editor <NAME>                        Write editor config files for the specified editor
