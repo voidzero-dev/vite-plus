@@ -384,6 +384,10 @@ jobs:
       # can non-deterministically flag optional transitive peers (e.g. oxc-resolver
       # via dts-resolver) as dedup-able depending on async resolution order.
       - name: Deduplicate dependencies
+        # The tsdown 1.0 preview depends on pkg.pr.new tarballs. Allow URL
+        # subdependencies only for this read-only check until the preview pins go.
+        env:
+          pnpm_config_block_exotic_subdeps: 'false'
         run: pnpm dedupe --check || pnpm dedupe --check
 
       - wait: rust-lint
