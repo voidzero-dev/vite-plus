@@ -299,7 +299,13 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
             Some(&["OXLINT_TSGOLINT_PATH", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
             Some(check_cache_inputs()),
         ),
-        SynthesizableSubcommand::Lint { .. } => enabled(Some(&["OXLINT_TSGOLINT_PATH"]), None),
+        SynthesizableSubcommand::Lint { .. } => enabled(
+            Some(&["OXLINT_TSGOLINT_PATH", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
+            None,
+        ),
+        SynthesizableSubcommand::Fmt { .. } => {
+            enabled(Some(&[vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]), None)
+        }
         SynthesizableSubcommand::Test { .. } => enabled(
             None,
             Some(vec![
@@ -313,9 +319,9 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
         }
         // Vite reports its inputs, outputs, and envs to the runner through
         // `@voidzero-dev/vite-task-client`, so build keeps automatic tracking.
-        SynthesizableSubcommand::Fmt { .. }
-        | SynthesizableSubcommand::Build { .. }
-        | SynthesizableSubcommand::Doc { .. } => enabled(None, None),
+        SynthesizableSubcommand::Build { .. } | SynthesizableSubcommand::Doc { .. } => {
+            enabled(None, None)
+        }
     }
 }
 
@@ -369,6 +375,25 @@ mod tests {
 
     use super::*;
     use crate::cli::types::{BoxedResolverFn, ResolveCommandResult};
+
+    #[test]
+    fn tool_cache_keys_include_static_config_opt_out() {
+        for command in [
+            SynthesizableSubcommand::Lint { args: vec![] },
+            SynthesizableSubcommand::Fmt { args: vec![] },
+        ] {
+            let UserCacheConfig::Config(config) = cache_config_for(&command) else {
+                panic!("expected a cached tool");
+            };
+            assert!(
+                config
+                    .env
+                    .unwrap()
+                    .iter()
+                    .any(|key| key.as_str() == vp_shared::env_vars::VP_SKIP_STATIC_CONFIG)
+            );
+        }
+    }
 
     fn tool_resolver() -> BoxedResolverFn {
         Box::new(|_, _| {
