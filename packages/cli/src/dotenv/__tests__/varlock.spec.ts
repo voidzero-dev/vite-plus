@@ -16,7 +16,9 @@ import {
   parseLoadOutput,
   renderMaskedValues,
   supportedVarlockRange,
+  unmatchedEnvWarning,
   varlockDependencyField,
+  varlockRangeWarning,
   varlockVersionWarning,
   withVarlockDefaults,
 } from '../varlock.ts';
@@ -278,6 +280,39 @@ describe('package lookups', () => {
 
   it('reads the supported range from the vite-plus peer dependency', () => {
     expect(supportedVarlockRange()).toMatch(/^\^1\./);
+  });
+});
+
+function loaded(...paths: Array<string>) {
+  return {
+    config: {},
+    sources: paths.map((file) => ({ type: 'values', path: file, enabled: true })),
+  };
+}
+
+describe('unmatchedEnvWarning', () => {
+  it('warns when --env loaded no file of that environment', () => {
+    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'staging')).toBeUndefined();
+    expect(
+      unmatchedEnvWarning(loaded('.env.schema', 'config/.env.staging.local'), 'staging'),
+    ).toBeUndefined();
+    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'stagign')).toBe(
+      'varlock loaded no .env.stagign or .env.stagign.local file for `--env stagign`. Check the environment name.',
+    );
+    expect(unmatchedEnvWarning(undefined, 'staging')).toBeUndefined();
+  });
+});
+
+describe('varlockRangeWarning', () => {
+  it('warns about a range that allows versions outside the supported one', () => {
+    expect(varlockRangeWarning('^1.25.0', 'package.json', '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('1.30.2', 'package.json', '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('workspace:*', 'package.json', '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('catalog:', 'package.json', '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('^1.10.0', 'apps/web/package.json', '^1.25.0')).toMatch(
+      /^varlock \^1\.10\.0 in apps\/web\/package\.json allows versions that this version of Vite\+ does not support \(\^1\.25\.0\)\./,
+    );
+    expect(varlockRangeWarning('^2.0.0', 'package.json', '^1.25.0')).toBeDefined();
   });
 });
 

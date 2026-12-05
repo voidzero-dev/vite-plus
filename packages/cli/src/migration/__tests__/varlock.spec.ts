@@ -185,7 +185,7 @@ describe('migrateVarlockToVitePlus', () => {
         {
           name: 'app',
           private: true,
-          dependencies: { varlock: '^1.20.0' },
+          dependencies: { varlock: '^1.25.0' },
           devDependencies: { '@varlock/vite-integration': '^1.5.0', vite: '^7.0.0' },
           ...extra,
         },
@@ -227,13 +227,27 @@ describe('migrateVarlockToVitePlus', () => {
     expect(read('.env.schema')).toBe(schema);
     const pkg = readJsonFile(path.join(dir, 'package.json'));
     expect(pkg).toMatchObject({
-      dependencies: { varlock: '^1.20.0' },
+      dependencies: { varlock: '^1.25.0' },
       devDependencies: { vite: '^7.0.0' },
     });
     expect(pkg.devDependencies).not.toHaveProperty('@varlock/vite-integration');
     expect(report.varlockMigrated).toBe(true);
     expect(report.warnings).toEqual([]);
     expect(detectVarlockProject(dir)).toBe(false);
+  });
+
+  it('warns about a varlock range that allows unsupported versions', () => {
+    packageJson({ dependencies: { varlock: '^1.10.0' } });
+    const report = createMigrationReport();
+
+    migrateVarlockToVitePlus(dir, undefined, report);
+
+    expect(readJsonFile(path.join(dir, 'package.json')).dependencies).toEqual({
+      varlock: '^1.10.0',
+    });
+    expect(report.warnings).toEqual([
+      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supportedVarlockRange()}). Run \`vp add varlock@${supportedVarlockRange()}\`.`,
+    ]);
   });
 
   it('adds varlock when the project had it only through the integration', () => {
@@ -272,6 +286,32 @@ export default defineConfig({
       '@varlock/vite-integration',
     );
     expect(report.warnings).toEqual([]);
+  });
+
+  it('moves options that span lines as one line, in an arrow callback config', () => {
+    write(
+      'vite.config.ts',
+      `import { defineConfig } from 'vite';
+import { varlockVitePlugin } from '@varlock/vite-integration';
+
+export default defineConfig(() => ({
+  plugins: [
+    varlockVitePlugin({
+      ssrInjectMode: "auto-load",
+    }),
+  ],
+}));
+`,
+    );
+
+    migrateVarlockToVitePlus(dir);
+
+    expect(read('vite.config.ts')).toBe(`import { defineConfig } from 'vite';
+
+export default defineConfig(() => ({
+  dotenv: { ssrInjectMode: "auto-load" },
+}));
+`);
   });
 
   it('warns about a plugin call whose options cannot move, and keeps the integration', () => {

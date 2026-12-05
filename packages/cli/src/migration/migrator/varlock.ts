@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
@@ -16,8 +15,8 @@ import {
   log as promptLog,
 } from '@voidzero-dev/vite-plus-prompts';
 
-import { hasConfigKey, mergeJsonConfig } from '../../../binding/index.js';
-import { supportedVarlockRange } from '../../dotenv/varlock.ts';
+import { addConfigProperty, walk } from '../../dotenv/config-edit.ts';
+import { supportedVarlockRange, varlockRangeWarning } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile } from '../../utils/json.ts';
@@ -28,7 +27,7 @@ import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
-import { readPackageJsonIfExists } from './shared.ts';
+import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
 const VITE_INTEGRATION = '@varlock/vite-integration';
 const VITE_PLUGIN_EXPORT = 'varlockVitePlugin';
@@ -106,22 +105,6 @@ export function detectVarlockProject(
   packages?: ReadonlyArray<WorkspacePackage>,
 ): boolean {
   return varlockProjectDirs(rootDir, packages).length > 0;
-}
-
-function isNode(value: unknown): value is Node {
-  return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
-}
-
-function walk(node: Node, enter: (node: Node, parent: Node | undefined) => void, parent?: Node) {
-  enter(node, parent);
-  for (const value of Object.values(node)) {
-    const children: Array<unknown> = Array.isArray(value) ? value : [value];
-    for (const child of children) {
-      if (isNode(child)) {
-        walk(child, enter, node);
-      }
-    }
-  }
 }
 
 /**
@@ -241,8 +224,8 @@ export interface VarlockPluginRemoval {
 /**
  * The options of a `varlockVitePlugin(...)` call that `dotenv` in the Vite+
  * config can take over: none, or only `ssrInjectMode` as a string. Returns the
- * text of the options object, `''` for a call without options, or `undefined`
- * for options that only the call can pass.
+ * options object as one line of text, `''` for a call without options, or
+ * `undefined` for options that only the call can pass.
  */
 function movableOptions(source: string, call: CallExpression): string | undefined {
   const [options] = call.arguments;
@@ -261,7 +244,7 @@ function movableOptions(source: string, call: CallExpression): string | undefine
     !property.computed &&
     propertyName(property.key) === 'ssrInjectMode' &&
     isString(property.value)
-    ? source.slice(options.start, options.end)
+    ? `{ ssrInjectMode: ${source.slice(property.value.start, property.value.end)} }`
     : undefined;
 }
 
@@ -370,50 +353,22 @@ export function removeVarlockVitePlugin(
     : { source: rewritten, removed, kept, dotenvOptions };
 }
 
-function hasDotenvConfig(file: string): boolean {
-  try {
-    return hasConfigKey(file, 'dotenv');
-  } catch {
-    // Without a config object to inspect, the options cannot move.
-    return true;
-  }
-}
-
-/**
- * `source`, the content of the Vite config `file`, with `dotenv: <options>`
- * added to the config object, or `undefined` when the config object cannot
- * take it.
- */
-function withDotenvConfig(file: string, source: string, options: string): string | undefined {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-migrate-dotenv-'));
-  try {
-    const config = path.join(dir, path.basename(file));
-    const value = path.join(dir, 'dotenv.txt');
-    fs.writeFileSync(config, source);
-    fs.writeFileSync(value, options);
-    // `mergeJsonConfig` inserts the text of `value` as the value of the key.
-    const result = mergeJsonConfig(config, value, 'dotenv');
-    return result.updated ? result.content : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 /**
  * Remove the varlock Vite plugin from the config `file`, and move the options
  * of a removed call to `dotenv`. The call stays when they cannot move.
  */
 function migrateViteConfig(file: string, source: string): VarlockPluginRemoval {
-  const result = removeVarlockVitePlugin(file, source, { moveOptions: !hasDotenvConfig(file) });
+  const result = removeVarlockVitePlugin(file, source, { moveOptions: true });
   if (result.dotenvOptions === undefined) {
     return result;
   }
-  const migrated = withDotenvConfig(file, result.source, result.dotenvOptions);
-  return migrated === undefined
+  // `dotenv` goes in before the call goes out, so that a config whose only
+  // property was `plugins` keeps its layout. A config that already sets
+  // `dotenv`, or has no single config object, keeps the call.
+  const withDotenv = addConfigProperty(file, source, 'dotenv', result.dotenvOptions);
+  return withDotenv === undefined
     ? removeVarlockVitePlugin(file, source)
-    : { ...result, source: migrated };
+    : removeVarlockVitePlugin(file, withDotenv, { moveOptions: true });
 }
 
 /** The first file in `dir` whose content matches, as a reason to keep a dependency. */
@@ -516,7 +471,8 @@ export function migrateVarlockToVitePlus(
     }
 
     const packageJsonPath = path.join(dir, 'package.json');
-    const installed = installedPackages(readPackageJsonIfExists(packageJsonPath));
+    const packageJson = readPackageJsonIfExists(packageJsonPath);
+    const installed = installedPackages(packageJson);
     if (installed.has(VITE_INTEGRATION)) {
       const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));
       if (use === undefined) {
@@ -529,6 +485,14 @@ export function migrateVarlockToVitePlus(
           `Kept the ${VITE_INTEGRATION} dependency in ${displayRelative(packageJsonPath)}: ${use} still uses it.`,
         );
       }
+    }
+    const range = packageJson === undefined ? undefined : findDeclaredSpec(packageJson, VARLOCK);
+    const rangeWarning =
+      range === undefined
+        ? undefined
+        : varlockRangeWarning(range, displayRelative(packageJsonPath));
+    if (rangeWarning !== undefined) {
+      addMigrationWarning(report, rangeWarning);
     }
   }
   changed ||= dependencyChanged;
