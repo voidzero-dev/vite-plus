@@ -230,3 +230,31 @@ steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  plugins: [\n    {\n      name: 'production-options',\n      config(config) {\n        if (config.build?.minify === 'esbuild') {\n          return { esbuild: { drop: ['console'] } };\n        }\n      },\n    },\n  ],\n};\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.drop` from the config before the switch", continue-on-failure = true },
 ]
+
+[[case]]
+name = "banner_footer"
+vp = "global"
+comment = "esbuild adds `esbuild.banner` and `esbuild.footer` to each chunk while it minifies."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: {\n    banner: '/*! Copyright Sample */ var APP_VERSION = \"1.2.3\";',\n    footer: 'window.done = true;',\n  },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning points the banner and the footer to the Rolldown output options", continue-on-failure = true },
+]
+
+[[case]]
+name = "separate_ssr_build"
+vp = "global"
+comment = "The client sets its own minifier. A separate `vite build --ssr` build inherits the top-level esbuild minifier."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts", '{"build":"vite build","build:server":"vite build --ssr ./server.js"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'terser' } } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the server build switches to Oxc, so the warning names `esbuild.drop`", continue-on-failure = true },
+]
+
+[[case]]
+name = "css_settings_variable"
+vp = "global"
+comment = "A variable supplies `esbuild.legalComments` with the value that Vite uses by default."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const esbuild = { legalComments: 'none' };\n\nexport default { build: { cssMinify: 'esbuild' }, esbuild };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Lightning CSS keeps legal comments, so the warning names `esbuild.legalComments`", continue-on-failure = true },
+]

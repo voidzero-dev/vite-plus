@@ -6,12 +6,15 @@ export type EsbuildMinifierOption = (typeof ESBUILD_MINIFIER_OPTIONS)[number];
 
 /** The `esbuild` settings that each minifier option passes to esbuild. The
  * built-in minifiers do not read them. `supported` stops esbuild from emitting
- * the syntax that it disables. */
+ * the syntax that it disables. Vite 8 runs esbuild on each chunk only for
+ * `build.minify: 'esbuild'`, so `banner` and `footer` apply only then. */
 export const ESBUILD_MINIFY_SETTINGS: Record<EsbuildMinifierOption, ReadonlySet<string>> = {
   minify: new Set([
+    'banner',
     'charset',
     'drop',
     'dropLabels',
+    'footer',
     'ignoreAnnotations',
     'keepNames',
     'legalComments',
@@ -34,12 +37,6 @@ export const ESBUILD_MINIFY_SETTINGS: Record<EsbuildMinifierOption, ReadonlySet<
     'minifyWhitespace',
   ]),
 };
-
-// Vite 7 and 8 add these values to the resolved `esbuild` option.
-const VITE_ESBUILD_DEFAULTS = new Map([
-  ['charset', 'utf8'],
-  ['legalComments', 'none'],
-]);
 
 interface BuildOptions {
   minify?: unknown;
@@ -65,7 +62,7 @@ export interface EsbuildMinifierState {
 /** What the resolved config of a project selects for minification. */
 export interface ResolvedEsbuildMinify {
   minifiers: Array<EsbuildMinifierState>;
-  /** esbuild minify settings with a value other than the Vite default. */
+  /** esbuild minify settings that the config or a plugin supplies. */
   settings: Array<string>;
 }
 
@@ -119,10 +116,13 @@ export function isEsbuildMinifySetting(name: string): boolean {
 }
 
 /**
- * Read the esbuild minifiers and minify settings from a resolved config. Vite
- * resolves `build` from the top-level option only, and each environment
- * inherits it. The environment values are the effective ones, so an option
- * counts only when an environment uses esbuild.
+ * Read the esbuild minifiers from a resolved config, and the minify settings
+ * from `esbuild`. Vite resolves `build` from the top-level option only, and
+ * each environment inherits it. The environment values are the effective
+ * ones, so an option counts only when an environment uses esbuild. Pass the
+ * `esbuild` option that the config and its plugins supply: Vite adds
+ * `charset` and `legalComments` to the resolved option, so a user value that
+ * matches those defaults is visible only before Vite resolves it.
  */
 export function resolvedEsbuildMinify(config: {
   build?: BuildOptions;
@@ -143,11 +143,35 @@ export function resolvedEsbuildMinify(config: {
       return environments.length > 0 ? [{ option, topLevel, environments }] : [];
     }),
     settings: Object.entries(esbuild).flatMap(([name, value]) =>
-      isEsbuildMinifySetting(name) &&
-      value !== undefined &&
-      value !== VITE_ESBUILD_DEFAULTS.get(name)
-        ? [name]
-        : [],
+      isEsbuildMinifySetting(name) && value !== undefined ? [name] : [],
     ),
+  };
+}
+
+/**
+ * Add the SSR environment of a separate `vite build --ssr` build. That build
+ * resolves the config with `build.ssr`, so its SSR environment can inherit a
+ * top-level esbuild minifier that the client build overrides.
+ */
+export function withSsrBuild(
+  client: ResolvedEsbuildMinify,
+  ssr: ResolvedEsbuildMinify,
+): ResolvedEsbuildMinify {
+  return {
+    minifiers: ESBUILD_MINIFIER_OPTIONS.flatMap((option) => {
+      const state = client.minifiers.find((minifier) => minifier.option === option);
+      const ssrState = ssr.minifiers.find((minifier) => minifier.option === option);
+      if (!ssrState?.environments.includes('ssr') || state?.environments.includes('ssr')) {
+        return state ? [state] : [];
+      }
+      return [
+        {
+          option,
+          topLevel: (state?.topLevel ?? false) || ssrState.topLevel,
+          environments: [...(state?.environments ?? []), 'ssr'],
+        },
+      ];
+    }),
+    settings: [...new Set([...client.settings, ...ssr.settings])],
   };
 }

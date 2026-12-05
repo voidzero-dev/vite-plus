@@ -9,6 +9,7 @@ vi.mock('../../utils/command.ts', () => ({
 }));
 
 import { runCommandSilently } from '../../utils/command.ts';
+import type { EsbuildMinifierState } from '../compat/esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX } from '../compat/protocol.ts';
 import {
   checkRolldownCompatibility,
@@ -25,6 +26,20 @@ function mockWorkerOutput(stdout: string, exitCode = 0): void {
     stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
   });
+}
+
+interface CompatWorkerResult {
+  warnings: Array<string>;
+  esbuildMinifiers: Array<EsbuildMinifierState>;
+  esbuildSettings: Array<string>;
+}
+
+function compatWorkerOutput(result: CompatWorkerResult) {
+  return {
+    exitCode: 0,
+    stdout: Buffer.from(`${ROLLDOWN_COMPAT_RESULT_PREFIX}${JSON.stringify(result)}\n`),
+    stderr: Buffer.alloc(0),
+  };
 }
 
 beforeEach(() => {
@@ -91,6 +106,74 @@ describe('checkRolldownCompatibility', () => {
       }
     },
   );
+
+  it.each([
+    ['vite build --ssr ./server.js', true],
+    ['vp build --outDir dist/server --ssr src/entry-server.ts', true],
+    ['vite build && vite build --ssr src/entry-server.ts', true],
+    ['vite build', false],
+    ['vite build && node scripts/prerender.js --ssr', false],
+  ])('checks a separate SSR build for the script %j: %s', async (script, ssr) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-compat-ssr-'));
+    try {
+      fs.writeFileSync(
+        path.join(rootDir, 'package.json'),
+        JSON.stringify({ scripts: { build: script } }),
+      );
+      fs.writeFileSync(path.join(rootDir, 'vite.config.js'), 'export default {};\n');
+      mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[]}\n`);
+
+      await checkRolldownCompatibility(rootDir, createMigrationReport());
+
+      expect(mockRunCommandSilently.mock.calls.map(([{ args }]) => args.slice(1))).toEqual(
+        ssr ? [[rootDir], [rootDir, 'ssr']] : [[rootDir]],
+      );
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds the SSR environment that a separate SSR build resolves', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-compat-ssr-'));
+    try {
+      fs.writeFileSync(
+        path.join(rootDir, 'package.json'),
+        JSON.stringify({ scripts: { 'build:server': 'vite build --ssr ./server.js' } }),
+      );
+      // The client sets its own minifier. The SSR build inherits the top-level
+      // esbuild minifier, and a plugin adds `pure` only for that build.
+      mockRunCommandSilently
+        .mockResolvedValueOnce(
+          compatWorkerOutput({
+            warnings: ['manualChunks warning'],
+            esbuildMinifiers: [{ option: 'cssMinify', topLevel: false, environments: ['client'] }],
+            esbuildSettings: ['drop'],
+          }),
+        )
+        .mockResolvedValueOnce(
+          compatWorkerOutput({
+            warnings: ['manualChunks warning'],
+            esbuildMinifiers: [
+              { option: 'minify', topLevel: true, environments: ['ssr'] },
+              { option: 'cssMinify', topLevel: false, environments: ['client'] },
+            ],
+            esbuildSettings: ['drop', 'pure'],
+          }),
+        );
+      const report = createMigrationReport();
+
+      await expect(checkRolldownCompatibility(rootDir, report)).resolves.toEqual({
+        minifiers: [
+          { option: 'minify', topLevel: true, environments: ['ssr'] },
+          { option: 'cssMinify', topLevel: false, environments: ['client'] },
+        ],
+        settings: ['drop', 'pure'],
+      });
+      expect(report.warnings).toEqual(['manualChunks warning']);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 
   it('returns the esbuild minifiers and settings that the worker resolved', async () => {
     mockWorkerOutput(

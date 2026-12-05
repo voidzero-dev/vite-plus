@@ -13,7 +13,7 @@ import { memberName, parseSource } from '../ast-utils.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
-import { isEsbuildMinifierState } from './esbuild-minify.ts';
+import { isEsbuildMinifierState, withSsrBuild } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
 export { ROLLDOWN_COMPAT_RESULT_PREFIX };
@@ -106,6 +106,25 @@ function compatLoaderArgs(rootDir: string): Array<string> {
   }
 }
 
+// `vite build --ssr` or `vp build --ssr`, in one command of a script.
+const SSR_BUILD_SCRIPT = /\b(?:vite|vp)\s+build\b[^&|;]*\s--ssr\b/;
+
+/**
+ * A script that runs a separate SSR build. That build resolves the config
+ * with `build.ssr`, so its SSR environment exists only in that resolution.
+ */
+function hasSsrBuildScript(rootDir: string): boolean {
+  try {
+    const pkg = parseJsonValue(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    const scripts = isObjectValue(pkg) && isObjectValue(pkg.scripts) ? pkg.scripts : {};
+    return Object.values(scripts).some(
+      (script) => typeof script === 'string' && SSR_BUILD_SCRIPT.test(script),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefined {
   const output = stdout.toString();
   const markerIndex = output.lastIndexOf(prefix);
@@ -125,28 +144,28 @@ function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefin
   }
 }
 
-/**
- * Add the worker's compatibility warnings to `report`, and return the
- * esbuild minification that the resolved config selects. Return undefined
- * when the worker cannot resolve the config.
- */
-export async function checkRolldownCompatibility(
+interface CompatResult {
+  warnings: Array<string>;
+  esbuild: ResolvedEsbuildMinify;
+}
+
+async function runCompatWorker(
   rootDir: string,
-  report: MigrationReport,
-): Promise<ResolvedEsbuildMinify | undefined> {
-  try {
-    const stdout = await runConfigWorker(rootDir, ...compatLoaderArgs(rootDir));
-    const result = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX);
-    const warnings = result?.warnings;
-    if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
-      return undefined;
-    }
-    for (const warning of warnings) {
-      addMigrationWarning(report, warning);
-    }
-    const minifiers = result?.esbuildMinifiers;
-    const settings = result?.esbuildSettings;
-    return {
+  args: ReadonlyArray<string>,
+): Promise<CompatResult | undefined> {
+  const result = parseWorkerResult(
+    await runConfigWorker(rootDir, ...args),
+    ROLLDOWN_COMPAT_RESULT_PREFIX,
+  );
+  const warnings = result?.warnings;
+  if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
+    return undefined;
+  }
+  const minifiers = result?.esbuildMinifiers;
+  const settings = result?.esbuildSettings;
+  return {
+    warnings,
+    esbuild: {
       minifiers: Array.isArray(minifiers)
         ? minifiers.flatMap((minifier) =>
             isEsbuildMinifierState(minifier)
@@ -163,10 +182,43 @@ export async function checkRolldownCompatibility(
       settings: Array.isArray(settings)
         ? settings.filter((setting) => typeof setting === 'string')
         : [],
-    };
+    },
+  };
+}
+
+/**
+ * Add the worker's compatibility warnings to `report`, and return the
+ * esbuild minification that the resolved config selects. Return undefined
+ * when the worker cannot resolve the config. When a script runs a separate
+ * SSR build, a second worker resolves the config as that build does, in its
+ * own process as the build runs, and adds its SSR environment.
+ */
+export async function checkRolldownCompatibility(
+  rootDir: string,
+  report: MigrationReport,
+): Promise<ResolvedEsbuildMinify | undefined> {
+  const loaderArgs = compatLoaderArgs(rootDir);
+  let client: CompatResult | undefined;
+  try {
+    client = await runCompatWorker(rootDir, loaderArgs);
   } catch {
     // Config resolution is best-effort. Skip failures silently.
     return undefined;
+  }
+  if (!client) {
+    return undefined;
+  }
+  for (const warning of client.warnings) {
+    addMigrationWarning(report, warning);
+  }
+  if (!hasSsrBuildScript(rootDir)) {
+    return client.esbuild;
+  }
+  try {
+    const ssr = await runCompatWorker(rootDir, [...loaderArgs, 'ssr']);
+    return ssr ? withSsrBuild(client.esbuild, ssr.esbuild) : client.esbuild;
+  } catch {
+    return client.esbuild;
   }
 }
 

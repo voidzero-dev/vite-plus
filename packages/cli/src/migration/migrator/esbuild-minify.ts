@@ -301,8 +301,16 @@ function ignoredSettings(option: EsbuildMinifierOption, settings: Iterable<strin
   return [...settings].filter((setting) => ESBUILD_MINIFY_SETTINGS[option].has(setting));
 }
 
-// The fix for each ignored setting. Oxc lowers syntax for `build.target`,
-// which replaces `esbuild.supported`. `paths` are the switched options.
+// The options that replace an esbuild setting. Oxc lowers syntax for
+// `build.target`. Rolldown adds `postBanner` and `postFooter` after it
+// minifies a chunk, as esbuild adds `banner` and `footer`.
+const OXC_REPLACEMENTS = new Map([
+  ['supported', '`build.target`'],
+  ['banner', '`build.rolldownOptions.output.postBanner`'],
+  ['footer', '`build.rolldownOptions.output.postFooter`'],
+]);
+
+// The fix for each ignored setting. `paths` are the switched options.
 function settingsAdvice(
   option: EsbuildMinifierOption,
   settings: ReadonlyArray<string>,
@@ -315,13 +323,17 @@ function settingsAdvice(
     return `Check the CSS output, or ${keep}`;
   }
   const port = '`build.rolldownOptions.output.minify` where Oxc supports them';
-  if (!settings.includes('supported')) {
+  const replaced = settings.flatMap((setting) => {
+    const replacement = OXC_REPLACEMENTS.get(setting);
+    return replacement ? [`${replacement} in place of \`esbuild.${setting}\``] : [];
+  });
+  if (replaced.length === 0) {
     return `Port them to ${port}, or ${keep}`;
   }
-  const target = 'Set `build.target` in place of `esbuild.supported`';
-  return settings.length === 1
-    ? `${target}, or ${keep}`
-    : `${target}, and port the other settings to ${port}. To keep esbuild, ${keep}`;
+  const set = `Set ${replaced.join(' and ')}`;
+  return replaced.length === settings.length
+    ? `${set}, or ${keep}`
+    : `${set}, and port the other settings to ${port}. To keep esbuild, ${keep}`;
 }
 
 function esbuildSettingsWarning(

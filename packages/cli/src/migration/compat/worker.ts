@@ -1,6 +1,7 @@
 import { writeSync } from 'node:fs';
 
 import type { OxlintConfig } from 'oxlint';
+import type { InlineConfig } from 'vite';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
 import { createMigrationReport } from '../report.ts';
@@ -44,26 +45,42 @@ async function main(): Promise<void> {
 
   const { resolveConfig } = await import('../../index.js');
   const { withConfigMetadataResolution } = await import('../../define-config.js');
-  const probe = process.argv[3];
-  const readLint = probe === 'lint';
+  const flags = new Set(process.argv.slice(3));
+  const readLint = flags.has('lint');
+  // Vite adds `charset` and `legalComments` to the resolved `esbuild` option.
+  // The last `config` hook reads the option that the config and its plugins
+  // supply, before Vite adds those defaults.
+  let esbuild: unknown;
+  const compatConfig: InlineConfig = {
+    root: rootDir,
+    logLevel: 'silent',
+    configLoader: flags.has('bundle') ? 'bundle' : 'runner',
+    plugins: [
+      {
+        name: 'vite-plus:read-esbuild-option',
+        enforce: 'post',
+        config: {
+          order: 'post',
+          handler(userConfig) {
+            esbuild = userConfig.esbuild;
+          },
+        },
+      },
+    ],
+  };
+  if (flags.has('ssr')) {
+    compatConfig.build = { ssr: true };
+  }
   // Bundling supports CommonJS lint configs. The runner avoids bundler warnings
   // during compatibility checks, but it cannot run CommonJS, so the parent
   // asks for the bundle loader for a CommonJS config. Neither probe needs lazy
   // plugin factories. The compatibility check resolves the config as
-  // `vite build` does, so a config function gets the production mode.
+  // `vite build` does, so a config function gets the production mode. With
+  // the `ssr` flag, it resolves the config as `vite build --ssr` does.
   const config = await withConfigMetadataResolution(() =>
     readLint
       ? resolveConfig({ root: rootDir, logLevel: 'silent', configLoader: 'bundle' }, 'build')
-      : resolveConfig(
-          {
-            root: rootDir,
-            logLevel: 'silent',
-            configLoader: probe === 'bundle' ? 'bundle' : 'runner',
-          },
-          'build',
-          'production',
-          'production',
-        ),
+      : resolveConfig(compatConfig, 'build', 'production', 'production'),
   );
   if (readLint) {
     const lint = config.lint ? importRuleMetadata(config.lint) : null;
@@ -73,7 +90,11 @@ async function main(): Promise<void> {
 
   const report = createMigrationReport();
   checkManualChunksCompat(config.build?.rollupOptions?.output, report);
-  const esbuildMinify = resolvedEsbuildMinify(config);
+  const esbuildMinify = resolvedEsbuildMinify({
+    build: config.build,
+    environments: config.environments,
+    esbuild,
+  });
   writeWorkerResult(ROLLDOWN_COMPAT_RESULT_PREFIX, {
     warnings: report.warnings,
     esbuildMinifiers: esbuildMinify.minifiers,

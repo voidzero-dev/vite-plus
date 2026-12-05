@@ -483,6 +483,20 @@ export default {
     ]);
   });
 
+  it('points `esbuild.banner` and `esbuild.footer` to the Rolldown output options', () => {
+    expect(
+      migrate(minifierConfig(`{ banner: '/*! Copyright */', footer: 'window.done = true;' }`))
+        .report.warnings,
+    ).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.banner`, `esbuild.footer`). Set `build.rolldownOptions.output.postBanner` in place of `esbuild.banner` and `build.rolldownOptions.output.postFooter` in place of `esbuild.footer`, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+    expect(
+      migrate(minifierConfig(`{ drop: ['console'], banner: '/*! Copyright */' }`)).report.warnings,
+    ).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`, `esbuild.banner`). Set `build.rolldownOptions.output.postBanner` in place of `esbuild.banner`, and port the other settings to `build.rolldownOptions.output.minify` where Oxc supports them. To keep esbuild, set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+  });
+
   it('adds esbuild to devDependencies when the user keeps it', () => {
     const input = `export default { build: { minify: 'esbuild' } };
 `;
@@ -923,27 +937,29 @@ describe('resolvedEsbuildMinify', () => {
     ).toEqual([]);
   });
 
-  it('reads esbuild minify settings that differ from the Vite defaults', () => {
+  it('reads every esbuild minify setting that the config supplies', () => {
+    // The worker passes the `esbuild` option before Vite adds `charset` and
+    // `legalComments`, so a value that matches a Vite default still counts.
     expect(
       resolvedEsbuildMinify({
         esbuild: {
-          jsxDev: false,
           jsx: 'automatic',
-          charset: 'utf8',
           legalComments: 'none',
           drop: ['console'],
           pure: undefined,
           keepNames: true,
+          banner: '/*! Copyright */',
         },
       }).settings,
-    ).toEqual(['drop', 'keepNames']);
+    ).toEqual(['legalComments', 'drop', 'keepNames', 'banner']);
     expect(
-      resolvedEsbuildMinify({ esbuild: { charset: 'ascii', legalComments: 'eof' } }).settings,
+      resolvedEsbuildMinify({ esbuild: { charset: 'utf8', legalComments: 'eof' } }).settings,
     ).toEqual(['charset', 'legalComments']);
     expect(
       resolvedEsbuildMinify({ esbuild: { supported: { 'optional-chain': false } } }).settings,
     ).toEqual(['supported']);
     expect(resolvedEsbuildMinify({ esbuild: false }).settings).toEqual([]);
+    expect(resolvedEsbuildMinify({}).settings).toEqual([]);
   });
 });
 
