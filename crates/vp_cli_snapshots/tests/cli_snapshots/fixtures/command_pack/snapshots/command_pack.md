@@ -25,7 +25,7 @@ Options:
   --debug [feat]                Show debug logs
   --target <target>             Bundle target, e.g "es2015", "esnext"
   -l, --logLevel <level>        Set log level: info, warn, error, silent
-  --fail-on-warn                Fail on warnings (default: true)
+  --fail-on-warn                Fail on warnings
   --no-write                    Disable writing files to disk, incompatible with watch mode (default: true)
   -d, --out-dir <dir>           Output directory (default: dist)
   --treeshake                   Tree-shake bundle (default: true)

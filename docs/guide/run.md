@@ -59,6 +59,17 @@ With [shell completion](/guide/env#shell-completion) enabled, press Tab after `v
 
 If the project defines that script or task, run it with `vp run <name>`. For example, with a `"dev": "astro dev"` script, `vp run dev` starts Astro, while `vp dev` ignores the script and starts Vite.
 
+## Passing Arguments
+
+Put runner options **before** the task name and task arguments **after** it:
+
+```bash
+vp run --dry-run build    # Preview the build without running it
+vp run test --runInBand   # Pass --runInBand to the Jest script above
+```
+
+Unlike [`vp create`](/guide/create#template-options), `vp run` does not need a `--` separator after the task name. If you write `vp run test -- --runInBand`, the script receives both `--` and `--runInBand`.
+
 ## Caching
 
 `package.json` scripts are not cached by default. Use `--cache` to enable caching:
@@ -381,6 +392,36 @@ Add `-v` or `-vv` for more detail:
 - `-vv` with `--dry-run --json` adds each step's `baseline.fingerprint` and `baseline.outputs`: the inputs its cached run recorded, and the outputs a hit would restore.
 
 Put these flags before the task name. Anything after the task name is passed to the task.
+
+## Inspect Tasks In DevTools
+
+[Vite DevTools](https://devtools.vite.dev/vite-task/) shows the task graph, the run plan of each task, and the reason for each cache miss. It builds the plan with `vp run --dry-run --json`, so you do not need a Vite dev server.
+
+Install the DevTools packages in your project:
+
+```bash
+vp add -D @vitejs/devtools @vitejs/devtools-vite-task
+```
+
+Then start DevTools:
+
+```bash
+vp exec vite-devtools
+```
+
+```
+⬢ Vite DevTools started at http://localhost:9999
+```
+
+Open the URL and select **Vite Task** in the dock.
+
+::: tip
+Add [`@vitejs/devtools-oxc`](https://devtools.vite.dev/oxc/) to inspect `vp lint` and `vp fmt` results in the same DevTools.
+:::
+
+::: info
+Install the packages as dependencies of your project. DevTools loads integrations from the project's `node_modules` and runs the project's local `vp`, so `vp dlx` cannot find `@vitejs/devtools-vite-task`. Use the same version for all `@vitejs/devtools*` packages.
+:::
 
 ## Concurrency
 

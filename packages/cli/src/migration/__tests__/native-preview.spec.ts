@@ -433,6 +433,133 @@ describe('native-preview declaration migration', () => {
     });
   });
 
+  it('upgrades a shared compiler next to a function config that builds no declarations', () => {
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '6.0.3', ...preview },
+    });
+    write('packages/library/package.json', { name: 'library' });
+    write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    const app =
+      "export default defineConfig(({ mode }) => { const dev = mode === 'development'; return { build: { minify: !dev } }; });";
+    write('packages/app/vite.config.ts', app);
+
+    expect(migrate('library', 'app')).toEqual({ changed: true, warnings: [] });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+  });
+
+  const appReview = expect.stringMatching(/^Review packages\/app\/vite\.config\.ts\. For native/);
+  const dynamicApp = 'export default { pack: { dts: { generator: choice } } };';
+
+  it.each([
+    ['a dynamic app config', dynamicApp],
+    // The local function selects the classic generator, which TypeScript 7 cannot run.
+    [
+      'an app config that returns a local defineConfig',
+      [
+        "const defineConfig = (config) => ({ ...config, pack: { dts: { generator: 'tsc' } } });",
+        'export default () => { const dev = false; return defineConfig({ build: { minify: !dev } }); };',
+      ].join('\n'),
+    ],
+  ])('names each config that shares a compiler with %s under review', (_, app) => {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    write('packages/library/package.json', { name: 'library' });
+    const library = write('packages/library/vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    write('packages/app/vite.config.ts', app);
+
+    expect(migrate('library', 'app')).toEqual({
+      changed: false,
+      warnings: [
+        appReview,
+        expect.stringMatching(
+          /^Review packages\/library\/vite\.config\.ts\. It loads the same TypeScript compiler as packages\/app\/vite\.config\.ts/,
+        ),
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(library, 'utf8')).toBe(nativeConfig);
+  });
+
+  // The root config builds the root and an inheriting member with its own compiler.
+  // The app config shares the root compiler. By default, it puts that compiler under review.
+  function writeSharedRootConfig(isolated: JsonObject, app = dynamicApp) {
+    const pkg = { devDependencies: { typescript: '6.0.3', ...preview } };
+    const manifest = write('package.json', pkg);
+    const config = write('vite.config.ts', nativeConfig);
+    write('packages/app/package.json', { name: 'app' });
+    write('packages/app/vite.config.ts', app);
+    const member = write('packages/isolated/package.json', {
+      name: 'isolated',
+      devDependencies: { typescript: '6.0.3', 'vite-plus': '^1.6.0' },
+      ...isolated,
+    });
+    return { pkg, manifest, config, member };
+  }
+  const typescript7Member = { devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' } };
+
+  it('reports only the classic rewrite of a shared config that a reviewed compiler loads', () => {
+    const { pkg, manifest, config } = writeSharedRootConfig({
+      peerDependencies: { typescript: '^5 || ^6' },
+    });
+
+    expect(migrate('app', 'isolated')).toEqual({
+      changed: true,
+      warnings: [
+        appReview,
+        expect.stringMatching(/^Changed vite\.config\.ts to build declarations with the classic/),
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
+  it.each([
+    ['upgrades', {}, true],
+    ['already uses it', typescript7Member, false],
+  ])(
+    'asks for a TypeScript 7 upgrade when another user of the shared config %s',
+    (_, isolated, changed) => {
+      const { pkg, manifest, config, member } = writeSharedRootConfig(isolated);
+
+      const result = migrate('app', 'isolated');
+      expect(result).toEqual({
+        changed,
+        warnings: [
+          appReview,
+          `Review vite.config.ts. It loads the TypeScript compiler of package.json, which also builds packages/app/vite.config.ts and needs review, so migration kept @typescript/native-preview. Install typescript@${upgraded} in package.json. Keep generator: 'tsgo', because packages/isolated/package.json builds vite.config.ts with TypeScript 7.`,
+        ],
+      });
+      expect(result.warnings.join('\n')).not.toContain("generator: 'tsc'");
+      expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+      expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+      expect(readJsonFile(member)).toMatchObject(typescript7Member);
+    },
+  );
+
+  it('keeps a shared config that classic TypeScript and TypeScript 7 both build', () => {
+    // The app selects `tsc` with the root compiler, so that compiler keeps TypeScript 6.
+    const app = [
+      "import { defineConfig } from 'vite-plus';",
+      'export default defineConfig(({ mode }) => {',
+      "  const dev = mode === 'development';",
+      "  return { build: { minify: !dev }, pack: { dts: { generator: 'tsc' } } };",
+      '});',
+    ].join('\n');
+    const { pkg, manifest, config, member } = writeSharedRootConfig(typescript7Member, app);
+
+    expect(migrate('app', 'isolated')).toEqual({
+      changed: false,
+      warnings: [
+        "Review vite.config.ts. packages/isolated/package.json builds it with TypeScript 7, which needs generator: 'tsgo'. The TypeScript compiler of package.json also builds it and must keep classic TypeScript, because packages/app/vite.config.ts selects a declaration generator that needs the classic TypeScript API from the same compiler. Migration kept vite.config.ts and @typescript/native-preview unchanged. Give these packages separate configs, or keep generator: 'tsgo' and set dts.tsgo.moduleUrl to a compatible compiler.",
+      ],
+    });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
+    expect(readJsonFile(member)).toMatchObject(typescript7Member);
+  });
+
   it.each([
     [
       'reports a tsconfig without declaration maps',

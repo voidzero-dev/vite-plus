@@ -101,7 +101,7 @@ cli
   .option('--debug [feat]', 'Show debug logs')
   .option('--target <target>', 'Bundle target, e.g "es2015", "esnext"')
   .option('-l, --logLevel <level>', 'Set log level: info, warn, error, silent')
-  .option('--fail-on-warn', 'Fail on warnings', { default: true })
+  .option('--fail-on-warn', 'Fail on warnings')
   .option('--no-write', 'Disable writing files to disk, incompatible with watch mode')
   .option('-d, --out-dir <dir>', 'Output directory', { default: 'dist' })
   .option('--treeshake', 'Tree-shake bundle', { default: true })
@@ -152,6 +152,9 @@ cli
       if (viteConfig?.configFile) {
         // Vite uses forward slashes, but watcher events use native path separators.
         configDeps.add(path.normalize(viteConfig.configFile));
+        for (const dependency of viteConfig.configFileDependencies) {
+          configDeps.add(path.normalize(dependency));
+        }
       }
 
       const configs: Array<ResolvedConfig> = [];

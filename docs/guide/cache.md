@@ -100,6 +100,19 @@ Vite Task's cache is content-based. If two tasks run the same command with the s
 
 With caching enabled, for example through `--cache` or [`run.cache.scripts: true`](/config/run#run-cache), running `check` first means the `vp lint` step in `release` is an instant cache hit, since both run the same command against the same files.
 
+## Caching Across CI Runs
+
+Vite+ provides two experimental options for reusing `vp run` task results across CI runs:
+
+|                      | [GitHub Actions Cache](/guide/github-actions-cache)                              | [Remote Caching](/guide/remote-caching)                                                 |
+| -------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **How it transfers** | Saves and restores the whole `node_modules/.vite/task-cache` folder once per job | Fetches and uploads individual task entries on demand                                   |
+| **Infrastructure**   | Built into GitHub Actions (`actions/cache`)                                      | Self-hosted Cloudflare Worker (Workers + D1 + R2) or custom HTTP server                 |
+| **CI providers**     | GitHub Actions only                                                              | Any CI provider (zero-config OIDC on GitHub Actions; custom headers elsewhere)          |
+| **Growth and scope** | Directory grows over time; subject to GitHub's 10 GB repo limit and branch rules | Per-entry retention, multi-entry history per key, and shared access across PRs/branches |
+
+[GitHub Actions Cache](/guide/github-actions-cache) fits GitHub Actions workflows that do not want an external service, while [Remote Caching](/guide/remote-caching) fits larger caches, jobs that run a subset of tasks, or other CI providers. Sharing remote cache entries with developer machines is not supported yet (work in progress).
+
 ## Cache Commands
 
 Use `vp cache clean` when you need to clear cached task results:

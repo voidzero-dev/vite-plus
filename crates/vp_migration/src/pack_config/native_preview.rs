@@ -157,16 +157,20 @@ fn standalone_import<D: Doc>(root: &Node<'_, D>, filename: &str) -> Option<Strin
     let specifier = format!("./{filename}");
     let runtime_specifier = specifier.strip_suffix("ts").map(|prefix| format!("{prefix}js"));
     let import = root.children().find(|n| {
-        n.kind() == "import_statement"
-            && !n.children().any(|c| c.kind() == "type")
-            && n.field("source").is_some_and(|value| {
-                let source = value.text();
-                let source = source.trim_matches(['\'', '"']);
-                source == specifier || Some(source) == runtime_specifier.as_deref()
-            })
+        value_import_source(n).is_some_and(|source| {
+            source == specifier || Some(source.as_str()) == runtime_specifier.as_deref()
+        })
     })?;
     let clause = import.children().find(|n| n.kind() == "import_clause")?;
     clause.children().find(|n| n.kind() == "identifier").map(|n| n.text().into_owned())
+}
+
+/// The unquoted module source of an import statement. A type-only import has none.
+fn value_import_source<D: Doc>(node: &Node<'_, D>) -> Option<String> {
+    if node.kind() != "import_statement" || node.children().any(|c| c.kind() == "type") {
+        return None;
+    }
+    node.field("source").map(|source| source.text().trim_matches(['\'', '"']).to_owned())
 }
 
 fn classify<D: Doc>(node: &Node<'_, D>, config: Config<'_>) -> Compiler {
@@ -201,13 +205,35 @@ fn classify<D: Doc>(node: &Node<'_, D>, config: Config<'_>) -> Compiler {
             if body.kind() != "statement_block" {
                 return classify(&body, config);
             }
-            // Follow a simple return, without executing a function with other control flow.
-            let mut statements = body.children().filter(|n| n.is_named() && n.kind() != "comment");
-            match (statements.next(), statements.next()) {
-                (Some(ret), None) if ret.kind() == "return_statement" => ret
-                    .children()
-                    .find(|n| n.is_named() && n.kind() != "comment")
-                    .map_or(Compiler::Manual, |value| classify(&value, config)),
+            // Follow the final return after variable declarations, without executing a
+            // function with other control flow.
+            let statements: Vec<_> =
+                body.children().filter(|n| n.is_named() && n.kind() != "comment").collect();
+            match statements.split_last() {
+                Some((ret, declarations))
+                    if ret.kind() == "return_statement"
+                        && declarations.iter().all(|n| {
+                            matches!(
+                                n.kind().as_ref(),
+                                "lexical_declaration" | "variable_declaration"
+                            )
+                        }) =>
+                {
+                    let Some(value) =
+                        ret.children().find(|n| n.is_named() && n.kind() != "comment")
+                    else {
+                        return Compiler::Manual;
+                    };
+                    // A declaration before the return can replace `defineConfig`, so a
+                    // call in the returned value counts only as the imported helper.
+                    if !declarations.is_empty()
+                        && value.dfs().any(|n| is_define_config_call(&n))
+                        && !define_config_is_helper(node)
+                    {
+                        return Compiler::Manual;
+                    }
+                    classify(&value, config)
+                }
                 _ => Compiler::Manual,
             }
         }
@@ -236,6 +262,89 @@ fn classify<D: Doc>(node: &Node<'_, D>, config: Config<'_>) -> Compiler {
         "true" | "false" if matches!(config, Config::Dts) => Compiler::Other,
         _ => Compiler::Manual,
     }
+}
+
+/// Modules whose `defineConfig` returns its argument unchanged.
+const CONFIG_HELPER_MODULES: [&str; 5] =
+    ["vite-plus", "vite", "vitest/config", "vite-plus/pack", "tsdown"];
+
+const DEFINE_CONFIG: &str = "defineConfig";
+
+/// Whether `defineConfig` inside `function` is the helper that a config module exports.
+/// A parameter or a body declaration of an enclosing function, or another module-level
+/// binding, can replace the import.
+fn define_config_is_helper<D: Doc>(function: &Node<'_, D>) -> bool {
+    let mut module = None;
+    for scope in std::iter::once(function.clone()).chain(function.ancestors()) {
+        match scope.kind().as_ref() {
+            "arrow_function" | "function_expression" => {
+                let mut params =
+                    ["parameter", "parameters"].into_iter().filter_map(|f| scope.field(f));
+                let body = scope.field("body").filter(|body| body.kind() == "statement_block");
+                if params.any(|n| binds_define_config(&n))
+                    || body.is_some_and(|body| body.children().any(|n| binds_define_config(&n)))
+                {
+                    return false;
+                }
+            }
+            "program" => module = Some(scope),
+            _ => {}
+        }
+    }
+    let Some(module) = module else { return false };
+    let mut imported = false;
+    for statement in module.children() {
+        if statement.kind() == "import_statement" && imports_define_config_helper(&statement) {
+            imported = true;
+        } else if binds_define_config(&statement) {
+            return false;
+        }
+    }
+    imported
+}
+
+/// Whether a parameter list or a statement binds the name `defineConfig`.
+fn binds_define_config<D: Doc>(node: &Node<'_, D>) -> bool {
+    let is_name = |n: &Node<'_, D>| {
+        matches!(
+            n.kind().as_ref(),
+            "identifier" | "shorthand_property_identifier_pattern" | "type_identifier"
+        ) && n.text() == DEFINE_CONFIG
+    };
+    match node.kind().as_ref() {
+        "export_statement" => {
+            node.field("declaration").is_some_and(|declaration| binds_define_config(&declaration))
+        }
+        "function_declaration" | "generator_function_declaration" | "class_declaration" => {
+            node.field("name").is_some_and(|name| is_name(&name))
+        }
+        "lexical_declaration" | "variable_declaration" => node
+            .children()
+            .filter(|n| n.kind() == "variable_declarator")
+            .filter_map(|n| n.field("name"))
+            .any(|name| name.dfs().any(|n| is_name(&n))),
+        // Every local name of an import, such as `{ x as defineConfig }`.
+        "import_statement" => node
+            .children()
+            .filter(|n| n.kind() == "import_clause")
+            .any(|clause| clause.dfs().any(|n| n.kind() == "identifier" && is_name(&n))),
+        "formal_parameters" | "identifier" => node.dfs().any(|n| is_name(&n)),
+        _ => false,
+    }
+}
+
+/// Whether `import { defineConfig } from '<config module>'` binds `defineConfig`.
+fn imports_define_config_helper<D: Doc>(import: &Node<'_, D>) -> bool {
+    if !value_import_source(import)
+        .is_some_and(|source| CONFIG_HELPER_MODULES.contains(&source.as_str()))
+    {
+        return false;
+    }
+    import.dfs().filter(|n| n.kind() == "import_specifier").any(|specifier| {
+        let local = specifier.field("alias").or_else(|| specifier.field("name"));
+        specifier.field("name").is_some_and(|name| name.text() == DEFINE_CONFIG)
+            && local.is_some_and(|local| local.text() == DEFINE_CONFIG)
+    })
 }
 
 // A shorthand, getter or method is a present, dynamic value.
@@ -413,6 +522,117 @@ mod tests {
         ] {
             assert_eq!(
                 classify_native_preview_pack_config(source, standalone, None),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn follows_the_return_after_variable_declarations() {
+        for (source, expected) in [
+            (
+                "export default defineConfig(({ mode }) => { const dev = mode === 'development'; return { build: { minify: !dev } }; })",
+                "none",
+            ),
+            (
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { tsgo: true } } }; })",
+                "tsgo",
+            ),
+            (
+                "export default defineConfig(function () { var dev = false; let minify = !dev; return { pack: { minify, dts: { generator: 'tsc' } } }; })",
+                "classic",
+            ),
+            // The returned value must be the config itself.
+            (
+                "export default defineConfig(() => { const config = { pack: { dts: { tsgo: true } } }; return config; })",
+                "manual",
+            ),
+            // Other statements can select another config or change the returned one.
+            (
+                "export default defineConfig(({ mode }) => { if (mode === 'lib') return { pack: { dts: { tsgo: true } } }; return {}; })",
+                "manual",
+            ),
+            (
+                "export default defineConfig(() => { setup(); return { pack: { dts: { tsgo: true } } }; })",
+                "manual",
+            ),
+            (
+                "export default defineConfig(() => { const dev = true; return {}; console.log(dev); })",
+                "manual",
+            ),
+        ] {
+            assert_eq!(
+                classify_native_preview_pack_config(source, false, None),
+                expected,
+                "{source}"
+            );
+        }
+        assert_eq!(
+            rewrite_native_preview_pack_config_to_tsc(
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { tsgo: true } } }; });",
+                false,
+                None,
+            )
+            .as_deref(),
+            Some(
+                "export default defineConfig(() => { const entry = ['src/index.ts']; return { pack: { entry, dts: { generator: 'tsc' } } }; });"
+            ),
+        );
+    }
+
+    #[test]
+    fn follows_a_returned_define_config_only_for_the_imported_helper() {
+        let helper = "import { defineConfig } from 'vite-plus';\n";
+        // `local` returns a classic config, so a call to it must not count as the helper.
+        let local = "(config) => ({ ...config, pack: { dts: { generator: 'tsc' } } })";
+        // A config function that returns `defineConfig({})` after a declaration.
+        let returns_call = "export default () => { const dev = false; return defineConfig({}); };";
+        for (source, expected) in [
+            (
+                format!(
+                    "{helper}export default ({{ mode }}) => {{ const dev = mode === 'development'; return defineConfig({{ pack: {{ minify: !dev, dts: {{ tsgo: true }} }} }}); }};"
+                ),
+                "tsgo",
+            ),
+            (
+                format!(
+                    "import {{ defineConfig }} from 'vite';\nexport default () => {{ const dev = false; return defineConfig({{ build: {{ minify: !dev }} }}); }};"
+                ),
+                "none",
+            ),
+            // A declaration in the followed body replaces the import.
+            (
+                format!(
+                    "{helper}export default defineConfig(() => {{ const defineConfig = {local}; return defineConfig({{}}); }});"
+                ),
+                "manual",
+            ),
+            // A parameter replaces the import.
+            (
+                format!(
+                    "{helper}export default defineConfig((defineConfig) => {{ const dev = false; return defineConfig({{}}); }});"
+                ),
+                "manual",
+            ),
+            // A module-level function is not the helper.
+            (
+                format!(
+                    "function defineConfig(config) {{ return {local}(config); }}\n{returns_call}"
+                ),
+                "manual",
+            ),
+            (format!("export const defineConfig = {local};\n{returns_call}"), "manual"),
+            // An import from another module, or no import, does not show the helper.
+            (format!("import {{ defineConfig }} from './config.ts';\n{returns_call}"), "manual"),
+            (
+                format!("import {{ pack as defineConfig }} from 'vite-plus';\n{returns_call}"),
+                "manual",
+            ),
+            (returns_call.to_owned(), "manual"),
+        ] {
+            assert_eq!(
+                classify_native_preview_pack_config(&source, false, None),
                 expected,
                 "{source}"
             );

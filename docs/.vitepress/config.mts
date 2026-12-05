@@ -79,6 +79,7 @@ const guideSidebar = [
         link: '/guide/cache',
         items: [
           { text: 'Automatic Data Tracking', link: '/guide/automatic-data-tracking' },
+          { text: 'Remote Caching', link: '/guide/remote-caching' },
           { text: 'GitHub Actions Cache', link: '/guide/github-actions-cache' },
         ],
       },
