@@ -13,7 +13,9 @@ import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
+import { editJsonFile } from '../utils/json.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import {
   adoptViteSchemaHeader,
@@ -21,7 +23,7 @@ import {
   servesClientApp,
   setsCurrentEnv,
 } from './schema-header.ts';
-import type { VarlockPackage } from './varlock.ts';
+import type { InstallField, VarlockPackage } from './varlock.ts';
 import {
   addVarlockCommand,
   buildVarlockInvocation,
@@ -29,9 +31,11 @@ import {
   findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
+  moveVarlockToDependencies,
   parseLoadOutput,
   renderMaskedValues,
   supportedVarlockRange,
+  varlockDependencyField,
   varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -53,25 +57,59 @@ function readScripts(packageJsonPath: string): Record<string, string> {
   }
 }
 
+/** The field of a `package.json` that lists varlock, or none when the file cannot be read. */
+function readVarlockDependencyField(packageJsonPath: string): InstallField | undefined {
+  try {
+    return varlockDependencyField(parseJsonObject(fs.readFileSync(packageJsonPath, 'utf8')));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Add varlock to the project's dependencies with its package manager, at the
- * range that this vite-plus supports. `varlock init` then finds the
- * dependency and skips its own install.
+ * Make `package.json` list varlock in `dependencies`, and install it.
+ * `varlock init` checks only that field: without it, `varlock init` runs its
+ * own `<package manager> add varlock`, without the range that this vite-plus
+ * supports. Built server code also imports varlock at run time.
+ *
+ * - Not listed (also when only a workspace root has it): `vp add` at the
+ *   range that this vite-plus supports.
+ * - Listed in `devDependencies` or `optionalDependencies`: moved, with its
+ *   range, because `vp add` keeps it there with bun and Yarn.
  */
-async function addVarlock(cwd: string): Promise<VarlockPackage | undefined> {
-  log(`Adding varlock to the project dependencies (\`${addVarlockCommand()}\`).`);
-  const { exitCode } = await runCommand({
-    ...getVpCommand(['add', `varlock@${supportedVarlockRange()}`]),
-    cwd,
-    envs: process.env,
-  });
+async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | undefined> {
+  const packageJsonPath = path.join(cwd, 'package.json');
+  const hasPackageJson = fs.existsSync(packageJsonPath);
+  const field = hasPackageJson ? readVarlockDependencyField(packageJsonPath) : undefined;
+  const installed = findVarlockPackage(cwd);
+  if (installed !== undefined && (field === 'dependencies' || !hasPackageJson)) {
+    return installed;
+  }
+  let vpArgs: Array<string>;
+  if (field === undefined) {
+    log(`Adding varlock to the project dependencies (\`${addVarlockCommand()}\`).`);
+    vpArgs = ['add', `varlock@${supportedVarlockRange()}`];
+  } else {
+    if (field !== 'dependencies') {
+      editJsonFile<JsonObject>(packageJsonPath, (json) => moveVarlockToDependencies(json, field));
+      log(
+        `Moved varlock from \`${field}\` to \`dependencies\` in package.json, because built server code imports it at run time.`,
+      );
+    }
+    vpArgs = ['install'];
+  }
+  const { exitCode } = await runCommand({ ...getVpCommand(vpArgs), cwd, envs: process.env });
   if (exitCode !== 0) {
     errorMsg(
-      `Could not add varlock. Run \`${addVarlockCommand()}\`, then \`vp dotenv init\` again.`,
+      `Could not install varlock. Run \`vp ${vpArgs.join(' ')}\`, then \`vp dotenv init\` again.`,
     );
     return undefined;
   }
-  return findVarlockPackage(cwd);
+  const varlock = findVarlockPackage(cwd);
+  if (varlock === undefined) {
+    errorMsg(`varlock is not installed in ${cwd} after \`vp ${vpArgs.join(' ')}\`.`);
+  }
+  return varlock;
 }
 
 /**
@@ -149,12 +187,14 @@ async function main(): Promise<number> {
     }
   }
 
-  let varlock = findVarlockPackage(cwd);
-  if (varlock === undefined && args.command === 'init') {
-    varlock = await addVarlock(cwd);
+  let varlock: VarlockPackage | undefined;
+  if (args.command === 'init') {
+    varlock = await ensureVarlockDependency(cwd);
     if (varlock === undefined) {
       return 1;
     }
+  } else {
+    varlock = findVarlockPackage(cwd);
   }
   if (varlock === undefined) {
     errorMsg(
