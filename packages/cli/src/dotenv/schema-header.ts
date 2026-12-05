@@ -119,6 +119,46 @@ export function typesFilePath(schema: string): string | undefined {
   return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
 }
 
+/** `schema` with the `path` of `@generateTsTypes(...)` in the header set to `file`. */
+export function setTypesFilePath(schema: string, file: string): string {
+  const header = schemaHeader(schema);
+  if (header === undefined) {
+    return schema;
+  }
+  const updated = header.replace(TS_TYPES_DECORATOR, (_decorator, args: string) => {
+    // The match starts with the separator before `path`, which stays.
+    const withPath = args.replace(TYPES_PATH_ARGUMENT, (argument) =>
+      argument.replace(/path\s*=[\s\S]*$/, `path=${file}`),
+    );
+    return `@generateTsTypes(${withPath})`;
+  });
+  return updated + schema.slice(header.length);
+}
+
+/** Whether the header makes items public unless they are marked `@sensitive`. */
+export function isPublicByDefault(schema: string): boolean {
+  const header = schemaHeader(schema);
+  return header !== undefined && PUBLIC_BY_DEFAULT.test(header);
+}
+
+// Env files that are not the values of one environment.
+const NOT_ENVIRONMENTS = new Set(['schema', 'local', 'example', 'sample', 'default', 'defaults']);
+
+/**
+ * The environments that have their own env files among `fileNames`, as
+ * `production` for `.env.production` or `.env.production.local`.
+ */
+export function environmentsWithEnvFiles(fileNames: ReadonlyArray<string>): Array<string> {
+  const environments = new Set<string>();
+  for (const fileName of fileNames) {
+    const name = /^\.env\.([^.]+)(?:\.local)?$/.exec(fileName)?.[1];
+    if (name !== undefined && !NOT_ENVIRONMENTS.has(name)) {
+      environments.add(name);
+    }
+  }
+  return [...environments].toSorted();
+}
+
 const ITEM_LINE = /^([A-Za-z_][\w.-]*)[ \t]*=/;
 const SENSITIVITY_DECORATOR = /@(?:sensitive|public)\b/;
 

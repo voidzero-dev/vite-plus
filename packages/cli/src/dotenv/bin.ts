@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseDotenvArgs } from '../../binding/index.js';
+import { detectWorkspace, parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
@@ -17,14 +17,22 @@ import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
-import { ignoreInFormatter, includeInTsconfig } from './project-setup.ts';
+import {
+  availableTypesFile,
+  ignoreInFormatter,
+  includeInTsconfig,
+  isUserFile,
+} from './project-setup.ts';
 import {
   adoptViteSchemaHeader,
   currentEnvVariable,
+  environmentsWithEnvFiles,
+  isPublicByDefault,
   itemsSensitiveByDefault,
   removeExamplePlaceholder,
   servesClientApp,
   setsCurrentEnv,
+  setTypesFilePath,
   typesFilePath,
 } from './schema-header.ts';
 import type { InstallField, VarlockPackage } from './varlock.ts';
@@ -116,63 +124,57 @@ async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | un
   return varlock;
 }
 
+/** The workspace root that contains `cwd`, or `cwd` outside a monorepo. */
+async function workspaceRoot(cwd: string): Promise<string> {
+  try {
+    const workspace = await detectWorkspace(cwd);
+    return workspace.isMonorepo && workspace.root ? workspace.root : cwd;
+  } catch {
+    return cwd;
+  }
+}
+
 /**
  * Set up the types file that the schema generates: in the type-check, and out
  * of the formatter, because varlock rewrites it in its own style on every load.
  */
-function setUpTypesFile(cwd: string, typesFile: string) {
+async function setUpTypesFile(cwd: string, typesFile: string) {
   const tsconfig = includeInTsconfig(cwd, typesFile);
-  if (tsconfig !== undefined) {
+  if (tsconfig.status === 'added') {
     log(
-      `Added ${typesFile} to the \`include\` of ${tsconfig}, so TypeScript applies the ENV types.`,
+      `Added ${typesFile} to the \`include\` of ${tsconfig.tsconfig}, so TypeScript applies the ENV types.`,
+    );
+  } else if (tsconfig.status === 'unknown') {
+    warnMsg(
+      `Make sure that TypeScript includes ${typesFile}, for example in the \`include\` of ${tsconfig.tsconfig}, so that it applies the ENV types.`,
     );
   }
-  const formatter = ignoreInFormatter(cwd, typesFile);
+  const formatter = ignoreInFormatter(cwd, typesFile, await workspaceRoot(cwd));
   if (formatter.status === 'added') {
     log(
       `Added ${typesFile} to \`fmt.ignorePatterns\` in ${formatter.configFile}, because varlock rewrites it on every load.`,
     );
   } else if (formatter.status === 'manual') {
     warnMsg(
-      `Add ${typesFile} to \`fmt.ignorePatterns\` in ${formatter.configFile ?? 'vite.config.ts'}, so that \`vp check\` does not report the format of the file that varlock generates.`,
+      `Add '${formatter.pattern}' to \`fmt.ignorePatterns\` in ${formatter.configFile}, so that \`vp check\` does not report the format of the file that varlock generates.`,
     );
   }
 }
 
 /**
- * Run `varlock init`, then adapt a new schema to Vite: `import.meta.env`
- * types stay with `vite/client`, and in a project with a client app only
- * `VITE_*` variables are public by default. The `EXAMPLE_ITEM` placeholder of
- * `varlock init` goes. One load writes the types.
+ * Adapt a schema that `varlock init` just created to a Vite project: remove
+ * the `EXAMPLE_ITEM` placeholder, keep `import.meta.env` types with
+ * `vite/client`, make only `VITE_*` variables public by default in a project
+ * with a client app, and write the types to a file of their own when the user
+ * already has a file at varlock's default path, such as the `env.d.ts` of
+ * create-vue.
  */
-async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
-  const { cwd } = options;
-  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
-  const hadSchema = fs.existsSync(schemaFile);
-  const { exitCode } = await runCommand(options);
-  // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
-  if (exitCode !== 0 || hadSchema || !fs.existsSync(schemaFile)) {
-    return exitCode;
-  }
-  const schema = fs.readFileSync(schemaFile, 'utf8');
-  const clientApp = servesClientApp(
-    readScripts(path.join(cwd, 'package.json')),
-    fs.existsSync(path.join(cwd, 'index.html')),
-  );
+function adoptNewSchema(cwd: string, schema: string, clientApp: boolean): string {
   const withoutPlaceholder = removeExamplePlaceholder(schema);
-  const adopted = adoptViteSchemaHeader(withoutPlaceholder, { inferVitePrefix: clientApp });
-  if (adopted !== schema) {
-    fs.writeFileSync(schemaFile, adopted);
-    // Write the types again, so that the editor has them before the first `vp dev`.
-    spawnSync(options.command, [varlock.cli, 'load', '--format', 'json', '--agent'], {
-      cwd,
-      env: options.envs,
-      stdio: 'ignore',
-    });
-  }
   if (withoutPlaceholder !== schema) {
     log('Removed the `EXAMPLE_ITEM` placeholder that `varlock init` writes.');
   }
+  let adopted = adoptViteSchemaHeader(withoutPlaceholder, { inferVitePrefix: clientApp });
   if (adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')) {
     passMsg(
       "Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.",
@@ -183,12 +185,80 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
         `These items are sensitive now, so Vite+ keeps them out of client code and masks them in logs: ${sensitive.join(', ')}.`,
       );
     }
+  } else if (isPublicByDefault(adopted)) {
+    log(
+      'Every item is public by default (`@defaultSensitive=false`), because the project has no client app. Mark secrets with `@sensitive`, so that varlock masks them in logs.',
+    );
   }
   const typesFile = typesFilePath(adopted);
-  if (typesFile !== undefined) {
-    setUpTypesFile(cwd, typesFile);
+  if (typesFile !== undefined && isUserFile(path.resolve(cwd, typesFile))) {
+    const ownFile = availableTypesFile(cwd, typesFile);
+    adopted = setTypesFilePath(adopted, ownFile);
+    log(`Kept your ${typesFile}: varlock writes the ENV types to ${ownFile}.`);
   }
-  log(`Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`);
+  return adopted;
+}
+
+/** A notice for env files of an environment that varlock does not select. */
+function environmentFilesNotice(cwd: string, schema: string): string | undefined {
+  if (setsCurrentEnv(schema)) {
+    return undefined;
+  }
+  const environments = environmentsWithEnvFiles(fs.readdirSync(cwd));
+  if (environments.length === 0) {
+    return undefined;
+  }
+  const files = environments.map((name) => `.env.${name}`).join(', ');
+  const them = environments.length === 1 ? 'it' : 'them';
+  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` and an \`APP_ENV\` item to the header, and set it, as in \`APP_ENV=${environments[0]} vp build\`.`;
+}
+
+/**
+ * Run `varlock init`, then set up the project for the schema: adapt a new
+ * schema to Vite (`adoptNewSchema`), write the types, add the types file to
+ * the tsconfig and to the formatter ignores, and point out env files that
+ * varlock does not load. For an existing schema, which `varlock init` leaves
+ * unchanged, only the project setup runs.
+ */
+async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
+  const { cwd } = options;
+  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
+  const hadSchema = fs.existsSync(schemaFile);
+  const { exitCode } = await runCommand(options);
+  // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
+  if (exitCode !== 0 || !fs.existsSync(schemaFile)) {
+    return exitCode;
+  }
+  let schema = fs.readFileSync(schemaFile, 'utf8');
+  if (!hadSchema) {
+    const clientApp = servesClientApp(
+      readScripts(path.join(cwd, 'package.json')),
+      fs.existsSync(path.join(cwd, 'index.html')),
+    );
+    const adopted = adoptNewSchema(cwd, schema, clientApp);
+    if (adopted !== schema) {
+      fs.writeFileSync(schemaFile, adopted);
+      schema = adopted;
+    }
+  }
+  const typesFile = typesFilePath(schema);
+  if (typesFile !== undefined) {
+    // Write the types now, so that the editor has them before the first `vp dev`.
+    // `codegen` reads the schema without resolving values.
+    spawnSync(options.command, [varlock.cli, 'codegen'], {
+      cwd,
+      env: options.envs,
+      stdio: 'ignore',
+    });
+    await setUpTypesFile(cwd, typesFile);
+  }
+  const notice = environmentFilesNotice(cwd, schema);
+  if (notice !== undefined) {
+    warnMsg(notice);
+  }
+  if (!hadSchema) {
+    log(`Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`);
+  }
   return 0;
 }
 
