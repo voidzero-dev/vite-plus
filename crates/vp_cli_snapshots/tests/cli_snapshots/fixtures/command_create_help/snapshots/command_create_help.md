@@ -14,7 +14,7 @@ Arguments:
   [TEMPLATE_OPTIONS]...  Arguments passed to the template without changes
 
 Options:
-  --directory <DIR>                      Target directory for the generated project
+  --directory <DIR>                      Target directory (with --transition: the package to update)
   --keep-existing                        Scaffold into a non-empty directory without overwriting existing files
   --agent <NAME>                         Write coding agent instructions to AGENTS.md, CLAUDE.md, etc.
   --no-agent                             Skip writing coding agent instructions
@@ -60,7 +60,7 @@ Arguments:
   [TEMPLATE_OPTIONS]...  Arguments passed to the template without changes
 
 Options:
-  --directory <DIR>                      Target directory for the generated project
+  --directory <DIR>                      Target directory (with --transition: the package to update)
   --keep-existing                        Scaffold into a non-empty directory without overwriting existing files
   --agent <NAME>                         Write coding agent instructions to AGENTS.md, CLAUDE.md, etc.
   --no-agent                             Skip writing coding agent instructions
@@ -106,7 +106,7 @@ Arguments:
   [TEMPLATE_OPTIONS]...  Arguments passed to the template without changes
 
 Options:
-  --directory <DIR>                      Target directory for the generated project
+  --directory <DIR>                      Target directory (with --transition: the package to update)
   --keep-existing                        Scaffold into a non-empty directory without overwriting existing files
   --agent <NAME>                         Write coding agent instructions to AGENTS.md, CLAUDE.md, etc.
   --no-agent                             Skip writing coding agent instructions

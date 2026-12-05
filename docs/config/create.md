@@ -22,6 +22,8 @@ Any value accepted by `vp create` as a first argument works here: `@your-org` fo
 
 Declare local templates available to `vp create` inside a monorepo. Each entry is listed in the `vp create` picker, and selecting it (or passing its `name` as the template argument) runs the resolved `template`.
 
+`vp create <name> --transition` also reads this list, in monorepos and in standalone projects. It accepts the entries that resolve to a local Bingo generator and re-applies them to an existing package. See [Re-apply a generator](/guide/create#re-apply-a-generator).
+
 ```ts
 import { defineConfig } from 'vite-plus';
 
@@ -56,6 +58,8 @@ Each entry has:
 ## Precedence
 
 CLI argument > `create.defaultTemplate` > the standard built-in picker.
+
+`vp create --transition` ignores `create.defaultTemplate`, because the default names the template for new projects. Without a template name, it shows a picker over the local Bingo generators in `create.templates`.
 
 Explicit specifiers always win, so scripts and CI can bypass the configured default:
 
