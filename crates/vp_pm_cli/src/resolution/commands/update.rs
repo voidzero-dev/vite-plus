@@ -56,8 +56,8 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun < "1.4"))]
     pub(crate) no_optional: bool,
 
-    /// Request native no-save behavior.
-    #[arg(long, conflicts_with = "global", verbatim_doc_comment)]
+    /// Don't update dependency ranges in package.json
+    #[arg(long, conflicts_with = "global")]
     pub(crate) no_save: bool,
 
     /// Only update if package exists in workspace (pnpm-specific)
