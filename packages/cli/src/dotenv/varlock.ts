@@ -57,10 +57,10 @@ function envArgs(env: string | undefined | null): Array<string> {
 }
 
 /**
- * `hasSchema` tells whether the project has a `.env.schema`, which `init`
- * needs to know.
+ * `hasSchema` tells whether the project has a `.env.schema`, which decides
+ * whether `varlock init` may prompt.
  */
-export function buildVarlockInvocation(args: DotenvArgs, hasSchema = false): VarlockInvocation {
+export function buildVarlockInvocation(args: DotenvArgs, hasSchema: boolean): VarlockInvocation {
   switch (args.command) {
     case 'init':
       // `--agent` is varlock's non-interactive mode: default answers, no
