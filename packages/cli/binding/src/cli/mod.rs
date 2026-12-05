@@ -304,9 +304,6 @@ fn vp_untracked_env_vars() -> Vec<Str> {
         env_vars::VP_DOWNLOAD_TIMEOUT,
         env_vars::VP_INSECURE_TLS,
         env_vars::VP_TRAMPOLINE_PATH,
-        // Set for a `vp build`, `vp dev`, `vp preview`, or `vp test` that a task
-        // runs, from its arguments, which the cache key already holds.
-        env_vars::VP_VITE_MODE,
         "VP_VERSION",
         "VP_NO_UPDATE_CHECK",
     ]

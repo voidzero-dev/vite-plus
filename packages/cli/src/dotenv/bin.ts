@@ -1,8 +1,9 @@
-// `vp dotenv`: manage `.env` files with a schema through the bundled varlock CLI.
+// `vp dotenv`: manage `.env` files with a schema through the project's varlock.
 //
 // Arguments are parsed by clap in the native binding. This module maps them to
 // a varlock invocation and runs varlock's own CLI script with the current Node
-// runtime, so no `varlock` bin has to be on PATH.
+// runtime, so no `varlock` bin has to be on PATH. varlock is a dependency of
+// the project; `vp dotenv init` adds it.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,27 +12,27 @@ import path from 'node:path';
 import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
-import { runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
-import { errorMsg, log, passMsg } from '../utils/terminal.ts';
-import { hasVitePlusInstalled, preseedVarlockDependency } from './dependency.ts';
+import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import {
-  addModeEnvironment,
-  adoptVitePlusSchemaHeader,
-  detectViteUsage,
-  environmentNames,
-  followsViteMode,
-  VITE_MODE_ENV,
+  adoptViteSchemaHeader,
+  currentEnvVariable,
+  servesClientApp,
+  setsCurrentEnv,
 } from './schema-header.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
+  addVarlockCommand,
   buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
+  findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
   parseLoadOutput,
   renderMaskedValues,
-  resolveVarlockPackage,
+  supportedVarlockRange,
+  varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
 
@@ -53,65 +54,59 @@ function readScripts(packageJsonPath: string): Record<string, string> {
 }
 
 /**
- * Run `varlock init` with the Vite+ setup. The bundled varlock provides the
- * CLI, the runtime, and the types, so the project needs no `varlock`
- * dependency. The dependency written first only makes `varlock init` skip its
- * own `<package manager> add varlock`, and `package.json` goes back to how it
- * was. A new schema then uses `@generateVitePlusTypes` from
- * `@plugin(vite-plus)`, and one load writes its types.
- *
- * A project without `vite-plus` in `node_modules` cannot load that plugin, and
- * a project with its own `varlock` keeps its setup, so `varlock init` runs as
- * it is for them.
+ * Add varlock to the project's dependencies with its package manager, at the
+ * range that this vite-plus supports. `varlock init` then finds the
+ * dependency and skips its own install.
+ */
+async function addVarlock(cwd: string): Promise<VarlockPackage | undefined> {
+  log(`Adding varlock to the project dependencies (\`${addVarlockCommand()}\`).`);
+  const { exitCode } = await runCommand({
+    ...getVpCommand(['add', `varlock@${supportedVarlockRange()}`]),
+    cwd,
+    envs: process.env,
+  });
+  if (exitCode !== 0) {
+    errorMsg(
+      `Could not add varlock. Run \`${addVarlockCommand()}\`, then \`vp dotenv init\` again.`,
+    );
+    return undefined;
+  }
+  return findVarlockPackage(cwd);
+}
+
+/**
+ * Run `varlock init`, then adapt a new schema to Vite: `import.meta.env`
+ * types stay with `vite/client`, and in a project with a client app only
+ * `VITE_*` variables are public by default. One load writes the types.
  */
 async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
   const { cwd } = options;
-  const originalManifest = hasVitePlusInstalled(cwd)
-    ? preseedVarlockDependency(cwd, varlock.version)
-    : undefined;
-  if (originalManifest === undefined) {
-    return (await runCommand(options)).exitCode;
-  }
   const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
   const hadSchema = fs.existsSync(schemaFile);
-  let exitCode: number;
-  try {
-    ({ exitCode } = await runCommand(options));
-  } finally {
-    fs.writeFileSync(path.join(cwd, 'package.json'), originalManifest);
-  }
+  const { exitCode } = await runCommand(options);
   // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
   if (exitCode !== 0 || hadSchema || !fs.existsSync(schemaFile)) {
     return exitCode;
   }
   const schema = fs.readFileSync(schemaFile, 'utf8');
-  const usage = detectViteUsage(
+  const clientApp = servesClientApp(
     readScripts(path.join(cwd, 'package.json')),
     fs.existsSync(path.join(cwd, 'index.html')),
   );
-  const header = adoptVitePlusSchemaHeader(schema, { inferVitePrefix: usage.clientApp });
-  const adopted = usage.runsVite
-    ? addModeEnvironment(header, environmentNames(fs.readdirSync(cwd)))
-    : header;
+  const adopted = adoptViteSchemaHeader(schema, { inferVitePrefix: clientApp });
   if (adopted !== schema) {
     fs.writeFileSync(schemaFile, adopted);
-    // Write the types now, so that the editor has them before the first `vp dev`.
+    // Write the types again, so that the editor has them before the first `vp dev`.
     spawnSync(options.command, [varlock.cli, 'load', '--format', 'json', '--agent'], {
       cwd,
       env: options.envs,
       stdio: 'ignore',
     });
-    const prefixDefault =
-      adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')
-        ? " Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite."
-        : '';
-    const modeEnvironment =
-      followsViteMode(adopted) && !followsViteMode(schema)
-        ? ' `APP_ENV` follows the Vite mode, so `vp build` loads `.env.production` as in Vite.'
-        : '';
-    passMsg(
-      `Set up \`.env.schema\` to type \`ENV\` from \`vite-plus/dotenv\` with \`@plugin(vite-plus)\` and \`@generateVitePlusTypes\`.${prefixDefault}${modeEnvironment} The project needs no \`varlock\` dependency.`,
-    );
+    if (adopted.includes("inferFromPrefix('VITE_')") && !schema.includes('inferFromPrefix')) {
+      passMsg(
+        "Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.",
+      );
+    }
   }
   return 0;
 }
@@ -137,23 +132,46 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  let varlock: VarlockPackage;
-  try {
-    varlock = resolveVarlockPackage();
-  } catch (error) {
+  // varlock reads `--env` only for a schema without `@currentEnv`, and would
+  // otherwise load the default environment without a word.
+  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
+  if (args.env && fs.existsSync(schemaFile)) {
+    const schema = fs.readFileSync(schemaFile, 'utf8');
+    if (setsCurrentEnv(schema)) {
+      const variable = currentEnvVariable(schema);
+      const instead = variable
+        ? `Set ${variable} instead, for example \`${variable}=${args.env} vp dotenv ${args.command}\`.`
+        : 'Set the value that @currentEnv reads instead.';
+      errorMsg(
+        `--env ${args.env} would be ignored, because ${DOTENV_SCHEMA_FILE} selects the environment with @currentEnv. ${instead}`,
+      );
+      return 1;
+    }
+  }
+
+  let varlock = findVarlockPackage(cwd);
+  if (varlock === undefined && args.command === 'init') {
+    varlock = await addVarlock(cwd);
+    if (varlock === undefined) {
+      return 1;
+    }
+  }
+  if (varlock === undefined) {
     errorMsg(
-      `Could not find the varlock package bundled with Vite+. Run \`vp install\` to restore dependencies.\n${error instanceof Error ? error.message : String(error)}`,
+      `varlock is not installed in ${cwd}. Add it to the project with \`${addVarlockCommand()}\`.`,
     );
     return 1;
+  }
+  const versionWarning = varlockVersionWarning(varlock.version);
+  if (versionWarning !== undefined) {
+    warnMsg(versionWarning);
   }
 
   const options = {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
     cwd,
-    envs: withVarlockDefaults(
-      args.mode ? { ...process.env, [VITE_MODE_ENV]: args.mode } : process.env,
-    ),
+    envs: withVarlockDefaults(process.env),
     forwardSignals: true,
   };
 

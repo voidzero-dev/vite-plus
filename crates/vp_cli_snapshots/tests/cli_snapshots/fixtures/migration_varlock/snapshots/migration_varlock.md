@@ -31,11 +31,11 @@ export default defineConfig({
 
 ## `vpt print-file .env.schema`
 
-the types also cover vite-plus/dotenv, and the other settings stay
+the schema stays as it is
 
 ```
 # @defaultSensitive=false @currentEnv=$APP_ENV
-# @plugin(vite-plus) @generateVitePlusTypes(path=env.d.ts)
+# @generateTsTypes(path=env.d.ts)
 # ---
 
 # @type=enum(development, production)
@@ -47,12 +47,15 @@ VITE_API_URL=http://localhost:3000
 
 ## `vpt print-file package.json`
 
-nothing else uses varlock, so both dependencies are gone
+nothing else uses the integration, so it is gone; the project keeps varlock
 
 ```
 {
   "name": "migration-varlock",
   "type": "module",
+  "dependencies": {
+    "varlock": "file:.fixture/varlock"
+  },
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:"

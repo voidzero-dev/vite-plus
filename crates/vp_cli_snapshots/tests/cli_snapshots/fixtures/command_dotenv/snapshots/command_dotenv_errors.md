@@ -23,7 +23,7 @@ error: unexpected argument '--env' found
 
   tip: to pass '--env' as a value, use '-- --env'
 
-Usage: vp dotenv exec [OPTIONS] <COMMAND>...
+Usage: vp dotenv exec <COMMAND>...
 
 For more information, try '--help'.
 ```

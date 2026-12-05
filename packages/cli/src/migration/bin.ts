@@ -1739,7 +1739,7 @@ async function main() {
           report,
         );
         didMigrate ||= varlockResult.changed;
-        needsInstall ||= varlockResult.dependencyRemoved;
+        needsInstall ||= varlockResult.dependencyChanged;
       }
     }
 
