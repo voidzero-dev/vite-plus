@@ -3912,6 +3912,30 @@ export interface DevCommand {
 /** Build documentation links with the same compiled origin as the native CLI. */
 export declare function documentationUrl(path: string): string;
 
+export interface DotenvArgs {
+  command:
+    | 'init'
+    | 'check'
+    | 'print'
+    | 'explain'
+    | 'scan'
+    | 'exec'
+    | 'encrypt'
+    | 'lock'
+    | 'keychain';
+  env?: string;
+  format: 'env' | 'json' | 'shell';
+  reveal: boolean;
+  key?: string;
+  targets: Array<string>;
+  staged: boolean;
+  includeIgnored: boolean;
+  interactive: boolean;
+  execCommand: Array<string>;
+  file?: string;
+  keychainArgs: Array<string>;
+}
+
 /**
  * Download a package manager, or use the one on PATH when no global install manages it.
  *
@@ -4149,6 +4173,13 @@ export declare function parseCreateArgs(argv: Array<string>): ParseCreateArgsOut
 
 export type ParseCreateArgsOutcome =
   | { status: 'ok'; value: CreateArgs }
+  | { status: 'exit'; code: number }
+  | { status: 'error'; error: CliParseError };
+
+export declare function parseDotenvArgs(argv: Array<string>): ParseDotenvArgsOutcome;
+
+export type ParseDotenvArgsOutcome =
+  | { status: 'ok'; value: DotenvArgs }
   | { status: 'exit'; code: number }
   | { status: 'error'; error: CliParseError };
 

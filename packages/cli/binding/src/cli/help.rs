@@ -200,6 +200,7 @@ pub(super) fn print_help() {
   {bold}config{reset}         Configure hooks and agent integration
   {bold}hooks{reset}          Manage the Git hook dispatcher
   {bold}staged{reset}         Run linters on staged files
+  {bold}dotenv{reset}         Validate and inspect project environment variables using .env.schema
   {bold}toolchain{reset}      Show Vite+ tool versions and relationships
 
 {bold_underline}Package Manager Commands:{reset}
@@ -360,7 +361,9 @@ mod tests {
     fn global_subcommands_produce_invalid_subcommand_error() {
         use clap::error::ErrorKind;
 
-        for subcommand in ["config", "create", "env", "hooks", "implode", "migrate", "upgrade"] {
+        for subcommand in
+            ["config", "create", "dotenv", "env", "hooks", "implode", "migrate", "upgrade"]
+        {
             let error = CLIArgs::try_parse_from(["vp", subcommand])
                 .expect_err(&format!("expected error for global subcommand '{subcommand}'"));
             assert_eq!(

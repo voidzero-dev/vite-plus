@@ -24,6 +24,7 @@ Develop:
   lint         Lint code
   fmt, format  Format code
   test         Run tests
+  dotenv       Validate and inspect project environment variables using .env.schema
 
 Execute:
   run    Run tasks (also available as standalone `vpr`)
@@ -475,6 +476,7 @@ VITE+ - The Unified Toolchain for the Web
 Usage: vp env [COMMAND]
 
 Manage Node.js and package-manager environments
+For project environment variables, see vp dotenv.
 
 Setup:
   setup  Create or update shims in VP_HOME/bin

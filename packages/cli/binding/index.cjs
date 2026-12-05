@@ -1120,6 +1120,7 @@ module.exports.mergeTsdownConfig = nativeBinding.mergeTsdownConfig;
 module.exports.migrateTaskCacheConfig = nativeBinding.migrateTaskCacheConfig;
 module.exports.parseConfigArgs = nativeBinding.parseConfigArgs;
 module.exports.parseCreateArgs = nativeBinding.parseCreateArgs;
+module.exports.parseDotenvArgs = nativeBinding.parseDotenvArgs;
 module.exports.parseHooksArgs = nativeBinding.parseHooksArgs;
 module.exports.parseLiteralCommands = nativeBinding.parseLiteralCommands;
 module.exports.parseMigrateArgs = nativeBinding.parseMigrateArgs;

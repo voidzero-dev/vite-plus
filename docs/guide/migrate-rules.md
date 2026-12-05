@@ -18,7 +18,7 @@ Migration is idempotent: running it again after a successful migration should no
 
 On a project that already depends on `vite-plus`, `vp migrate` performs an upgrade only: it updates dependencies and package-manager configuration and finalizes imports. It does not touch project setup.
 
-- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, and tsx migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
+- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, tsx, and varlock migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
 - `--full` checks an existing Renovate config for the `group:vitePlus` preset. See [Dependency Bots](./upgrade-project.md#dependency-bots).
 - `--hooks`, `--agent`, and `--editor` opt into a single setup action without `--full`.
 
@@ -410,6 +410,18 @@ Custom compilers, transpilers, SWC, ts-node compiler overrides, unsupported conf
 Entries with static imports or re-exports of CommonJS values also stay unchanged. This includes named, namespace, and default bindings, `.js` files in CommonJS packages, and package entry points. Migration checks both import and require resolution without executing dependencies. Unresolved targets and targets that differ between these modes stay unchanged for manual review. Even `esModuleInterop: true` can unwrap a CommonJS `__esModule.default` value differently from Node.js, so that setting alone does not make a default import safe. Type-only imports and exports, imports used only for side effects, checked ES module targets, and named Node.js built-in bindings do not trigger this check.
 
 As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and supported env shebangs. Shebangs that need a pinned config stay unchanged because the config path depends on the caller's working directory. Existing Vite+ projects use `vp migrate --full`. The `ts-node` development dependency is removed only when no remaining command, loader, API import, or config reference needs it. Runtime and peer dependencies remain, and `typescript` is not removed.
+
+## varlock Rules
+
+The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). When a package uses [varlock](https://varlock.dev) through its Vite integration (`@varlock/vite-integration` in `package.json`, or an import of it in `vite.config.*`), migration offers to move the setup to Vite+, which includes the integration and adds it for `.env.schema`. The prompt defaults to yes, and `--no-interactive` migrates without asking. Migration:
+
+- Removes `varlockVitePlugin()` calls without arguments from plugin arrays in `vite.config.*`, and their import when nothing else uses it. A `plugins` property with no plugin left goes too.
+- Moves the options of a call whose only option is `ssrInjectMode`, such as `varlockVitePlugin({ ssrInjectMode: 'resolved-env' })`, to [`dotenv.ssrInjectMode`](/config/dotenv#ssrinjectmode), and removes the call.
+- Keeps any other call with options, with a warning, because both integrations would run. This includes a call with options other than `ssrInjectMode`, and a config that already sets `dotenv`. Move `ssrInjectMode` to `dotenv.ssrInjectMode` and remove the call, or set `dotenv: { schema: false }` to keep only yours.
+- Removes the `@varlock/vite-integration` dependency when no source file imports it.
+- Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports. When the project's range allows older versions, such as `^1.10.0`, migration keeps it and warns, with the `vp add` command that updates it.
+
+`.env.schema` stays unchanged, so the project loads the same values as before, and code that imports `varlock/env` keeps working. To add the types file to the tsconfig and to the formatter ignores, run `vp dotenv init`, which leaves an existing schema unchanged. The migration summary names this command.
 
 ## Continuous Integration Rules
 

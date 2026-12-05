@@ -376,6 +376,7 @@
     "@nkzw/safe-word-list": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
+    "@varlock/vite-integration": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "catalog:",
     "@voidzero-dev/vite-plus-prompts": "workspace:*",
@@ -394,6 +395,7 @@
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",
+    "varlock": "catalog:",
     "verkit": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
@@ -401,7 +403,8 @@
   "peerDependencies": {
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "^5.0.0-beta.5 || >=5.0.0",
-    "playwright": "*"
+    "playwright": "*",
+    "varlock": "^1.25.0"
   },
   "peerDependenciesMeta": {
     "@vitest/browser-playwright": {
@@ -411,6 +414,9 @@
       "optional": true
     },
     "playwright": {
+      "optional": true
+    },
+    "varlock": {
       "optional": true
     }
   },

@@ -1,0 +1,51 @@
+# Each case installs the real varlock package, which `vp dotenv init` runs,
+# with its optional platform helper.
+[[case]]
+name = "dotenv_init_existing_types"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init in a create-vue style app: the env.d.ts of the app stays, and the edits keep the files formatted."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "the types go to env.varlock.d.ts, HOST and DATABASE_URL become sensitive, and the items for values that Vite and Node.js set become public" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "print-file", "tsconfig.app.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vp", "fmt", "--check"], comment = "the edited files are still formatted, and the generated types file is ignored" },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "an existing schema stays, and the setup is already done" },
+]
+
+[[case]]
+name = "dotenv_init_existing_schema"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init on a schema that the project already has: the schema and the env.d.ts of the app stay, and init says what to change."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\nAPI_URL=\"https://example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "API_URL=https://example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "without --no-interactive, varlock still asks nothing over a schema; it cannot parse this one and writes a new one, so init puts the file back and fails", continue-on-failure = true, timeout = 60000 },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", ".env.example"], comment = "kept: an interactive varlock init would offer to delete it" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=url\nVITE_API_URL=\nHOST=\n# @sensitive\nDATABASE_URL=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], comment = "varlock would replace env.d.ts, and items are public by default" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
+]
+
+[[case]]
+name = "dotenv_init_workspace_package"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init in a workspace package with a schema: the fmt setting belongs in the root config, so init prints it instead of editing a config."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], cwd = "workspace/apps/web" },
+  { argv = ["vpt", "print-file", "apps/web/tsconfig.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "apps/web/vite.config.ts"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  fmt: { singleQuote: true, ignorePatterns: ['apps/web/env.d.ts'] },\n});\n"], snapshot = false },
+  { argv = ["vp", "fmt", "--check"], comment = "the root settings apply to the package, and the generated types file is ignored" },
+  { argv = ["vp", "dotenv", "init", "--no-interactive"], cwd = "workspace/apps/web", comment = "the setup is done" },
+]
