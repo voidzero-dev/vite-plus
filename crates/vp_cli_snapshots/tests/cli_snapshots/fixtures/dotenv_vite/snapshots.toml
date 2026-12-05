@@ -1,6 +1,6 @@
-# The varlock integration runs the varlock CLI of the project, and built server
-# code and test files import its runtime, so each case installs the real
-# varlock package. It has no dependencies.
+# The varlock integration runs the varlock CLI of the project, and client code
+# and test files import its runtime, so each case installs the real varlock
+# package, with its optional platform helper.
 [[case]]
 name = "dotenv_vite_build"
 vp = "local"
@@ -10,9 +10,12 @@ steps = [
   { argv = ["vpt", "write-file", ".env", "VITE_SECRET_TOKEN=vite-secret-1234567890\nSTRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
   { argv = ["vp", "build"], comment = "the sensitive VITE_SECRET_TOKEN is removed from import.meta.env, with a warning" },
   { argv = ["vpt", "grep-file", "dist/assets/index.js", "https://api.example.com"], comment = "the public value is inlined" },
+  { argv = ["vpt", "grep-file", "dist/assets/index.js", "5199"], comment = "ENV inlines a public item without the VITE_ prefix too" },
   { argv = ["vpt", "grep-file", "dist/assets/index.js", "vite-secret-1234567890"], comment = "the sensitive value is not", continue-on-failure = true },
   { argv = ["vpt", "write-file", "src/main.ts", "document.body.textContent = 'sk_test_1234567890abcdef';\n"], snapshot = false },
   { argv = ["vp", "build"], comment = "a sensitive value in the client output fails the build", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env", "VITE_API_URL=not-a-url\n"], snapshot = false },
+  { argv = ["vp", "build"], comment = "an invalid env config fails the build", continue-on-failure = true },
 ]
 
 [[case]]
