@@ -162,6 +162,15 @@ describe('typesFilePath', () => {
     ).toBe('types/env.d.ts');
   });
 
+  it('reads the deprecated @generateTypes(lang=ts, ...)', () => {
+    const legacy = '# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n';
+    expect(typesFilePath(legacy)).toBe('env.d.ts');
+    expect(setTypesFilePath(legacy, 'env.varlock.d.ts')).toBe(
+      '# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n',
+    );
+    expect(typesFilePath('# @generateTypes(lang=py, path=env.py)\n# ---\nA=\n')).toBeUndefined();
+  });
+
   it('is undefined without the decorator in the header', () => {
     expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
     expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
@@ -202,6 +211,7 @@ describe('environmentsWithEnvFiles', () => {
         '.env.local',
         '.env.schema',
         '.env.example',
+        '.env.template',
         '.env.production',
         '.env.staging.local',
         '.env.production.local',

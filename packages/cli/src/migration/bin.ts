@@ -646,7 +646,9 @@ function showMigrationSummary(options: {
     log(`${styleText('gray', '•')} ts-node scripts migrated to Vite+`);
   }
   if (report.varlockMigrated) {
-    log(`${styleText('gray', '•')} varlock setup migrated to Vite+ (\`vp dotenv\`)`);
+    log(
+      `${styleText('gray', '•')} varlock setup migrated to Vite+ (\`vp dotenv\`): run \`vp dotenv init\` next to .env.schema to set up its types file`,
+    );
   }
   if (report.nodeVersionFileMigrated) {
     log(`${styleText('gray', '•')} Node version manager file migrated to .node-version`);
