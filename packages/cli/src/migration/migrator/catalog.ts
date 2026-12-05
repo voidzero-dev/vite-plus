@@ -105,6 +105,12 @@ const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
   ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
 ] as const;
 
+// pnpm reads `minimumReleaseAge` in minutes and accepts a quoted number. `0`
+// turns the gate off, so nothing needs an exemption.
+function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
+  return (typeof value === 'number' || typeof value === 'string') && Number(value) > 0;
+}
+
 // The packages field became optional in pnpm 10.5.0.
 // https://github.com/pnpm/pnpm/releases/tag/v10.5.0
 export function pnpmRequiresWorkspacePackages(version: string): boolean {
@@ -485,7 +491,7 @@ export function rewritePnpmWorkspaceYaml(
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
     // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (doc.has('minimumReleaseAge')) {
+    if (pnpmMinimumReleaseAgeEnabled(doc.get('minimumReleaseAge'))) {
       const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
       if (existingExclude && !isSeq(existingExclude)) {
         throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
@@ -1400,13 +1406,12 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml configures `minimumReleaseAge` but its
+// True when pnpm-workspace.yaml sets a positive `minimumReleaseAge` but its
 // `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
 // `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
 // otherwise-current workspace is not reported "already using Vite+" while the
-// freshly pinned versions would still be quarantined by the age gate. Gated on
-// `minimumReleaseAge` being present, mirroring the writer (no gate -> nothing to
-// exempt).
+// freshly pinned versions would still be quarantined by the age gate. Uses the
+// same gate check as the writer.
 export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: string): boolean {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
@@ -1416,7 +1421,7 @@ export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: str
     minimumReleaseAge?: unknown;
     minimumReleaseAgeExclude?: Array<string>;
   } | null;
-  if (!doc || doc.minimumReleaseAge === undefined) {
+  if (!doc || !pnpmMinimumReleaseAgeEnabled(doc.minimumReleaseAge)) {
     return false;
   }
   const existing = new Set(
