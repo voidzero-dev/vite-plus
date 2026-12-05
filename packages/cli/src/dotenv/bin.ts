@@ -21,6 +21,7 @@ import {
   availableTypesFile,
   ignoreInFormatter,
   includeInTsconfig,
+  isUserFile,
   typesFileState,
 } from './project-setup.ts';
 import {
@@ -33,6 +34,7 @@ import {
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
+  typesDecoratorName,
 } from './schema-header.ts';
 import type { InstallField, VarlockPackage } from './varlock.ts';
 import {
@@ -218,19 +220,39 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and an \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
 }
 
+/** The content of `file`, or `undefined` when it cannot be read. */
+function readFileIfExists(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Run `varlock init`, then set up the project for the schema: adapt a new
  * schema to Vite (`adoptNewSchema`), write the types, add the types file to
  * the tsconfig and to the formatter ignores, and point out env files that
- * varlock does not load. An existing schema, which `varlock init` leaves
- * unchanged, stays unchanged: Vite+ sets up the project for it, and points
- * out what it would set differently.
+ * varlock does not load. An existing schema stays unchanged: Vite+ sets up
+ * the project for it, and points out what it would set differently. When
+ * `varlock init` replaces a schema that it cannot parse, Vite+ puts the
+ * original back and fails.
  */
 async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Promise<number> {
   const { cwd } = options;
   const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
-  const hadSchema = fs.existsSync(schemaFile);
+  const originalSchema = readFileIfExists(schemaFile);
+  const hadSchema = originalSchema !== undefined;
   const { exitCode } = await runCommand(options);
+  // `varlock init` skips a schema that it cannot parse and writes a new one
+  // in its place.
+  if (hadSchema && readFileIfExists(schemaFile) !== originalSchema) {
+    fs.writeFileSync(schemaFile, originalSchema);
+    errorMsg(
+      `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Fix it, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
+    );
+    return 1;
+  }
   // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
   if (exitCode !== 0 || !fs.existsSync(schemaFile)) {
     return exitCode;
@@ -248,7 +270,7 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
     }
   } else if (clientApp && isPublicByDefault(schema)) {
     warnMsg(
-      `Every item of ${DOTENV_SCHEMA_FILE} is public by default (\`@defaultSensitive=false\`), so client code can read each one through ENV, and the build inlines it. To make only \`VITE_*\` items public, like in Vite, set \`@defaultSensitive=inferFromPrefix('VITE_')\`.`,
+      `Items of ${DOTENV_SCHEMA_FILE} are public by default (\`@defaultSensitive=false\`), so client code can read every item without \`@sensitive\` through ENV, and the build inlines it. To make only \`VITE_*\` items public, like in Vite, set \`@defaultSensitive=inferFromPrefix('VITE_')\`.`,
     );
   }
   const types = typesFileState(cwd, schema);
@@ -260,32 +282,42 @@ async function runInit(options: RunCommandOptions, varlock: VarlockPackage): Pro
       env: options.envs,
       stdio: 'ignore',
     });
-    if (codegen.status !== 0) {
+    const typesFile = path.resolve(cwd, types.typesFile);
+    if (codegen.status === 0 && fs.existsSync(typesFile) && !isUserFile(typesFile)) {
+      setUpTypesFile(cwd, types.typesFile);
+    } else {
       warnMsg(
-        `varlock could not write ${types.typesFile}. Run \`vp exec varlock codegen\` to see why.`,
+        `varlock could not write ${types.typesFile}. Run \`vp exec varlock codegen\` to see why, then run \`vp dotenv init\` again.`,
       );
     }
-    setUpTypesFile(cwd, types.typesFile);
   } else if (types.status === 'user-file') {
     // `adoptNewSchema` moves the types of a new schema to a free file, so
     // this schema existed before.
+    const decorator = typesDecoratorName(schema) ?? '@generateTsTypes';
     warnMsg(
-      `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so varlock would replace it on the next load. Set \`path=${types.ownFile}\` in \`@generateTsTypes(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
+      `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so the next \`vp dev\`, \`vp build\`, \`vp test\`, or \`vp dotenv check\` replaces it. Set \`path=${types.ownFile}\` in \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
     );
   } else if (hadSchema) {
+    const typesFile = isUserFile(path.join(cwd, 'env.d.ts'))
+      ? availableTypesFile(cwd, 'env.d.ts')
+      : 'env.d.ts';
     log(
-      `${DOTENV_SCHEMA_FILE} generates no TypeScript types for ENV. To add them, put \`# @generateTsTypes(path=${availableTypesFile(cwd, 'env.d.ts')}, importMetaEnv=none)\` in its header, then run \`vp dotenv init\` again.`,
+      `${DOTENV_SCHEMA_FILE} generates no TypeScript types for ENV. To add them, put \`# @generateTsTypes(path=${typesFile}, importMetaEnv=none)\` in its header, then run \`vp dotenv init\` again.`,
     );
   }
   const notice = environmentFilesNotice(cwd, schema);
   if (notice !== undefined) {
     warnMsg(notice);
   }
-  log(
-    hadSchema
-      ? 'Run `vp dotenv check` to validate the values.'
-      : `Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`,
-  );
+  // With a file of the user in the way, `vp dotenv check` would replace it,
+  // so the warning above names the next step.
+  if (types.status !== 'user-file') {
+    log(
+      hadSchema
+        ? 'Run `vp dotenv check` to validate the values.'
+        : `Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`,
+    );
+  }
   return 0;
 }
 
