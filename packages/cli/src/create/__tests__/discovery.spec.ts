@@ -318,6 +318,9 @@ describe('remote repository templates', () => {
   it.each([
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo#main', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo/-/tree/main?ref_type=heads', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo/-/tree/main/templates/web', 'web'],
     ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
   ])('should pass %s unchanged to degit', (source, directory) => {
     const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());

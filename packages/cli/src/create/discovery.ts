@@ -42,11 +42,16 @@ export function inferRemoteRepoName(templateName: string): string | null {
     return null;
   }
 
-  const pathWithoutRef = degitPath
-    .split(/[?#]/, 1)[0]
+  let repoPath = degitPath.split(/[?#]/, 1)[0];
+  if (repoPath.startsWith('https://gitlab.com/')) {
+    // GitLab tree URLs insert /-/tree/<ref> before the optional template subdirectory.
+    repoPath = repoPath.replace(/\/-\/tree\/[^/]+/, '');
+  }
+  const repoName = repoPath
     .replace(/\/+$/, '')
-    .replace(/\.git$/, '');
-  const repoName = pathWithoutRef.split('/').pop();
+    .replace(/\.git$/, '')
+    .split('/')
+    .pop();
   return repoName || null;
 }
 
