@@ -480,6 +480,19 @@ impl PackageManagerBuilder {
 /// within four parents is not npm's, for example for a version-manager shim, Corepack, or
 /// Windows `npm.cmd`; the caller then runs `npm --version`.
 pub fn npm_version_from_package_json(npm: &AbsolutePath) -> Option<Version> {
+    version_from_package_json(PackageManagerType::Npm, npm)
+}
+
+/// Reads the version of the `client` installation that `executable` resolves into from its
+/// `package.json`, without running it.
+///
+/// Running a package manager in a project can run project code: Yarn loads `yarnPath`, for
+/// example. Returns `None` when the nearest `package.json` within four parents does not belong
+/// to `client`, for example for a version-manager shim, Corepack, or a standalone binary.
+pub fn version_from_package_json(
+    client: PackageManagerType,
+    executable: &AbsolutePath,
+) -> Option<Version> {
     #[derive(Deserialize)]
     struct Manifest {
         #[serde(default)]
@@ -488,14 +501,20 @@ pub fn npm_version_from_package_json(npm: &AbsolutePath) -> Option<Version> {
         version: Str,
     }
 
-    let executable = fs::canonicalize(npm.as_path()).ok()?;
+    let names: &[&str] = match client {
+        PackageManagerType::Npm => &["npm"],
+        PackageManagerType::Pnpm => &["pnpm", "@pnpm/exe"],
+        PackageManagerType::Yarn => &["yarn", "@yarnpkg/cli-dist"],
+        PackageManagerType::Bun => &["bun"],
+    };
+    let executable = fs::canonicalize(executable.as_path()).ok()?;
     let manifest = executable
         .ancestors()
         .skip(1)
         .take(4)
         .find_map(|dir| fs::read(dir.join("package.json")).ok())?;
     let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
-    if manifest.name != "npm" {
+    if !names.contains(&manifest.name.as_str()) {
         return None;
     }
     Version::parse(&manifest.version).ok()
@@ -2516,6 +2535,40 @@ mod tests {
         let shim = shim_dir.join("npm");
         fs::write(&shim, "#!/bin/sh\n").unwrap();
         assert_eq!(npm_version_from_package_json(&shim), None);
+    }
+
+    #[test]
+    fn package_manager_versions_are_read_from_their_own_packages() {
+        for (client, package, bin) in [
+            (PackageManagerType::Pnpm, "pnpm", "bin/pnpm.cjs"),
+            (PackageManagerType::Pnpm, "@pnpm/exe", "pnpm"),
+            (PackageManagerType::Yarn, "yarn", "bin/yarn.js"),
+            (PackageManagerType::Yarn, "@yarnpkg/cli-dist", "bin/yarn.js"),
+            (PackageManagerType::Bun, "bun", "bin/bun.exe"),
+        ] {
+            let dir = create_temp_dir();
+            let root = AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
+            let package_dir = root.join("node_modules").join(package);
+            let executable = package_dir.join(bin);
+            fs::create_dir_all(executable.as_path().parent().unwrap()).unwrap();
+            fs::write(&executable, "").unwrap();
+            fs::write(
+                package_dir.join("package.json"),
+                format!(r#"{{"name":"{package}","version":"9.15.9"}}"#),
+            )
+            .unwrap();
+            assert_eq!(
+                version_from_package_json(client, &executable),
+                Some(Version::new(9, 15, 9)),
+                "{package}"
+            );
+            let other = if client == PackageManagerType::Yarn {
+                PackageManagerType::Pnpm
+            } else {
+                PackageManagerType::Yarn
+            };
+            assert_eq!(version_from_package_json(other, &executable), None, "{package}");
+        }
     }
 
     #[cfg(unix)]

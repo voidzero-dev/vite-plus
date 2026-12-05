@@ -15,7 +15,7 @@ use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
 use super::{
-    config, package_manager as package_manager_resolution,
+    config, package_manager as package_manager_resolution, read_tool_version,
     spec::parse_package_manager_spec_with_hash,
 };
 use crate::{
@@ -277,15 +277,6 @@ async fn execute_with_version(
     let status = child.status().await?;
 
     Ok(status)
-}
-
-async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
 }
 
 #[cfg(test)]
