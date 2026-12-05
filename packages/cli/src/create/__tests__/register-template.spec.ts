@@ -120,6 +120,26 @@ describe('registerLocalTemplate', () => {
     expect(create.templates).toEqual([ENTRY_A, ENTRY_B]);
   });
 
+  it('keeps using the shared default and templates after registering a generator', async () => {
+    const preset = path.join(workspaceRoot, 'team-templates.mjs');
+    fs.writeFileSync(preset, "export const defaultTemplate = 'vite:library', templates = [];\n");
+    fs.writeFileSync(
+      path.join(workspaceRoot, 'vite.config.ts'),
+      "import { defaultTemplate, templates } from './team-templates.mjs';\n" +
+        'export default { create: { defaultTemplate, templates: [...templates] } };\n',
+    );
+
+    await registerLocalTemplate(workspaceRoot, ENTRY_A, true);
+    fs.writeFileSync(
+      preset,
+      `export const defaultTemplate = 'vite:application', templates = [${JSON.stringify(ENTRY_B)}];\n`,
+    );
+
+    const create = await readCreate();
+    expect(create.defaultTemplate).toBe('vite:application');
+    expect(create.templates).toEqual([ENTRY_B, ENTRY_A]);
+  });
+
   it('does not clobber a pre-existing .vite-plus-create-register.json in the workspace', async () => {
     // The temp file used for the merge must not collide with a user file of a
     // fixed name in the workspace root.
@@ -170,7 +190,7 @@ describe('registerLocalTemplate', () => {
   });
 
   it('throws on an unsupported config shape instead of writing nothing', async () => {
-    // `export default someVar` has no direct config object the upsert can
+    // `export default someVar` has no direct config object the registration can
     // edit. Reporting success while writing nothing would silently leave the
     // generator unregistered.
     const configPath = path.join(workspaceRoot, 'vite.config.ts');
@@ -178,15 +198,12 @@ describe('registerLocalTemplate', () => {
     fs.writeFileSync(configPath, original);
 
     await expect(registerLocalTemplate(workspaceRoot, ENTRY_A, true)).rejects.toThrow(
-      /supported config object/,
+      /could not safely append/,
     );
     expect(fs.readFileSync(configPath, 'utf8')).toBe(original);
   });
 
-  it('replaces a shorthand `create` property with the recomputed block', async () => {
-    // `defineConfig({ create })` — a prepended duplicate key would be
-    // overridden by the shorthand at runtime; the shorthand itself must be
-    // replaced so the registered entry is live.
+  it('registers a generator when the config uses a shorthand `create` property', async () => {
     fs.writeFileSync(
       path.join(workspaceRoot, 'vite.config.ts'),
       `import { defineConfig } from 'vite-plus';\n\nconst create = { defaultTemplate: '@your-org' };\n\nexport default defineConfig({ create });\n`,
