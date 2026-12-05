@@ -80,6 +80,7 @@ describe('JavaScript command NAPI arguments', () => {
       includeIgnored: false,
       interactive: true,
       execCommand: [],
+      keychainArgs: [],
     });
     expect(expectParsed(parseDotenvArgs(['exec', '--', 'node', '-h'])).execCommand).toEqual([
       'node',
