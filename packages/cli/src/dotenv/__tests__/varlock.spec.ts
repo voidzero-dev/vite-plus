@@ -223,7 +223,8 @@ describe('package lookups', () => {
   let dir: string;
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-'));
+    // Module resolution returns real paths, and the macOS temp dir is a symlink.
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-')));
   });
 
   afterEach(() => {
