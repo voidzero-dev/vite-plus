@@ -67,6 +67,34 @@ describe('discoverTemplate', () => {
     expect(nonInteractive.envs.VP_CREATE_INTERACTIVE).toBe('0');
   });
 
+  it('passes the Bingo mode explicitly', () => {
+    const workspaceInfo = createWorkspaceWithPackage({
+      name: 'my-template',
+      dependencies: { bingo: '^0.9.3' },
+      bin: './bin/index.ts',
+    });
+    const discover = (interactive: boolean, mode?: 'setup' | 'transition') =>
+      discoverTemplate(
+        'my-template',
+        [],
+        workspaceInfo,
+        interactive,
+        undefined,
+        undefined,
+        true,
+        mode,
+      ).args.slice(1);
+
+    // Bingo's CLI switches to transition mode in a directory that contains
+    // `.git` unless the mode is set.
+    expect(discover(true)).toEqual(['--skip-requests', '--mode', 'setup']);
+    // Starters scaffolded before transition support reject `--mode` on their
+    // non-interactive path, which always runs setup.
+    expect(discover(false)).toEqual(['--skip-requests']);
+    expect(discover(true, 'transition')).toEqual(['--skip-requests', '--mode', 'transition']);
+    expect(discover(false, 'transition')).toEqual(['--skip-requests', '--mode', 'transition']);
+  });
+
   it('runs a local template referenced by a relative path', () => {
     const workspaceInfo = createWorkspaceWithPackage({
       name: 'my-template',

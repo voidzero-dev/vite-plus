@@ -25,6 +25,19 @@ To adopt this behavior, update their entrypoint to match this starter.
 Direct invocation uses the interactive CLI unless this variable is set to `0`.
 When adding template options, also add their CLI types in `bin/index.ts`.
 
+## Re-apply to an Existing Project
+
+After you change the template, re-apply it to a project that it created:
+
+```bash
+vp create <generator-name> --transition --directory packages/my-package
+```
+
+`vp create` runs this generator with `--mode transition` in the target directory.
+The starter infers options with `prepare()` in `src/template.ts` and writes the files that `produce()` returns.
+Files that only `setup()` returns, such as `package.json` and `src/index.ts`, stay unchanged.
+Pass options that `prepare()` cannot infer after `--`.
+
 ## Development
 
 ```bash
@@ -43,7 +56,9 @@ vp run test
 Edit `src/template.ts` to customize:
 
 - Options schema (using Zod)
-- File generation logic
+- `produce()`: files that every run writes, including `--transition`
+- `setup()`: starting files that only a new project gets
+- `prepare()`: option values inferred from an existing project
 - Scripts and suggestions
 
 More information about the [Bingo Templates](https://create.bingo/) can be found [here](https://create.bingo/build/concepts/creations).

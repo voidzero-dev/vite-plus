@@ -6,7 +6,7 @@ import { readJsonFile } from '../utils/json.ts';
 import { isBingoTemplate } from '../utils/workspace.ts';
 import { prependToPathToEnvs } from './command.ts';
 import { isRelativePath } from './org-manifest.ts';
-import type { TemplateInfo } from './templates/types.ts';
+import type { BingoMode, TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
 const GITHUB_TREE_URL = /^(?:https:\/\/)?github\.com\/[^/?#]+\/(?<repo>[^/?#]+)\/tree\/[^/?#]+/;
@@ -120,6 +120,9 @@ export function discoverTemplate(
   // matching workspace package should run as a local template (and a missing
   // `bin` is an error rather than an npm fall-through).
   localTemplate?: boolean,
+  // The Bingo mode for a local Bingo template. `transition` re-applies the
+  // template to an existing project (`vp create --transition`).
+  bingoMode: BingoMode = 'setup',
 ): TemplateInfo {
   const envs = prependToPathToEnvs(workspaceInfo.downloadPackageManager.binPrefix, {
     ...process.env,
@@ -202,6 +205,14 @@ export function discoverTemplate(
       type = TemplateType.bingo;
       // add `--skip-requests` by default for bingo templates
       args.push('--skip-requests');
+      // Bingo's CLI switches to transition mode in a directory that contains
+      // `.git` unless the mode is set, and then overwrites existing files.
+      // Starters scaffolded before transition support reject `--mode` on their
+      // non-interactive path, which always runs setup, so only interactive
+      // setup runs and transition runs pass it.
+      if (bingoMode === 'transition' || interactive !== false) {
+        args.push('--mode', bingoMode);
+      }
       // Scaffolded generators use this to bypass Bingo's interactive CLI.
       envs.VP_CREATE_INTERACTIVE = interactive === false ? '0' : '1';
     }
