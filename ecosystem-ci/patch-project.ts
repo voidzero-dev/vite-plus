@@ -1,4 +1,4 @@
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -121,6 +121,12 @@ if (project === 'rollipop') {
 }
 
 if (project === 'vinext') {
+  // Let vp pack select the declaration compiler until vinext drops its tsgo path.
+  execFileSync('git', ['apply', join(import.meta.dirname, 'vinext-tsdown.patch')], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  });
+
   // vinext sets `minimumReleaseAge` (24h) which blocks fresh upstream upgrades
   // (e.g. oxc 0.129.0 published <24h ago). Disable it for the ecosystem run so
   // upgrade-deps PRs can install transitive deps that were just published.

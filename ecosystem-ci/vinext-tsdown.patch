@@ -1,0 +1,96 @@
+diff --git a/packages/cloudflare/vite.config.ts b/packages/cloudflare/vite.config.ts
+index 6a8374a..1ce1bce 100644
+--- a/packages/cloudflare/vite.config.ts
++++ b/packages/cloudflare/vite.config.ts
+@@ -1,9 +1,4 @@
+ import { defineConfig } from "vite-plus";
+
+-const typescriptPackageUrl = import.meta.resolve("typescript/package.json");
+-const { default: getTscPath } = await import(
+-  new URL("lib/getExePath.js", typescriptPackageUrl).href
+-);
+-
+ export default defineConfig({
+   pack: {
+@@ -14,8 +9,5 @@ export default defineConfig({
+       neverBundle: true,
+     },
+-    dts: {
+-      generator: "tsgo",
+-      tsgo: { path: getTscPath() },
+-    },
++    dts: true,
+     fixedExtension: false,
+     format: "esm",
+diff --git a/packages/create-vinext-app/vite.config.ts b/packages/create-vinext-app/vite.config.ts
+index 2efddf5..e160b92 100644
+--- a/packages/create-vinext-app/vite.config.ts
++++ b/packages/create-vinext-app/vite.config.ts
+@@ -1,9 +1,4 @@
+ import { defineConfig } from "vite-plus";
+
+-const typescriptPackageUrl = import.meta.resolve("typescript/package.json");
+-const { default: getTscPath } = await import(
+-  new URL("lib/getExePath.js", typescriptPackageUrl).href
+-);
+-
+ const bundledDeps = [
+   "@jridgewell/sourcemap-codec",
+@@ -38,8 +33,5 @@ export default defineConfig({
+         id.includes("node_modules") && !bundledDeps.some((dep) => id.includes(dep)),
+     },
+-    dts: {
+-      generator: "tsgo",
+-      tsgo: { path: getTscPath() },
+-    },
++    dts: true,
+     fixedExtension: false,
+     format: "esm",
+diff --git a/packages/vinext/vite.config.ts b/packages/vinext/vite.config.ts
+index fe5f197..205a6e8 100644
+--- a/packages/vinext/vite.config.ts
++++ b/packages/vinext/vite.config.ts
+@@ -1,9 +1,4 @@
+ import { defineConfig } from "vite-plus";
+
+-const typescriptPackageUrl = import.meta.resolve("typescript/package.json");
+-const { default: getTscPath } = await import(
+-  new URL("lib/getExePath.js", typescriptPackageUrl).href
+-);
+-
+ /**
+  * Keep third-party bare specifiers external — even when imported dynamically.
+@@ -105,8 +100,5 @@ export default defineConfig({
+       chunkFileNames: renameBundledDepsOutput,
+     },
+-    dts: {
+-      generator: "tsgo",
+-      tsgo: { path: getTscPath() },
+-    },
++    dts: true,
+     copy: [
+       {
+diff --git a/packages/workers-response-store/vite.config.ts b/packages/workers-response-store/vite.config.ts
+index d23fe11..428c77a 100644
+--- a/packages/workers-response-store/vite.config.ts
++++ b/packages/workers-response-store/vite.config.ts
+@@ -1,9 +1,4 @@
+ import { defineConfig } from "vite-plus";
+
+-const typescriptPackageUrl = import.meta.resolve("typescript/package.json");
+-const { default: getTscPath } = await import(
+-  new URL("lib/getExePath.js", typescriptPackageUrl).href
+-);
+-
+ export default defineConfig({
+   pack: {
+@@ -14,8 +9,5 @@ export default defineConfig({
+       neverBundle: true,
+     },
+-    dts: {
+-      generator: "tsgo",
+-      tsgo: { path: getTscPath() },
+-    },
++    dts: true,
+     fixedExtension: false,
+     format: "esm",
