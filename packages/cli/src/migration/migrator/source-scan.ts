@@ -244,6 +244,21 @@ export function createGitignoreMatcher(directory: string): GitignoreMatcher | un
     : new GitignoreMatcher(ignoreRoot);
 }
 
+/** Return the child directories of `dir` that a scan enters. */
+export function scannedChildDirectories(
+  dir: string,
+  entries: ReadonlyArray<fs.Dirent>,
+  skipDirs: ReadonlySet<string>,
+  gitignore: GitignoreMatcher | undefined,
+): Set<string> {
+  const names = entries.flatMap((entry) =>
+    entry.isDirectory() && !skipDirs.has(entry.name) ? [entry.name] : [],
+  );
+  return new Set(
+    gitignore && names.length > 0 ? gitignore.unignoredChildDirectories(dir, names) : names,
+  );
+}
+
 /**
  * Detect whether a package uses vitest's browser mode.
  *
@@ -282,11 +297,7 @@ export function sourceTreeMatches(
     includeExtensionless?: boolean;
     matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
     skipDirs?: ReadonlySet<string>;
-    /**
-     * Skip directories that `.gitignore` files exclude, such as vendored
-     * `bower_components`. Leave it off for dependency retention: ignored build
-     * output can still load a dependency.
-     */
+    /** Skip directories that `.gitignore` files exclude. */
     skipGitignoredDirs?: boolean;
   } = {},
 ): boolean {
@@ -309,12 +320,7 @@ export function sourceTreeMatches(
     ) {
       return false;
     }
-    const names = entries
-      .filter((entry) => entry.isDirectory() && !skipDirs.has(entry.name))
-      .map((entry) => entry.name);
-    const directories = new Set(
-      gitignore ? gitignore.unignoredChildDirectories(dir, names) : names,
-    );
+    const directories = scannedChildDirectories(dir, entries, skipDirs, gitignore);
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {

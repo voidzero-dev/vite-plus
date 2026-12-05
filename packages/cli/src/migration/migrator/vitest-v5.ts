@@ -42,7 +42,7 @@ import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
 import { findVitestV5ConfigEntries, resolveVitestV5TestModes } from '../vitest-v5/scopes.ts';
 import { hasVitestV5SourceUsage, migrateVitestV5Source } from '../vitest-v5/source.ts';
 import { migrateWebdriverioDependencies } from '../vitest-v5/webdriverio.ts';
-import { createGitignoreMatcher } from './source-scan.ts';
+import { createGitignoreMatcher, scannedChildDirectories } from './source-scan.ts';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -139,12 +139,7 @@ function filesInProject(directory: string): Array<string> {
       return;
     }
     const entries = fs.readdirSync(current, { withFileTypes: true });
-    const names = entries
-      .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
-      .map((entry) => entry.name);
-    const directories = new Set(
-      matcher ? matcher.unignoredChildDirectories(current, names) : names,
-    );
+    const directories = scannedChildDirectories(current, entries, SKIP_DIRS, matcher);
     for (const entry of entries) {
       const file = path.join(current, entry.name);
       // Never follow symlinks into another package or outside the workspace.
