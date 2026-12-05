@@ -43,24 +43,41 @@ export default defineConfig({
 
 ### Plugins
 
-Put library bundling plugins in `pack.plugins`. `vp pack` does not automatically reuse the top-level `plugins` array used by `vp dev` and `vp build`.
-
-If the plugin factory should only run when packaging the library, use a getter. This example uses `replacePlugin` from a `rolldown` dev dependency:
+Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. By default, `vp pack` does not reuse the top-level `plugins` array that `vp dev` and `vp build` use.
 
 ```ts [vite.config.ts]
-import { replacePlugin } from 'rolldown/plugins';
+import SomePlugin from 'some-plugin';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [SomePlugin()],
+  },
+});
+```
+
+::: warning
+Do not use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) for `pack.plugins`. When `vp pack` reads the config, `lazyPlugins` skips its callback and returns an empty array. The build can succeed without applying your plugins.
+:::
+
+::: details When to use a getter
+With the array above, `SomePlugin()` runs whenever a command loads `vite.config.ts`. If it does expensive work during setup, such as scanning files, use a getter to defer that work until something reads `pack.plugins`. This lets commands like `vp lint` load the config without creating the plugin.
+
+```ts [vite.config.ts]
+import SomePlugin from 'some-plugin';
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
   pack: {
     get plugins() {
-      return [replacePlugin({ 'process.env.BUILD_CHANNEL': '"stable"' })];
+      return [SomePlugin()];
     },
   },
 });
 ```
 
-The getter defers the call to `replacePlugin`, not the module import. Do not wrap `pack.plugins` in `lazyPlugins`: that helper skips its callback when Vite+ reads the `pack` block, so the library builds without the plugin.
+The static import still loads with the config. Each read of `pack.plugins` calls `SomePlugin()` again. If you use `mergeConfig` to combine two `pack` blocks, the merge can trigger setup early.
+:::
 
 ## Declaration Files
 
