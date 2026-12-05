@@ -70,9 +70,6 @@ export default defineConfig([
       bin: './src/bin.ts',
       index: './src/index.ts',
       'define-config': './src/define-config.ts',
-      dotenv: './src/dotenv.ts',
-      // `vite-plus/dotenv` under the `node` condition: loads the schema for config files.
-      'dotenv-node': './src/dotenv-node.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
@@ -135,24 +132,6 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
-    outputOptions: {
-      codeSplitting: false,
-    },
-  },
-
-  // The varlock plugin that `@plugin(vite-plus)` loads. varlock runs a `.cjs`
-  // plugin with its own `varlock/plugin-lib`, so the plugin works with the
-  // varlock copy that loads it. One file, because varlock evaluates only it.
-  {
-    name: 'varlock-plugin',
-    entry: {
-      'dotenv/varlock-plugin': './src/dotenv/varlock-plugin.ts',
-    },
-    outDir: 'dist',
-    format: 'cjs',
-    fixedExtension: true,
-    dts: false,
-    clean: false,
     outputOptions: {
       codeSplitting: false,
     },
