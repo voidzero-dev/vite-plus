@@ -108,6 +108,8 @@ describe('tree snapshots', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-snapshot-'));
     try {
       gitIn(dir, ['init', '-q']);
+      // Windows runners set core.autocrlf, which checks files out with CRLF.
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
       fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{}\n');
       fs.writeFileSync(path.join(dir, 'removed.txt'), 'keep\n');
       gitIn(dir, ['add', '-A']);
