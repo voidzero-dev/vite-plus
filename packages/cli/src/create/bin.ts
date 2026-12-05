@@ -71,7 +71,7 @@ import {
   selectPackageManager,
 } from '../utils/prompts.ts';
 import { accent, formatDuration, muted, log, printHeader, success } from '../utils/terminal.ts';
-import { removeTsconfigInclude } from '../utils/tsconfig.ts';
+import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
@@ -1375,7 +1375,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       supportCatalog,
     });
     if (isApplicationTemplate) {
-      removeTsconfigInclude(fullPath);
+      widenTsconfigInclude(fullPath);
     }
     if (supportCatalog) {
       ensureCreateCatalogEntries(
@@ -1432,7 +1432,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       );
       rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
       if (isApplicationTemplate) {
-        removeTsconfigInclude(fullPath);
+        widenTsconfigInclude(fullPath);
       }
     }
     setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
