@@ -672,6 +672,14 @@ pub fn get_package_manager_type_and_version(
         ));
     }
 
+    get_package_manager_from_workspace_files(workspace_root, default)
+}
+
+/// Detect the package manager from workspace files after both `package.json` fields are absent.
+fn get_package_manager_from_workspace_files(
+    workspace_root: &WorkspaceRoot,
+    default: Option<PackageManagerType>,
+) -> Result<(PackageManagerType, Str, Option<Str>, PackageManagerSource), Error> {
     let version = Str::from("default");
     let source = PackageManagerSource::LockfileOrConfig;
     // if pnpm-workspace.yaml exists, select pnpm
@@ -842,7 +850,7 @@ pub fn resolve_environment_package_manager_spec(
         }));
     }
 
-    match get_package_manager_type_and_version(&workspace_root, None) {
+    match get_package_manager_from_workspace_files(&workspace_root, None) {
         Ok((package_manager_type, version_req, hash, source)) => {
             Ok(Some(EnvironmentPackageManagerResolution {
                 package_manager_type,
@@ -1368,7 +1376,7 @@ async fn fetch_dist_tag_version(
         name: package_manager_type.to_string().into(),
         version: tag.into(),
         // SAFETY: every package manager has at least one dist-tag package.
-        url: urls.last().unwrap().clone(),
+        url: vp_shared::redact_url_credentials(urls.last().unwrap()),
     })
 }
 
@@ -1527,11 +1535,18 @@ async fn fetch_package_manager_versions_with_config(
     npm_config: &NpmConfig,
 ) -> Result<Vec<js_semver::Version>, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let mut versions =
-        fetch_registry_versions(&package_manager_type.to_string(), npm_config).await?;
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let package_name = package_manager_type.to_string();
+    let mut versions = if matches!(package_manager_type, PackageManagerType::Yarn) {
+        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
+        let (mut versions, cli_dist_versions) = tokio::try_join!(
+            fetch_registry_versions(&package_name, npm_config),
+            fetch_registry_versions("@yarnpkg/cli-dist", npm_config),
+        )?;
+        versions.extend(cli_dist_versions);
+        versions
+    } else {
+        fetch_registry_versions(&package_name, npm_config).await?
+    };
     versions.sort();
     versions.dedup();
     Ok(versions)
@@ -1559,13 +1574,9 @@ async fn resolve_latest_satisfying_version(
     version_req: &str,
     npm_config: &NpmConfig,
 ) -> Result<Str, Error> {
-    ensure_managed_package_manager_allowed(package_manager_type)?;
     let package_name = package_manager_type.to_string();
-    let mut versions = fetch_registry_versions(&package_name, npm_config).await?;
-    // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let versions =
+        fetch_package_manager_versions_with_config(package_manager_type, npm_config).await?;
 
     let best = versions
         .iter()
@@ -1585,7 +1596,7 @@ async fn resolve_latest_satisfying_version(
         Error::PackageManagerVersionNotFound {
             name: package_name.clone().into(),
             version: version_req.into(),
-            url: npm_config.package_metadata_url(&package_name).into(),
+            url: vp_shared::redact_url_credentials(&npm_config.package_metadata_url(&package_name)),
         }
     })
 }
@@ -1884,7 +1895,7 @@ async fn download_package_manager_inner(
             Error::PackageManagerVersionNotFound {
                 name: package_manager_type.to_string().into(),
                 version: version.clone(),
-                url: tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&tgz_url),
             }
         } else if expected_hash.is_some() {
             name_hashed_artifact(err, package_manager_type, &version)
@@ -2068,7 +2079,7 @@ async fn download_native_package_manager(
             Error::PackageManagerVersionNotFound {
                 name: package_name.clone(),
                 version: version.clone(),
-                url: platform_tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&platform_tgz_url),
             }
         } else {
             err
@@ -2246,10 +2257,16 @@ async fn fetch_registry_integrity(
             if let Some(integrity) = metadata.dist.integrity() {
                 return Ok(integrity);
             }
-            tracing::debug!("{version_url} omits dist.integrity, read the package document");
+            tracing::debug!(
+                "{} omits dist.integrity, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) if is_not_found(&err) => {
-            tracing::debug!("{version_url} not found, read the package document");
+            tracing::debug!(
+                "{} not found, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) => return Err(err),
     }
@@ -2260,7 +2277,7 @@ async fn fetch_registry_integrity(
             name: package_manager_type.to_string().into(),
             version: version.clone(),
             package: package_name.into(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
             hint: hint.into(),
         }))
     };
@@ -2273,7 +2290,7 @@ async fn fetch_registry_integrity(
         return Err(Error::PackageManagerVersionNotFound {
             name: package_manager_type.to_string().into(),
             version: version.clone(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
         });
     };
     metadata.dist.integrity().ok_or_else(unavailable)
@@ -2905,6 +2922,24 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "^10.0.0");
         assert_eq!(resolution.source, "devEngines.packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+    }
+
+    #[test]
+    fn environment_spec_reports_source_path_only_for_package_json_fields() {
+        let temp_dir = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"packageManager":"pnpm@10.18.0"}"#);
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.source, "packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+
+        create_package_json(&cwd, r#"{"name":"example"}"#);
+        fs::write(cwd.join("yarn.lock"), "").unwrap();
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.package_manager_type, PackageManagerType::Yarn);
+        assert_eq!(resolution.source, "lockfile or config");
+        assert_eq!(resolution.source_path, None);
     }
 
     /// How fully a fake package manager install is written.
@@ -4539,6 +4574,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_not_found_error_redacts_registry_credentials() {
+        use httpmock::prelude::*;
+
+        let temp_dir = create_temp_dir();
+        let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(
+            &temp_dir_path,
+            r#"{"name": "test-package", "packageManager": "yarn@10000000000.0.0"}"#,
+        );
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({"versions": {}}));
+        });
+        let registry = format!("http://user:secret@{}", server.address());
+        let vp_home = create_temp_dir();
+
+        let result = EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async { PackageManager::builder(&temp_dir_path).build().await },
+        )
+        .await;
+
+        let Err(error @ Error::PackageManagerVersionNotFound { .. }) = result else {
+            panic!("Expected PackageManagerVersionNotFound error, got {result:?}");
+        };
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[tokio::test]
     async fn test_detect_package_manager_with_invalid_semver() {
         let temp_dir = create_temp_dir();
         let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
@@ -4774,10 +4844,12 @@ mod tests {
             );
             let tarball = mount_tarball(&server, &package, version, tgz);
             let vp_home = create_temp_dir();
+            // Credentials in the registry URL must not appear in errors.
+            let registry = format!("http://user:secret@{}", server.address());
             let result = EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async { download_package_manager(kind, version, None).await },
             )
@@ -4813,6 +4885,8 @@ mod tests {
                     };
                     assert_eq!(unavailable.package, package.as_str(), "{case}");
                     assert_eq!(unavailable.hint, hint, "{case}");
+                    assert!(unavailable.url.contains("***@"), "{case}: {}", unavailable.url);
+                    assert!(!unavailable.url.contains("secret"), "{case}: {}", unavailable.url);
                     tarball.assert_hits(0);
                 }
             }
@@ -5329,6 +5403,41 @@ mod tests {
             );
             modern.assert_hits(1);
             classic.assert_hits(0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn yarn_range_resolves_across_classic_and_modern_packages() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let classic = server.mock(|when, then| {
+            when.method(GET).path("/yarn");
+            then.status(200).json_body(serde_json::json!({ "versions": { "1.22.22": {} } }));
+        });
+        let modern = server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({ "versions": { "4.9.2": {} } }));
+        });
+        let config =
+            NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
+        let vp_home = create_temp_dir();
+        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+            for (requirement, expected) in [("^1", "1.22.22"), (">=1", "4.9.2")] {
+                let range = js_semver::Range::parse(requirement).unwrap();
+                let version = resolve_latest_satisfying_version(
+                    PackageManagerType::Yarn,
+                    &range,
+                    requirement,
+                    &config,
+                )
+                .await
+                .unwrap();
+                assert_eq!(version, expected);
+            }
+            classic.assert_hits(2);
+            modern.assert_hits(2);
         })
         .await;
     }

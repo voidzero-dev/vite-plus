@@ -1,6 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use ignore::{WalkBuilder, gitignore::GitignoreBuilder};
+use ignore::{
+    WalkBuilder,
+    gitignore::{Gitignore, GitignoreBuilder},
+};
 use vp_error::Error;
 
 /// File extensions to process for import rewriting.
@@ -24,30 +31,92 @@ pub fn is_directory_gitignored(root: &Path, directory: &Path) -> Result<bool, Er
     let relative = directory
         .strip_prefix(root)
         .map_err(|_| Error::InvalidArgument("Ignore target must be inside the root".into()))?;
-    let mut current = root.to_path_buf();
-    let mut matchers = Vec::new();
-    for component in relative.components() {
-        let ignore_file = current.join(".gitignore");
-        if ignore_file.is_file() {
-            let mut builder = GitignoreBuilder::new(&current);
-            if let Some(error) = builder.add(&ignore_file) {
-                return Err(error.into());
-            }
-            matchers.push(builder.build()?);
+    match (directory.parent(), directory.file_name()) {
+        (Some(parent), Some(name)) if relative.components().next().is_some() => {
+            Ok(GitignoreMatcher::new(root).gitignored_children(parent, &[name])?[0])
         }
-        current.push(component);
-        // Deeper ignore files take precedence. Check each directory before
-        // descending: a negation cannot re-include an ignored parent directory.
-        let matched = matchers
-            .iter()
-            .rev()
-            .map(|matcher| matcher.matched(&current, true))
-            .find(|matched| !matched.is_none());
-        if matched.is_some_and(|matched| matched.is_ignore()) {
-            return Ok(true);
-        }
+        _ => Ok(false),
     }
-    Ok(false)
+}
+
+/// Applies the same rules as [`is_directory_gitignored`], but compiles each
+/// `.gitignore` file once. Create one per traversal so later edits are seen.
+pub struct GitignoreMatcher {
+    root: PathBuf,
+    ignore_files: HashMap<PathBuf, Option<Arc<Gitignore>>>,
+}
+
+impl GitignoreMatcher {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into(), ignore_files: HashMap::new() }
+    }
+
+    /// Return the child directory names of `parent` that are not gitignored.
+    pub fn unignored_child_directories(
+        &mut self,
+        parent: &Path,
+        names: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        if names.is_empty() {
+            return Ok(names);
+        }
+        let ignored = self.gitignored_children(parent, &names)?;
+        Ok(names
+            .into_iter()
+            .zip(ignored)
+            .filter(|(_, ignored)| !ignored)
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    fn gitignored_children(
+        &mut self,
+        parent: &Path,
+        names: &[impl AsRef<Path>],
+    ) -> Result<Vec<bool>, Error> {
+        let relative = parent
+            .strip_prefix(&self.root)
+            .map_err(|_| Error::InvalidArgument("Ignore target must be inside the root".into()))?;
+        let mut current = self.root.clone();
+        let mut matchers = Vec::new();
+        for component in relative.components() {
+            matchers.extend(self.ignore_file(&current)?);
+            current.push(component);
+            // Check each directory before descending: a negation cannot
+            // re-include an ignored parent directory.
+            if is_ignored(&matchers, &current) {
+                return Ok(vec![true; names.len()]);
+            }
+        }
+        matchers.extend(self.ignore_file(&current)?);
+        Ok(names.iter().map(|name| is_ignored(&matchers, &current.join(name))).collect())
+    }
+
+    fn ignore_file(&mut self, directory: &Path) -> Result<Option<Arc<Gitignore>>, Error> {
+        if let Some(matcher) = self.ignore_files.get(directory) {
+            return Ok(matcher.clone());
+        }
+        let ignore_file = directory.join(".gitignore");
+        let matcher = if ignore_file.is_file() {
+            let mut builder = GitignoreBuilder::new(directory);
+            let _ = builder.add(&ignore_file);
+            Some(Arc::new(builder.build()?))
+        } else {
+            None
+        };
+        self.ignore_files.insert(directory.to_path_buf(), matcher.clone());
+        Ok(matcher)
+    }
+}
+
+/// Deeper ignore files take precedence.
+fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
+    matchers
+        .iter()
+        .rev()
+        .map(|matcher| matcher.matched(directory, true))
+        .find(|matched| !matched.is_none())
+        .is_some_and(|matched| matched.is_ignore())
 }
 
 /// Find all TypeScript/JavaScript files in a directory, respecting gitignore
@@ -156,7 +225,31 @@ mod tests {
                 expected,
                 "root: {root_rules:?}, package: {package_rules:?}"
             );
+            // Warm the cache with the root before checking the package.
+            let mut matcher = GitignoreMatcher::new(temp.path());
+            matcher.unignored_child_directories(temp.path(), vec!["packages".into()]).unwrap();
+            assert_eq!(
+                matcher
+                    .unignored_child_directories(&package, vec![".vitest".into()])
+                    .unwrap()
+                    .is_empty(),
+                expected,
+                "batch root: {root_rules:?}, package: {package_rules:?}"
+            );
         }
+    }
+
+    #[test]
+    fn test_invalid_gitignore_lines_are_skipped() {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join(".gitignore"), "{a,b\n.vitest/\n").unwrap();
+        assert!(is_directory_gitignored(temp.path(), &temp.path().join(".vitest")).unwrap());
+        assert_eq!(
+            GitignoreMatcher::new(temp.path())
+                .unignored_child_directories(temp.path(), vec![".vitest".into(), "src".into()])
+                .unwrap(),
+            vec!["src".to_string()]
+        );
     }
 
     #[test]

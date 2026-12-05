@@ -120,7 +120,11 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     if let Some(version) = node {
         targets.push((
             format!("Node.js v{version}"),
-            vec![home.join("js_runtime").join("node").join(version).into_path_buf()],
+            vec![
+                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &version)
+                    .install_dir
+                    .into_path_buf(),
+            ],
         ));
     }
     if let Some((kind, version)) = package_manager {

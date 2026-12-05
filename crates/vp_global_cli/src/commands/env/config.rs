@@ -168,33 +168,39 @@ pub async fn delete_session_package_manager(kind: PackageManagerType) -> Result<
 /// 6. User default from config.json
 /// 7. Latest LTS version
 pub async fn resolve_version(cwd: &AbsolutePath) -> Result<VersionResolution, Error> {
-    // Session override via environment variable (set by `vp env use`)
+    if let Some(session) = resolve_session_version().await? {
+        return Ok(session);
+    }
+    resolve_version_from_files(cwd).await
+}
+
+/// Resolve the session override set by `vp env use`, if any.
+///
+/// The `VP_NODE_VERSION` env var takes precedence over the
+/// `.session-node-version` file, which `vp env use` writes for
+/// shell-wrapper-less environments.
+pub async fn resolve_session_version() -> Result<Option<VersionResolution>, Error> {
     if let Some(env_version) = vp_shared::EnvConfig::get().node_version.as_deref() {
         let env_version = env_version.trim();
         if !env_version.is_empty() {
             let version = resolve_version_alias(env_version, &NodeProvider::new()).await?;
-            return Ok(VersionResolution {
+            return Ok(Some(VersionResolution {
                 version,
                 source: VERSION_ENV_VAR.into(),
                 source_path: None,
                 project_root: None,
                 is_range: false,
-            });
+            }));
         }
     }
 
-    // Session override via file (written by `vp env use` for shell-wrapper-less environments)
-    if let Some(session_version) = read_session_version().await {
-        return Ok(VersionResolution {
-            version: session_version,
-            source: SESSION_VERSION_FILE.into(),
-            source_path: get_session_version_path().ok(),
-            project_root: None,
-            is_range: false,
-        });
-    }
-
-    resolve_version_from_files(cwd).await
+    Ok(read_session_version().await.map(|version| VersionResolution {
+        version,
+        source: SESSION_VERSION_FILE.into(),
+        source_path: get_session_version_path().ok(),
+        project_root: None,
+        is_range: false,
+    }))
 }
 
 /// Resolve the effective project-file Node.js version source.

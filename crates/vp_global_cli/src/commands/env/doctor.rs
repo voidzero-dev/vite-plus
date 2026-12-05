@@ -883,17 +883,11 @@ async fn check_current_resolution(
             print_check(" ", "Version", &style(&resolution.version).green().bright().to_string());
 
             // Check if Node.js is installed
-            let home_dir = vp_shared::EnvConfig::get()
-                .dirs
-                .data
-                .join("js_runtime")
-                .join("node")
-                .join(&resolution.version);
-
-            #[cfg(windows)]
-            let binary_path = home_dir.join("node.exe");
-            #[cfg(not(windows))]
-            let binary_path = home_dir.join("bin").join("node");
+            let binary_path = vp_js_runtime::JsRuntime::managed(
+                vp_js_runtime::JsRuntimeType::Node,
+                &resolution.version,
+            )
+            .get_binary_path();
 
             if tokio::fs::try_exists(&binary_path).await.unwrap_or(false) {
                 print_check(&style(output::CHECK).green().to_string(), "Node binary", "installed");

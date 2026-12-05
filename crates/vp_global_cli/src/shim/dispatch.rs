@@ -1279,36 +1279,15 @@ async fn env_forbidden_shim_error(tool: &str) -> Option<Error> {
 
 /// Resolve version with caching.
 pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveCacheEntry, String> {
-    // Fast-path: VP_NODE_VERSION env var set by `vp env use`
-    // Skip all disk I/O for cache when session override is active
-    if let Some(env_version) = vp_shared::EnvConfig::get().node_version.as_deref() {
-        let env_version = env_version.trim();
-        if !env_version.is_empty() {
-            let provider = vp_js_runtime::NodeProvider::new();
-            let version = config::resolve_version_alias(env_version, &provider)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(ResolveCacheEntry {
-                version,
-                source: config::VERSION_ENV_VAR.to_string(),
-                project_root: None,
-                resolved_at: cache::now_timestamp(),
-                version_file_mtime: 0,
-                source_path: None,
-                is_range: false,
-            });
-        }
-    }
-
-    // Fast-path: session version file written by `vp env use`
-    if let Some(session_version) = config::read_session_version().await {
+    // Fast-path: a session override from `vp env use` skips the cache entirely.
+    if let Some(session) = config::resolve_session_version().await.map_err(|e| e.to_string())? {
         return Ok(ResolveCacheEntry {
-            version: session_version,
-            source: config::SESSION_VERSION_FILE.to_string(),
+            version: session.version,
+            source: session.source.to_string(),
             project_root: None,
             resolved_at: cache::now_timestamp(),
             version_file_mtime: 0,
-            source_path: None,
+            source_path: session.source_path.map(|path| path.as_path().display().to_string()),
             is_range: false,
         });
     }
@@ -1379,24 +1358,15 @@ async fn cached_project_source_still_current(
         && entry.source_path.as_deref() == Some(current_source_path.as_str()))
 }
 
-/// Directory of the managed Node.js installation for `version`
-/// (`<DATA>/js_runtime/node/<version>`).
-fn node_install_dir(version: &str) -> AbsolutePathBuf {
-    vp_shared::EnvConfig::get().dirs.data.join("js_runtime").join("node").join(version)
-}
-
 /// Ensure Node.js is installed.
 ///
 /// Fails under `VP_ENV_FORBIDDEN=1`, even for a cached version. Callers that
 /// support it select the system Node.js before reaching this function.
 pub(crate) async fn ensure_installed(version: &str) -> Result<AbsolutePathBuf, String> {
     vp_js_runtime::ensure_managed_node_allowed().map_err(|error| error.to_string())?;
-    let home_dir = node_install_dir(version);
-
-    #[cfg(windows)]
-    let binary_path = home_dir.join("node.exe");
-    #[cfg(not(windows))]
-    let binary_path = home_dir.join("bin").join("node");
+    let binary_path =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+            .get_binary_path();
 
     // Check if already installed
     if binary_path.as_path().exists() {

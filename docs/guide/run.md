@@ -59,6 +59,17 @@ With [shell completion](/guide/env#shell-completion) enabled, press Tab after `v
 
 If the project defines that script or task, run it with `vp run <name>`. For example, with a `"dev": "astro dev"` script, `vp run dev` starts Astro, while `vp dev` ignores the script and starts Vite.
 
+## Passing Arguments
+
+Put runner options **before** the task name and task arguments **after** it:
+
+```bash
+vp run --dry-run build    # Preview the build without running it
+vp run test --runInBand   # Pass --runInBand to the Jest script above
+```
+
+Unlike [`vp create`](/guide/create#template-options), `vp run` does not need a `--` separator after the task name. If you write `vp run test -- --runInBand`, the script receives both `--` and `--runInBand`.
+
 ## Caching
 
 `package.json` scripts are not cached by default. Use `--cache` to enable caching:
