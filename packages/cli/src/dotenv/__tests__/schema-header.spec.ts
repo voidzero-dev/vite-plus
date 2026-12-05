@@ -4,9 +4,12 @@ import type { ModeCheck } from '../schema-header.ts';
 import {
   adoptViteSchemaHeader,
   currentEnvVariable,
+  itemsSensitiveByDefault,
   modeMismatchWarning,
+  removeExamplePlaceholder,
   servesClientApp,
   setsCurrentEnv,
+  typesFilePath,
 } from '../schema-header.ts';
 
 // The header that `varlock init` writes in a project with a package.json.
@@ -101,6 +104,93 @@ describe('adoptViteSchemaHeader', () => {
     expect(adoptViteSchemaHeader(`${INIT_SCHEMA}${INIT_ADDED_SECTION}`)).toBe(
       `${adoptViteSchemaHeader(INIT_SCHEMA)}${INIT_ADDED_SECTION}`,
     );
+  });
+});
+
+describe('removeExamplePlaceholder', () => {
+  it('removes the item that varlock init writes after the header', () => {
+    const schema = `# @defaultSensitive=false
+# ----------
+
+# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
+# @required @sensitive @example="example value"
+EXAMPLE_ITEM="delete me!"
+
+
+# @type=url
+API_URL=
+`;
+    expect(removeExamplePlaceholder(schema)).toBe(`# @defaultSensitive=false
+# ----------
+
+# @type=url
+API_URL=
+`);
+  });
+
+  it('keeps the decorators of the next item', () => {
+    expect(removeExamplePlaceholder(INIT_SCHEMA_FROM_EXAMPLE))
+      .toBe(`# Put local values in .env.local.
+# @defaultRequired=infer @defaultSensitive=false
+# @generateTsTypes(path=env.d.ts)
+
+# @sensitive
+DB_PASSWORD=
+`);
+  });
+
+  it('keeps an item that the user changed', () => {
+    const schema = `# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
+# @required @sensitive
+EXAMPLE_ITEM="real value"
+`;
+    expect(removeExamplePlaceholder(schema)).toBe(schema);
+  });
+});
+
+describe('typesFilePath', () => {
+  it('reads the path of @generateTsTypes', () => {
+    expect(typesFilePath(INIT_SCHEMA)).toBe('env.d.ts');
+    expect(
+      typesFilePath("# @generateTsTypes(path='src/env.d.ts', importMetaEnv=none)\n# ---\nA=\n"),
+    ).toBe('src/env.d.ts');
+    expect(
+      typesFilePath('# @generateTsTypes(importMetaEnv=none, path="types/env.d.ts")\n\nA=\n'),
+    ).toBe('types/env.d.ts');
+  });
+
+  it('is undefined without the decorator in the header', () => {
+    expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
+    expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
+  });
+});
+
+describe('itemsSensitiveByDefault', () => {
+  it('lists the items without the prefix and without their own sensitivity', () => {
+    const schema = `# @defaultSensitive=inferFromPrefix('VITE_')
+# ---
+
+# @type=url
+VITE_API_URL=
+# @type=port
+API_PORT=
+HOST=localhost
+# @sensitive
+STRIPE_SECRET_KEY=
+# @public
+APP_NAME=demo
+LOG_LEVEL=info # @public
+
+# items added to schema by \`varlock init\`
+# ---
+# @type=url
+DATABASE_URL=
+`;
+    expect(itemsSensitiveByDefault(schema, 'VITE_')).toEqual(['API_PORT', 'HOST', 'DATABASE_URL']);
+  });
+
+  it('does not take a comment block that a blank line separates as decorators', () => {
+    expect(itemsSensitiveByDefault('# @public\n\nA=1\n', 'VITE_')).toEqual(['A']);
   });
 });
 

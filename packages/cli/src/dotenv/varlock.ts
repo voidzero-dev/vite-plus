@@ -202,19 +202,41 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
 }
 
 /**
+ * The files that varlock loaded, from the `sources` of the `json-full` graph.
+ * varlock lists them with the highest priority first, so they are reversed
+ * into load order: `.env.schema`, `.env`, `.env.local`, `.env.[env]`, and
+ * `.env.[env].local`.
+ */
+function loadedFiles(graph: JsonObject): Array<string> {
+  const sources = graph.sources;
+  if (!Array.isArray(sources)) {
+    return [];
+  }
+  return sources
+    .filter(isObjectValue)
+    .filter((source) => source.enabled !== false)
+    .map((source) => source.path)
+    .filter((file): file is string => typeof file === 'string')
+    .toReversed();
+}
+
+/**
  * The pass line of `vp dotenv check`, from the `json-full` graph: the number
- * of config items, and how many of them have a value. A schema can declare
- * optional items that no file sets, so the two numbers can differ.
+ * of config items, how many of them have a value, and the files that varlock
+ * loaded, which show the environment that the check covered. A schema can
+ * declare optional items that no file sets, so the two numbers can differ.
  */
 export function formatCheckPassMessage(graph: JsonObject | undefined): string {
   const config = graph?.config;
-  if (!isObjectValue(config)) {
+  if (!graph || !isObjectValue(config)) {
     return 'Found no errors in the env config';
   }
   const items = Object.values(config);
   const withValue = items.filter((item) => isObjectValue(item) && item.value !== undefined).length;
   const count = `${items.length} config ${items.length === 1 ? 'item' : 'items'}`;
-  return `Found no errors in ${count} (${withValue} ${withValue === 1 ? 'has' : 'have'} a value)`;
+  const message = `Found no errors in ${count} (${withValue} ${withValue === 1 ? 'has' : 'have'} a value)`;
+  const files = loadedFiles(graph);
+  return files.length > 0 ? `${message}, loaded from ${files.join(', ')}` : message;
 }
 
 /** Walk up from `start` to the directory whose `package.json` has `name`. */
