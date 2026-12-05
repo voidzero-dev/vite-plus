@@ -166,7 +166,7 @@ catalogs:
   default:
     '@clack/core':
       specifier: ^1.5.1
-      version: 1.5.1
+      version: 1.6.0
     '@cloudflare/oxlint-config':
       specifier: ^0.2.0
       version: 0.2.0
@@ -252,8 +252,8 @@ catalogs:
       specifier: 5.1.2
       version: 5.1.2
     bingo:
-      specifier: ^0.16.0
-      version: 0.16.0
+      specifier: ^0.17.0
+      version: 0.17.2
     cac:
       specifier: ^7.1.0
       version: 7.1.1
@@ -525,7 +525,7 @@ importers:
         version: 0.2.0
       bingo:
         specifier: 'catalog:'
-        version: 0.16.0(zod@4.6.7)
+        version: 0.17.2(zod@4.6.7)
       cac:
         specifier: 'catalog:'
         version: 7.1.1
@@ -746,7 +746,7 @@ importers:
     dependencies:
       '@clack/core':
         specifier: 'catalog:'
-        version: 1.5.1
+        version: 1.6.0
       picocolors:
         specifier: ^1.0.0
         version: 1.1.1
@@ -1319,15 +1319,13 @@ packages:
   '@bufbuild/protobuf@2.10.1':
     resolution: {integrity: sha512-ckS3+vyJb5qGpEYv/s1OebUHDi/xSNtfgw1wqKZo7MR9F2z+qXr0q5XagafAG/9O0QPVIUfST0smluYSTpYFkg==}
 
-  '@clack/core@0.5.0':
-    resolution: {integrity: sha512-p3y0FIOwaYRUPRcMO7+dlmLh8PSRcrjuTndsiA0WAFbWES0mLZlrjVoBRZ9DzkPFJZG6KGkJmoEAY0ZcVWTkow==}
-
-  '@clack/core@1.5.1':
-    resolution: {integrity: sha512-iHTrHA8MtVuLl2TfZySmcKv1qO2PoyC9Z7pfSDozEuV5vtY3/wcOPKJXlqJ5Oq2Cx5DDGQGAMVx6HZfRRoVEbQ==}
+  '@clack/core@1.6.0':
+    resolution: {integrity: sha512-4GZynIB2IIe431odxesswvWTCP6orvqd6e2b07b3VFWBQRqUqIHc/EPIZwFoKS692QBp+ooPuXKaJV8g4kXuYA==}
     engines: {node: '>= 20.12.0'}
 
-  '@clack/prompts@0.11.0':
-    resolution: {integrity: sha512-pMN5FcrEw9hUkZA4f+zLlzivQSeQf5dRGJjSUbvVYDLvpKCdQx5OaknvKzgbtXOizhP+SJJJjqEbOe55uKKfAw==}
+  '@clack/prompts@1.9.0':
+    resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
+    engines: {node: '>= 20.12.0'}
 
   '@cloudflare/oxlint-config@0.2.0':
     resolution: {integrity: sha512-HENc8yIzCuIPvUyQbX47UKv2kgA26iZt1XRsrlQXayJG6cWmBNlnHXfPy7oNCghqWpTBcbFRdGwsHd1Ahe3zhw==}
@@ -2451,6 +2449,9 @@ packages:
 
   '@octokit/types@16.0.0':
     resolution: {integrity: sha512-sKq+9r1Mm4efXW1FCk7hFSeJo4QKreL/tTbR0rz/qx/r1Oa2VV83LTA/H/MuCOX7uCIJmQVRKBcbmWoySjAnSg==}
+
+  '@octokit/types@18.0.0':
+    resolution: {integrity: sha512-l6bAF43PNxkJp6g+W4PjoUSSkxHomXw2nOum5CTftJz1NlV3vu93NImgOYtLf6CbBUb5j+fiuzW0PPQ5JTSvZA==}
 
   '@octokit/webhooks-methods@6.0.0':
     resolution: {integrity: sha512-MFlzzoDJVw/GcbfzVC1RLR36QqkTLUf79vLVO3D+xn7r0QgxnFoLZgtrzxiQErAjFUOdH6fas2KeQJ1yr/qaXQ==}
@@ -4410,20 +4411,20 @@ packages:
     resolution: {integrity: sha512-Ceh+7ox5qe7LJuLHoY0feh3pHuUDHAcRUeyL2VYghZwfpkNIy/+8Ocg0a3UuSoYzavmylwuLWQOf3hl0jjMMIw==}
     engines: {node: '>=8'}
 
-  bingo-fs@0.8.0:
-    resolution: {integrity: sha512-BD599QRKnwHCKw09HFIEeQI6/V8UJoC/HkVvokYcAm4QDJxKxjuuPdECEKpVcaQA1b8r1DKv+ji7Yw7TUZZsRQ==}
+  bingo-fs@0.9.0:
+    resolution: {integrity: sha512-4l32oqua0XqtaodGulvfHTOi/9MxxZQQGYA5tMsnjpAg4PXMQX868g+PpUQAaG/q74P1+YRGXz0r7TB6mtjmNw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo-requests@0.7.0:
-    resolution: {integrity: sha512-bHxA0c0rsaaA0xGxH0uSAR6W+/JaJia1f+FjVDnTqaAgiB6vUSF7H5X1f1pIkBdXV7yAAjM+6O1tDDP6vP5B6Q==}
+  bingo-requests@0.8.0:
+    resolution: {integrity: sha512-p0Y6WPRUdSrNAYPhdF+hr7FgaP4EbIhllA36uh1azHylzMVsPg9Ae+5FubjfSKbIL8ngJs1BL9irC3cMGigBzQ==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo-systems@0.9.0:
-    resolution: {integrity: sha512-iyfk4it7qFE9neRJFp5/qpuf2KWw1Bppke9oevECXQGquGVIJhwmKt28cLyru5avd7OLO4gVD2T/m+q1IGEBlQ==}
+  bingo-systems@0.10.1:
+    resolution: {integrity: sha512-ZOJWjn9Eu8lFd4mf1926IxTnuv/JKSp/zVOXt9Q3mlaq2nCnUrj7i+mmIJ4kW5AHw748/TiDbU3N0LaF9gb6XA==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo@0.16.0:
-    resolution: {integrity: sha512-JGWvr+cEA9g3F11Oubmmuot9kwkzMHqNJd6Wh3wiEWgIbRy1/X3FOWqEnF0mLf45mjeqIkKlUpiKDdZtgRhPnQ==}
+  bingo@0.17.2:
+    resolution: {integrity: sha512-pEq/hlgUl3WFId7Z1ifNGyuUbDz8pUREVek2fDUZoFN4qnDBjG0wn857JvatchA6bSfKG/+e32uyU8/nko0qvw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
@@ -5785,9 +5786,9 @@ packages:
     resolution: {integrity: sha512-dBpDMdxv9Irdq66304OLfEmQ9tbNRFnFTuZiLo+bD+r332bBmMJ8GBLXklIXXgxd3+v9+KUnZaUR5PJMa75Gsg==}
     engines: {node: '>= 0.4.0'}
 
-  new-github-repository@0.2.5:
-    resolution: {integrity: sha512-fisCiZGjLn8LwivoYKZInqZZcJAeWrpV3e5ySEJ7OKFefDtct9OmpjVpPlVyCrXF12Z6+BCcaukB7v80jxAmww==}
-    engines: {node: '>=18.3.0'}
+  new-github-repository@0.3.1:
+    resolution: {integrity: sha512-LLJ5xlxSIZfLbLAtJDFuHL5gN3UkQf2ILsLsg8KNRDCyPWNHsOLny0EDv+ySreBlZ3lBK7kL15zUVQ8P2chlCg==}
+    engines: {node: '>=22.0.0'}
 
   node-addon-api@7.1.1:
     resolution: {integrity: sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ==}
@@ -7330,21 +7331,18 @@ snapshots:
 
   '@bufbuild/protobuf@2.10.1': {}
 
-  '@clack/core@0.5.0':
+  '@clack/core@1.6.0':
     dependencies:
-      picocolors: 1.1.1
-      sisteransi: 1.0.5
-
-  '@clack/core@1.5.1':
-    dependencies:
+      fast-string-width: 3.0.2
       fast-wrap-ansi: 0.2.0
-      sisteransi: 1.0.5
+      sisteransi: 2.0.0
 
-  '@clack/prompts@0.11.0':
+  '@clack/prompts@1.9.0':
     dependencies:
-      '@clack/core': 0.5.0
-      picocolors: 1.1.1
-      sisteransi: 1.0.5
+      '@clack/core': 1.6.0
+      fast-string-width: 3.0.2
+      fast-wrap-ansi: 0.2.0
+      sisteransi: 2.0.0
 
   '@cloudflare/oxlint-config@0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.96.0(vite-plus@packages+cli))(tsrs@7.1.0-beta.tsrs9)(vite-plus@packages+cli)':
     dependencies:
@@ -8458,6 +8456,10 @@ snapshots:
   '@octokit/types@16.0.0':
     dependencies:
       '@octokit/openapi-types': 27.0.0
+
+  '@octokit/types@18.0.0':
+    dependencies:
+      '@octokit/openapi-types': 29.0.1
 
   '@octokit/webhooks-methods@6.0.0': {}
 
@@ -9888,33 +9890,33 @@ snapshots:
 
   binary-extensions@2.3.0: {}
 
-  bingo-fs@0.8.0: {}
+  bingo-fs@0.9.0: {}
 
-  bingo-requests@0.7.0:
+  bingo-requests@0.8.0:
     dependencies:
-      '@octokit/types': 16.0.0
+      '@octokit/types': 18.0.0
 
-  bingo-systems@0.9.0:
+  bingo-systems@0.10.1:
     dependencies:
-      bingo-fs: 0.8.0
+      bingo-fs: 0.9.0
       execa: 10.2.1
       get-github-auth-token: 0.2.0
       octokit: 5.0.5
 
-  bingo@0.16.0(zod@4.6.7):
+  bingo@0.17.2(zod@4.6.7):
     dependencies:
-      '@clack/prompts': 0.11.0
+      '@clack/prompts': 1.9.0
       all-properties-lazy: 0.1.0
-      bingo-fs: 0.8.0
-      bingo-requests: 0.7.0
-      bingo-systems: 0.9.0
+      bingo-fs: 0.9.0
+      bingo-requests: 0.8.0
+      bingo-systems: 0.10.1
       cached-factory: 0.3.0
       call-id: 0.1.0
       get-github-auth-token: 0.2.0
       git-url-parse: 16.1.0
       hash-object: 5.1.0
       hosted-git-info: 10.1.1
-      new-github-repository: 0.2.5
+      new-github-repository: 0.3.1
       read-package-up: 12.0.0
       read-pkg: 10.1.0
       slugify: 1.6.9
@@ -11269,7 +11271,7 @@ snapshots:
 
   netmask@2.0.2: {}
 
-  new-github-repository@0.2.5:
+  new-github-repository@0.3.1:
     dependencies:
       '@octokit/openapi-types': 29.0.1
       octokit: 5.0.5
