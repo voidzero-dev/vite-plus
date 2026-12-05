@@ -1162,6 +1162,9 @@ mod tests {
             ". ~/.vite-plus/env # added by hand",
             "if [ -f ~/.vite-plus/env ]; then . ~/.vite-plus/env; fi",
             "{ . \"$HOME/.vite-plus/env\"; }",
+            // Redirections that duplicate file descriptors stay on the command.
+            ". \"$HOME/.vite-plus/env\" >/dev/null 2>&1",
+            ". \"$HOME/.vite-plus/env\" &>/dev/null",
         ] {
             let content = vt_str::format!("# existing\n{line}\nexport A=1\n");
             let result = remove_vite_plus_lines(&content, &matcher, &POSIX);
@@ -1202,18 +1205,61 @@ mod tests {
             // Other commands on the line.
             "export FOO=1; . \"$HOME/.vite-plus/env\"\n",
             "[ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\" || echo missing\n",
+            ". \"$HOME/.vite-plus/env\" >/dev/null 2>&1 && echo loaded\n",
+            ". \"$HOME/.vite-plus/env\" 2>&1 & echo loaded\n",
             // Part of a block that opens or closes on another line.
             "if [ -f \"$HOME/.vite-plus/env\" ]\nthen . \"$HOME/.vite-plus/env\"\nfi\n",
             "if [ -f \"$HOME/.vite-plus/env\" ]; then . \"$HOME/.vite-plus/env\"\nfi\n",
+            "if [ -f \"${HOME}/.vite-plus/env\" ]; then\n  . \"${HOME}/.vite-plus/env\"\nfi\n",
+            "load_vp() {\n  . \"$HOME/.vite-plus/env\"\n}\n",
             // A command that continues on the next line.
             "[ -f \"$HOME/.vite-plus/env\" ] &&\n  . \"$HOME/.vite-plus/env\"\n",
+            "[ -f \"$HOME/.vite-plus/env\" ] &&\n  # Load Vite+\n  . \"${HOME}/.vite-plus/env\"\n\
+             export EDITOR=vim\n",
+            "[ -f \"$HOME/.vite-plus/env\" ] ||\n\n  . \"$HOME/.vite-plus/env\"\n",
             ". \"$HOME/.vite-plus/env\" \\\n  && echo loaded\n",
             ". \\\n  \"$HOME/.vite-plus/env\"\n",
             // A variable that an earlier line sets.
             "vp_env=\"$HOME/.vite-plus/env\"\n. \"$vp_env\"\n",
         ] {
             let result = remove_vite_plus_lines(content, &matcher, &POSIX);
-            assert_eq!(&*result, content);
+            assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_keeps_fish_and_nushell_blocks() {
+        let matcher = default_source_matcher();
+        for (profile, content) in [
+            (&FISH, "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n"),
+            (&FISH, "function vp_env\n  source ~/.vite-plus/env.fish\nend\n"),
+            (&NUSHELL, "if true {\n  source '~/.vite-plus/env.nu'\n}\n"),
+        ] {
+            let result = remove_vite_plus_lines(content, &matcher, profile);
+            assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_after_a_closed_block() {
+        let matcher = default_source_matcher();
+        for (profile, block, line) in [
+            (&POSIX, "if [ -n \"$PS1\" ]; then\n  :\nfi\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&POSIX, "for f in a b; do\n  echo \"$f\"\ndone\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (
+                &FISH,
+                "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n",
+                "source ~/.vite-plus/env.fish\n",
+            ),
+            (
+                &NUSHELL,
+                "$env.config = {\n  show_banner: false\n}\n",
+                "source '~/.vite-plus/env.nu'\n",
+            ),
+        ] {
+            let content = vt_str::format!("{block}{line}");
+            let result = remove_vite_plus_lines(&content, &matcher, profile);
+            assert_eq!(&*result, block, "kept: {line:?}");
         }
     }
 
