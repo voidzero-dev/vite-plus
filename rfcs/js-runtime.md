@@ -104,8 +104,9 @@ pub enum HashVerification {
 
 /// PGP signature verification details for a SHASUMS file.
 pub struct ShasumsSignature {
-    pub url: Str,       // clearsigned SHASUMS256.txt.asc
-    pub required: bool, // mandatory for the official source; best-effort for mirrors
+    pub url: Str,          // clearsigned SHASUMS256.txt.asc
+    pub detached_url: Str, // SHASUMS256.txt.sig, tried when the .asc download fails
+    pub required: bool,    // mandatory for the official source; best-effort for mirrors
 }
 
 /// Information needed to download a runtime
@@ -472,7 +473,9 @@ The implementation verifies both authenticity and integrity automatically:
 3. After downloading the archive, verify it against the expected hash
 4. Fail with error if the signature is invalid or the hash doesn't match
 
-Signature verification is mandatory for the official `nodejs.org` source. The
+Signature verification is mandatory for the official `nodejs.org` source. If
+the `.asc` download fails there, the implementation verifies the detached
+`SHASUMS256.txt.sig` over `SHASUMS256.txt` instead. The
 unofficial musl builds and custom mirrors that publish only `SHASUMS256.txt`
 fall back to hash-only verification (`signature: None`, or best-effort when the
 `.asc` is absent).

@@ -270,6 +270,32 @@ pub async fn download_text(url: &str) -> Result<String, Error> {
     Ok(content)
 }
 
+/// Download the exact response bytes from a URL with retry logic.
+///
+/// Use this for binary content, such as a detached PGP signature, and for data
+/// that a signature covers byte for byte. [`download_text`] decodes the body
+/// and replaces invalid UTF-8, which changes those bytes.
+pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
+    let client = vp_shared::shared_http_client()?;
+
+    tracing::debug!("Downloading bytes from {}", vp_shared::redact_url_credentials(url));
+
+    let content = (|| async { client.get(url).send().await?.error_for_status()?.bytes().await })
+        .retry(
+            ExponentialBuilder::default()
+                .with_jitter()
+                .with_min_delay(Duration::from_millis(500))
+                .with_max_times(3),
+        )
+        .await
+        .map_err(|e| Error::DownloadFailed {
+            url: vp_shared::redact_url_credentials(url),
+            reason: vp_shared::format_error_chain(&e).into(),
+        })?;
+
+    Ok(content.to_vec())
+}
+
 /// Fetch JSON with conditional request support.
 ///
 /// If `if_none_match` is provided, sends `If-None-Match` header for conditional request.
