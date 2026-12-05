@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import type { ResolvedConfig } from 'vite/pack';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,7 +10,6 @@ import {
   readIsolatedDeclarations,
   selectDtsGenerator,
   TSRS_EXPERIMENTAL_WARNING,
-  typeScriptSupportsTsgoDeclarations,
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from '../pack-dts.js';
@@ -42,16 +40,10 @@ afterEach(() => {
   }
 });
 
-function environment(
-  typescriptPath?: string,
-  overrides: Partial<DtsGeneratorEnvironment> = {},
-): DtsGeneratorEnvironment {
+function environment(typescriptPath?: string): DtsGeneratorEnvironment {
   return {
     resolveTypeScript: () => typescriptPath,
-    resolveProjectTypeScript: () => undefined,
-    supportsTsgoDeclarations: () => false,
     tsrsModuleUrl: () => TSRS_URL,
-    ...overrides,
   };
 }
 
@@ -140,128 +132,6 @@ describe('selectDtsGenerator', () => {
       kind: 'explicit-tsrs',
       dts: { generator: 'tsrs', tsrs: { moduleUrl: TSRS_URL } },
       bundled: true,
-    });
-  });
-
-  it("points an explicit tsgo generator at the project's typescript when only it supports declarations", () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const projectTypeScript = path.join(cwd, 'node_modules', 'typescript', 'lib', 'main.js');
-    const dts: DtsOptions = { generator: 'tsgo' };
-
-    const selection = selectDtsGenerator(
-      config(cwd, dts),
-      environment('/root/typescript/lib/main.js', {
-        resolveProjectTypeScript: (dir) => (dir === cwd ? projectTypeScript : undefined),
-        supportsTsgoDeclarations: (typescriptPath) => typescriptPath === projectTypeScript,
-      }),
-    );
-
-    expect(selection).toEqual({
-      kind: 'unchanged',
-      dts: { generator: 'tsgo', tsgo: { moduleUrl: pathToFileURL(projectTypeScript).href } },
-    });
-    expect(dts).toEqual({ generator: 'tsgo' });
-  });
-
-  it('injects a project typescript that the core instance cannot resolve at all', () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const projectTypeScript = path.join(cwd, 'node_modules', 'typescript', 'lib', 'main.js');
-    const dts: DtsOptions = { generator: 'tsgo' };
-
-    expect(
-      selectDtsGenerator(
-        config(cwd, dts),
-        environment(undefined, {
-          resolveProjectTypeScript: (dir) => (dir === cwd ? projectTypeScript : undefined),
-          supportsTsgoDeclarations: () => true,
-        }),
-      ),
-    ).toEqual({
-      kind: 'unchanged',
-      dts: { generator: 'tsgo', tsgo: { moduleUrl: pathToFileURL(projectTypeScript).href } },
-    });
-  });
-
-  it('keeps the core typescript when it supports declarations', () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const coreTypeScript = '/root/typescript/lib/main.js';
-    const dts: DtsOptions = { generator: 'tsgo' };
-
-    expect(
-      selectDtsGenerator(
-        config(cwd, dts),
-        environment(coreTypeScript, {
-          resolveProjectTypeScript: () => path.join(cwd, 'node_modules', 'typescript', 'main.js'),
-          supportsTsgoDeclarations: () => true,
-        }),
-      ),
-    ).toEqual({ kind: 'unchanged', dts });
-  });
-
-  it('keeps the config when the project typescript does not support declarations', () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const dts: DtsOptions = { generator: 'tsgo' };
-
-    expect(
-      selectDtsGenerator(
-        config(cwd, dts),
-        environment('/root/typescript/lib/main.js', {
-          resolveProjectTypeScript: () => path.join(cwd, 'node_modules', 'typescript', 'main.js'),
-          supportsTsgoDeclarations: () => false,
-        }),
-      ),
-    ).toEqual({ kind: 'unchanged', dts });
-  });
-
-  it('keeps the config when the project has no typescript', () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const dts: DtsOptions = { generator: 'tsgo' };
-
-    expect(
-      selectDtsGenerator(config(cwd, dts), environment('/root/typescript/lib/main.js')),
-    ).toEqual({ kind: 'unchanged', dts });
-  });
-
-  it('keeps a user tsgo moduleUrl', () => {
-    const cwd = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const dts: DtsOptions = {
-      generator: 'tsgo',
-      tsgo: { moduleUrl: 'file:///custom/typescript.js' },
-    };
-
-    expect(
-      selectDtsGenerator(
-        config(cwd, dts),
-        environment('/root/typescript/lib/main.js', {
-          resolveProjectTypeScript: () => path.join(cwd, 'node_modules', 'typescript', 'main.js'),
-          supportsTsgoDeclarations: () => true,
-        }),
-      ),
-    ).toEqual({ kind: 'unchanged', dts });
-  });
-
-  it('resolves the project typescript from dts.cwd', () => {
-    const root = createProject({ 'tsconfig.json': PLAIN_TSCONFIG });
-    const packageDir = path.join(root, 'packages', 'model');
-    fs.mkdirSync(packageDir, { recursive: true });
-    const projectTypeScript = path.join(packageDir, 'node_modules', 'typescript', 'lib', 'main.js');
-    const dts: DtsOptions = { generator: 'tsgo', cwd: packageDir };
-
-    expect(
-      selectDtsGenerator(
-        config(root, dts),
-        environment('/root/typescript/lib/main.js', {
-          resolveProjectTypeScript: (dir) => (dir === packageDir ? projectTypeScript : undefined),
-          supportsTsgoDeclarations: (typescriptPath) => typescriptPath === projectTypeScript,
-        }),
-      ),
-    ).toEqual({
-      kind: 'unchanged',
-      dts: {
-        generator: 'tsgo',
-        cwd: packageDir,
-        tsgo: { moduleUrl: pathToFileURL(projectTypeScript).href },
-      },
     });
   });
 
@@ -469,60 +339,5 @@ describe('warning suppression', () => {
     expect(suppress('custom')).toBe(true);
     expect(suppress(TSRS_NOTICE)).toBe(true);
     expect(suppress('other')).toBe(false);
-  });
-});
-
-describe('typeScriptSupportsTsgoDeclarations', () => {
-  function typescriptPackage(cwd: string, files: Record<string, string>): string {
-    const dir = path.join(cwd, 'node_modules', 'typescript');
-    fs.mkdirSync(dir, { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      fs.writeFileSync(path.join(dir, name), content);
-    }
-    return path.join(dir, 'package.json');
-  }
-
-  it('accepts a TypeScript 7.1-style API module', () => {
-    const cwd = createProject({});
-    const packageJsonPath = typescriptPackage(cwd, {
-      'package.json': JSON.stringify({
-        name: 'typescript',
-        version: '7.1.0-beta',
-        exports: { '.': './index.js', './async': './async.js' },
-      }),
-      'index.js': 'exports.Program = require("./async.js").Program;',
-      'async.js': 'class Program { getDeclarationEmit() {} }\nexports.Program = Program;',
-    });
-
-    expect(typeScriptSupportsTsgoDeclarations(packageJsonPath)).toBe(true);
-  });
-
-  it('rejects a classic compiler without the async API export', () => {
-    const cwd = createProject({});
-    const packageJsonPath = typescriptPackage(cwd, {
-      'package.json': JSON.stringify({
-        name: 'typescript',
-        version: '6.0.3',
-        main: './index.js',
-      }),
-      'index.js': 'exports.Program = function Program() {};',
-    });
-
-    expect(typeScriptSupportsTsgoDeclarations(packageJsonPath)).toBe(false);
-  });
-
-  it('rejects a CLI-only TypeScript 7.0 without the declaration API', () => {
-    const cwd = createProject({});
-    const packageJsonPath = typescriptPackage(cwd, {
-      'package.json': JSON.stringify({
-        name: 'typescript',
-        version: '7.0.2',
-        exports: { '.': './index.js', './async': './async.js' },
-      }),
-      'index.js': 'exports.Program = require("./async.js").Program;',
-      'async.js': 'class Program {}\nexports.Program = Program;',
-    });
-
-    expect(typeScriptSupportsTsgoDeclarations(packageJsonPath)).toBe(false);
   });
 });
