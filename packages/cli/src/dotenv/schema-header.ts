@@ -99,6 +99,63 @@ export function adoptViteSchemaHeader(
   return adopted + schema.slice(header.length);
 }
 
+// The placeholder item that `varlock init` always writes after the header,
+// with the blank lines after it.
+const EXAMPLE_PLACEHOLDER =
+  /^# example env variable injected by `varlock init`[^\n]*\n#[^\n]*\nEXAMPLE_ITEM="delete me!"[ \t]*\r?\n(?:[ \t]*\r?\n)*/m;
+
+/** Remove the `EXAMPLE_ITEM` placeholder that `varlock init` writes, when it is unchanged. */
+export function removeExamplePlaceholder(schema: string): string {
+  return schema.replace(EXAMPLE_PLACEHOLDER, '');
+}
+
+const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s)]+))/;
+
+/** The file that `@generateTsTypes(path=...)` in the header writes, if any. */
+export function typesFilePath(schema: string): string | undefined {
+  const header = schemaHeader(schema);
+  const args = header === undefined ? undefined : TS_TYPES_DECORATOR.exec(header)?.[1];
+  const match = args === undefined ? undefined : TYPES_PATH_ARGUMENT.exec(args);
+  return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+}
+
+const ITEM_LINE = /^([A-Za-z_][\w.-]*)[ \t]*=/;
+const SENSITIVITY_DECORATOR = /@(?:sensitive|public)\b/;
+
+/**
+ * The items that `@defaultSensitive=inferFromPrefix(prefix)` makes sensitive:
+ * those without the prefix that set neither `@sensitive` nor `@public`. The
+ * decorators of an item are the comment lines directly above it and a comment
+ * after its value.
+ */
+export function itemsSensitiveByDefault(schema: string, prefix: string): Array<string> {
+  const header = findHeader(schema);
+  const lines = schema.slice(header?.end ?? 0).split('\n');
+  const items: Array<string> = [];
+  let decorators = '';
+  for (const line of lines) {
+    if (BLANK_LINE.test(line) || DIVIDER_LINE.test(line)) {
+      decorators = '';
+      continue;
+    }
+    if (line.startsWith('#')) {
+      decorators += `${line}\n`;
+      continue;
+    }
+    const key = ITEM_LINE.exec(line)?.[1];
+    if (
+      key !== undefined &&
+      !key.startsWith(prefix) &&
+      !SENSITIVITY_DECORATOR.test(decorators) &&
+      !SENSITIVITY_DECORATOR.test(line)
+    ) {
+      items.push(key);
+    }
+    decorators = '';
+  }
+  return items;
+}
+
 // A Vite command that serves or builds a client app, as in `vp build`,
 // `vite build`, or `vite` with options or a root. Not `vp run build`, which
 // names a task, or `vite-node` and `vitepress`.
