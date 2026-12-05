@@ -12,9 +12,11 @@ import {
   findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
+  moveVarlockToDependencies,
   parseLoadOutput,
   renderMaskedValues,
   supportedVarlockRange,
+  varlockDependencyField,
   varlockVersionWarning,
   withVarlockDefaults,
 } from '../varlock.ts';
@@ -273,5 +275,46 @@ describe('varlockVersionWarning', () => {
       /^varlock 1\.24\.0 is installed, but this version of Vite\+ supports varlock \^1\.25\.0\./,
     );
     expect(varlockVersionWarning('2.0.0', '^1.25.0')).toContain('varlock 2.0.0');
+  });
+});
+
+describe('varlock dependency field', () => {
+  it('finds the field that lists varlock, dependencies first', () => {
+    expect(varlockDependencyField({ name: 'app' })).toBeUndefined();
+    expect(varlockDependencyField({ devDependencies: { varlock: '^1.25.0' } })).toBe(
+      'devDependencies',
+    );
+    expect(
+      varlockDependencyField({
+        dependencies: { varlock: '^1.25.0' },
+        devDependencies: { varlock: '^1.25.0' },
+      }),
+    ).toBe('dependencies');
+  });
+
+  it('moves varlock to dependencies with its range, and keeps the key order', () => {
+    const moved = moveVarlockToDependencies(
+      {
+        name: 'app',
+        dependencies: { zod: '^4.0.0', react: '^19.0.0' },
+        devDependencies: { varlock: '~1.25.0', vite: '^8.0.0' },
+      },
+      'devDependencies',
+    );
+    expect(moved).toEqual({
+      name: 'app',
+      dependencies: { react: '^19.0.0', varlock: '~1.25.0', zod: '^4.0.0' },
+      devDependencies: { vite: '^8.0.0' },
+    });
+    expect(Object.keys(moved)).toEqual(['name', 'dependencies', 'devDependencies']);
+  });
+
+  it('puts a new dependencies field where the emptied field was', () => {
+    const moved = moveVarlockToDependencies(
+      { name: 'app', devDependencies: { varlock: '^1.25.0' }, scripts: {} },
+      'devDependencies',
+    );
+    expect(Object.keys(moved)).toEqual(['name', 'dependencies', 'scripts']);
+    expect(moved.dependencies).toEqual({ varlock: '^1.25.0' });
   });
 });
