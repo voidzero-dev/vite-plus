@@ -83,3 +83,85 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names the CSS settings that Lightning CSS does not apply, and not `esbuild.drop`", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "retry_after_tsup_abort"
+vp = "global"
+comment = "An inline tsup config stops the migration after the esbuild prompt. The retry must still see the esbuild minification."
+steps = [
+  { argv = ["vpt", "cp", "package.json", "package.json.orig"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.tsup", "^8.5.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "tsup", '{"entry":["src/index.ts"]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the inline tsup config stops the migration", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the stopped migration does not change the config", continue-on-failure = true },
+  { argv = ["vpt", "cp", "package.json.orig", "package.json"], comment = "the user removes tsup", snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the retry switches the minifiers and warns about `esbuild.drop`", continue-on-failure = true },
+]
+
+[[case]]
+name = "supported_setting"
+vp = "global"
+comment = "esbuild applies `esbuild.supported` when it minifies, so the setting limits the output syntax."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { supported: { 'optional-chain': false } },\n  build: { minify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.supported` and points to `build.target`", continue-on-failure = true },
+]
+
+[[case]]
+name = "commonjs_inherited_client_build"
+vp = "global"
+comment = "A CommonJS config. The client build inherits `build`, which the migration cannot edit. The SSR build sets its own minifier."
+steps = [
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", "const commonBuild = { minify: 'esbuild' };\n\nmodule.exports = {\n  build: commonBuild,\n  environments: { ssr: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the CommonJS config and warns about the client build", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.cjs"], comment = "only the SSR literal changes", continue-on-failure = true },
+]
+
+[[case]]
+name = "commonjs_define_config"
+vp = "global"
+comment = "A CommonJS config that calls `defineConfig` from `require('vite')`."
+steps = [
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", "const { defineConfig } = require('vite');\n\nmodule.exports = defineConfig({\n  build: { minify: 'esbuild' },\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the CommonJS config and warns about the esbuild minifier", continue-on-failure = true },
+]
+
+[[case]]
+name = "environment_override"
+vp = "global"
+comment = "The client environment sets its own minifier from a variable. The top-level literal changes."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const clientBuild = { minify: 'esbuild' };\n\nexport default {\n  build: { minify: 'esbuild' },\n  environments: { client: { build: clientBuild } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `environments.client.build.minify`", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "only the top-level literal changes", continue-on-failure = true },
+]
+
+[[case]]
+name = "workspace_app_first"
+vp = "global"
+comment = "The `app` package spreads the config of the `shared` package. The migration visits `app` first, before it switches `shared`."
+steps = [
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves `app` after the migration switches `shared`, so it does not warn", continue-on-failure = true },
+]
+
+[[case]]
+name = "workspace_shared_first"
+vp = "global"
+comment = "The `web` package spreads the config of the `shared` package. The migration visits `shared` first."
+steps = [
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/web/package.json", "{ \"name\": \"web\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/web/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves `web` after the switch in `shared`, so it does not warn", continue-on-failure = true },
+]

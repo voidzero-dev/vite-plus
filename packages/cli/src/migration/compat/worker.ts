@@ -4,6 +4,7 @@ import type { OxlintConfig } from 'oxlint';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
 import { createMigrationReport } from '../report.ts';
+import type { EsbuildMinifierUse } from './esbuild-minify.ts';
 import { resolvedEsbuildMinify } from './esbuild-minify.ts';
 import { checkManualChunksCompat } from './manual-chunks.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
@@ -26,7 +27,11 @@ function writeWorkerResult(
   prefix: string,
   result:
     | { lint: OxlintConfig | null }
-    | { warnings: Array<string>; esbuildMinifiers: Array<string>; esbuildSettings: Array<string> },
+    | {
+        warnings: Array<string>;
+        esbuildMinifiers: Array<EsbuildMinifierUse>;
+        esbuildSettings: Array<string>;
+      },
 ): void {
   writeSync(process.stdout.fd, `${prefix}${JSON.stringify(result)}\n`);
 }
@@ -41,18 +46,21 @@ async function main(): Promise<void> {
   const { withConfigMetadataResolution } = await import('../../define-config.js');
   const readLint = process.argv[3] === 'lint';
   // Bundling supports CommonJS lint configs. The runner avoids bundler warnings
-  // during compatibility checks. Neither probe needs lazy plugin factories.
+  // during compatibility checks, but it cannot load a CommonJS config, so the
+  // check then bundles the config. Neither probe needs lazy plugin factories.
   // The compatibility check resolves the config as `vite build` does, so a
   // config function gets the production mode.
+  const resolveBuildConfig = (configLoader: 'bundle' | 'runner') =>
+    resolveConfig(
+      { root: rootDir, logLevel: 'silent', configLoader },
+      'build',
+      'production',
+      'production',
+    );
   const config = await withConfigMetadataResolution(() =>
     readLint
       ? resolveConfig({ root: rootDir, logLevel: 'silent', configLoader: 'bundle' }, 'build')
-      : resolveConfig(
-          { root: rootDir, logLevel: 'silent', configLoader: 'runner' },
-          'build',
-          'production',
-          'production',
-        ),
+      : resolveBuildConfig('runner').catch(() => resolveBuildConfig('bundle')),
   );
   if (readLint) {
     const lint = config.lint ? importRuleMetadata(config.lint) : null;

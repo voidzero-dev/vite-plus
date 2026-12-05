@@ -9,7 +9,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
-import { isEsbuildMinifierOption } from './esbuild-minify.ts';
+import { isEsbuildMinifierUse } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
 export { ROLLDOWN_COMPAT_RESULT_PREFIX };
@@ -89,7 +89,13 @@ export async function checkRolldownCompatibility(
     const minifiers = result?.esbuildMinifiers;
     const settings = result?.esbuildSettings;
     return {
-      minifiers: Array.isArray(minifiers) ? minifiers.filter(isEsbuildMinifierOption) : [],
+      minifiers: Array.isArray(minifiers)
+        ? minifiers.flatMap((minifier) =>
+            isEsbuildMinifierUse(minifier)
+              ? [{ option: minifier.option, path: minifier.path }]
+              : [],
+          )
+        : [],
       settings: Array.isArray(settings)
         ? settings.filter((setting) => typeof setting === 'string')
         : [],
