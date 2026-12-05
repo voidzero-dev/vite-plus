@@ -76,12 +76,6 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
-    "./dotenv": {
-      "types": "./dist/dotenv.d.ts",
-      "node": "./dist/dotenv-node.js",
-      "default": "./dist/dotenv.js"
-    },
-    "./plugin": "./dist/dotenv/varlock-plugin.cjs",
     "./fmt": {
       "types": "./dist/fmt.d.ts",
       "default": "./dist/fmt.js"
@@ -375,7 +369,6 @@
     "@oxc-project/runtime": "catalog:",
     "@oxc-project/types": "catalog:",
     "@oxlint/plugins": "catalog:",
-    "@varlock/vite-integration": "catalog:",
     "@vitest/browser": "catalog:",
     "@vitest/browser-preview": "catalog:",
     "@vitest/mocker": "catalog:",
@@ -388,7 +381,6 @@
     "oxlint": "catalog:",
     "postcss": "^8.5.35",
     "tsrs": "catalog:",
-    "varlock": "catalog:",
     "vite": "workspace:@voidzero-dev/vite-plus-core@*",
     "vitest": "catalog:",
     "yuku": "0.30.2"
@@ -404,6 +396,7 @@
     "@types/cross-spawn": "catalog:",
     "@types/ini": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
+    "@varlock/vite-integration": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "catalog:",
     "@voidzero-dev/vite-plus-prompts": "workspace:*",
@@ -433,6 +426,7 @@
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",
+    "varlock": "catalog:",
     "verkit": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
@@ -455,6 +449,7 @@
     "typescript": "*",
     "unplugin-unused": "*",
     "unrun": "*",
+    "varlock": "^1.25.0",
     "vue-tsc": "*",
     "yaml": "*"
   },
@@ -466,6 +461,9 @@
       "optional": true
     },
     "playwright": {
+      "optional": true
+    },
+    "varlock": {
       "optional": true
     },
     "@volar/typescript": {

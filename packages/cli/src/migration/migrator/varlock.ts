@@ -9,8 +9,7 @@ import {
   log as promptLog,
 } from '@voidzero-dev/vite-plus-prompts';
 
-import { adoptVitePlusTypeGenerator } from '../../dotenv/schema-header.ts';
-import { DOTENV_SCHEMA_FILE, resolveVarlockPackage } from '../../dotenv/varlock.ts';
+import { supportedVarlockRange } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile } from '../../utils/json.ts';
@@ -29,13 +28,6 @@ const VARLOCK = 'varlock';
 /** The dependency fields from which the migration removes a package; a peer stays a contract. */
 const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
 
-// An import, require, or resolve of `varlock` or a subpath, as in `from 'varlock/env'`.
-// Not `@varlock/*` packages, whose specifier does not start with `varlock`.
-const VARLOCK_MODULE_REFERENCE =
-  /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]varlock(?:\/[^'"`]*)?['"`]/;
-// The varlock CLI in command position, as in `varlock run --` or `npx varlock load`.
-const VARLOCK_COMMAND =
-  /(?:^|[\s;&|("'=/\\`])varlock(?:\.(?:cmd|exe|ps1))?(?=[ \t]+\S|[ \t]*$|["'`;&|)])/m;
 const VITE_INTEGRATION_REFERENCE = /['"`]@varlock\/vite-integration(?:\/[^'"`]*)?['"`]/;
 // Framework components import modules in their script blocks.
 const CODE_EXTENSIONS = new Set([
@@ -51,10 +43,6 @@ const CODE_EXTENSIONS = new Set([
   '.svelte',
   '.astro',
 ]);
-// Shell scripts, CI workflows, and other text that can run the CLI.
-const TEXT_FILES = /\.(?:sh|bash|zsh|ya?ml|toml)$/;
-const TYPE_GENERATOR = /@generate(?:Ts|VitePlus)Types\(([^()]*)\)/;
-const OTHER_PLUGIN = /@plugin\(\s*(?!vite-plus\s*\))[^)]/;
 
 interface Edit {
   start: number;
@@ -102,8 +90,8 @@ function varlockProjectDirs(
 }
 
 /**
- * Whether a project uses varlock through its Vite integration, which Vite+
- * bundles and adds for `.env.schema` itself.
+ * Whether a project registers varlock's Vite integration itself. Vite+
+ * bundles the integration and adds it for `.env.schema`.
  */
 export function detectVarlockProject(
   rootDir: string,
@@ -318,28 +306,17 @@ export function removeVarlockVitePlugin(file: string, source: string): VarlockPl
   return { source: rewritten, removed, kept };
 }
 
-/** The types file that the schema generates, which a migration must not count as a use. */
-function generatedTypesFile(dir: string, schema: string | undefined): string | undefined {
-  const args = schema === undefined ? undefined : TYPE_GENERATOR.exec(schema)?.[1];
-  if (args === undefined) {
-    return undefined;
-  }
-  const file = /\bpath\s*=\s*(['"]?)([^,'"\s)]+)\1/.exec(args)?.[2] ?? 'env.d.ts';
-  return path.resolve(dir, file);
-}
-
 /** The first file in `dir` whose content matches, as a reason to keep a dependency. */
 function findUse(
   dir: string,
   isRoot: boolean,
-  matches: (content: string, file: string) => boolean,
-  skipFile?: string,
+  matches: (content: string) => boolean,
 ): string | undefined {
   let found: string | undefined;
   sourceTreeMatches(
     dir,
     (content, file) => {
-      if (file === skipFile || !matches(content, file)) {
+      if (!matches(content)) {
         return false;
       }
       found = file;
@@ -349,48 +326,9 @@ function findUse(
       // The root can serve any package, so its scan covers the whole workspace.
       crossPackageBoundaries: isRoot,
       extensions: CODE_EXTENSIONS,
-      fileNamePattern: TEXT_FILES,
-      // Git hooks and files such as `Dockerfile` can run the CLI.
-      includeExtensionless: true,
-      includePackageReferences: true,
     },
   );
-  if (found === undefined) {
-    return undefined;
-  }
-  return path.basename(found) === 'package.json'
-    ? `\`scripts\` in ${displayRelative(found)}`
-    : displayRelative(found);
-}
-
-function varlockUse(dir: string, isRoot: boolean, schema: string | undefined): string | undefined {
-  const plugins = [...installedPackages(readPackageJsonIfExists(path.join(dir, 'package.json')))]
-    .filter((name) => name.startsWith('@varlock/') && name !== VITE_INTEGRATION)
-    .toSorted();
-  if (plugins.length > 0) {
-    return `${plugins.join(', ')} ${plugins.length === 1 ? 'needs' : 'need'} it`;
-  }
-  if (schema !== undefined && OTHER_PLUGIN.test(schema)) {
-    return `${DOTENV_SCHEMA_FILE} loads another varlock plugin`;
-  }
-  const file = findUse(
-    dir,
-    isRoot,
-    (content, filePath) =>
-      CODE_EXTENSIONS.has(path.extname(filePath))
-        ? VARLOCK_MODULE_REFERENCE.test(content)
-        : VARLOCK_COMMAND.test(content),
-    generatedTypesFile(dir, schema),
-  );
-  return file === undefined ? undefined : `${file} still uses it`;
-}
-
-function bundledVarlockVersion(): string | undefined {
-  try {
-    return resolveVarlockPackage().version;
-  } catch {
-    return undefined;
-  }
+  return found === undefined ? undefined : displayRelative(found);
 }
 
 function removeDependency(packageJsonPath: string, name: string): boolean {
@@ -412,17 +350,35 @@ function removeDependency(packageJsonPath: string, name: string): boolean {
 }
 
 /**
- * Move a varlock Vite setup to the varlock support that Vite+ bundles:
+ * Add `varlock` to `dependencies`. A project that got it only as a peer of
+ * the integration would lose it with the integration.
+ */
+function addVarlockDependency(packageJsonPath: string): boolean {
+  let added = false;
+  editJsonFile<DependencyBag>(packageJsonPath, (json) => {
+    if (installedPackages(json).has(VARLOCK)) {
+      return undefined;
+    }
+    // Package managers keep `dependencies` sorted when they add one.
+    const entries = Object.entries({ ...json.dependencies, [VARLOCK]: supportedVarlockRange() });
+    json.dependencies = Object.fromEntries(entries.toSorted(([a], [b]) => (a < b ? -1 : 1)));
+    added = true;
+    return json;
+  });
+  return added;
+}
+
+/**
+ * Move a varlock Vite setup to Vite+, which adds varlock's Vite integration
+ * for `.env.schema` itself:
  *
  * - Remove `varlockVitePlugin()` without options from the Vite config.
- * - Switch `@generateTsTypes(...)` in `.env.schema` to `@plugin(vite-plus)
- *   @generateVitePlusTypes(...)` with the same options, so that the types
- *   also apply to `ENV` from `vite-plus/dotenv`.
- * - Remove `@varlock/vite-integration`, and `varlock` when nothing else uses
- *   them.
+ * - Remove `@varlock/vite-integration` when nothing else imports it.
+ * - Keep `varlock`, which the project needs for the CLI, `varlock/env`, and
+ *   the types, and add it when the project only had it through the
+ *   integration.
  *
- * The schema keeps its sensitivity and environment settings, so the project
- * loads the same values as before.
+ * `.env.schema` stays unchanged, so the project loads the same values.
  */
 export function migrateVarlockToVitePlus(
   rootDir: string,
@@ -430,8 +386,7 @@ export function migrateVarlockToVitePlus(
   report?: MigrationReport,
 ) {
   let changed = false;
-  let dependencyRemoved = false;
-  const version = bundledVarlockVersion();
+  let dependencyChanged = false;
   for (const dir of varlockProjectDirs(rootDir, packages)) {
     const isRoot = dir === rootDir;
     for (const file of viteConfigFiles(dir)) {
@@ -444,31 +399,19 @@ export function migrateVarlockToVitePlus(
       if (result.kept > 0) {
         addMigrationWarning(
           report,
-          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds the varlock integration without options, so both would run. Remove the call, or set \`dotenv: { schema: false }\` to keep only yours.`,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds the varlock integration itself, so both would run. Move \`ssrInjectMode\` to \`dotenv: { ssrInjectMode }\` and remove the call, or set \`dotenv: { schema: false }\` to keep only yours.`,
         );
-      }
-    }
-
-    const schemaFile = path.join(dir, DOTENV_SCHEMA_FILE);
-    let schema = fs.existsSync(schemaFile) ? fs.readFileSync(schemaFile, 'utf8') : undefined;
-    if (schema !== undefined) {
-      const adopted = adoptVitePlusTypeGenerator(schema);
-      if (adopted !== schema) {
-        fs.writeFileSync(schemaFile, adopted);
-        schema = adopted;
-        changed = true;
       }
     }
 
     const packageJsonPath = path.join(dir, 'package.json');
     const installed = installedPackages(readPackageJsonIfExists(packageJsonPath));
     if (installed.has(VITE_INTEGRATION)) {
-      const use = findUse(dir, isRoot, (content, file) =>
-        CODE_EXTENSIONS.has(path.extname(file)) ? VITE_INTEGRATION_REFERENCE.test(content) : false,
-      );
+      const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));
       if (use === undefined) {
-        dependencyRemoved =
-          removeDependency(packageJsonPath, VITE_INTEGRATION) || dependencyRemoved;
+        dependencyChanged =
+          removeDependency(packageJsonPath, VITE_INTEGRATION) || dependencyChanged;
+        dependencyChanged = addVarlockDependency(packageJsonPath) || dependencyChanged;
       } else {
         addMigrationWarning(
           report,
@@ -476,25 +419,12 @@ export function migrateVarlockToVitePlus(
         );
       }
     }
-    if (installed.has(VARLOCK)) {
-      const use = varlockUse(dir, isRoot, schema);
-      if (use === undefined) {
-        dependencyRemoved = removeDependency(packageJsonPath, VARLOCK) || dependencyRemoved;
-      } else {
-        const versionAdvice =
-          version === undefined ? '' : ` Keep it at ${version}, the version that Vite+ bundles.`;
-        addMigrationWarning(
-          report,
-          `Kept the ${VARLOCK} dependency in ${displayRelative(packageJsonPath)}: ${use}.${versionAdvice}`,
-        );
-      }
-    }
   }
-  changed ||= dependencyRemoved;
+  changed ||= dependencyChanged;
   if (report && changed) {
     report.varlockMigrated = true;
   }
-  return { changed, dependencyRemoved };
+  return { changed, dependencyChanged };
 }
 
 export async function confirmVarlockMigration(interactive: boolean): Promise<boolean> {
@@ -504,7 +434,7 @@ export async function confirmVarlockMigration(interactive: boolean): Promise<boo
         'Migrate the varlock setup to Vite+?\n  ' +
         styleText(
           'gray',
-          'Vite+ bundles varlock and its Vite integration, and loads `.env.schema` itself. `varlockVitePlugin()` leaves the Vite config, the schema types also cover `ENV` from `vite-plus/dotenv`, and the varlock dependencies are removed once nothing uses them.',
+          'Vite+ adds the varlock Vite integration for `.env.schema` itself. `varlockVitePlugin()` leaves the Vite config and `@varlock/vite-integration` leaves the dependencies. `varlock` and `.env.schema` stay as they are.',
         ),
       initialValue: true,
     });

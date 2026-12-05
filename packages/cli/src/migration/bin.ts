@@ -1845,7 +1845,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           report,
         );
         didMigrate ||= varlockResult.changed;
-        needsInstall ||= varlockResult.dependencyRemoved;
+        needsInstall ||= varlockResult.dependencyChanged;
       }
     }
 

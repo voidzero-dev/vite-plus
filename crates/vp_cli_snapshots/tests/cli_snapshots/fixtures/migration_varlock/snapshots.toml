@@ -5,18 +5,17 @@ comment = "varlock and its Vite integration come from local stub packages so the
 steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the varlock Vite setup should migrate automatically", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Vite+ adds the varlock integration, so varlockVitePlugin() is gone", continue-on-failure = true },
-  { argv = ["vpt", "print-file", ".env.schema"], comment = "the types also cover vite-plus/dotenv, and the other settings stay", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "package.json"], comment = "nothing else uses varlock, so both dependencies are gone", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "the schema stays as it is", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "nothing else uses the integration, so it is gone; the project keeps varlock", continue-on-failure = true },
 ]
 
 [[case]]
 name = "migration_varlock_kept"
 vp = "local"
 steps = [
-  { argv = ["vpt", "write-file", "src/env.ts", "export { ENV } from 'varlock/env';\n"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })],\n});\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options and code that imports varlock keep their dependencies, with a warning for each", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "package.json"], comment = "both varlock dependencies stay", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options stays, and so does the integration dependency, with a warning for each", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "both dependencies stay", continue-on-failure = true },
 ]
 
 [[case]]
