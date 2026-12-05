@@ -109,6 +109,61 @@ export default { html: buildErrorPageHtml };
       kept: 1,
     });
   });
+
+  it('removes a call whose only option is ssrInjectMode, and returns its options', () => {
+    const source = VITE_CONFIG.replace(
+      'varlockVitePlugin()',
+      "varlockVitePlugin({ ssrInjectMode: 'resolved-env' })",
+    );
+    expect(removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true })).toEqual({
+      source: removeVarlockVitePlugin('vite.config.ts', VITE_CONFIG).source,
+      removed: 1,
+      kept: 0,
+      dotenvOptions: "{ ssrInjectMode: 'resolved-env' }",
+    });
+  });
+
+  it('removes a call with an empty options object', () => {
+    const source = VITE_CONFIG.replace('varlockVitePlugin()', 'varlockVitePlugin({})');
+    expect(removeVarlockVitePlugin('vite.config.ts', source)).toMatchObject({
+      removed: 1,
+      kept: 0,
+    });
+  });
+
+  it('keeps calls with options that dotenv cannot take', () => {
+    for (const options of [
+      '{ ssrInjectMode: mode }',
+      "{ ssrInjectMode: 'resolved-env', ...rest }",
+      "{ ['ssrInjectMode']: 'resolved-env' }",
+      'options',
+    ]) {
+      const source = VITE_CONFIG.replace('varlockVitePlugin()', `varlockVitePlugin(${options})`);
+      expect(removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true })).toEqual({
+        source,
+        removed: 0,
+        kept: 1,
+      });
+    }
+  });
+
+  it('keeps a second call with different options', () => {
+    const source = `import { varlockVitePlugin } from '@varlock/vite-integration';
+export default {
+  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' }), varlockVitePlugin({ ssrInjectMode: 'auto-load' })],
+};
+`;
+    expect(removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true })).toEqual({
+      source: `import { varlockVitePlugin } from '@varlock/vite-integration';
+export default {
+  plugins: [varlockVitePlugin({ ssrInjectMode: 'auto-load' })],
+};
+`,
+      removed: 1,
+      kept: 1,
+      dotenvOptions: "{ ssrInjectMode: 'resolved-env' }",
+    });
+  });
 });
 
 describe('migrateVarlockToVitePlus', () => {
@@ -191,12 +246,43 @@ describe('migrateVarlockToVitePlus', () => {
     expect(pkg.devDependencies).not.toHaveProperty('@varlock/vite-integration');
   });
 
-  it('warns about a plugin call with options and keeps the integration', () => {
+  it('moves ssrInjectMode from the plugin call to dotenv', () => {
     write(
       'vite.config.ts',
       VITE_CONFIG.replace(
         'varlockVitePlugin()',
         "varlockVitePlugin({ ssrInjectMode: 'resolved-env' })",
+      ),
+    );
+    const report = createMigrationReport();
+
+    migrateVarlockToVitePlus(dir, undefined, report);
+
+    expect(read('vite.config.ts')).toBe(`import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  dotenv: { ssrInjectMode: 'resolved-env' },
+  plugins: [
+    react(),
+  ],
+});
+`);
+    expect(readJsonFile(path.join(dir, 'package.json')).devDependencies).not.toHaveProperty(
+      '@varlock/vite-integration',
+    );
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('warns about a plugin call whose options cannot move, and keeps the integration', () => {
+    write(
+      'vite.config.ts',
+      VITE_CONFIG.replace(
+        'varlockVitePlugin()',
+        "varlockVitePlugin({ ssrInjectMode: 'resolved-env' })",
+      ).replace(
+        'export default defineConfig({\n',
+        'export default defineConfig({\n  dotenv: {},\n',
       ),
     );
     const report = createMigrationReport();
