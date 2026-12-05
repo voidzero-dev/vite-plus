@@ -18,7 +18,7 @@ VITE+ - The Unified Toolchain for the Web
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • 1 file had imports rewritten
-• varlock setup migrated to Vite+ (`vp dotenv`)
+• varlock setup migrated to Vite+ (`vp dotenv`): run `vp dotenv init` next to .env.schema to set up its types file
 ```
 
 ## `vpt print-file vite.config.ts`
