@@ -3,6 +3,7 @@
 use std::str::FromStr;
 
 use directories::BaseDirs;
+use rustc_hash::FxHashMap;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
@@ -197,6 +198,17 @@ pub struct ShellProfile {
     pub kind: ShellProfileKind,
 }
 
+impl ShellProfile {
+    /// The shell that reads this profile.
+    pub(crate) const fn shell(&self) -> Shell {
+        match self.root {
+            ShellProfileRoot::Home | ShellProfileRoot::Zsh => Shell::Posix,
+            ShellProfileRoot::Fish => Shell::Fish,
+            ShellProfileRoot::NushellConfig | ShellProfileRoot::NushellData => Shell::NuShell,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum ShellProfileRoot {
     #[cfg_attr(windows, allow(dead_code))]
@@ -215,64 +227,180 @@ pub enum ShellProfileKind {
     Snippet,
 }
 
-/// Whether `content` has a line that sources `env_file`.
+/// Whether `content` has a line that sources `env_file` in `shell`.
 ///
 /// Each line is split into shell words. A `.` or `source` word in command
 /// position counts when its argument expands to `env_file`, so quoting and the
 /// home spelling do not matter: `. "$HOME"/.config/vite-plus/env`,
-/// `. ${HOME}/.config/vite-plus/env` and `. ~/.config/vite-plus/env` all count.
-/// Comments and lines that only mention the path, such as
+/// `. ${HOME}/.config/vite-plus/env`, `. ~/.config/vite-plus/env` and
+/// `source -- "$HOME/.config/vite-plus/env"` all count. In POSIX profiles, a
+/// variable from an earlier `NAME=value` or `export NAME=value` line also
+/// expands. Comments and lines that only mention the path, such as
 /// `# . "$HOME/.config/vite-plus/env"` or `echo ". $HOME/.config/vite-plus/env"`,
-/// do not.
-pub(crate) fn profile_sources_env(content: &str, env_file: &str, home: &str) -> bool {
+/// do not count.
+pub(crate) fn profile_sources_env(content: &str, shell: Shell, env_file: &str, home: &str) -> bool {
+    let mut variables = FxHashMap::from_iter([("HOME".to_owned(), home.to_owned())]);
     content.lines().any(|line| {
         let mut command_start = true;
-        let mut tokens = split_shell_line(line, home).into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            let ShellToken::Word(word) = token else {
-                command_start = true;
-                continue;
+        // `export NAME=value` and similar commands assign their arguments.
+        let mut declaration = false;
+        // Assignments apply when their command ends. A command word drops the
+        // assignments before it: `NAME=value command` sets `NAME` only for `command`.
+        let mut assignments = Vec::new();
+        let mut tokens = split_shell_line(line, shell).into_iter().peekable();
+        loop {
+            let word = match tokens.next() {
+                Some(ShellToken::Word(word)) => word,
+                end => {
+                    for (name, value) in assignments.drain(..) {
+                        if let Some(value) = value {
+                            variables.insert(name, value);
+                        } else {
+                            variables.remove(&name);
+                        }
+                    }
+                    if end.is_none() {
+                        return false;
+                    }
+                    command_start = true;
+                    declaration = false;
+                    continue;
+                }
             };
-            if command_start
-                && matches!(word.as_str(), "." | "source")
-                && matches!(tokens.peek(), Some(ShellToken::Word(path)) if same_path(path, env_file))
-            {
-                return true;
+            if let Some(name) = word.assignment.as_ref().filter(|_| command_start || declaration) {
+                let value = word.expand(&variables).map(|text| text[name.len() + 1..].to_owned());
+                assignments.push((name.clone(), value));
+                continue;
+            }
+            let text = word.expand(&variables);
+            if command_start {
+                assignments.clear();
+                declaration = matches!(
+                    text.as_deref(),
+                    Some("export" | "readonly" | "local" | "declare" | "typeset")
+                );
+            }
+            if command_start && matches!(text.as_deref(), Some("." | "source")) {
+                let mut argument =
+                    || match tokens.next_if(|token| matches!(token, ShellToken::Word(_))) {
+                        Some(ShellToken::Word(word)) => word.expand(&variables),
+                        _ => None,
+                    };
+                let mut path = argument();
+                // `. -- file` ends the options before the file. Nushell has no `--`.
+                if shell != Shell::NuShell && path.as_deref() == Some("--") {
+                    path = argument();
+                }
+                if path.is_some_and(|path| same_path(&path, env_file)) {
+                    return true;
+                }
             }
             // Reserved words keep the next word in command position:
             // `if …; then . …`, and Fish's `test -f …; and source …`.
             command_start = command_start
                 && matches!(
-                    word.as_str(),
-                    "!" | "{" | "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "and"
-                        | "or" | "not" | "begin" | "builtin" | "command"
+                    text.as_deref(),
+                    Some(
+                        "!" | "{"
+                            | "if"
+                            | "then"
+                            | "elif"
+                            | "else"
+                            | "while"
+                            | "until"
+                            | "do"
+                            | "and"
+                            | "or"
+                            | "not"
+                            | "begin"
+                            | "builtin"
+                            | "command"
+                    )
                 );
         }
-        false
     })
 }
 
 enum ShellToken {
-    Word(String),
+    Word(ShellWord),
     /// `;`, `&`, `|`, `(` or `)`: the next word starts a new command.
     Operator,
 }
 
-/// Split one profile line into words, stopping at a comment.
+/// One shell word. Variables stay unexpanded until the earlier lines are known.
+#[derive(Default)]
+struct ShellWord {
+    parts: Vec<WordPart>,
+    /// `NAME` when the word starts with an unquoted POSIX `NAME=`.
+    assignment: Option<String>,
+    /// The word has a quote or a backslash escape.
+    quoted: bool,
+}
+
+enum WordPart {
+    Text(String),
+    /// `$NAME`, `${NAME}`, or `HOME` for a leading `~`.
+    Variable(String),
+    /// An expansion that a static check cannot resolve, such as `$(…)` or `${#PATH}`.
+    Unknown,
+}
+
+impl ShellWord {
+    fn push(&mut self, character: char) {
+        if let Some(WordPart::Text(text)) = self.parts.last_mut() {
+            text.push(character);
+        } else {
+            self.parts.push(WordPart::Text(character.to_string()));
+        }
+    }
+
+    /// The text of the word if it has only unquoted literal characters.
+    fn plain_text(&self) -> Option<&str> {
+        match self.parts.as_slice() {
+            _ if self.quoted => None,
+            [] => Some(""),
+            [WordPart::Text(text)] => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Whether the word is exactly `NAME=`, where POSIX shells expand a `~`.
+    fn at_assignment_value(&self) -> bool {
+        matches!(
+            (&self.assignment, self.plain_text()),
+            (Some(name), Some(text)) if text.len() == name.len() + 1
+        )
+    }
+
+    /// The expanded word, or `None` if it uses a variable with no known value.
+    fn expand(&self, variables: &FxHashMap<String, String>) -> Option<String> {
+        let mut expanded = String::new();
+        for part in &self.parts {
+            match part {
+                WordPart::Text(text) => expanded.push_str(text),
+                WordPart::Variable(name) => expanded.push_str(variables.get(name)?),
+                WordPart::Unknown => return None,
+            }
+        }
+        Some(expanded)
+    }
+}
+
+/// Split one profile line into words for `shell`, stopping at a comment.
 ///
-/// Each word is expanded as far as needed to compare it with a path: quotes
-/// are removed, backslash escapes are resolved, and `$HOME`, `${HOME}` and a
-/// leading `~` become `home`. A quoted leading `~` also expands, as it does
-/// for Nushell's `source '~/…'`. Other variables stay literal.
-fn split_shell_line(line: &str, home: &str) -> Vec<ShellToken> {
-    fn finish_word(tokens: &mut Vec<ShellToken>, word: &mut String, in_word: &mut bool) {
+/// Quotes are removed and backslash escapes are resolved. `$NAME`, `${NAME}`
+/// and a leading `~` become variables. Nushell keeps `$` literal, and only
+/// Nushell expands a quoted leading `~`, as in `source '~/…'`.
+fn split_shell_line(line: &str, shell: Shell) -> Vec<ShellToken> {
+    fn finish_word(tokens: &mut Vec<ShellToken>, word: &mut ShellWord, in_word: &mut bool) {
         if std::mem::take(in_word) {
             tokens.push(ShellToken::Word(std::mem::take(word)));
         }
     }
 
+    let home = || WordPart::Variable("HOME".to_owned());
     let mut tokens = Vec::new();
-    let mut word = String::new();
+    let mut word = ShellWord::default();
     let mut in_word = false;
     let mut chars = line.chars().peekable();
     while let Some(character) = chars.next() {
@@ -283,46 +411,65 @@ fn split_shell_line(line: &str, home: &str) -> Vec<ShellToken> {
                 tokens.push(ShellToken::Operator);
             }
             '#' if !in_word => break,
-            // Windows paths use `\` as a separator, and Nushell keeps it literal
-            // in bare words.
-            '\\' if cfg!(windows) => {
+            // Nushell keeps `\` literal in bare words, as in Windows paths.
+            '\\' if shell == Shell::NuShell => {
                 word.push(character);
                 in_word = true;
             }
             '\\' => {
-                word.extend(chars.next());
+                if let Some(escaped) = chars.next() {
+                    word.push(escaped);
+                }
+                word.quoted = true;
                 in_word = true;
             }
             '\'' | '"' => {
                 let word_start = !in_word;
+                word.quoted = true;
                 in_word = true;
                 while let Some(quoted) = chars.next() {
                     match quoted {
                         _ if quoted == character => break,
-                        '~' if word_start
-                            && word.is_empty()
+                        '~' if shell == Shell::NuShell
+                            && word_start
+                            && word.parts.is_empty()
                             && chars
                                 .peek()
                                 .is_some_and(|&next| is_separator(next) || next == character) =>
                         {
-                            word.push_str(home);
+                            word.parts.push(home());
                         }
                         '\\' if character == '"'
                             && matches!(chars.peek(), Some('$' | '`' | '"' | '\\')) =>
                         {
-                            word.extend(chars.next());
+                            if let Some(escaped) = chars.next() {
+                                word.push(escaped);
+                            }
                         }
-                        '$' if character == '"' => push_variable(&mut chars, &mut word, home),
+                        '$' if character == '"' && shell != Shell::NuShell => {
+                            word.parts.push(read_variable(&mut chars));
+                        }
                         _ => word.push(quoted),
                     }
                 }
             }
-            '$' => {
-                push_variable(&mut chars, &mut word, home);
+            // Nushell keeps `$` literal in strings and paths.
+            '$' if shell != Shell::NuShell => {
+                word.parts.push(read_variable(&mut chars));
                 in_word = true;
             }
-            '~' if !in_word && chars.peek().is_none_or(|&next| is_separator(next)) => {
-                word.push_str(home);
+            '~' if (!in_word || word.at_assignment_value())
+                && chars.peek().is_none_or(|&next| is_separator(next)) =>
+            {
+                word.parts.push(home());
+                in_word = true;
+            }
+            '=' if shell == Shell::Posix
+                && word.assignment.is_none()
+                && word.plain_text().is_some_and(is_name) =>
+            {
+                word.assignment = word.plain_text().map(str::to_owned);
+                word.push(character);
                 in_word = true;
             }
             _ => {
@@ -335,12 +482,11 @@ fn split_shell_line(line: &str, home: &str) -> Vec<ShellToken> {
     tokens
 }
 
-/// Expand `$HOME` or `${HOME}` after a `$`. Keep other variables literal.
-fn push_variable(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    word: &mut String,
-    home: &str,
-) {
+/// Read the variable after a `$`: `$NAME` or `${NAME}`.
+fn read_variable(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> WordPart {
+    if chars.peek() == Some(&'(') {
+        return WordPart::Unknown;
+    }
     let braced = chars.next_if_eq(&'{').is_some();
     let mut name = String::new();
     while let Some(character) =
@@ -348,19 +494,20 @@ fn push_variable(
     {
         name.push(character);
     }
-    let closed = braced && chars.next_if_eq(&'}').is_some();
-    if name == "HOME" && closed == braced {
-        word.push_str(home);
+    if braced {
+        let closed = chars.next_if_eq(&'}').is_some();
+        if closed && is_name(&name) { WordPart::Variable(name) } else { WordPart::Unknown }
+    } else if name.is_empty() {
+        WordPart::Text("$".to_owned())
     } else {
-        word.push('$');
-        if braced {
-            word.push('{');
-        }
-        word.push_str(&name);
-        if closed {
-            word.push('}');
-        }
+        WordPart::Variable(name)
     }
+}
+
+/// Whether `text` is a valid shell variable name.
+fn is_name(text: &str) -> bool {
+    text.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && text.chars().all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 /// Whether `character` separates path components.
@@ -425,8 +572,6 @@ mod tests {
             ". \"$HOME/.config/vite-plus/env\"",
             ". $HOME/.config/vite-plus/env",
             ". ~/.config/vite-plus/env",
-            // Nushell expands a quoted `~`.
-            "source '~/.config/vite-plus/env'",
             // Quotes that close around `$HOME`, and `${HOME}`.
             ". \"$HOME\"/.config/vite-plus/env",
             "[ -f \"$HOME\"/.config/vite-plus/env ] && . \"$HOME\"/.config/vite-plus/env",
@@ -443,7 +588,10 @@ mod tests {
             ". \"$HOME/.config/vite-plus/env\">/dev/null 2>&1",
             "[ ${#PATH} -gt 0 ] && . \"$HOME/.config/vite-plus/env\"",
         ] {
-            assert!(profile_sources_env(content, ENV_FILE, HOME), "missed: {content:?}");
+            assert!(
+                profile_sources_env(content, Shell::Posix, ENV_FILE, HOME),
+                "missed: {content:?}"
+            );
         }
     }
 
@@ -471,14 +619,93 @@ mod tests {
             ".",
             "",
         ] {
-            assert!(!profile_sources_env(content, ENV_FILE, HOME), "accepted: {content:?}");
+            assert!(
+                !profile_sources_env(content, Shell::Posix, ENV_FILE, HOME),
+                "accepted: {content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_profile_sources_env_expands_a_quoted_tilde_only_for_nushell() {
+        // Bash, Zsh and Fish keep a quoted `~` literal, so these lines do not
+        // load the env file.
+        for (shell, line) in [
+            (Shell::Posix, "source \"~/.config/vite-plus/env\""),
+            (Shell::Posix, ". '~/.config/vite-plus/env'"),
+            (Shell::Fish, "source \"~/.config/vite-plus/env\""),
+        ] {
+            assert!(!profile_sources_env(line, shell, ENV_FILE, HOME), "{shell:?}: {line}");
+        }
+        for (shell, line) in [
+            (Shell::Posix, ". ~/.config/vite-plus/env"),
+            (Shell::Fish, "source ~/.config/vite-plus/env"),
+            (Shell::NuShell, "source ~/.config/vite-plus/env"),
+            (Shell::NuShell, "source '~/.config/vite-plus/env'"),
+            (Shell::NuShell, "source \"~/.config/vite-plus/env\""),
+        ] {
+            assert!(profile_sources_env(line, shell, ENV_FILE, HOME), "{shell:?}: {line}");
+        }
+    }
+
+    #[test]
+    fn test_profile_sources_env_skips_one_end_of_options_marker() {
+        for (shell, line) in [
+            (Shell::Posix, "source -- \"$HOME/.config/vite-plus/env\""),
+            (Shell::Posix, ". -- \"$HOME/.config/vite-plus/env\""),
+            (Shell::Fish, "source -- ~/.config/vite-plus/env"),
+        ] {
+            assert!(profile_sources_env(line, shell, ENV_FILE, HOME), "{shell:?}: {line}");
+        }
+        // The shell reads a second `--` as the file name.
+        for line in ["source --", ". --", ". -- -- \"$HOME/.config/vite-plus/env\""] {
+            assert!(!profile_sources_env(line, Shell::Posix, ENV_FILE, HOME), "{line}");
+        }
+    }
+
+    #[test]
+    fn test_profile_sources_env_follows_simple_assignments() {
+        for content in [
+            "vp_env=\"$HOME/.config/vite-plus/env\"\n. \"$vp_env\"",
+            "vp_env=~/.config/vite-plus/env\n. \"$vp_env\"",
+            "vp_dir=\"$HOME/.config/vite-plus\"\nsource \"${vp_dir}/env\"",
+            "export VP_ENV=\"$HOME/.config/vite-plus/env\"\n. \"$VP_ENV\"",
+            "vp_env=\"$HOME/.config/vite-plus/env\"; [ -f \"$vp_env\" ] && . \"$vp_env\"",
+        ] {
+            assert!(
+                profile_sources_env(content, Shell::Posix, ENV_FILE, HOME),
+                "missed: {content:?}"
+            );
+        }
+        for content in [
+            // An assignment alone does not load the file.
+            "vp_env=\"$HOME/.config/vite-plus/env\"",
+            // The last assignment wins.
+            "vp_env=\"$HOME/.config/vite-plus/env\"\nvp_env=/tmp/other\n. \"$vp_env\"",
+            "vp_env=\"$HOME/.config/vite-plus/env\"\nvp_env=\"$(pick_env)\"\n. \"$vp_env\"",
+            // The shell expands the argument before a prefix assignment applies.
+            "vp_env=\"$HOME/.config/vite-plus/env\" . \"$vp_env\"",
+            // A quoted name makes a command word, not an assignment.
+            "\"vp_env=$HOME/.config/vite-plus/env\"\n. \"$vp_env\"",
+            // A variable without an assignment stays unresolved.
+            ". \"$vp_env\"",
+        ] {
+            assert!(
+                !profile_sources_env(content, Shell::Posix, ENV_FILE, HOME),
+                "accepted: {content:?}"
+            );
         }
     }
 
     #[test]
     #[cfg(not(windows))]
     fn test_profile_sources_env_resolves_unquoted_backslash_escapes() {
-        assert!(profile_sources_env(". /home/user/.config/vite\\-plus/env", ENV_FILE, HOME));
+        assert!(profile_sources_env(
+            ". /home/user/.config/vite\\-plus/env",
+            Shell::Posix,
+            ENV_FILE,
+            HOME
+        ));
     }
 
     #[test]
@@ -494,7 +721,7 @@ mod tests {
             r"source ~\.vite-plus\env.nu",
             "source ~/.vite-plus/env.nu",
         ] {
-            assert!(profile_sources_env(line, env_file, home), "{line}");
+            assert!(profile_sources_env(line, Shell::NuShell, env_file, home), "{line}");
         }
     }
 
@@ -504,8 +731,22 @@ mod tests {
         let home = "/home/a$b`c\\d\"e";
         let env_file = format!("{home}/.config/vite-plus/env");
         let line = ". \"/home/a\\$b\\`c\\\\d\\\"e/.config/vite-plus/env\"";
-        assert!(profile_sources_env(line, &env_file, home), "{line}");
-        assert!(profile_sources_env(". \"$HOME/.config/vite-plus/env\"", &env_file, home));
+        assert!(profile_sources_env(line, Shell::Posix, &env_file, home), "{line}");
+        // Nushell strings keep `$` and backticks literal.
+        let line = "source \"/home/a$b`c\\\\d\\\"e/.config/vite-plus/env\"";
+        assert!(profile_sources_env(line, Shell::NuShell, &env_file, home), "{line}");
+        assert!(!profile_sources_env(
+            "source \"$HOME/.config/vite-plus/env\"",
+            Shell::NuShell,
+            &env_file,
+            home
+        ));
+        assert!(profile_sources_env(
+            ". \"$HOME/.config/vite-plus/env\"",
+            Shell::Posix,
+            &env_file,
+            home
+        ));
     }
 
     #[test]

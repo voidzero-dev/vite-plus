@@ -1530,7 +1530,8 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
         let path = resolve_profile_path(profile, &config.user_home);
         let Ok(content) = std::fs::read_to_string(path) else { continue };
         let env_file = config.dirs.config.join(profile.env_file).to_string();
-        if profile_sources_env(&content, &env_file, &config.user_home.to_string()) {
+        if profile_sources_env(&content, profile.shell(), &env_file, &config.user_home.to_string())
+        {
             return true;
         }
     }
@@ -1766,6 +1767,8 @@ mod tests {
                     "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
                     ". ${HOME}/.vite-plus/env",
                     ". \"${HOME}/.vite-plus/env\"",
+                    "source -- \"$HOME/.vite-plus/env\"",
+                    "vp_env=\"$HOME/.vite-plus/env\"\n. \"$vp_env\"",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(has_configured_profile(&config), "{line}");
@@ -1775,6 +1778,8 @@ mod tests {
                     "# . \"$HOME\"/.vite-plus/env",
                     "[ -f \"$HOME/.vite-plus/env\" ]",
                     "echo . \"$HOME/.vite-plus/env\"",
+                    // Zsh keeps a quoted `~` literal.
+                    "source \"~/.vite-plus/env\"",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(!has_configured_profile(&config), "{line}");

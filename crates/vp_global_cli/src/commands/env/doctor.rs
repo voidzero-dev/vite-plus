@@ -739,7 +739,7 @@ fn check_profile_files(
         let full_path = resolve_profile_path(profile, user_home);
         if let Ok(content) = std::fs::read_to_string(&full_path) {
             let env_file = env_dir.join(profile.env_file).display().to_string();
-            if profile_sources_env(&content, &env_file, &home) {
+            if profile_sources_env(&content, profile.shell(), &env_file, &home) {
                 return Some(abbreviate_home(&full_path.as_path().display().to_string()));
             }
         }

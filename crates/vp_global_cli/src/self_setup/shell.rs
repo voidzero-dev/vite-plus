@@ -75,7 +75,12 @@ pub(super) async fn configure() -> Result<(), Error> {
                     Err(error) => return Err(error.into()),
                 };
                 // Skip a profile that already sources the env file.
-                if profile_sources_env(&existing, &env, &config.user_home.to_string()) {
+                if profile_sources_env(
+                    &existing,
+                    profile.shell(),
+                    &env,
+                    &config.user_home.to_string(),
+                ) {
                     continue;
                 }
                 let parent = path.parent().ok_or(Error::CliBinaryNotFound)?;
