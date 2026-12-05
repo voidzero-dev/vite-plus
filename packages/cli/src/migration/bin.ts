@@ -40,7 +40,6 @@ import {
 } from '../utils/tsconfig.ts';
 import type { PackageDependencies } from '../utils/types.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
-import type { ResolvedEsbuildMinify } from './compat/esbuild-minify.ts';
 import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
@@ -104,6 +103,7 @@ import {
   configureYarnNodeModulesMode,
   rewriteAllImports,
   reportEsbuildMinifiers,
+  resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
@@ -296,24 +296,15 @@ async function checkWorkspaceRolldownCompatibility(
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
     updateProgress?.(`${message}${counter}${label ? `: ${label}` : ''}`);
   };
-  // Before a switch, resolve every project. A project can import a config
-  // that the switch edits, so only a comparison with the config after the
-  // switch shows which minifiers changed in that project.
-  const beforeSwitch = new Map<string, ResolvedEsbuildMinify | undefined>();
-  if (
-    esbuildMinifierPlan &&
-    !esbuildMinifierPlan.keepEsbuild &&
-    esbuildMinifierPlan.projects.size > 0
-  ) {
-    for (const [index, projectPath] of projectPaths.entries()) {
+  const beforeSwitch = await resolveBeforeEsbuildSwitch(
+    projectPaths,
+    esbuildMinifierPlan,
+    (projectPath, index) => {
       progress('Checking esbuild minification', index, projectPath);
       // The check after the switch reports the compatibility warnings.
-      beforeSwitch.set(
-        projectPath,
-        await checkRolldownCompatibility(projectPath, createMigrationReport()),
-      );
-    }
-  }
+      return checkRolldownCompatibility(projectPath, createMigrationReport());
+    },
+  );
   // Switch the esbuild minifiers in every project before the worker resolves
   // any config again. A config can import the config of another project, and
   // the worker then reports only the esbuild minification that remains.

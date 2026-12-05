@@ -13,7 +13,7 @@ import { memberName, parseSource } from '../ast-utils.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
-import { isEsbuildMinifierUse } from './esbuild-minify.ts';
+import { isEsbuildMinifierState } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
 export { ROLLDOWN_COMPAT_RESULT_PREFIX };
@@ -149,8 +149,14 @@ export async function checkRolldownCompatibility(
     return {
       minifiers: Array.isArray(minifiers)
         ? minifiers.flatMap((minifier) =>
-            isEsbuildMinifierUse(minifier)
-              ? [{ option: minifier.option, path: minifier.path }]
+            isEsbuildMinifierState(minifier)
+              ? [
+                  {
+                    option: minifier.option,
+                    topLevel: minifier.topLevel,
+                    environments: minifier.environments,
+                  },
+                ]
               : [],
           )
         : [],

@@ -28,6 +28,7 @@ import {
   ESBUILD_DEPENDENCY_RANGE,
   migrateEsbuildMinifiers,
   reportEsbuildMinifiers,
+  resolveBeforeEsbuildSwitch,
 } from '../migrator/esbuild-minify.ts';
 import { createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
@@ -64,15 +65,20 @@ function readConfig(file = 'vite.config.ts'): string {
 }
 
 // Without `resolved`, the config worker failed and the report falls back to
-// what the static scan found.
+// what the static scan found. `before` is the config before the switch.
 function migrate(
   config: string,
-  options: { file?: string; keepEsbuild?: boolean; resolved?: ResolvedEsbuildMinify } = {},
+  options: {
+    file?: string;
+    keepEsbuild?: boolean;
+    resolved?: ResolvedEsbuildMinify;
+    before?: ResolvedEsbuildMinify;
+  } = {},
 ) {
   writeProject(config, options);
   const report = createMigrationReport();
   const migration = migrateEsbuildMinifiers(rootDir, rootDir, options.keepEsbuild ?? false, report);
-  reportEsbuildMinifiers(rootDir, rootDir, migration, options.resolved, report);
+  reportEsbuildMinifiers(rootDir, rootDir, migration, options.resolved, report, options.before);
   return { config: readConfig(options.file), report };
 }
 
@@ -190,7 +196,12 @@ export default {
   environments: { ssr: { build: { minify: 'esbuild' } } },
 };
 `,
-      { resolved: { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] } },
+      {
+        resolved: {
+          minifiers: [{ option: 'minify', topLevel: true, environments: ['client'] }],
+          settings: [],
+        },
+      },
     );
 
     expect(config).toContain('build: commonBuild');
@@ -368,6 +379,75 @@ export default { ...shared, build: { minify: 'esbuild' } };
     expect(config).toContain('client: { build: { minify: true } }');
     expect(report.warnings).toEqual([
       "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `environments.client.build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+  });
+
+  it('compares the minifier of each environment before and after the switch', () => {
+    const { report } = migrate(
+      `const shared = { build: { minify: 'esbuild' } };
+export default {
+  ...shared,
+  esbuild: { drop: ['console'] },
+  environments: { client: { build: { minify: 'esbuild' } }, ssr: {} },
+};
+`,
+      {
+        before: {
+          minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+          settings: ['drop'],
+        },
+        resolved: {
+          minifiers: [{ option: 'minify', topLevel: true, environments: ['ssr'] }],
+          settings: ['drop'],
+        },
+      },
+    );
+
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^vite\.config\.ts: esbuild minification \(`build\.minify: 'esbuild'`\) needs the `esbuild` package/,
+      ),
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `environments.client.build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+  });
+
+  it('names every switched literal in the rollback advice', () => {
+    const { report } = migrate(
+      `export default {
+  esbuild: { drop: ['console'] },
+  build: { minify: 'esbuild' },
+  environments: { client: { build: { minify: 'esbuild' } } },
+};
+`,
+      {
+        before: {
+          minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+          settings: ['drop'],
+        },
+        resolved: { minifiers: [], settings: ['drop'] },
+      },
+    );
+
+    expect(report.warnings).toEqual([
+      expect.stringContaining(
+        "or set `build.minify: 'esbuild'` and `environments.client.build.minify: 'esbuild'` again and add `esbuild` to devDependencies.",
+      ),
+    ]);
+  });
+
+  it('reads the settings that the config supplied before the switch', () => {
+    const { report } = migrate(`export default { build: { minify: 'esbuild' } };\n`, {
+      before: {
+        minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+        settings: ['drop'],
+      },
+      resolved: { minifiers: [], settings: [] },
+    });
+
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^vite\.config\.ts: Oxc does not apply the esbuild minify settings \(`esbuild\.drop`\)\./,
+      ),
     ]);
   });
 
@@ -595,8 +675,8 @@ describe('reportEsbuildMinifiers', () => {
       undefined,
       {
         minifiers: [
-          { option: 'minify', path: 'build.minify' },
-          { option: 'cssMinify', path: 'build.cssMinify' },
+          { option: 'minify', topLevel: true, environments: ['client', 'ssr'] },
+          { option: 'cssMinify', topLevel: true, environments: ['client', 'ssr'] },
         ],
         settings: [],
       },
@@ -620,7 +700,10 @@ describe('reportEsbuildMinifiers', () => {
       rootDir,
       rootDir,
       undefined,
-      { minifiers: [{ option: 'minify', path: 'environments.client.build.minify' }], settings: [] },
+      {
+        minifiers: [{ option: 'minify', topLevel: false, environments: ['client'] }],
+        settings: [],
+      },
       report,
     );
 
@@ -642,7 +725,10 @@ export default { ...shared, esbuild: { drop: ['console'] } };
       migration,
       { minifiers: [], settings: ['drop'] },
       report,
-      { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: ['drop'] },
+      {
+        minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+        settings: ['drop'],
+      },
     );
 
     expect(report.warnings).toEqual([
@@ -660,7 +746,7 @@ export default { ...shared, esbuild: { drop: ['console'] } };
       { minifiers: [], settings: ['drop'] },
       report,
       {
-        minifiers: [{ option: 'minify', path: 'environments.client.build.minify' }],
+        minifiers: [{ option: 'minify', topLevel: false, environments: ['client'] }],
         settings: ['drop'],
       },
     );
@@ -698,7 +784,10 @@ export default { ...shared, esbuild: { drop: ['console'] } };
       rootDir,
       rootDir,
       migration,
-      { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] },
+      {
+        minifiers: [{ option: 'minify', topLevel: true, environments: ['client'] }],
+        settings: [],
+      },
       report,
     );
 
@@ -713,11 +802,79 @@ export default { ...shared, esbuild: { drop: ['console'] } };
       rootDir,
       rootDir,
       undefined,
-      { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] },
+      {
+        minifiers: [{ option: 'minify', topLevel: true, environments: ['client'] }],
+        settings: [],
+      },
       report,
     );
 
     expect(report.warnings).toEqual([]);
+  });
+});
+
+describe('reportEsbuildMinifiers for a project that declares esbuild', () => {
+  it('warns about settings when an imported config switches its minifier', () => {
+    writeProject(
+      `import shared from './shared.ts';
+export default { ...shared, esbuild: { drop: ['console'] } };
+`,
+      { packageJson: { devDependencies: { esbuild: '^0.28.0' } } },
+    );
+    const report = createMigrationReport();
+
+    reportEsbuildMinifiers(
+      rootDir,
+      rootDir,
+      migrateEsbuildMinifiers(rootDir, rootDir, false, report),
+      { minifiers: [], settings: ['drop'] },
+      report,
+      {
+        minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+        settings: ['drop'],
+      },
+    );
+
+    expect(report.warnings).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `build.minify: 'esbuild'` again. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+  });
+});
+
+function rootPlan(keepEsbuild: boolean): EsbuildMinifierPlan {
+  return {
+    projects: new Map([[rootDir, detectEsbuildMinifiers([rootDir], rootDir).get(rootDir)!]]),
+    keepEsbuild,
+  };
+}
+
+function resolveMock() {
+  return vi.fn<(projectPath: string, index: number) => Promise<ResolvedEsbuildMinify>>(
+    async () => ({ minifiers: [], settings: [] }),
+  );
+}
+
+describe('resolveBeforeEsbuildSwitch', () => {
+  it('resolves only the projects with a Vite config before a switch', async () => {
+    writeProject(`export default { build: { minify: 'esbuild' } };\n`);
+    const memberDir = path.join(rootDir, 'packages', 'member');
+    fs.mkdirSync(memberDir, { recursive: true });
+    fs.writeFileSync(path.join(memberDir, 'package.json'), '{}');
+    const resolve = resolveMock();
+
+    const before = await resolveBeforeEsbuildSwitch([rootDir, memberDir], rootPlan(false), resolve);
+
+    expect(resolve.mock.calls).toEqual([[rootDir, 0]]);
+    expect([...before.keys()]).toEqual([rootDir]);
+  });
+
+  it('does not resolve when the user keeps esbuild', async () => {
+    writeProject(`export default { build: { minify: 'esbuild' } };\n`);
+    const resolve = resolveMock();
+
+    await resolveBeforeEsbuildSwitch([rootDir], rootPlan(true), resolve);
+
+    expect(resolve).not.toHaveBeenCalled();
   });
 });
 
@@ -732,11 +889,9 @@ describe('resolvedEsbuildMinify', () => {
         },
       }).minifiers,
     ).toEqual([
-      { option: 'minify', path: 'environments.ssr.build.minify' },
-      { option: 'cssMinify', path: 'environments.client.build.cssMinify' },
+      { option: 'minify', topLevel: false, environments: ['ssr'] },
+      { option: 'cssMinify', topLevel: false, environments: ['client'] },
     ]);
-    // The environments inherit a top-level esbuild minifier, so the top-level
-    // path covers them.
     expect(
       resolvedEsbuildMinify({
         build: { minify: 'esbuild' },
@@ -745,7 +900,11 @@ describe('resolvedEsbuildMinify', () => {
           ssr: { build: { minify: 'esbuild' } },
         },
       }).minifiers,
-    ).toEqual([{ option: 'minify', path: 'build.minify' }]);
+    ).toEqual([{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }]);
+    // Without environments, the top-level value is the effective one.
+    expect(resolvedEsbuildMinify({ build: { minify: 'esbuild' } }).minifiers).toEqual([
+      { option: 'minify', topLevel: true, environments: [] },
+    ]);
     expect(resolvedEsbuildMinify({ build: { minify: false } })).toEqual({
       minifiers: [],
       settings: [],

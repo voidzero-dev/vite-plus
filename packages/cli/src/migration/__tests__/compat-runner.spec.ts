@@ -94,13 +94,13 @@ describe('checkRolldownCompatibility', () => {
 
   it('returns the esbuild minifiers and settings that the worker resolved', async () => {
     mockWorkerOutput(
-      `${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[],"esbuildMinifiers":[{"option":"minify","path":"environments.client.build.minify"},{"option":"unknown","path":"build.unknown"},"minify",{"option":"cssMinify","path":"build.cssMinify"},{"option":"minify"}],"esbuildSettings":["drop",1]}\n`,
+      `${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[],"esbuildMinifiers":[{"option":"minify","topLevel":false,"environments":["client"]},{"option":"unknown","topLevel":true,"environments":[]},"minify",{"option":"cssMinify","topLevel":true,"environments":[]},{"option":"minify","topLevel":"yes","environments":[]},{"option":"minify","topLevel":true,"environments":[1]}],"esbuildSettings":["drop",1]}\n`,
     );
 
     await expect(checkRolldownCompatibility('/project', createMigrationReport())).resolves.toEqual({
       minifiers: [
-        { option: 'minify', path: 'environments.client.build.minify' },
-        { option: 'cssMinify', path: 'build.cssMinify' },
+        { option: 'minify', topLevel: false, environments: ['client'] },
+        { option: 'cssMinify', topLevel: true, environments: [] },
       ],
       settings: ['drop'],
     });

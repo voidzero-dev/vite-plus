@@ -20,6 +20,7 @@ import { muted } from '../../utils/terminal.ts';
 import { isString, propertyName } from '../ast-utils.ts';
 import type {
   EsbuildMinifierOption,
+  EsbuildMinifierState,
   EsbuildMinifierUse,
   ResolvedEsbuildMinify,
 } from '../compat/esbuild-minify.ts';
@@ -27,6 +28,7 @@ import {
   builtInMinifiers,
   ESBUILD_MINIFIER_OPTIONS,
   ESBUILD_MINIFY_SETTINGS,
+  esbuildMinifierPaths,
   isEsbuildMinifySetting,
 } from '../compat/esbuild-minify.ts';
 import { detectConfigs } from '../detector.ts';
@@ -305,9 +307,10 @@ function settingsAdvice(
   option: EsbuildMinifierOption,
   settings: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
+  declared: boolean,
 ): string {
   const restore = paths.map((path) => `\`${path}: 'esbuild'\``).join(' and ');
-  const keep = `set ${restore} again and add \`esbuild\` to devDependencies.`;
+  const keep = `set ${restore} again${declared ? '' : ' and add `esbuild` to devDependencies'}.`;
   if (option === 'cssMinify') {
     return `Check the CSS output, or ${keep}`;
   }
@@ -326,12 +329,13 @@ function esbuildSettingsWarning(
   option: EsbuildMinifierOption,
   settings: ReadonlyArray<string>,
   paths: ReadonlyArray<string>,
+  declared: boolean,
 ): string {
   const subject =
     settings.length > 0
       ? `the esbuild minify settings (${settings.map((setting) => `\`esbuild.${setting}\``).join(', ')})`
       : 'esbuild minify settings that a spread or variable in this config can set';
-  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${settingsAdvice(option, settings, paths)} See ${MIGRATION_GUIDE_URL[option]}`;
+  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${settingsAdvice(option, settings, paths, declared)} See ${MIGRATION_GUIDE_URL[option]}`;
 }
 
 /** Find Vite configs that select esbuild with a literal that the migration can replace. */
@@ -503,11 +507,60 @@ export function migrateEsbuildMinifiers(
   return migration;
 }
 
+// The keys of the builds that use esbuild for a minifier state.
+function esbuildBuilds(state: EsbuildMinifierState | undefined): Array<string> {
+  if (!state) {
+    return [];
+  }
+  return state.environments.length > 0
+    ? state.environments.map((name) => `environments.${name}`)
+    : ['build'];
+}
+
+/**
+ * The paths to set again to restore esbuild for `option`, or none when the
+ * switch did not change the minifier of any build in the project. With both
+ * resolutions, compare each environment: a build that used esbuild before the
+ * switch and not after it changed, also through an imported config. The paths
+ * are the literals that the migration edited in this project, or else the
+ * resolved paths that changed.
+ */
+function switchedPaths(
+  option: EsbuildMinifierOption,
+  migration: EsbuildMinifierMigration | undefined,
+  before: ResolvedEsbuildMinify | undefined,
+  after: ResolvedEsbuildMinify | undefined,
+): Array<string> {
+  const literals = (migration?.switched ?? [])
+    .filter((literal) => literal.option === option)
+    .map(({ path }) => path);
+  if (!before || !after) {
+    return literals;
+  }
+  const was = before.minifiers.find((state) => state.option === option);
+  const now = after.minifiers.find((state) => state.option === option);
+  const remaining = new Set(esbuildBuilds(now));
+  if (esbuildBuilds(was).every((build) => remaining.has(build))) {
+    return [];
+  }
+  if (literals.length > 0) {
+    return literals;
+  }
+  if (was?.topLevel && !now?.topLevel) {
+    return [`build.${option}`];
+  }
+  return (was?.environments ?? [])
+    .filter((name) => !now?.environments.includes(name))
+    .map((name) => `environments.${name}.build.${option}`);
+}
+
 /**
  * Warn about esbuild minification after the config worker resolved the
  * project. `resolved` is the config after the switch, and `before` is the
  * config before it. Each is undefined when the worker failed or did not run;
- * the warnings then use what the static scan found.
+ * the warnings then use what the static scan found. A project that declares
+ * esbuild needs no warning about the package, but an imported config can
+ * still switch its minifier.
  */
 export function reportEsbuildMinifiers(
   projectPath: string,
@@ -517,37 +570,58 @@ export function reportEsbuildMinifiers(
   report: MigrationReport,
   before?: ResolvedEsbuildMinify,
 ): void {
-  if (declaresEsbuild(projectPath, rootDir)) {
-    return;
-  }
+  const declared = declaresEsbuild(projectPath, rootDir);
   const configPath = viteConfigPath(projectPath);
   const configLabel = configPath
     ? displayRelative(configPath, rootDir)
     : displayRelative(projectPath, rootDir) || '.';
-  const minifiers = new Map(
-    (resolved?.minifiers ?? migration?.dynamic ?? []).map((minifier) => [minifier.path, minifier]),
-  );
-  for (const minifier of minifiers.values()) {
-    warnMigration(esbuildMinifierWarning(configLabel, minifier), report);
-  }
-  // A minifier that selects esbuild before the switch and not after it changed
-  // in this project, also when the literal is in an imported config.
-  const switched =
-    before && resolved
-      ? before.minifiers.filter(
-          (minifier) =>
-            !resolved.minifiers.some(
-              (after) => after.option === minifier.option && after.path === minifier.path,
-            ),
-        )
-      : (migration?.switched ?? []);
-  const settings = new Set([...(migration?.esbuildSettings ?? []), ...(resolved?.settings ?? [])]);
-  const unknown = !resolved && !!migration?.unknownEsbuildSettings;
-  for (const option of ESBUILD_MINIFIER_OPTIONS) {
-    const paths = switched.filter((minifier) => minifier.option === option).map(({ path }) => path);
-    const ignored = ignoredSettings(option, settings);
-    if (paths.length > 0 && (ignored.length > 0 || unknown)) {
-      warnMigration(esbuildSettingsWarning(configLabel, option, ignored, paths), report);
+  if (!declared) {
+    const remaining = new Map(
+      (resolved
+        ? resolved.minifiers.flatMap(esbuildMinifierPaths)
+        : (migration?.dynamic ?? [])
+      ).map((minifier) => [minifier.path, minifier]),
+    );
+    for (const minifier of remaining.values()) {
+      warnMigration(esbuildMinifierWarning(configLabel, minifier), report);
     }
   }
+  // A plugin can supply settings only while esbuild minifies, so the settings
+  // before the switch count too.
+  const settings = new Set([
+    ...(migration?.esbuildSettings ?? []),
+    ...(before?.settings ?? []),
+    ...(resolved?.settings ?? []),
+  ]);
+  const unknown = !resolved && !!migration?.unknownEsbuildSettings;
+  for (const option of ESBUILD_MINIFIER_OPTIONS) {
+    const paths = switchedPaths(option, migration, before, resolved);
+    const ignored = ignoredSettings(option, settings);
+    if (paths.length > 0 && (ignored.length > 0 || unknown)) {
+      warnMigration(esbuildSettingsWarning(configLabel, option, ignored, paths, declared), report);
+    }
+  }
+}
+
+/**
+ * Resolve the projects before a switch. A project can import a config that
+ * the switch edits, so only a comparison with the config after the switch
+ * shows which minifiers changed in that project. A project without a Vite
+ * config cannot import one, so the probe skips it.
+ */
+export async function resolveBeforeEsbuildSwitch(
+  projectPaths: ReadonlyArray<string>,
+  plan: EsbuildMinifierPlan | undefined,
+  resolve: (projectPath: string, index: number) => Promise<ResolvedEsbuildMinify | undefined>,
+): Promise<Map<string, ResolvedEsbuildMinify | undefined>> {
+  const before = new Map<string, ResolvedEsbuildMinify | undefined>();
+  if (!plan || plan.keepEsbuild || plan.projects.size === 0) {
+    return before;
+  }
+  for (const [index, projectPath] of projectPaths.entries()) {
+    if (viteConfigPath(projectPath)) {
+      before.set(projectPath, await resolve(projectPath, index));
+    }
+  }
+  return before;
 }
