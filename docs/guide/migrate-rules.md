@@ -302,9 +302,9 @@ Vite 8 no longer installs esbuild, so `build.minify: 'esbuild'` and `build.cssMi
 - **Switch** (the default, and the only choice with `--no-interactive`): migration sets each value to `true`. Vite 8 then minifies JavaScript with Oxc and CSS with Lightning CSS.
 - **Keep esbuild**: migration adds `esbuild` to `devDependencies` and leaves the config unchanged.
 
-Oxc does not read the esbuild minify settings in the `esbuild` option, such as `esbuild.drop` or `esbuild.pure`. When migration switches `build.minify` in a config that sets them, it names each one in a warning. Port them to `build.rolldownOptions.output.minify`, or keep esbuild.
+The built-in minifiers do not read the esbuild minify settings in the `esbuild` option. Oxc ignores settings such as `esbuild.drop` and `esbuild.pure`, and Lightning CSS ignores `esbuild.charset` and `esbuild.legalComments`. When migration switches a minifier in a config that sets them, it names each one in a warning. Port the JavaScript settings to `build.rolldownOptions.output.minify`, check the CSS output, or keep esbuild.
 
-Migration skips a project that declares `esbuild` in its own `package.json` or in the workspace root, because its build still works. It edits only literal values that it can read without running the config. When the resolved config selects esbuild through another value, such as a ternary on `mode` or a helper that returns the build options, migration warns and leaves the value for you to change.
+Migration skips a project that declares `esbuild` in its own `package.json` or in the workspace root, because its build still works. It edits only literal values that it can read without running the config. After the switch, it resolves the config as `vp build` does, in production mode. When the resolved config still selects esbuild through another value, such as a ternary on `mode`, a helper that returns the build options, or `build` options that an environment inherits, migration warns and leaves the value for you to change.
 
 ### What Is Never Rewritten
 

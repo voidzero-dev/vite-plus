@@ -35,3 +35,51 @@ steps = [
   { argv = ["vpt", "print-file", "package.json"], comment = "esbuild is a devDependency again", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config still selects esbuild", continue-on-failure = true },
 ]
+
+[[case]]
+name = "inherited_client_build"
+vp = "global"
+comment = "The client build inherits `build`, which the migration cannot edit. The SSR build sets its own minifier."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const commonBuild = { minify: 'esbuild' };\n\nexport default {\n  build: commonBuild,\n  environments: { ssr: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "switching the SSR literal still warns about the client build", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "only the SSR literal changes", continue-on-failure = true },
+]
+
+[[case]]
+name = "production_mode_helper"
+vp = "global"
+comment = "A helper selects esbuild for the default production build only."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const getBuild = (mode) => ({ minify: mode === 'production' ? 'esbuild' : false });\n\nexport default ({ mode }) => ({ build: getBuild(mode) });\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the config as `vp build` does, so it warns", continue-on-failure = true },
+]
+
+[[case]]
+name = "development_mode_helper"
+vp = "global"
+comment = "A helper selects esbuild only outside the default production build."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const getBuild = (mode) => ({ minify: mode === 'production' ? true : 'esbuild' });\n\nexport default ({ mode }) => ({ build: getBuild(mode) });\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`vp build` does not need esbuild, so the check does not warn", continue-on-failure = true },
+]
+
+[[case]]
+name = "spread_esbuild_settings"
+vp = "global"
+comment = "A spread supplies the `esbuild` option."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { esbuild: { drop: ['console'] } };\n\nexport default {\n  ...shared,\n  build: { minify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.drop` from the resolved config", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+]
+
+[[case]]
+name = "css_only_settings"
+vp = "global"
+comment = "Only the CSS minifier selects esbuild."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { legalComments: 'none', charset: 'ascii', drop: ['console'] },\n  build: { cssMinify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names the CSS settings that Lightning CSS does not apply, and not `esbuild.drop`", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+]

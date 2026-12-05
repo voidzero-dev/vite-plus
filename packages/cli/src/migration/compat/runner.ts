@@ -8,7 +8,7 @@ import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
-import type { EsbuildMinifierOption } from './esbuild-minify.ts';
+import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
 import { isEsbuildMinifierOption } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
@@ -68,29 +68,35 @@ function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefin
 }
 
 /**
- * Add the worker's compatibility warnings to `report`. Return the minifier
- * options that select esbuild in the resolved config: the caller decides
- * whether the migration handles them.
+ * Add the worker's compatibility warnings to `report`, and return the
+ * esbuild minification that the resolved config selects. Return undefined
+ * when the worker cannot resolve the config.
  */
 export async function checkRolldownCompatibility(
   rootDir: string,
   report: MigrationReport,
-): Promise<Array<EsbuildMinifierOption>> {
+): Promise<ResolvedEsbuildMinify | undefined> {
   try {
     const stdout = await runConfigWorker(rootDir);
     const result = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX);
     const warnings = result?.warnings;
     if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
-      return [];
+      return undefined;
     }
     for (const warning of warnings) {
       addMigrationWarning(report, warning);
     }
-    const esbuildMinifiers = result?.esbuildMinifiers;
-    return Array.isArray(esbuildMinifiers) ? esbuildMinifiers.filter(isEsbuildMinifierOption) : [];
+    const minifiers = result?.esbuildMinifiers;
+    const settings = result?.esbuildSettings;
+    return {
+      minifiers: Array.isArray(minifiers) ? minifiers.filter(isEsbuildMinifierOption) : [],
+      settings: Array.isArray(settings)
+        ? settings.filter((setting) => typeof setting === 'string')
+        : [],
+    };
   } catch {
     // Config resolution is best-effort. Skip failures silently.
-    return [];
+    return undefined;
   }
 }
 

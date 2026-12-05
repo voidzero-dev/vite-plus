@@ -102,6 +102,7 @@ import {
   migrateTsNodeToVpx,
   configureYarnNodeModulesMode,
   rewriteAllImports,
+  reportEsbuildMinifiers,
   rewriteMonorepo,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
@@ -113,7 +114,6 @@ import {
   removeMigratedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
   warnPackageLevelPrettier,
-  warnUnhandledEsbuildMinifiers,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
 } from './migrator.ts';
@@ -294,12 +294,22 @@ async function checkWorkspaceRolldownCompatibility(
     // package's relative path.
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
     updateProgress?.(`Checking config compatibility${counter}${label ? `: ${label}` : ''}`);
-    const esbuildMinifiers = await checkRolldownCompatibility(projectPath, report);
-    warnUnhandledEsbuildMinifiers(
+    // Switch the esbuild minifiers before the worker resolves the config, so
+    // the worker reports only the esbuild minification that remains.
+    const esbuildMinifierMigration =
+      esbuildMinifierPlan &&
+      migrateEsbuildMinifiers(
+        projectPath,
+        workspaceInfo.rootDir,
+        esbuildMinifierPlan.keepEsbuild,
+        report,
+      );
+    const esbuildMinify = await checkRolldownCompatibility(projectPath, report);
+    reportEsbuildMinifiers(
       projectPath,
       workspaceInfo.rootDir,
-      esbuildMinifiers,
-      esbuildMinifierPlan,
+      esbuildMinifierMigration,
+      esbuildMinify,
       report,
     );
   }
@@ -1010,14 +1020,6 @@ async function executeMigrationPlan(
       true,
       report,
       importRuleConfig,
-    );
-  }
-  for (const projectPath of getWorkspaceProjectPaths(workspaceInfo)) {
-    migrateEsbuildMinifiers(
-      projectPath,
-      workspaceInfo.rootDir,
-      plan.esbuildMinifiers.keepEsbuild,
-      report,
     );
   }
 

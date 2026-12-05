@@ -19,14 +19,15 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async (importOriginal) => {
 
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
-import { resolvedEsbuildMinifiers } from '../compat/esbuild-minify.ts';
+import type { ResolvedEsbuildMinify } from '../compat/esbuild-minify.ts';
+import { resolvedEsbuildMinify } from '../compat/esbuild-minify.ts';
 import type { EsbuildMinifierPlan } from '../migrator/esbuild-minify.ts';
 import {
   confirmEsbuildMinifierMigration,
   detectEsbuildMinifiers,
   ESBUILD_DEPENDENCY_RANGE,
   migrateEsbuildMinifiers,
-  warnUnhandledEsbuildMinifiers,
+  reportEsbuildMinifiers,
 } from '../migrator/esbuild-minify.ts';
 import { createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
@@ -62,10 +63,16 @@ function readConfig(file = 'vite.config.ts'): string {
   return fs.readFileSync(path.join(rootDir, file), 'utf8');
 }
 
-function migrate(config: string, options: { file?: string; keepEsbuild?: boolean } = {}) {
+// Without `resolved`, the config worker failed and the report falls back to
+// what the static scan found.
+function migrate(
+  config: string,
+  options: { file?: string; keepEsbuild?: boolean; resolved?: ResolvedEsbuildMinify } = {},
+) {
   writeProject(config, options);
   const report = createMigrationReport();
-  migrateEsbuildMinifiers(rootDir, rootDir, options.keepEsbuild ?? false, report);
+  const migration = migrateEsbuildMinifiers(rootDir, rootDir, options.keepEsbuild ?? false, report);
+  reportEsbuildMinifiers(rootDir, rootDir, migration, options.resolved, report);
   return { config: readConfig(options.file), report };
 }
 
@@ -166,6 +173,27 @@ export default defineConfig({ ...shared, build: { ...{ outDir: 'out' }, minify: 
     expect(report.switchedEsbuildMinifiers).toEqual(['minify', 'cssMinify']);
   });
 
+  it('warns about an esbuild minifier that remains after the switch', () => {
+    const { config, report } = migrate(
+      `const commonBuild = { minify: 'esbuild' };
+export default {
+  build: commonBuild,
+  environments: { ssr: { build: { minify: 'esbuild' } } },
+};
+`,
+      { resolved: { minifiers: ['minify'], settings: [] } },
+    );
+
+    expect(config).toContain('build: commonBuild');
+    expect(config).toContain('ssr: { build: { minify: true } }');
+    expect(report.switchedEsbuildMinifiers).toEqual(['minify']);
+    expect(report.warnings).toEqual([
+      expect.stringContaining(
+        "vite.config.ts: esbuild minification (`build.minify: 'esbuild'`) needs the `esbuild` package",
+      ),
+    ]);
+  });
+
   it('switches a CommonJS config', () => {
     const { config } = migrate(
       `const { defineConfig } = require('vite');
@@ -242,6 +270,18 @@ export default defineConfig(({ mode }) => ({
     ]);
   });
 
+  it('trusts the resolved production config over a computed minifier', () => {
+    const input = `export default ({ mode }) => ({
+  build: { minify: mode === 'development' ? 'esbuild' : true },
+});
+`;
+
+    expect(migrate(input).report.warnings).toHaveLength(1);
+    expect(migrate(input, { resolved: { minifiers: [], settings: [] } }).report.warnings).toEqual(
+      [],
+    );
+  });
+
   it('warns that Oxc does not apply esbuild minify settings', () => {
     const { config, report } = migrate(`export default {
   esbuild: { jsx: 'automatic', drop: ['console'], mangleProps: /_$/ },
@@ -257,14 +297,60 @@ export default defineConfig(({ mode }) => ({
     ]);
   });
 
-  it('warns about unknown esbuild settings only when the JS minifier switches', () => {
+  it('warns about unknown esbuild settings for each switched minifier', () => {
     const settings = `const esbuildOptions = {};
 export default { esbuild: esbuildOptions, build: { MINIFIER: 'esbuild' } };
 `;
 
-    expect(migrate(settings.replace('MINIFIER', 'cssMinify')).report.warnings).toEqual([]);
+    expect(migrate(settings.replace('MINIFIER', 'cssMinify')).report.warnings).toEqual([
+      expect.stringContaining(
+        'vite.config.ts: Lightning CSS does not apply esbuild minify settings that a spread or variable in this config can set.',
+      ),
+    ]);
     expect(migrate(settings.replace('MINIFIER', 'minify')).report.warnings).toEqual([
-      expect.stringContaining('the settings in the `esbuild` option'),
+      expect.stringContaining(
+        'vite.config.ts: Oxc does not apply esbuild minify settings that a spread or variable in this config can set.',
+      ),
+    ]);
+  });
+
+  it('reads the settings that a spread supplies from the resolved config', () => {
+    const input = `const shared = { esbuild: { drop: ['console'] } };
+export default { ...shared, build: { minify: 'esbuild' } };
+`;
+
+    expect(migrate(input).report.warnings).toEqual([
+      expect.stringContaining(
+        'Oxc does not apply esbuild minify settings that a spread or variable in this config can set.',
+      ),
+    ]);
+    expect(
+      migrate(input, { resolved: { minifiers: [], settings: ['drop'] } }).report.warnings,
+    ).toEqual([
+      expect.stringContaining(
+        'vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`).',
+      ),
+    ]);
+    expect(migrate(input, { resolved: { minifiers: [], settings: [] } }).report.warnings).toEqual(
+      [],
+    );
+  });
+
+  it('names only the CSS settings when only the CSS minifier switches', () => {
+    const { config, report } = migrate(
+      `export default {
+  esbuild: { legalComments: 'none', charset: 'ascii', drop: ['console'] },
+  build: { cssMinify: 'esbuild' },
+};
+`,
+      { resolved: { minifiers: [], settings: ['charset', 'drop'] } },
+    );
+
+    expect(config).toContain('cssMinify: true');
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^vite\.config\.ts: Lightning CSS does not apply the esbuild minify settings \(`esbuild\.legalComments`, `esbuild\.charset`\)\. Check the CSS output, or set `build\.cssMinify: 'esbuild'` again and add `esbuild` to devDependencies\./,
+      ),
     ]);
   });
 
@@ -351,6 +437,7 @@ describe('detectEsbuildMinifiers', () => {
             options: new Set(['minify', 'cssMinify']),
             paths: ['build.minify', 'environments.client.build.cssMinify'],
             esbuildSettings: ['pure'],
+            unknownEsbuildSettings: false,
           },
         ],
       ]),
@@ -399,6 +486,43 @@ describe('confirmEsbuildMinifierMigration', () => {
     );
   });
 
+  it('names the CSS settings that Lightning CSS does not apply', async () => {
+    mockSelect.mockResolvedValue('switch');
+    writeProject(`export default {
+  esbuild: { charset: 'ascii', drop: ['console'] },
+  build: { cssMinify: 'esbuild' },
+};
+`);
+
+    await confirmEsbuildMinifierMigration(
+      detectEsbuildMinifiers([rootDir], rootDir),
+      rootDir,
+      true,
+    );
+
+    const [{ message }] = mockSelect.mock.calls[0];
+    expect(message).toContain('Lightning CSS does not apply esbuild.charset.');
+    expect(message).not.toContain('drop');
+  });
+
+  it('flags settings that a spread can supply', async () => {
+    mockSelect.mockResolvedValue('switch');
+    writeProject(`const shared = {};
+export default { ...shared, build: { minify: 'esbuild' } };
+`);
+
+    await confirmEsbuildMinifierMigration(
+      detectEsbuildMinifiers([rootDir], rootDir),
+      rootDir,
+      true,
+    );
+
+    const [{ message }] = mockSelect.mock.calls[0];
+    expect(message).toContain(
+      'Oxc does not apply esbuild minify settings that a spread or variable in the config can set.',
+    );
+  });
+
   it('keeps esbuild when the user selects it', async () => {
     mockSelect.mockResolvedValue('keep');
 
@@ -408,62 +532,50 @@ describe('confirmEsbuildMinifierMigration', () => {
   });
 });
 
-function minifyPlan(keepEsbuild: boolean): EsbuildMinifierPlan {
-  return {
-    projects: new Map([
-      [
-        rootDir,
-        {
-          configPath: path.join(rootDir, 'vite.config.ts'),
-          options: new Set(['minify'] as const),
-          paths: ['build.minify'],
-          esbuildSettings: [],
-        },
-      ],
-    ]),
-    keepEsbuild,
-  };
-}
-
-describe('warnUnhandledEsbuildMinifiers', () => {
+describe('reportEsbuildMinifiers', () => {
   beforeEach(() => {
     writeProject(`export default {};\n`);
   });
 
-  it('warns about resolved esbuild minifiers that the migration does not handle', () => {
+  it('warns about each esbuild minifier in the resolved config', () => {
     const report = createMigrationReport();
 
-    warnUnhandledEsbuildMinifiers(
+    reportEsbuildMinifiers(
       rootDir,
       rootDir,
-      ['minify', 'cssMinify'],
-      minifyPlan(false),
+      undefined,
+      { minifiers: ['minify', 'cssMinify'], settings: [] },
       report,
     );
 
     expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^vite\.config\.ts: esbuild minification \(`build\.minify: 'esbuild'`\)/,
+      ),
       expect.stringMatching(
         /^vite\.config\.ts: esbuild minification \(`build\.cssMinify: 'esbuild'`\) needs the `esbuild` package, which Vite 8 no longer installs\. Add `esbuild` to devDependencies, or set `build\.cssMinify` to `true` to use Lightning CSS\./,
       ),
     ]);
   });
 
-  it('warns without a plan', () => {
+  it('does not warn when the worker cannot resolve the config', () => {
     const report = createMigrationReport();
 
-    warnUnhandledEsbuildMinifiers(rootDir, rootDir, ['minify'], undefined, report);
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, undefined, report);
 
-    expect(report.warnings).toHaveLength(1);
+    expect(report.warnings).toEqual([]);
   });
 
-  it('does not warn when the project keeps esbuild', () => {
+  it('does not warn after the user keeps esbuild', () => {
+    writeProject(`export default { build: { minify: 'esbuild' } };\n`);
     const report = createMigrationReport();
 
-    warnUnhandledEsbuildMinifiers(
+    const migration = migrateEsbuildMinifiers(rootDir, rootDir, true, report);
+    reportEsbuildMinifiers(
       rootDir,
       rootDir,
-      ['minify', 'cssMinify'],
-      minifyPlan(true),
+      migration,
+      { minifiers: ['minify'], settings: [] },
       report,
     );
 
@@ -474,24 +586,53 @@ describe('warnUnhandledEsbuildMinifiers', () => {
     writeProject(`export default {};\n`, { packageJson: { devDependencies: { esbuild: '*' } } });
     const report = createMigrationReport();
 
-    warnUnhandledEsbuildMinifiers(rootDir, rootDir, ['minify'], undefined, report);
+    reportEsbuildMinifiers(
+      rootDir,
+      rootDir,
+      undefined,
+      { minifiers: ['minify'], settings: [] },
+      report,
+    );
 
     expect(report.warnings).toEqual([]);
   });
 });
 
-describe('resolvedEsbuildMinifiers', () => {
+describe('resolvedEsbuildMinify', () => {
   it('reads top-level and environment minifiers', () => {
     expect(
-      resolvedEsbuildMinifiers({
+      resolvedEsbuildMinify({
         build: { minify: 'oxc', cssMinify: true },
         environments: {
           client: { build: { minify: 'oxc', cssMinify: 'esbuild' } },
           ssr: { build: { minify: 'esbuild', cssMinify: 'lightningcss' } },
         },
-      }),
+      }).minifiers,
     ).toEqual(['minify', 'cssMinify']);
-    expect(resolvedEsbuildMinifiers({ build: { minify: false } })).toEqual([]);
+    expect(resolvedEsbuildMinify({ build: { minify: false } })).toEqual({
+      minifiers: [],
+      settings: [],
+    });
+  });
+
+  it('reads esbuild minify settings that differ from the Vite defaults', () => {
+    expect(
+      resolvedEsbuildMinify({
+        esbuild: {
+          jsxDev: false,
+          jsx: 'automatic',
+          charset: 'utf8',
+          legalComments: 'none',
+          drop: ['console'],
+          pure: undefined,
+          keepNames: true,
+        },
+      }).settings,
+    ).toEqual(['drop', 'keepNames']);
+    expect(
+      resolvedEsbuildMinify({ esbuild: { charset: 'ascii', legalComments: 'eof' } }).settings,
+    ).toEqual(['charset', 'legalComments']);
+    expect(resolvedEsbuildMinify({ esbuild: false }).settings).toEqual([]);
   });
 });
 
