@@ -269,6 +269,100 @@ export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): bo
   return true;
 }
 
+/**
+ * Whether a tsconfig `include` pattern can match hidden files or directories.
+ * TypeScript's `*` and `**` wildcards skip path segments that start with `.`,
+ * so a pattern only reaches them when one of its segments names a hidden entry
+ * explicitly (`.react-router/types/**\/*`, `**\/.server/**\/*`, `**\/.*`).
+ * `.` and `..` are the current and parent directory, not hidden entries.
+ */
+export function includePatternCoversDotFiles(pattern: string): boolean {
+  return pattern
+    .split(/[\\/]/)
+    .some((segment) => segment.startsWith('.') && segment !== '.' && segment !== '..');
+}
+
+const DEFAULT_INCLUDE_PATTERN = '**/*';
+
+function keepEntry(entry: JsonValue): boolean {
+  return (
+    typeof entry === 'string' &&
+    (entry === DEFAULT_INCLUDE_PATTERN || includePatternCoversDotFiles(entry))
+  );
+}
+
+/**
+ * Widens the `include` list of a project's `tsconfig.json` to TypeScript's
+ * default `**\/*`, so it covers `vite.config.ts`, tests and scripts as well as
+ * `src`. Otherwise type-aware linting and editors check those files in an
+ * inferred program with default compiler options.
+ *
+ * Without patterns for hidden paths, `include` is removed so the default
+ * applies. Patterns for hidden paths, such as React Router's
+ * `.react-router/types/**\/*`, are kept next to `**\/*` because the default
+ * skips hidden directories.
+ *
+ * A tsconfig with `files` or project references keeps its layout. Returns
+ * whether the file changed.
+ */
+export function widenTsconfigInclude(projectPath: string): boolean {
+  const tsconfigPath = path.join(projectPath, 'tsconfig.json');
+  let text: string;
+  try {
+    text = fs.readFileSync(tsconfigPath, 'utf8');
+  } catch {
+    return false;
+  }
+  const config: unknown = parseJsonc(text);
+  if (
+    !isJsonObject(config) ||
+    !Array.isArray(config.include) ||
+    config.files !== undefined ||
+    (Array.isArray(config.references) && config.references.length > 0)
+  ) {
+    return false;
+  }
+
+  const include = config.include;
+
+  let newText: string;
+  if (!include.some((entry) => typeof entry === 'string' && includePatternCoversDotFiles(entry))) {
+    newText = applyEdits(text, modify(text, ['include'], undefined, {}));
+  } else {
+    // Remove entries right-to-left so earlier element offsets stay valid, and
+    // edit in place so comments inside the list survive.
+    const formattingOptions = {
+      insertSpaces: true,
+      tabSize: 2,
+      eol: text.includes('\r\n') ? '\r\n' : '\n',
+    };
+    newText = text;
+    for (let i = include.length - 1; i >= 0; i--) {
+      if (!keepEntry(include[i])) {
+        newText = applyEdits(
+          newText,
+          modify(newText, ['include', i], undefined, { formattingOptions }),
+        );
+      }
+    }
+    if (!include.includes(DEFAULT_INCLUDE_PATTERN)) {
+      newText = applyEdits(
+        newText,
+        modify(newText, ['include', 0], DEFAULT_INCLUDE_PATTERN, {
+          formattingOptions,
+          isArrayInsertion: true,
+        }),
+      );
+    }
+  }
+
+  if (newText === text) {
+    return false;
+  }
+  fs.writeFileSync(tsconfigPath, newText);
+  return true;
+}
+
 /** Returns the nearest `tsconfig.json` in `dir` or one of its parents. */
 export function findNearestTsconfig(dir: string): string | undefined {
   let current = path.resolve(dir);
