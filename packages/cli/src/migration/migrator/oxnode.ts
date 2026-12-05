@@ -12,7 +12,11 @@ import {
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { WATCH_OPTIONS_WITH_VALUE } from '../../vpx-script.ts';
-import type { ScriptRunnerCommandRewrite, ScriptRunnerMigration } from '../migrator.ts';
+import type {
+  ScriptRunnerCommandRewrite,
+  ScriptRunnerDetectionOptions,
+  ScriptRunnerMigration,
+} from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
@@ -182,8 +186,9 @@ export function rewriteOxnodeCommand(command: string, cwd?: string): ScriptRunne
 export function detectOxnodeProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  options?: ScriptRunnerDetectionOptions,
 ): boolean {
-  return detectScriptRunnerProject(OXNODE_RUNNER, rootDir, packages);
+  return detectScriptRunnerProject(OXNODE_RUNNER, rootDir, packages, options);
 }
 
 export function migrateOxnodeToVpx(
