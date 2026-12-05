@@ -50,8 +50,8 @@ static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(||
 static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(concat!(
         r"(?m)^\[PLUGIN_TIMINGS\] JavaScript callbacks ran for <duration> of the <duration> build \(\d+%\)\.\n",
-        r"\n[ \t]*total[ \t]+%build[ \t]+calls[ \t]+avg[ \t]+max[ \t]+callback\n",
-        r"(?:[ \t]*<duration>[ \t]+\d+%[ \t]+\d+[ \t]+<duration>[ \t]+<duration>[ \t]+[^\n]+\n)+",
+        r"\n[ \t]*total[ \t]+%build[^\n]*\n",
+        r"(?:[ \t]*<duration>[^\n]*\n)+",
         r"\nLearn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
     ))
     .unwrap()

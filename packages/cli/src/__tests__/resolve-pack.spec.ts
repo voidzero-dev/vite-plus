@@ -5,36 +5,20 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import corePkg from '../../../core/package.json' with { type: 'json' };
-import cliPkg from '../../package.json' with { type: 'json' };
 import { resolveCore } from '../resolve-core.ts';
-import { resolvePackBin } from '../resolve-pack.ts';
-import type { JsonObject } from '../utils/json-value.ts';
-
-const CORE_VERSION = corePkg.version;
-
-function writePackageJson(directory: string, manifest: JsonObject): void {
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
-}
+import { pack, resolvePackBin } from '../resolve-pack.ts';
+import { CORE_VERSION, writeCli, writeCore, writePackageJson } from './vite-plus-fixture.ts';
 
 // A `vite-plus` installation with its pack entry and the core that its `vite` alias selects.
 function writeInstallation(directory: string, coreVersion = CORE_VERSION): void {
-  writePackageJson(directory, {
-    name: 'vite-plus',
-    version: cliPkg.version,
-    dependencies: { vite: `npm:@voidzero-dev/vite-plus-core@${coreVersion}` },
-    exports: { './package.json': './package.json' },
-  });
+  writeCli(directory, undefined, `npm:@voidzero-dev/vite-plus-core@${coreVersion}`);
+  writeCore(join(directory, 'node_modules', 'vite'), undefined, coreVersion);
   mkdirSync(join(directory, 'dist'), { recursive: true });
-  writeFileSync(join(directory, 'dist', 'pack-bin.js'), '');
-  const core = join(directory, 'node_modules', 'vite');
-  writePackageJson(core, {
-    name: '@voidzero-dev/vite-plus-core',
-    version: coreVersion,
-    exports: { './pack': './pack.js', './package.json': './package.json' },
-  });
-  writeFileSync(join(core, 'pack.js'), '');
+  writeFileSync(packBin(directory), '');
+}
+
+function packBin(installation: string): string {
+  return join(installation, 'dist', 'pack-bin.js');
 }
 
 function link(target: string, path: string): void {
@@ -48,8 +32,9 @@ describe('resolvePackBin', () => {
   let cli: string;
   // The installation that pnpm creates for a package with other peer versions.
   let instance: string;
-  let workspace: string;
   let pkg: string;
+
+  const resolveFrom = (cwd: string) => resolvePackBin(cwd, join(cli, 'dist'));
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'vp-pack-resolver-')));
@@ -57,11 +42,9 @@ describe('resolvePackBin', () => {
     instance = join(root, 'store', 'vite-plus_typescript@7', 'vite-plus');
     writeInstallation(cli);
     writeInstallation(instance);
-    workspace = join(root, 'workspace');
-    writePackageJson(workspace, { devDependencies: { 'vite-plus': cliPkg.version } });
+    const workspace = join(root, 'workspace');
     link(cli, join(workspace, 'node_modules', 'vite-plus'));
     pkg = join(workspace, 'packages', 'model');
-    writePackageJson(pkg, { devDependencies: { 'vite-plus': cliPkg.version } });
   });
 
   afterEach(() => {
@@ -70,67 +53,55 @@ describe('resolvePackBin', () => {
 
   it("starts the pack entry of the package's own installation", () => {
     link(instance, join(pkg, 'node_modules', 'vite-plus'));
-    const src = join(pkg, 'src');
-    mkdirSync(src);
 
-    expect(resolvePackBin(pkg, join(cli, 'dist'))).toBe(join(instance, 'dist', 'pack-bin.js'));
-    expect(resolvePackBin(src, join(cli, 'dist'))).toBe(join(instance, 'dist', 'pack-bin.js'));
+    expect(resolveFrom(pkg)).toBe(packBin(instance));
+    expect(resolveFrom(join(pkg, 'src'))).toBe(packBin(instance));
   });
 
   it('keeps the running installation when the package resolves it', () => {
     // The package inherits the workspace root's installation through its symlink.
-    expect(resolvePackBin(pkg, join(cli, 'dist'))).toBe(join(cli, 'dist', 'pack-bin.js'));
+    expect(resolveFrom(pkg)).toBe(packBin(cli));
     link(cli, join(pkg, 'node_modules', 'vite-plus'));
-    expect(resolvePackBin(pkg, join(cli, 'dist'))).toBe(join(cli, 'dist', 'pack-bin.js'));
+    expect(resolveFrom(pkg)).toBe(packBin(cli));
   });
 
   it('keeps the running installation when the other one has no pack entry', () => {
     link(instance, join(pkg, 'node_modules', 'vite-plus'));
-    rmSync(join(instance, 'dist', 'pack-bin.js'));
+    rmSync(packBin(instance));
 
-    expect(resolvePackBin(pkg, join(cli, 'dist'))).toBe(join(cli, 'dist', 'pack-bin.js'));
+    expect(resolveFrom(pkg)).toBe(packBin(cli));
   });
 
   it('keeps the running installation when the project resolves no vite-plus', () => {
-    const project = join(root, 'standalone');
-    writePackageJson(project, {});
     // pnpm injects NODE_PATH, which can supply an unrelated vite-plus.
     // Resolve in a process without global search paths.
-    expect(() =>
-      execFileSync(process.execPath, [
+    const binPath = execFileSync(
+      process.execPath,
+      [
         '--no-global-search-paths',
         '--input-type=module',
         '--eval',
-        `import { strict as assert } from 'node:assert';
-       import { resolvePackBin } from ${JSON.stringify(new URL('../resolve-pack.ts', import.meta.url).href)};
-       assert.equal(
-         resolvePackBin(${JSON.stringify(project)}, ${JSON.stringify(join(cli, 'dist'))}),
-         ${JSON.stringify(join(cli, 'dist', 'pack-bin.js'))},
-       );`,
-      ]),
-    ).not.toThrow();
+        `import { resolvePackBin } from ${JSON.stringify(new URL('../resolve-pack.ts', import.meta.url).href)};
+         process.stdout.write(resolvePackBin(${JSON.stringify(join(root, 'standalone'))}, ${JSON.stringify(join(cli, 'dist'))}));`,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(binPath).toBe(packBin(cli));
   });
 
-  it('validates the project core against the selected installation', () => {
+  it('validates the project core against the selected installation', async () => {
     writeInstallation(instance, '0.0.0-instance');
     link(instance, join(pkg, 'node_modules', 'vite-plus'));
     writePackageJson(pkg, {
-      devDependencies: {
-        vite: 'npm:@voidzero-dev/vite-plus-core@0.0.0-instance',
-        'vite-plus': cliPkg.version,
-      },
+      devDependencies: { vite: 'npm:@voidzero-dev/vite-plus-core@0.0.0-instance' },
     });
-    writePackageJson(join(pkg, 'node_modules', 'vite'), {
-      name: '@voidzero-dev/vite-plus-core',
-      version: '0.0.0-instance',
-    });
+    writeCore(join(pkg, 'node_modules', 'vite'), undefined, '0.0.0-instance');
 
-    const binPath = resolvePackBin(pkg, join(cli, 'dist'));
-    expect(resolveCore('/pack', pkg, binPath)).toBe(
-      join(instance, 'node_modules', 'vite', 'pack.js'),
-    );
+    await expect(pack(null, { cwd: pkg, args: [] })).resolves.toMatchObject({
+      binPath: packBin(instance),
+    });
     // The running installation's core does not match the package's alias.
-    expect(() => resolveCore('/pack', pkg, join(cli, 'dist', 'pack-bin.js'))).toThrow(
+    expect(() => resolveCore('/pack', pkg, packBin(cli))).toThrow(
       'found @voidzero-dev/vite-plus-core@0.0.0-instance',
     );
   });

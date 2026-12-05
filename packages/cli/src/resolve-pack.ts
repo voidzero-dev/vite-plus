@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -21,20 +21,16 @@ const PACK_BIN = 'pack-bin.js';
  * start from the package's instance to use the package's compiler.
  */
 export function resolvePackBin(cwd: string, cliDistDir: string = import.meta.dirname): string {
-  const cliBin = join(cliDistDir, PACK_BIN);
-  let projectDistDir: string;
   try {
     const manifest = createRequire(join(cwd, 'package.json')).resolve('vite-plus/package.json');
-    projectDistDir = join(realpathSync(dirname(manifest)), 'dist');
+    const projectBin = join(dirname(manifest), 'dist', PACK_BIN);
+    if (existsSync(projectBin)) {
+      return projectBin;
+    }
   } catch {
     // The project resolves no `vite-plus`, as when only the global CLI is installed.
-    return cliBin;
   }
-  const projectBin = join(projectDistDir, PACK_BIN);
-  if (projectDistDir === realpathSync(cliDistDir) || !existsSync(projectBin)) {
-    return cliBin;
-  }
-  return projectBin;
+  return join(cliDistDir, PACK_BIN);
 }
 
 /** Validate the target project's core alias before starting the selected pack entry. */
@@ -46,7 +42,6 @@ export async function pack(
     throw err;
   }
   const binPath = resolvePackBin(cwd);
-  // Validate the core of the installation that runs the build.
   resolveCore('/pack', cwd, binPath);
   return {
     binPath,
