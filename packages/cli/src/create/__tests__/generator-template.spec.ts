@@ -90,11 +90,12 @@ describe('generator template', () => {
         const result = runTransition(directory, interactive);
         expect(result.error).toBeUndefined();
         expect(result.status, result.stdout + result.stderr).toBe(0);
-        // The name comes from package.json, and only setup mode writes
-        // package.json and the example source file.
-        expect(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).toBe(
-          JSON.stringify(packageJson),
-        );
+        // produce() keeps the existing package.json fields and sets the
+        // fields that the template owns. Only setup mode writes src/index.ts.
+        expect(JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'))).toEqual({
+          ...packageJson,
+          type: 'module',
+        });
         expect(fs.readFileSync(path.join(directory, 'src/index.ts'), 'utf8')).toBe(
           'export const keep = 1;\n',
         );
