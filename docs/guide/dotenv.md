@@ -45,7 +45,7 @@ vp dotenv init
 
 `init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema. Make sure that each secret is sensitive, and that each variable for client code is public.
 
-When the project has no `varlock` dependency, `vp dotenv init` first adds it with `vp add varlock@^1.25.0`, the range that this version of Vite+ supports. `varlock init` then finds it and does not install it again. `vp dev`, `vp build`, and the other `vp dotenv` commands use the `varlock` of your project, and print a warning when its version is outside that range.
+When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` first adds it there with `vp add varlock@^1.25.0`, the range that this version of Vite+ supports. A `varlock` in `devDependencies` moves to `dependencies` with its range, because built server code imports it at run time. `varlock init` then finds it and does not install it again. `vp dev`, `vp build`, and the other `vp dotenv` commands use the `varlock` of your project, and print a warning when its version is outside that range.
 
 `vp dotenv init` then adapts the new schema that `varlock init` writes:
 

@@ -297,6 +297,55 @@ export function addVarlockCommand(): string {
   return `vp add varlock@${supportedVarlockRange()}`;
 }
 
+const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
+export type InstallField = (typeof INSTALL_FIELDS)[number];
+
+/**
+ * The `package.json` field that lists varlock, `dependencies` first.
+ * `varlock init` checks only `dependencies`, and otherwise adds varlock
+ * itself, without the range that Vite+ supports.
+ */
+export function varlockDependencyField(packageJson: JsonObject): InstallField | undefined {
+  return INSTALL_FIELDS.find((field) => {
+    const dependencies = packageJson[field];
+    return isObjectValue(dependencies) && typeof dependencies.varlock === 'string';
+  });
+}
+
+/**
+ * Move varlock from `from` to `dependencies`, with the same version range.
+ * Built server code imports varlock at run time.
+ */
+export function moveVarlockToDependencies(packageJson: JsonObject, from: InstallField): JsonObject {
+  const source = packageJson[from];
+  if (from === 'dependencies' || !isObjectValue(source) || source.varlock === undefined) {
+    return packageJson;
+  }
+  const { varlock: range, ...rest } = source;
+  const target = isObjectValue(packageJson.dependencies) ? packageJson.dependencies : {};
+  // Package managers keep `dependencies` sorted when they add one.
+  const dependencies = Object.fromEntries(
+    Object.entries({ ...target, varlock: range }).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+  );
+  // Keep the key order of the file. A new `dependencies` goes where `from` was.
+  const entries: Array<[string, JsonValue | undefined]> = [];
+  for (const [key, value] of Object.entries(packageJson)) {
+    if (key === 'dependencies') {
+      entries.push([key, dependencies]);
+    } else if (key !== from) {
+      entries.push([key, value]);
+    } else {
+      if (!('dependencies' in packageJson)) {
+        entries.push(['dependencies', dependencies]);
+      }
+      if (Object.keys(rest).length > 0) {
+        entries.push([from, rest]);
+      }
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
 /** The error for a project with a schema and no varlock dependency. */
 export function missingVarlockMessage(projectDir: string): string {
   return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with \`${addVarlockCommand()}\`.`;
