@@ -4,9 +4,52 @@ export const ESBUILD_MINIFIER_OPTIONS = ['minify', 'cssMinify'] as const;
 
 export type EsbuildMinifierOption = (typeof ESBUILD_MINIFIER_OPTIONS)[number];
 
+/** The `esbuild` settings that each minifier option passes to esbuild. The
+ * built-in minifiers do not read them. */
+export const ESBUILD_MINIFY_SETTINGS: Record<EsbuildMinifierOption, ReadonlySet<string>> = {
+  minify: new Set([
+    'charset',
+    'drop',
+    'dropLabels',
+    'ignoreAnnotations',
+    'keepNames',
+    'legalComments',
+    'lineLimit',
+    'mangleCache',
+    'mangleProps',
+    'mangleQuoted',
+    'minifyIdentifiers',
+    'minifySyntax',
+    'minifyWhitespace',
+    'pure',
+    'reserveProps',
+  ]),
+  cssMinify: new Set([
+    'charset',
+    'legalComments',
+    'minifyIdentifiers',
+    'minifySyntax',
+    'minifyWhitespace',
+  ]),
+};
+
+// Vite 7 and 8 add these values to the resolved `esbuild` option.
+const VITE_ESBUILD_DEFAULTS = new Map([
+  ['charset', 'utf8'],
+  ['legalComments', 'none'],
+]);
+
 interface BuildOptions {
   minify?: unknown;
   cssMinify?: unknown;
+}
+
+/** What the resolved config of a project selects for minification. */
+export interface ResolvedEsbuildMinify {
+  /** Minifier options that select esbuild, at the top level or in any environment. */
+  minifiers: Array<EsbuildMinifierOption>;
+  /** esbuild minify settings with a value other than the Vite default. */
+  settings: Array<string>;
 }
 
 const BUILT_IN_MINIFIER: Record<EsbuildMinifierOption, string> = {
@@ -25,17 +68,32 @@ export function isEsbuildMinifierOption(value: unknown): value is EsbuildMinifie
   return ESBUILD_MINIFIER_OPTIONS.some((option) => option === value);
 }
 
-/** The minifier options that select esbuild in a resolved config, at the top
- * level or in any environment. */
-export function resolvedEsbuildMinifiers(config: {
+export function isEsbuildMinifySetting(name: string): boolean {
+  return ESBUILD_MINIFIER_OPTIONS.some((option) => ESBUILD_MINIFY_SETTINGS[option].has(name));
+}
+
+/** Read the esbuild minifiers and minify settings from a resolved config. */
+export function resolvedEsbuildMinify(config: {
   build?: BuildOptions;
   environments?: Record<string, { build?: BuildOptions } | undefined>;
-}): Array<EsbuildMinifierOption> {
+  esbuild?: unknown;
+}): ResolvedEsbuildMinify {
   const builds = [
     config.build,
     ...Object.values(config.environments ?? {}).map((environment) => environment?.build),
   ];
-  return ESBUILD_MINIFIER_OPTIONS.filter((option) =>
-    builds.some((build) => build?.[option] === 'esbuild'),
-  );
+  const esbuild =
+    typeof config.esbuild === 'object' && config.esbuild !== null ? config.esbuild : {};
+  return {
+    minifiers: ESBUILD_MINIFIER_OPTIONS.filter((option) =>
+      builds.some((build) => build?.[option] === 'esbuild'),
+    ),
+    settings: Object.entries(esbuild).flatMap(([name, value]) =>
+      isEsbuildMinifySetting(name) &&
+      value !== undefined &&
+      value !== VITE_ESBUILD_DEFAULTS.get(name)
+        ? [name]
+        : [],
+    ),
+  };
 }

@@ -4,7 +4,7 @@ import type { OxlintConfig } from 'oxlint';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
 import { createMigrationReport } from '../report.ts';
-import { resolvedEsbuildMinifiers } from './esbuild-minify.ts';
+import { resolvedEsbuildMinify } from './esbuild-minify.ts';
 import { checkManualChunksCompat } from './manual-chunks.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
@@ -26,7 +26,7 @@ function writeWorkerResult(
   prefix: string,
   result:
     | { lint: OxlintConfig | null }
-    | { warnings: Array<string>; esbuildMinifiers: Array<string> },
+    | { warnings: Array<string>; esbuildMinifiers: Array<string>; esbuildSettings: Array<string> },
 ): void {
   writeSync(process.stdout.fd, `${prefix}${JSON.stringify(result)}\n`);
 }
@@ -42,11 +42,17 @@ async function main(): Promise<void> {
   const readLint = process.argv[3] === 'lint';
   // Bundling supports CommonJS lint configs. The runner avoids bundler warnings
   // during compatibility checks. Neither probe needs lazy plugin factories.
+  // The compatibility check resolves the config as `vite build` does, so a
+  // config function gets the production mode.
   const config = await withConfigMetadataResolution(() =>
-    resolveConfig(
-      { root: rootDir, logLevel: 'silent', configLoader: readLint ? 'bundle' : 'runner' },
-      'build',
-    ),
+    readLint
+      ? resolveConfig({ root: rootDir, logLevel: 'silent', configLoader: 'bundle' }, 'build')
+      : resolveConfig(
+          { root: rootDir, logLevel: 'silent', configLoader: 'runner' },
+          'build',
+          'production',
+          'production',
+        ),
   );
   if (readLint) {
     const lint = config.lint ? importRuleMetadata(config.lint) : null;
@@ -56,9 +62,11 @@ async function main(): Promise<void> {
 
   const report = createMigrationReport();
   checkManualChunksCompat(config.build?.rollupOptions?.output, report);
+  const esbuildMinify = resolvedEsbuildMinify(config);
   writeWorkerResult(ROLLDOWN_COMPAT_RESULT_PREFIX, {
     warnings: report.warnings,
-    esbuildMinifiers: resolvedEsbuildMinifiers(config),
+    esbuildMinifiers: esbuildMinify.minifiers,
+    esbuildSettings: esbuildMinify.settings,
   });
 }
 
