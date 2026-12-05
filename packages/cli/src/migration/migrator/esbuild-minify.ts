@@ -18,7 +18,11 @@ import { displayRelative } from '../../utils/path.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { muted } from '../../utils/terminal.ts';
 import { isString, propertyName } from '../ast-utils.ts';
-import type { EsbuildMinifierOption, ResolvedEsbuildMinify } from '../compat/esbuild-minify.ts';
+import type {
+  EsbuildMinifierOption,
+  EsbuildMinifierUse,
+  ResolvedEsbuildMinify,
+} from '../compat/esbuild-minify.ts';
 import {
   builtInMinifiers,
   ESBUILD_MINIFIER_OPTIONS,
@@ -43,9 +47,9 @@ const MIGRATION_GUIDE_URL: Record<EsbuildMinifierOption, string> = {
 interface EsbuildMinifierScan {
   editor: SourceEditor;
   /** `'esbuild'` literals that the migration can replace. */
-  literals: Array<{ option: EsbuildMinifierOption; path: string; value: Node }>;
+  literals: Array<EsbuildMinifierUse & { value: Node }>;
   /** Computed values that contain `'esbuild'`, such as a mode ternary. */
-  dynamic: Array<EsbuildMinifierOption>;
+  dynamic: Array<EsbuildMinifierUse>;
   /** esbuild minify settings in the `esbuild` option. */
   esbuildSettings: Array<string>;
   /** A spread, a variable, or a computed key can set the `esbuild` option or
@@ -93,7 +97,7 @@ function unwrapExpression(node: Node): Node {
 export interface EsbuildMinifierMigration {
   /** Options whose `'esbuild'` literals the migration replaced. */
   switched: Set<EsbuildMinifierOption>;
-  dynamic: Array<EsbuildMinifierOption>;
+  dynamic: Array<EsbuildMinifierUse>;
   esbuildSettings: Array<string>;
   unknownEsbuildSettings: boolean;
 }
@@ -155,12 +159,13 @@ function scanBuild(scan: EsbuildMinifierScan, build: ObjectExpression | undefine
       continue;
     }
     const value = unwrapExpression(property.value);
+    const path = `${at}.${option}`;
     if (isString(value)) {
       if (value.value === 'esbuild') {
-        scan.literals.push({ option, path: `${at}.${option}`, value: property.value });
+        scan.literals.push({ option, path, value: property.value });
       }
     } else if (mentionsEsbuild(value)) {
-      scan.dynamic.push(option);
+      scan.dynamic.push({ option, path });
     }
   }
 }
@@ -276,10 +281,15 @@ function readProject(projectPath: string, rootDir: string) {
   return scan && { ...scan, configPath, source };
 }
 
-function esbuildMinifierWarning(configLabel: string, option: EsbuildMinifierOption): string {
+// Each environment inherits a top-level minifier unless it sets its own, so a
+// top-level path can stand for environment builds too.
+function esbuildMinifierWarning(configLabel: string, { option, path }: EsbuildMinifierUse): string {
+  const environments = path.startsWith('build.')
+    ? ` An environment that sets its own \`build.${option}\` needs the same change.`
+    : '';
   return (
-    `${configLabel}: esbuild minification (\`build.${option}: 'esbuild'\`) needs the \`esbuild\` package, which Vite 8 no longer installs. ` +
-    `Add \`esbuild\` to devDependencies, or set \`build.${option}\` to \`true\` to use ${builtInMinifiers([option])}. ` +
+    `${configLabel}: esbuild minification (\`${path}: 'esbuild'\`) needs the \`esbuild\` package, which Vite 8 no longer installs. ` +
+    `Add \`esbuild\` to devDependencies, or set \`${path}\` to \`true\` to use ${builtInMinifiers([option])}.${environments} ` +
     `See ${MIGRATION_GUIDE_URL[option]}`
   );
 }
@@ -287,6 +297,23 @@ function esbuildMinifierWarning(configLabel: string, option: EsbuildMinifierOpti
 // The settings that the built-in minifier for `option` does not apply.
 function ignoredSettings(option: EsbuildMinifierOption, settings: Iterable<string>): Array<string> {
   return [...settings].filter((setting) => ESBUILD_MINIFY_SETTINGS[option].has(setting));
+}
+
+// The fix for each ignored setting. Oxc lowers syntax for `build.target`,
+// which replaces `esbuild.supported`.
+function settingsAdvice(option: EsbuildMinifierOption, settings: ReadonlyArray<string>): string {
+  const keep = `set \`build.${option}: 'esbuild'\` again and add \`esbuild\` to devDependencies.`;
+  if (option === 'cssMinify') {
+    return `Check the CSS output, or ${keep}`;
+  }
+  const port = '`build.rolldownOptions.output.minify` where Oxc supports them';
+  if (!settings.includes('supported')) {
+    return `Port them to ${port}, or ${keep}`;
+  }
+  const target = 'Set `build.target` in place of `esbuild.supported`';
+  return settings.length === 1
+    ? `${target}, or ${keep}`
+    : `${target}, and port the other settings to ${port}. To keep esbuild, ${keep}`;
 }
 
 function esbuildSettingsWarning(
@@ -298,11 +325,7 @@ function esbuildSettingsWarning(
     settings.length > 0
       ? `the esbuild minify settings (${settings.map((setting) => `\`esbuild.${setting}\``).join(', ')})`
       : 'esbuild minify settings that a spread or variable in this config can set';
-  const advice =
-    option === 'minify'
-      ? `Port them to \`build.rolldownOptions.output.minify\` where Oxc supports them, or set \`build.minify: 'esbuild'\` again and add \`esbuild\` to devDependencies.`
-      : `Check the CSS output, or set \`build.cssMinify: 'esbuild'\` again and add \`esbuild\` to devDependencies.`;
-  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${advice} See ${MIGRATION_GUIDE_URL[option]}`;
+  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${settingsAdvice(option, settings)} See ${MIGRATION_GUIDE_URL[option]}`;
 }
 
 /** Find Vite configs that select esbuild with a literal that the migration can replace. */
@@ -422,8 +445,8 @@ function addEsbuildDevDependency(projectPath: string): boolean {
 /**
  * Apply the esbuild minifier decision to a project's Vite config. Replace each
  * `'esbuild'` literal with `true`, or add `esbuild` to devDependencies when the
- * user keeps it. Run it before the config worker resolves the project, so the
- * worker reports only the esbuild minifiers that remain.
+ * user keeps it. Run it for every project before the config worker resolves
+ * any project, so the worker reports only the esbuild minifiers that remain.
  */
 export function migrateEsbuildMinifiers(
   projectPath: string,
@@ -457,7 +480,7 @@ export function migrateEsbuildMinifiers(
   if (content === project.source) {
     const configLabel = displayRelative(project.configPath, rootDir);
     for (const literal of project.literals) {
-      warnMigration(esbuildMinifierWarning(configLabel, literal.option), report);
+      warnMigration(esbuildMinifierWarning(configLabel, literal), report);
     }
     return migration;
   }
@@ -492,8 +515,11 @@ export function reportEsbuildMinifiers(
   const configLabel = configPath
     ? displayRelative(configPath, rootDir)
     : displayRelative(projectPath, rootDir) || '.';
-  for (const option of new Set(resolved?.minifiers ?? migration?.dynamic ?? [])) {
-    warnMigration(esbuildMinifierWarning(configLabel, option), report);
+  const minifiers = new Map(
+    (resolved?.minifiers ?? migration?.dynamic ?? []).map((minifier) => [minifier.path, minifier]),
+  );
+  for (const minifier of minifiers.values()) {
+    warnMigration(esbuildMinifierWarning(configLabel, minifier), report);
   }
   if (!migration) {
     return;

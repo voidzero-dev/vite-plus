@@ -288,27 +288,32 @@ async function checkWorkspaceRolldownCompatibility(
   esbuildMinifierPlan?: EsbuildMinifierPlan,
 ): Promise<void> {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  // Switch the esbuild minifiers in every project before the worker resolves
+  // any config. A config can import the config of another project, and the
+  // worker then reports only the esbuild minification that remains.
+  const esbuildMinifierMigrations = new Map(
+    projectPaths.map((projectPath) => [
+      projectPath,
+      esbuildMinifierPlan &&
+        migrateEsbuildMinifiers(
+          projectPath,
+          workspaceInfo.rootDir,
+          esbuildMinifierPlan.keepEsbuild,
+          report,
+        ),
+    ]),
+  );
   for (const [index, projectPath] of projectPaths.entries()) {
     const counter = projectPaths.length > 1 ? ` (${index + 1}/${projectPaths.length})` : '';
     // Empty for the root (displayRelative(rootDir, rootDir) === ''), else the
     // package's relative path.
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
     updateProgress?.(`Checking config compatibility${counter}${label ? `: ${label}` : ''}`);
-    // Switch the esbuild minifiers before the worker resolves the config, so
-    // the worker reports only the esbuild minification that remains.
-    const esbuildMinifierMigration =
-      esbuildMinifierPlan &&
-      migrateEsbuildMinifiers(
-        projectPath,
-        workspaceInfo.rootDir,
-        esbuildMinifierPlan.keepEsbuild,
-        report,
-      );
     const esbuildMinify = await checkRolldownCompatibility(projectPath, report);
     reportEsbuildMinifiers(
       projectPath,
       workspaceInfo.rootDir,
-      esbuildMinifierMigration,
+      esbuildMinifierMigrations.get(projectPath),
       esbuildMinify,
       report,
     );
@@ -921,14 +926,6 @@ async function executeMigrationPlan(
     cancelAndExit('Vite+ cannot automatically migrate this project yet.', 1);
   }
 
-  // 5. Check for Rolldown-incompatible config patterns (root + workspace packages)
-  await checkWorkspaceRolldownCompatibility(
-    workspaceInfo,
-    report,
-    updateMigrationProgress,
-    plan.esbuildMinifiers,
-  );
-
   await fixBaseUrlForWorkspace(workspaceInfo, plan.fixBaseUrl, updateMigrationProgress, report);
 
   // 6. ESLint → Oxlint migration (before main rewrite so .oxlintrc.json gets picked up)
@@ -997,6 +994,17 @@ async function executeMigrationPlan(
   // Earlier setup and tool migrations can abort or change the preflight inputs.
   // Only now apply Vitest compatibility edits, using the original runner version.
   vitestV5Plan = applyRefreshedVitestV5Migration(vitestV5Plan);
+
+  // 6d. Check for Rolldown-incompatible config patterns (root + workspace
+  // packages). The esbuild minifier switch edits Vite configs, so it runs after
+  // the last step that can stop the migration: a re-run then still finds the
+  // esbuild minifiers. It runs before the rewrite changes the config imports.
+  await checkWorkspaceRolldownCompatibility(
+    workspaceInfo,
+    report,
+    updateMigrationProgress,
+    plan.esbuildMinifiers,
+  );
 
   // Preserve lint-staged whenever hook setup is disabled/unsafe or existing
   // project-owned hooks remain authoritative.

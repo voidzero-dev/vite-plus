@@ -76,6 +76,15 @@ function migrate(
   return { config: readConfig(options.file), report };
 }
 
+// A config where both minifiers select esbuild with the given `esbuild` option.
+function minifierConfig(esbuild: string): string {
+  return `export default {
+  esbuild: ${esbuild},
+  build: { minify: 'esbuild', cssMinify: 'esbuild' },
+};
+`;
+}
+
 describe('migrateEsbuildMinifiers', () => {
   it('switches a literal esbuild minifier to Oxc and keeps comments', () => {
     const { config, report } = migrate(`import { defineConfig } from 'vite';
@@ -181,7 +190,7 @@ export default {
   environments: { ssr: { build: { minify: 'esbuild' } } },
 };
 `,
-      { resolved: { minifiers: ['minify'], settings: [] } },
+      { resolved: { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] } },
     );
 
     expect(config).toContain('build: commonBuild');
@@ -270,6 +279,19 @@ export default defineConfig(({ mode }) => ({
     ]);
   });
 
+  it('names the environment of a computed minifier', () => {
+    const { report } = migrate(`export default ({ mode }) => ({
+  environments: { ssr: { build: { minify: mode === 'legacy' ? 'esbuild' : true } } },
+});
+`);
+
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^vite\.config\.ts: esbuild minification \(`environments\.ssr\.build\.minify: 'esbuild'`\) needs the `esbuild` package, which Vite 8 no longer installs\. Add `esbuild` to devDependencies, or set `environments\.ssr\.build\.minify` to `true` to use Oxc\. See /,
+      ),
+    ]);
+  });
+
   it('trusts the resolved production config over a computed minifier', () => {
     const input = `export default ({ mode }) => ({
   build: { minify: mode === 'development' ? 'esbuild' : true },
@@ -351,6 +373,20 @@ export default { ...shared, build: { minify: 'esbuild' } };
       expect.stringMatching(
         /^vite\.config\.ts: Lightning CSS does not apply the esbuild minify settings \(`esbuild\.legalComments`, `esbuild\.charset`\)\. Check the CSS output, or set `build\.cssMinify: 'esbuild'` again and add `esbuild` to devDependencies\./,
       ),
+    ]);
+  });
+
+  it('points `esbuild.supported` to `build.target`', () => {
+    expect(
+      migrate(minifierConfig(`{ supported: { 'optional-chain': false } }`)).report.warnings,
+    ).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.supported`). Set `build.target` in place of `esbuild.supported`, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+    expect(
+      migrate(minifierConfig(`{ drop: ['console'], supported: { 'optional-chain': false } }`))
+        .report.warnings,
+    ).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`, `esbuild.supported`). Set `build.target` in place of `esbuild.supported`, and port the other settings to `build.rolldownOptions.output.minify` where Oxc supports them. To keep esbuild, set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
     ]);
   });
 
@@ -544,7 +580,13 @@ describe('reportEsbuildMinifiers', () => {
       rootDir,
       rootDir,
       undefined,
-      { minifiers: ['minify', 'cssMinify'], settings: [] },
+      {
+        minifiers: [
+          { option: 'minify', path: 'build.minify' },
+          { option: 'cssMinify', path: 'build.cssMinify' },
+        ],
+        settings: [],
+      },
       report,
     );
 
@@ -553,8 +595,24 @@ describe('reportEsbuildMinifiers', () => {
         /^vite\.config\.ts: esbuild minification \(`build\.minify: 'esbuild'`\)/,
       ),
       expect.stringMatching(
-        /^vite\.config\.ts: esbuild minification \(`build\.cssMinify: 'esbuild'`\) needs the `esbuild` package, which Vite 8 no longer installs\. Add `esbuild` to devDependencies, or set `build\.cssMinify` to `true` to use Lightning CSS\./,
+        /^vite\.config\.ts: esbuild minification \(`build\.cssMinify: 'esbuild'`\) needs the `esbuild` package, which Vite 8 no longer installs\. Add `esbuild` to devDependencies, or set `build\.cssMinify` to `true` to use Lightning CSS\. An environment that sets its own `build\.cssMinify` needs the same change\. See /,
       ),
+    ]);
+  });
+
+  it('names the environment build that selects esbuild', () => {
+    const report = createMigrationReport();
+
+    reportEsbuildMinifiers(
+      rootDir,
+      rootDir,
+      undefined,
+      { minifiers: [{ option: 'minify', path: 'environments.client.build.minify' }], settings: [] },
+      report,
+    );
+
+    expect(report.warnings).toEqual([
+      "vite.config.ts: esbuild minification (`environments.client.build.minify: 'esbuild'`) needs the `esbuild` package, which Vite 8 no longer installs. Add `esbuild` to devDependencies, or set `environments.client.build.minify` to `true` to use Oxc. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
     ]);
   });
 
@@ -575,7 +633,7 @@ describe('reportEsbuildMinifiers', () => {
       rootDir,
       rootDir,
       migration,
-      { minifiers: ['minify'], settings: [] },
+      { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] },
       report,
     );
 
@@ -590,7 +648,7 @@ describe('reportEsbuildMinifiers', () => {
       rootDir,
       rootDir,
       undefined,
-      { minifiers: ['minify'], settings: [] },
+      { minifiers: [{ option: 'minify', path: 'build.minify' }], settings: [] },
       report,
     );
 
@@ -608,7 +666,21 @@ describe('resolvedEsbuildMinify', () => {
           ssr: { build: { minify: 'esbuild', cssMinify: 'lightningcss' } },
         },
       }).minifiers,
-    ).toEqual(['minify', 'cssMinify']);
+    ).toEqual([
+      { option: 'minify', path: 'environments.ssr.build.minify' },
+      { option: 'cssMinify', path: 'environments.client.build.cssMinify' },
+    ]);
+    // The environments inherit a top-level esbuild minifier, so the top-level
+    // path covers them.
+    expect(
+      resolvedEsbuildMinify({
+        build: { minify: 'esbuild' },
+        environments: {
+          client: { build: { minify: 'esbuild' } },
+          ssr: { build: { minify: 'esbuild' } },
+        },
+      }).minifiers,
+    ).toEqual([{ option: 'minify', path: 'build.minify' }]);
     expect(resolvedEsbuildMinify({ build: { minify: false } })).toEqual({
       minifiers: [],
       settings: [],
@@ -632,6 +704,9 @@ describe('resolvedEsbuildMinify', () => {
     expect(
       resolvedEsbuildMinify({ esbuild: { charset: 'ascii', legalComments: 'eof' } }).settings,
     ).toEqual(['charset', 'legalComments']);
+    expect(
+      resolvedEsbuildMinify({ esbuild: { supported: { 'optional-chain': false } } }).settings,
+    ).toEqual(['supported']);
     expect(resolvedEsbuildMinify({ esbuild: false }).settings).toEqual([]);
   });
 });
