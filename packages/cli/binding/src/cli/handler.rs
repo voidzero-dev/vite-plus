@@ -79,9 +79,17 @@ impl CommandHandler for VitePlusCommandHandler {
                 return Ok(HandledCommand::Verbatim);
             };
             let mut cache_config = cache_config_for(&subcmd);
-            let target = command.cwd.join(dir).clean();
-            let target = target.strip_prefix(self.resolver.workspace_path()).ok().flatten();
+            let target_dir = command.cwd.join(dir).clean();
+            let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
             rebase_package_inputs(&mut cache_config, target.as_ref().map(|path| path.as_str()));
+            // The target's own `vite-plus` applies the directory, as the global CLI's would.
+            if let Some(package_cli) = self.resolver.package_cli(&target_dir) {
+                return Ok(HandledCommand::Synthesized(
+                    package_cli
+                        .resolve(&command.args, cache_config, &command.envs)
+                        .into_synthetic_plan_request(),
+                ));
+            }
             return Ok(HandledCommand::Synthesized(
                 command.to_synthetic_plan_request(cache_config),
             ));
@@ -100,12 +108,6 @@ impl CommandHandler for VitePlusCommandHandler {
             Err(err) => return Err(err.into()),
         };
         match cli_args {
-            CLIArgs::Synthesizable(subcmd @ SynthesizableSubcommand::Check { .. }) => {
-                // Check is a composite command (fmt + lint) — run as a subprocess in task scripts
-                Ok(HandledCommand::Synthesized(
-                    command.to_synthetic_plan_request(cache_config_for(&subcmd)),
-                ))
-            }
             CLIArgs::Synthesizable(subcmd) => {
                 // Bare app commands in scripts get the same workspace-root
                 // target elicitation as direct invocations: spawn the real
@@ -115,6 +117,21 @@ impl CommandHandler for VitePlusCommandHandler {
                     vp_app_target::needs_elicitation(app_command, &command.cwd)
                 }) {
                     return Ok(HandledCommand::Verbatim);
+                }
+                // A package with its own `vite-plus` runs every built-in in that installation.
+                if let Some(package_cli) = self.resolver.package_cli(&command.cwd) {
+                    let cache_config = cache_config_for(&subcmd);
+                    return Ok(HandledCommand::Synthesized(
+                        package_cli
+                            .resolve(&command.args, cache_config, &command.envs)
+                            .into_synthetic_plan_request(),
+                    ));
+                }
+                if matches!(subcmd, SynthesizableSubcommand::Check { .. }) {
+                    // Check is a composite command (fmt + lint) — run as a subprocess in task scripts
+                    return Ok(HandledCommand::Synthesized(
+                        command.to_synthetic_plan_request(cache_config_for(&subcmd)),
+                    ));
                 }
                 let resolved = self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
                 Ok(HandledCommand::Synthesized(resolved.into_synthetic_plan_request()))
@@ -223,7 +240,16 @@ impl UserConfigLoader for VitePlusConfigLoader {
 
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsStr, fs, sync::Arc};
+
+    use vt::plan_request::SyntheticPlanRequest;
+    use vt_path::AbsolutePathBuf;
+
     use super::*;
+    use crate::cli::{
+        resolver::tests::{install_vite_plus, resolver_in_workspace},
+        types::EnvMap,
+    };
 
     fn split(args: &[&str]) -> Option<(String, Vec<String>)> {
         let args: Vec<Str> = args.iter().map(|arg| Str::from(*arg)).collect();
@@ -272,5 +298,103 @@ mod tests {
             [auto.clone(), glob("!dist/**", InputBase::Workspace)]
         );
         assert_eq!(rebased_inputs(None), [auto]);
+    }
+
+    async fn plan(
+        handler: &mut VitePlusCommandHandler,
+        cwd: &AbsolutePathBuf,
+        args: &[&str],
+    ) -> SyntheticPlanRequest {
+        let mut command = ScriptCommand {
+            program: Str::from("vp"),
+            args: args.iter().map(|arg| Str::from(*arg)).collect(),
+            envs: Arc::new(EnvMap::default()),
+            cwd: cwd.clone().into(),
+        };
+        match handler.handle_command(&mut command).await.unwrap() {
+            HandledCommand::Synthesized(plan) => plan,
+            other => panic!("`vp {}` was not synthesized: {other:?}", args.join(" ")),
+        }
+    }
+
+    fn plan_args(plan: &SyntheticPlanRequest) -> Vec<&str> {
+        plan.args.iter().map(Str::as_str).collect()
+    }
+
+    fn parse(args: &[&str]) -> SynthesizableSubcommand {
+        match CLIArgs::try_parse_from(iter::once("vp").chain(args.iter().copied())).unwrap() {
+            CLIArgs::Synthesizable(subcmd) => subcmd,
+            _ => panic!("`vp {}` is not a built-in", args.join(" ")),
+        }
+    }
+
+    #[tokio::test]
+    async fn builtins_run_in_the_package_installation() {
+        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
+        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let app = root.join("packages").join("app");
+        fs::create_dir_all(app.as_path()).unwrap();
+        let mut handler = VitePlusCommandHandler::new(resolver);
+
+        // A package that resolves this installation resolves its built-ins here.
+        let in_process = plan(&mut handler, &app, &["build"]).await;
+        assert_eq!(plan_args(&in_process), ["tool.js", "build"]);
+        let check = plan(&mut handler, &app, &["check"]).await;
+        assert_eq!(check.program.as_ref(), OsStr::new("vp"));
+
+        let entry = install_vite_plus(&app).join("dist").join("bin.js");
+        for args in [
+            &["build"][..],
+            &["build", "--mode", "staging"],
+            &["test", "run"],
+            &["lint", "--type-aware", "src"],
+            &["fmt", "--check"],
+            &["check", "--fix"],
+            &["pack"],
+            &["dev"],
+            &["preview"],
+            &["doc"],
+        ] {
+            let plan = plan(&mut handler, &app, args).await;
+            assert_eq!(plan.program, runtime, "`vp {}`", args.join(" "));
+            let (plan_entry, vp_args) = plan.args.split_first().unwrap();
+            assert!(same_file::is_same_file(plan_entry.as_str(), &entry).unwrap());
+            assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args);
+            assert_eq!(
+                plan.cache_config,
+                cache_config_for(&parse(args)),
+                "`vp {}`",
+                args.join(" ")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chdir_runs_in_the_target_installation() {
+        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
+        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let app = root.join("packages").join("app");
+        fs::create_dir_all(app.as_path()).unwrap();
+        let mut handler = VitePlusCommandHandler::new(resolver);
+        let args = ["-C", "packages/app", "pack"];
+        let rebased = |plan: &SyntheticPlanRequest| {
+            let UserCacheConfig::Config(config) = &plan.cache_config else { panic!("pack caches") };
+            config.input.clone().expect("pack declares its inputs")
+        };
+        let auto = UserInputEntry::Auto(vt::config::user::AutoTracking { auto: true });
+        let inputs = [auto, glob("!packages/app/dist/**", InputBase::Workspace)];
+
+        let in_path = plan(&mut handler, &root, &args).await;
+        assert_eq!(in_path.program.as_ref(), OsStr::new("vp"));
+        assert_eq!(plan_args(&in_path), args);
+        assert_eq!(rebased(&in_path), inputs);
+
+        let entry = install_vite_plus(&app).join("dist").join("bin.js");
+        let in_target = plan(&mut handler, &root, &args).await;
+        assert_eq!(in_target.program, runtime);
+        let (plan_entry, vp_args) = in_target.args.split_first().unwrap();
+        assert!(same_file::is_same_file(plan_entry.as_str(), &entry).unwrap());
+        assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args);
+        assert_eq!(rebased(&in_target), inputs);
     }
 }

@@ -1,0 +1,15 @@
+{
+  "name": "model",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build",
+    "pack": "vp pack",
+    "test": "vp test"
+  },
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "vite-plus": "latest"
+  }
+}

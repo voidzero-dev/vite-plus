@@ -11,7 +11,7 @@ pub async fn execute(
     global: bool,
     raw_subcommand: Option<&str>,
 ) -> Result<ExitStatus, Error> {
-    if !global && JsExecutor::resolve_local_vite_plus(&cwd).is_some() {
+    if !global && vp_shared::resolve_local_vite_plus(&cwd).is_some() {
         let mut args = tools;
         if json {
             args.push("--json".to_string());
