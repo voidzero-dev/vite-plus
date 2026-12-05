@@ -46,6 +46,16 @@ describe('includeCovers', () => {
     expect(includeCovers('src', 'env.d.ts')).toBe(false);
     expect(includeCovers('src/**/*.ts', 'env.d.ts')).toBe(false);
   });
+
+  it('skips hidden files and directories unless the entry names them, as TypeScript does', () => {
+    expect(includeCovers('**/*', '.varlock/env.d.ts')).toBe(false);
+    expect(includeCovers('.', '.varlock/env.d.ts')).toBe(false);
+    expect(includeCovers('src', 'src/.generated/env.d.ts')).toBe(false);
+    expect(includeCovers('*.d.ts', '.env.d.ts')).toBe(false);
+    expect(includeCovers('.varlock', '.varlock/env.d.ts')).toBe(true);
+    expect(includeCovers('.varlock/**/*', '.varlock/env.d.ts')).toBe(true);
+    expect(includeCovers('**/.*', '.env.d.ts')).toBe(true);
+  });
 });
 
 function typesSchema(file: string) {
@@ -123,6 +133,21 @@ describe('includeInTsconfig', () => {
     // Without `include`, `files`, or `extends`, TypeScript includes every file.
     write('tsconfig.json', '{ "compilerOptions": {} }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+  });
+
+  it('adds a types file in a hidden directory, which wildcards skip', () => {
+    write('tsconfig.json', '{ "include": ["**/*"] }\n');
+    expect(includeInTsconfig(dir, '.varlock/env.d.ts')).toEqual({
+      status: 'added',
+      tsconfig: 'tsconfig.json',
+    });
+    expect(read('tsconfig.json')).toBe('{ "include": ["**/*", ".varlock/env.d.ts"] }\n');
+    // The default `include` skips it too, and Vite+ does not write one in its place.
+    write('tsconfig.json', '{ "compilerOptions": {} }\n');
+    expect(includeInTsconfig(dir, '.varlock/env.d.ts')).toEqual({
+      status: 'unknown',
+      tsconfig: 'tsconfig.json',
+    });
   });
 
   it('cannot tell for an inherited include or a list of files', () => {

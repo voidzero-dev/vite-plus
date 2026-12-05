@@ -56,7 +56,7 @@ When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` 
 
 It also writes the generated types file with `varlock codegen`, which reads the schema without resolving any value, and sets the file up. When `varlock codegen` writes no file, `init` skips the setup and prints a warning.
 
-- When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types. When the tsconfig inherits `include` through `extends` or lists its files in `files`, `init` cannot tell, and asks you to check.
+- When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types. As in TypeScript, a wildcard does not cover a file in a hidden directory such as `.varlock/`. When the tsconfig inherits `include` through `extends`, lists its files in `files`, or has no `include` for a file in a hidden directory, `init` cannot tell, and asks you to check.
 - `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. In a workspace package, the setting belongs in the root config, which keeps the format settings of every package, so `init` prints the pattern to add there, relative to the root. A types file outside the workspace root needs no pattern, because the formatter does not look there. When `fmt` is not an object literal that `init` can edit, it prints a warning too, and you add the pattern yourself.
 - The edits keep the quotes, indentation, and comments of each file. When an added entry makes a line too long for the formatter, run `vp fmt`.
 
@@ -124,7 +124,7 @@ Vite+ loads these files from the project root. Later entries override earlier on
 APP_ENV=staging vp build
 ```
 
-To keep the schema somewhere other than the project root, set `varlock.loadPath` in `package.json`. Vite's `envDir` option is not supported while a schema is active.
+To keep the schema somewhere other than the project root, set `varlock.loadPath` in `package.json`. `vp dotenv init` then fails, because `varlock init` writes `.env.schema` in the project root, where varlock does not look. Run it in the directory of the schema instead. Vite's `envDir` option is not supported while a schema is active.
 
 Vite+ looks for `.env.schema` in the `root` set in `vite.config.ts`, or else in the directory where you run `vp`. A root given on the command line, as in `vp dev ./app`, is not part of this check, so a schema there is not loaded. With `dotenv.schema: true`, the command fails and names that schema. Run `vp` from the project directory, or use `vp -C ./app dev`.
 
@@ -227,7 +227,7 @@ Validate the resolved values against the schema without printing them, which mak
 vp dotenv check
 ```
 
-`check`, `print`, and `explain` take `--env <name>`, which loads `.env.[name]` and `.env.[name].local` for a schema without `@currentEnv`. With `@currentEnv`, varlock ignores the flag, so the command fails instead and names the variable to set, for example `APP_ENV=production vp dotenv check`. `check` warns when `--env` loaded neither file, which catches a mistyped name.
+`check`, `print`, and `explain` take `--env <name>`, which loads `.env.[name]` and `.env.[name].local` for a schema without `@currentEnv`. With `@currentEnv`, varlock ignores the flag, so the command fails instead and names the variable to set, for example `APP_ENV=production vp dotenv check`. This applies to the schema at `varlock.loadPath` too. `check` warns when `--env` loaded neither file, which catches a mistyped name.
 
 Every `vp dotenv` command that loads the config fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything. `init`, `lock`, `keychain`, and `encrypt` without `--file` do not load it.
 
