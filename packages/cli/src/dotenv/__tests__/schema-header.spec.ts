@@ -7,8 +7,10 @@ import {
   environmentsWithEnvFiles,
   isPublicByDefault,
   itemsSensitiveByDefault,
+  markItemsPublic,
   modeMismatchWarning,
   removeExamplePlaceholder,
+  RUNTIME_ENV_KEYS,
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
@@ -222,6 +224,49 @@ describe('environmentsWithEnvFiles', () => {
         'package.json',
       ]),
     ).toEqual(['production', 'staging']);
+  });
+});
+
+describe('markItemsPublic', () => {
+  it('marks the runtime keys that the code scan adds, and keeps their decorators', () => {
+    const schema = `# @defaultSensitive=inferFromPrefix('VITE_')
+# ---
+
+# items added to schema by \`varlock init\`
+# detected by scanning your source code for env var references
+# ---
+NODE_ENV=
+# @type=url
+BASE_URL=
+# @sensitive
+MODE=
+DATABASE_URL=
+`;
+    const { schema: marked, marked: keys } = markItemsPublic(schema, RUNTIME_ENV_KEYS);
+    expect(keys).toEqual(['NODE_ENV', 'BASE_URL']);
+    expect(marked).toBe(`# @defaultSensitive=inferFromPrefix('VITE_')
+# ---
+
+# items added to schema by \`varlock init\`
+# detected by scanning your source code for env var references
+# ---
+# @public
+NODE_ENV=
+# @type=url
+# @public
+BASE_URL=
+# @sensitive
+MODE=
+DATABASE_URL=
+`);
+    expect(itemsSensitiveByDefault(marked, 'VITE_')).toEqual(['DATABASE_URL']);
+  });
+
+  it('keeps CRLF line endings', () => {
+    const schema = '# @defaultSensitive=false\r\n# ---\r\nDEV=\r\n';
+    expect(markItemsPublic(schema, ['DEV']).schema).toBe(
+      '# @defaultSensitive=false\r\n# ---\r\n# @public\r\nDEV=\r\n',
+    );
   });
 });
 

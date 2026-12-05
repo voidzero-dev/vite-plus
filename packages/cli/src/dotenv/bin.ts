@@ -17,6 +17,7 @@ import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
+import { defaultInteractive } from '../utils/prompts.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import {
   availableTypesFile,
@@ -31,7 +32,9 @@ import {
   environmentsWithEnvFiles,
   isPublicByDefault,
   itemsSensitiveByDefault,
+  markItemsPublic,
   removeExamplePlaceholder,
+  RUNTIME_ENV_KEYS,
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
@@ -45,14 +48,15 @@ import {
   findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
+  loadedFiles,
   moveVarlockToDependencies,
+  otherLoadPaths,
   parseLoadOutput,
   renderMaskedValues,
   schemaEntryFiles,
   supportedVarlockRange,
   unmatchedEnvWarning,
   varlockDependencyField,
-  varlockLoadPaths,
   varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -190,6 +194,13 @@ function adoptNewSchema(cwd: string, schema: string, clientApp: boolean): string
     passMsg(
       "Only `VITE_*` variables are public by default (`@defaultSensitive=inferFromPrefix('VITE_')`), like in Vite. Mark other public items with `@public`.",
     );
+    const runtime = markItemsPublic(adopted, RUNTIME_ENV_KEYS);
+    adopted = runtime.schema;
+    if (runtime.marked.length > 0) {
+      log(
+        `Marked ${runtime.marked.join(', ')} \`@public\`: Vite or Node.js tools set these values, which are not secrets.`,
+      );
+    }
     const sensitive = itemsSensitiveByDefault(adopted, 'VITE_');
     if (sensitive.length > 0) {
       log(
@@ -220,7 +231,7 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   }
   const files = environments.map((name) => `.env.${name}`).join(', ');
   const them = environments.length === 1 ? 'it' : 'them';
-  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and an \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
+  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and a \`@public\` \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
 }
 
 /**
@@ -277,8 +288,20 @@ async function runInit(
     );
     return 1;
   }
+  // varlock writes a new schema before its first prompt. When it fails after
+  // that, the schema is not adapted, and a later run would keep it as one of
+  // the user, so it goes.
+  if (exitCode !== 0) {
+    if (!hadSchema && fs.existsSync(schemaFile)) {
+      fs.rmSync(schemaFile);
+      warnMsg(
+        `Removed the ${DOTENV_SCHEMA_FILE} that varlock wrote before it stopped. Run \`vp dotenv init\` again.`,
+      );
+    }
+    return exitCode;
+  }
   // varlock exits with code 0 on a cancelled prompt, so check for the schema too.
-  if (exitCode !== 0 || !fs.existsSync(schemaFile)) {
+  if (!fs.existsSync(schemaFile)) {
     return exitCode;
   }
   let schema = fs.readFileSync(schemaFile, 'utf8');
@@ -368,13 +391,15 @@ async function main(): Promise<number> {
 
   // varlock reads `--env` only for a schema without `@currentEnv`, and would
   // otherwise load the default environment without a word. With several
-  // `varlock.loadPath` entries, each one without `@currentEnv` still reads it.
+  // `varlock.loadPath` entries, one `@currentEnv` makes it ignore the flag
+  // for every entry.
   if (args.env) {
-    const schemas = schemaEntryFiles(cwd)
+    const selecting = schemaEntryFiles(cwd)
       .filter((file) => fs.existsSync(file))
-      .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }));
-    if (schemas.length > 0 && schemas.every(({ schema }) => setsCurrentEnv(schema))) {
-      const { file, schema } = schemas[0];
+      .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }))
+      .find(({ schema }) => setsCurrentEnv(schema));
+    if (selecting !== undefined) {
+      const { file, schema } = selecting;
       const variable = currentEnvVariable(schema);
       const instead = variable
         ? `Set ${variable} instead, for example \`${variable}=${args.env} vp dotenv ${args.command}\`.`
@@ -388,11 +413,11 @@ async function main(): Promise<number> {
 
   // `varlock init` always writes `.env.schema` in the working directory, which
   // varlock does not load when `varlock.loadPath` names another path.
-  const loadPaths = args.command === 'init' ? varlockLoadPaths(cwd) : undefined;
-  if (loadPaths !== undefined && !(loadPaths.length === 1 && loadPaths[0] === cwd)) {
+  const loadPaths = args.command === 'init' ? otherLoadPaths(cwd) : undefined;
+  if (loadPaths !== undefined) {
     const paths = loadPaths.map((entry) => path.relative(cwd, entry) || '.').join(', ');
     errorMsg(
-      `package.json sets \`varlock.loadPath\` to ${paths}, so varlock would not load a ${DOTENV_SCHEMA_FILE} that init writes here. Run \`vp dotenv init\` in the directory of the schema that varlock loads, or remove \`varlock.loadPath\`.`,
+      `package.json sets \`varlock.loadPath\` to ${paths}, but \`varlock init\` writes ${DOTENV_SCHEMA_FILE} here, where varlock does not look. \`vp dotenv init\` does not support this layout yet: write the schema there yourself and run \`${addVarlockCommand()}\`, or remove \`varlock.loadPath\`.`,
     );
     return 1;
   }
@@ -428,7 +453,12 @@ async function main(): Promise<number> {
       return 1;
     }
   }
-  const invocation = buildVarlockInvocation(args, originalSchema !== undefined);
+  // Without a terminal or in CI, varlock cannot ask, so it uses its defaults,
+  // as `vp create` and `vp migrate` do.
+  const invocation = buildVarlockInvocation(
+    { ...args, interactive: args.interactive && defaultInteractive() },
+    originalSchema !== undefined,
+  );
   const options = {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
@@ -450,6 +480,14 @@ async function main(): Promise<number> {
   }
   const values = parseLoadOutput(stdout.toString('utf8'));
   if (invocation.output === 'check') {
+    // varlock exits with code 0 when it loads no file, such as from a
+    // `varlock.loadPath` directory without a schema or env file.
+    if (values !== undefined && loadedFiles(values, cwd).length === 0) {
+      errorMsg(
+        'varlock loaded no .env.schema or env file, so there is nothing to check. Point `varlock.loadPath` in package.json at the directory of the schema.',
+      );
+      return 1;
+    }
     passMsg(formatCheckPassMessage(values, cwd));
     const envWarning = args.env ? unmatchedEnvWarning(values, args.env, cwd) : undefined;
     if (envWarning !== undefined) {
