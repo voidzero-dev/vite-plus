@@ -13,6 +13,7 @@ import { findMonorepoRoot, parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
@@ -47,9 +48,11 @@ import {
   moveVarlockToDependencies,
   parseLoadOutput,
   renderMaskedValues,
+  schemaEntryFiles,
   supportedVarlockRange,
   unmatchedEnvWarning,
   varlockDependencyField,
+  varlockLoadPaths,
   varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -220,12 +223,27 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and an \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
 }
 
-/** The bytes of `file`, or `undefined` when it cannot be read. */
+/**
+ * The bytes of `file`, or `undefined` when it does not exist. Any other read
+ * error throws: an unreadable schema is not a missing one.
+ */
 function readFileIfExists(file: string): Buffer | undefined {
   try {
     return fs.readFileSync(file);
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/** Whether `file` can be read and holds `bytes`. */
+function holdsBytes(file: string, bytes: Buffer): boolean {
+  try {
+    return fs.readFileSync(file).equals(bytes);
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -252,7 +270,7 @@ async function runInit(
   const { exitCode } = await runCommand(options);
   // `varlock init` skips a schema that it cannot parse and writes a new one
   // in its place.
-  if (hadSchema && !readFileIfExists(schemaFile)?.equals(originalSchema)) {
+  if (hadSchema && !holdsBytes(schemaFile, originalSchema)) {
     fs.writeFileSync(schemaFile, originalSchema);
     errorMsg(
       `varlock could not parse ${DOTENV_SCHEMA_FILE} and replaced it with a new one, so Vite+ put your file back. Ignore the notes of varlock above about a new schema: Vite+ discarded it. Fix the file, then run \`vp dotenv init\` again. \`vp dotenv check\` shows the parse error.`,
@@ -349,19 +367,34 @@ async function main(): Promise<number> {
   }
 
   // varlock reads `--env` only for a schema without `@currentEnv`, and would
-  // otherwise load the default environment without a word.
-  if (args.env && fs.existsSync(schemaFile)) {
-    const schema = fs.readFileSync(schemaFile, 'utf8');
-    if (setsCurrentEnv(schema)) {
+  // otherwise load the default environment without a word. With several
+  // `varlock.loadPath` entries, each one without `@currentEnv` still reads it.
+  if (args.env) {
+    const schemas = schemaEntryFiles(cwd)
+      .filter((file) => fs.existsSync(file))
+      .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }));
+    if (schemas.length > 0 && schemas.every(({ schema }) => setsCurrentEnv(schema))) {
+      const { file, schema } = schemas[0];
       const variable = currentEnvVariable(schema);
       const instead = variable
         ? `Set ${variable} instead, for example \`${variable}=${args.env} vp dotenv ${args.command}\`.`
         : 'Set the value that @currentEnv reads instead.';
       errorMsg(
-        `--env ${args.env} would be ignored, because ${DOTENV_SCHEMA_FILE} selects the environment with @currentEnv. ${instead}`,
+        `--env ${args.env} would be ignored, because ${path.relative(cwd, file)} selects the environment with @currentEnv. ${instead}`,
       );
       return 1;
     }
+  }
+
+  // `varlock init` always writes `.env.schema` in the working directory, which
+  // varlock does not load when `varlock.loadPath` names another path.
+  const loadPaths = args.command === 'init' ? varlockLoadPaths(cwd) : undefined;
+  if (loadPaths !== undefined && !(loadPaths.length === 1 && loadPaths[0] === cwd)) {
+    const paths = loadPaths.map((entry) => path.relative(cwd, entry) || '.').join(', ');
+    errorMsg(
+      `package.json sets \`varlock.loadPath\` to ${paths}, so varlock would not load a ${DOTENV_SCHEMA_FILE} that init writes here. Run \`vp dotenv init\` in the directory of the schema that varlock loads, or remove \`varlock.loadPath\`.`,
+    );
+    return 1;
   }
 
   let varlock: VarlockPackage | undefined;
@@ -386,7 +419,15 @@ async function main(): Promise<number> {
 
   // Read after `vp add`, which `init` may run: whether varlock may prompt and
   // what `runInit` restores both follow from this one read.
-  const originalSchema = args.command === 'init' ? readFileIfExists(schemaFile) : undefined;
+  let originalSchema: Buffer | undefined;
+  if (args.command === 'init') {
+    try {
+      originalSchema = readFileIfExists(schemaFile);
+    } catch (error) {
+      errorMsg(`Could not read ${DOTENV_SCHEMA_FILE}: ${errorMessage(error)}`);
+      return 1;
+    }
+  }
   const invocation = buildVarlockInvocation(args, originalSchema !== undefined);
   const options = {
     command: process.execPath,
@@ -409,8 +450,8 @@ async function main(): Promise<number> {
   }
   const values = parseLoadOutput(stdout.toString('utf8'));
   if (invocation.output === 'check') {
-    passMsg(formatCheckPassMessage(values));
-    const envWarning = args.env ? unmatchedEnvWarning(values, args.env) : undefined;
+    passMsg(formatCheckPassMessage(values, cwd));
+    const envWarning = args.env ? unmatchedEnvWarning(values, args.env, cwd) : undefined;
     if (envWarning !== undefined) {
       warnMsg(envWarning);
     }
