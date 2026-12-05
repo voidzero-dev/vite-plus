@@ -222,8 +222,10 @@ mod tests {
 
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, home.as_path().as_os_str().to_os_string()),
-                (env_vars::VP_NODE_DIST_MIRROR, server.base_url().into()),
+                (env_vars::VP_HOME, Some(home.as_path().as_os_str().to_os_string())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
+                // The variable takes precedence over `.node-version`.
+                (env_vars::VP_NODE_VERSION, None),
             ],
             |config| async move {
                 config::save_config(&config::Config {
