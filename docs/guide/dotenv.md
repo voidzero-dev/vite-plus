@@ -52,21 +52,25 @@ When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` 
 - The `EXAMPLE_ITEM` placeholder that `varlock init` writes is removed.
 - `@generateTsTypes(path=env.d.ts)` gets `importMetaEnv=none`, which leaves `import.meta.env` to Vite's own types, because Vite exposes only `VITE_*` variables there. The generated file still types `ENV` from `varlock/env`.
 - In a project that serves or builds a client app with Vite (a `vp dev`, `vp build`, `vp preview`, or `vite` script, or an `index.html`), `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`, so that only `VITE_*` variables are public by default, as in Vite. `init` lists the items that this makes sensitive.
+- When the project already has an `env.d.ts` that varlock did not generate, such as the one of create-vue, the types go to `env.varlock.d.ts` instead, so your file stays as it is.
 
-It also sets up the generated types file:
+It also sets up the generated types file, and writes it with `varlock codegen`, which reads the schema without resolving any value:
 
-- When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types.
-- `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. When `fmt` is not an object literal that `init` can edit, it prints a warning instead, and you add the pattern yourself.
+- When `tsconfig.app.json` (or else `tsconfig.json`) has an `include` that does not cover the file, `init` adds the file to it, so TypeScript applies the `ENV` types. When the tsconfig inherits `include` through `extends` or lists its files in `files`, `init` cannot tell, and asks you to check.
+- `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. In a workspace package, the setting belongs in the root config, which keeps the format settings of every package, so `init` prints the pattern to add there, relative to the root. When `fmt` is not an object literal that `init` can edit, it prints a warning too, and you add the pattern yourself.
+- The edits keep the style of each file, so a formatted project stays formatted.
 
-A server without a client bundle, such as an Express or egg app, keeps `@defaultSensitive=false`, so only the variables that you mark `@sensitive` are secrets. Run its commands through [`vp dotenv exec`](#vp-dotenv-exec).
+When the project has env files of an environment, such as `.env.production`, `init` points out that varlock does not load them yet (see [Vite modes](#vite-modes)). For a project that already has `.env.schema`, `varlock init` changes nothing, and `vp dotenv init` only sets up the types file.
+
+A server without a client bundle, such as an Express or egg app, keeps `@defaultSensitive=false`, so only the variables that you mark `@sensitive` are secrets. `init` says so. Run its commands through [`vp dotenv exec`](#vp-dotenv-exec).
 
 The schema stays plain varlock: `varlock run`, `varlock load`, and the varlock editor extensions read it without Vite+.
 
-A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()` and the `@varlock/vite-integration` dependency, moves an `ssrInjectMode` option to `dotenv.ssrInjectMode`, and keeps `varlock` and `.env.schema` as they are. See [varlock Rules](/guide/migrate-rules#varlock-rules).
+A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()` and the `@varlock/vite-integration` dependency, moves an `ssrInjectMode` option to `dotenv.ssrInjectMode`, and keeps `varlock` and `.env.schema` as they are. It warns when the `varlock` range allows versions that this version of Vite+ does not support. See [varlock Rules](/guide/migrate-rules#varlock-rules). When a config still adds `varlockVitePlugin()`, the integration runs twice, and `vp dev`, `vp build`, `vp preview`, and `vp test` print a warning.
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 
-From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` and `vp preview` stop with exit code 1, and `vp test` fails before any test runs. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
+From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` stops with exit code 1, and `vp test` fails before any test runs. `vp preview` serves the existing build output, so it starts with a warning. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
 
 ```ts [src/api.ts]
 import { ENV } from 'varlock/env';
@@ -169,15 +173,15 @@ export default defineConfig({
 });
 ```
 
-`varlock/auto-load` loads `.env.schema` from the directory where you run `vp`. The varlock integration that Vite+ adds then uses the same result when the schema is in that directory, so the schema loads only one time. If the env config is invalid, `varlock/auto-load` prints the errors and ends the process, so `vp dev` cannot show them in the browser. Without the import, the config cannot read `ENV`, and the values reach only application code.
+`varlock/auto-load` loads `.env.schema` from the directory where you run `vp`. The varlock integration that Vite+ adds then uses the same result when the schema is in that directory, so the schema loads only one time. Without the import, the config cannot read `ENV`, and the values reach only application code.
 
-A command that runs `vite.config.ts` for other settings, such as `vp lint`, then loads the schema too. Prefer `ENV` to Vite's `loadEnv()`, which reads the `.env` files without the schema: it does not validate the values, convert their types, or follow `@currentEnv`.
+The import has costs. Every command that evaluates `vite.config.ts` loads the schema, also `vp lint`, `vp fmt`, `vp run`, and `vp staged`. If the env config is invalid, `varlock/auto-load` prints the errors and ends the process, so these commands fail too, and `vp dev` cannot show the errors in the browser. The import also patches the console to mask sensitive values, and runs varlock with its own telemetry setting, which Vite+ does not turn off there. Prefer `ENV` to Vite's `loadEnv()`, which reads the `.env` files without the schema: it does not validate the values, convert their types, or follow `@currentEnv`.
 
 ## Sensitive values
 
 A variable is sensitive when the schema marks it `@sensitive`, or when `@defaultSensitive` makes it sensitive. `inferFromPrefix('VITE_')` does that for every variable without the prefix that is not marked `@public`. A sensitive value is protected in these places:
 
-- **Client bundles.** `vp build` inlines only public values. After the build writes the client output, Vite+ runs [`vp dotenv scan`](#vp-dotenv-scan) on it. If a sensitive value appears there, for example through a hard-coded copy, the scan lists each match and the build fails. See [`dotenv.scanBuildOutput`](/config/dotenv#scanbuildoutput).
+- **Client bundles.** `vp build` inlines only public values. After the build writes the client output, Vite+ runs [`vp dotenv scan`](#vp-dotenv-scan) on it. If a sensitive value appears there, for example through a hard-coded copy, the scan lists each match and the build fails. A short value that is not a secret, such as `HOST=localhost`, can match unrelated text: mark its item `@public`. See [`dotenv.scanBuildOutput`](/config/dotenv#scanbuildoutput).
 - **`import.meta.env`.** Vite copies every `VITE_*` key from the process environment into `import.meta.env`, which reaches the browser. Vite+ removes the keys that varlock treats as sensitive and prints a warning that names them. varlock also treats a variable as sensitive when an env file sets it but the schema does not declare it, so declare each `VITE_*` variable that client code reads in `.env.schema`. Read sensitive values in server code through `ENV`.
 - **Logs.** In `vp dev` and in server-side code, `console.log` and the other console methods print a masked value instead of the secret. Use the `@redact` root decorator in the schema to change this.
 - **HTTP responses.** Server-side code that would send a sensitive value in a response body throws an error instead.
@@ -223,7 +227,7 @@ Validate the resolved values against the schema without printing them, which mak
 vp dotenv check
 ```
 
-`check`, `print`, and `explain` take `--env <name>`, which loads `.env.[name]` and `.env.[name].local` for a schema without `@currentEnv`. With `@currentEnv`, varlock ignores the flag, so the command fails instead and names the variable to set, for example `APP_ENV=production vp dotenv check`.
+`check`, `print`, and `explain` take `--env <name>`, which loads `.env.[name]` and `.env.[name].local` for a schema without `@currentEnv`. With `@currentEnv`, varlock ignores the flag, so the command fails instead and names the variable to set, for example `APP_ENV=production vp dotenv check`. `check` warns when `--env` loaded neither file, which catches a mistyped name.
 
 Every `vp dotenv` command that loads the config fails when the directory has no `.env.schema` and no `varlock.loadPath`, so a check that runs in the wrong directory cannot pass without checking anything. `init`, `lock`, `keychain`, and `encrypt` without `--file` do not load it.
 
@@ -299,6 +303,16 @@ vp dotenv keychain fix-access --path .env.local                  # give varlock'
 ```
 
 Run `vp dotenv keychain --help` for every option.
+
+### Other varlock commands
+
+`vp dotenv` wraps the varlock commands that most projects need. Run any other command, such as `audit`, `codegen`, `reveal`, or `install-plugin`, with the varlock of your project through `vp exec`:
+
+```bash
+vp exec varlock audit
+```
+
+Prefer it over `vpx varlock`, which would download the latest varlock instead of the version in your lockfile.
 
 ## Using env files in tasks
 
