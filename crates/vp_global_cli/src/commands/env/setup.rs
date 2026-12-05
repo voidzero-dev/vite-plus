@@ -1527,47 +1527,8 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
         }
         let path = resolve_profile_path(profile, &config.user_home);
         let Ok(content) = std::fs::read_to_string(path) else { continue };
-        let env_file = config.dirs.config.join(profile.env_file);
-        let absolute = env_file.to_string();
-        let home_relative =
-            render_home_relative_path(env_file.as_path(), config.user_home.as_path());
-        let escape = match profile.env_file {
-            "env.fish" => escape_fish_double_quoted_string,
-            "env.nu" => escape_nu_double_quoted_string,
-            _ => escape_posix_double_quoted_string,
-        };
-        let escaped_relative = if profile.env_file == "env.nu" {
-            escape(&render_nu_path_ref(&home_relative))
-        } else {
-            escape_home_relative_double_quoted_path(&home_relative, escape)
-        };
-        let mut arguments = vec![
-            format!("\"{}\"", escape(&absolute)),
-            format!("'{absolute}'"),
-            absolute,
-            format!("\"{escaped_relative}\""),
-            format!("\"{}\"", escaped_relative.replacen("$HOME", "${HOME}", 1)),
-            render_nu_path_ref(&escaped_relative),
-        ];
-        if profile.env_file == "env.nu" {
-            arguments.push(format!("'{}'", render_nu_path_ref(&home_relative)));
-        }
-        for line in content.lines() {
-            let line = line.trim_start();
-            let Some(argument) = line.strip_prefix(". ").or_else(|| line.strip_prefix("source "))
-            else {
-                continue;
-            };
-            let argument = argument.trim_start();
-            if arguments.iter().any(|expected| {
-                argument.strip_prefix(expected).is_some_and(|rest| {
-                    rest.is_empty()
-                        || rest.starts_with(char::is_whitespace)
-                        || rest.starts_with(';')
-                })
-            }) {
-                return true;
-            }
+        if profile.sources_env(&content, config.dirs.config.as_path(), config.user_home.as_path()) {
+            return true;
         }
     }
     false
@@ -1798,9 +1759,16 @@ mod tests {
                     ". \"$HOME/.vite-plus/env\"",
                     "source \"${HOME}/.vite-plus/env\" # existing setup",
                     ". ~/.vite-plus/env",
+                    // Quoting that closes around $HOME still sources the env file.
+                    "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(has_configured_profile(&config), "{line}");
+                }
+                // A comment never configures the profile, and Zsh keeps a quoted `~` literal.
+                for line in ["# . \"$HOME\"/.vite-plus/env", "source \"~/.vite-plus/env\""] {
+                    std::fs::write(&profile, line).unwrap();
+                    assert!(!has_configured_profile(&config), "{line}");
                 }
                 std::fs::remove_file(&profile).unwrap();
                 assert!(!has_configured_profile(&config), "Do not cache profile state");
