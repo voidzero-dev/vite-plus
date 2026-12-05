@@ -59,8 +59,8 @@ After creating the project, run `vp` through your package manager, for example `
 Vite+ ships with these built-in templates:
 
 - `vite:monorepo` creates a new monorepo
-- `vite:application` creates a new application
-- `vite:library` creates a new library
+- `vite:application` creates a new application by running `create-vite` behind the scenes, so it supports the official Vite templates for React, Vue, Svelte, Preact, Lit, and more. Pick one by passing the template's options after `--` (see [Template Options](#template-options)), for example `vp create vite:application -- --template react-ts`.
+- `vite:library` creates a new library: a TypeScript package with no UI framework, built with `vp pack` and tested with `vp test`. Use `vite:application` or a framework template instead if the project needs a UI.
 - `vite:generator` creates a new code generator (monorepo only, see [Code Generators](#code-generators))
 
 ## Template Sources
@@ -73,6 +73,17 @@ Vite+ ships with these built-in templates:
 - Use remote templates from GitHub (`github:user/repo`) or GitLab (`gitlab:group/repo`)
 
 GitLab templates must come from public repositories on `gitlab.com`.
+
+Shorthand templates expand following the `npm create` convention: `vite` runs `create-vite`, `vue` runs `create-vue`, and `next-app` runs `create-next-app`. `svelte` is the exception — it runs [`sv create`](https://svelte.dev/docs/cli/sv-create), which sets up a SvelteKit project.
+
+::: tip Svelte without SvelteKit
+Because `vp create svelte` goes through `sv create`, it scaffolds SvelteKit — unlike `vue`, which creates a plain Vue app. For a plain Svelte app, use the official Vite Svelte template:
+
+```bash
+vp create vite -- --template svelte-ts
+```
+
+:::
 
 Run `vp create --list` to see the built-in templates and the common shorthand templates Vite+ recognizes.
 
