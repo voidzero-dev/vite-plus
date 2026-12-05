@@ -52,12 +52,14 @@ When the target `package.json#repository` names the same GitHub repository as th
 vp create [TEMPLATE] --transition [--directory <DIR>] [--allow-dirty] [--no-interactive] [-- TEMPLATE_OPTIONS]
 ```
 
-| Flag               | Meaning                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `--transition`     | Re-apply `TEMPLATE` to an existing project in Bingo transition mode.                                    |
-| `--directory`      | Target project, relative to the workspace root. It must exist and contain `package.json`. Default: cwd. |
-| `--allow-dirty`    | Run with uncommitted changes. Disables the restore option.                                              |
-| `TEMPLATE_OPTIONS` | Passed to the generator unchanged. `--mode` and `--directory` are reserved.                             |
+| Flag               | Meaning                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `--transition`     | Re-apply `TEMPLATE` to an existing project in Bingo transition mode.                    |
+| `--directory`      | An existing package directory, relative to cwd. It must contain `package.json`.         |
+| `--allow-dirty`    | Run with uncommitted changes. A snapshot records them, so restore still puts them back. |
+| `TEMPLATE_OPTIONS` | Passed to the generator unchanged. `--mode` and `--directory` are reserved.             |
+
+Without `--directory`, the target is the package that contains cwd. At the root of a monorepo, interactive mode asks for the package, and non-interactive mode fails with a hint to pass `--directory`. `--directory .` selects the root package. A transition never creates the target, so `--directory` resolves like `cd` and skips the package-name checks of setup mode.
 
 `--transition` conflicts with flags that only make sense for a new project: `--agent`, `--no-agent`, `--editor`, `--no-editor`, `--git`, `--no-git`, `--hooks`, `--no-hooks`, `--package-manager`, and `--list`.
 
@@ -66,16 +68,21 @@ vp create [TEMPLATE] --transition [--directory <DIR>] [--allow-dirty] [--no-inte
 `create.templates` in `vite.config.ts` records which generators a repository uses, so transition resolves templates from it:
 
 - `vp create base --transition` runs the entry named `base`.
-- Without a name, interactive mode shows a picker over the `create.templates` entries. Non-interactive mode fails and lists the entry names.
+- `vp create ./tools/base --transition` runs the generator at that path, relative to cwd, without an entry.
+- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators. Non-interactive mode fails and lists those names.
 - Transition reads `create.templates` in standalone projects as well as monorepos.
 - `create.defaultTemplate` does not apply, because it names the template for new packages.
 
-The entry must resolve to a local package (a workspace package or a `./path`) that depends on `bingo`. An installed generator works through its install path, for example `template: './node_modules/@acme/base'`, with the version pinned by the lockfile. Other template types fail before anything runs:
+The entry must resolve to a local package (a workspace package or a `./path`) that depends on `bingo`. Other template types fail before anything runs:
 
 ```
-Template "vite:application" does not support --transition
-  --transition re-applies a Bingo generator. To move an existing project onto Vite+, run `vp migrate`.
+■ Template "app" does not support --transition
+● --transition re-applies a local Bingo generator, such as one from vp create vite:generator.
+● To move an existing project onto Vite+, run vp migrate.
+No files changed
 ```
+
+An installed generator can run through its install path, for example `template: './node_modules/@acme/base'`, with the version pinned by the lockfile, but only with a JavaScript `bin`. Node.js does not strip TypeScript types under `node_modules`, so the starter's `bin/index.ts` fails there with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. Step 2 of the delivery plan covers published generators.
 
 ### Why a Flag
 
@@ -86,14 +93,15 @@ Template "vite:application" does not support --transition
 
 ## Flow
 
-1. Resolve the target directory and the template.
-2. Check that the target is inside a git work tree with no uncommitted changes (unless `--allow-dirty`).
-3. Run the generator with cwd set to the target and `--mode transition --skip-requests` appended. `VP_CREATE_INTERACTIVE` keeps its current meaning.
-4. Fail if the generator moved HEAD.
-5. Format the changed files with `vp fmt`.
-6. Print the changed files from `git status`.
-7. Interactive only: ask whether to keep the changes.
-8. Run `vp install` when a `package.json` changed.
+1. Check that the workspace is inside a git work tree with no uncommitted changes (unless `--allow-dirty`).
+2. Resolve the generator and the target package.
+3. Record the work tree in a snapshot.
+4. Run the generator with cwd set to the target and `--mode transition --skip-requests` appended. `VP_CREATE_INTERACTIVE` keeps its current meaning.
+5. Fail if the generator moved HEAD.
+6. Format the changed files with `vp fmt`.
+7. Record a second snapshot and print the files that differ from the first.
+8. Interactive only: ask whether to keep the changes.
+9. Run `vp install` when a `package.json` changed.
 
 Interactive output:
 
@@ -111,11 +119,11 @@ $ vp create base --transition --directory packages/web
     No, restore the previous files
 ◇ Re-applied base to packages/web
 ✓ Dependencies installed in 2.1s
-→ Review: git diff
-→ Undo: git restore --source=HEAD --staged --worktree :/ && git clean -fd :/
+→ Review: git status --short && git diff
+→ Undo: git stash --include-untracked
 ```
 
-`--no-interactive` prints the same summary, keeps the changes, and exits with 0. When the generator changes nothing, `vp create` prints `packages/web is up to date with base` and skips install.
+`--no-interactive` prints the same summary, keeps the changes, and exits with 0. Cancel at the prompt restores the previous files. When the generator changes nothing, `vp create` prints `No changes: packages/web matches base`, notes that files from `setup()` are not re-applied, and skips install. The undo hint appears only when the tree was clean before the run, because `git stash` would also take earlier uncommitted changes.
 
 Checks before the generator runs exit with 1 and write nothing:
 
@@ -131,16 +139,23 @@ No files changed
 No files changed
 
 ■ A template name is required with --transition in non-interactive mode
-● Registered templates: base, component
+● Generators in create.templates that support --transition: base, component
+● You can also pass a path: vp create ./tools/my-generator --transition
+No files changed
+
+■ Choose the package to update with --directory
+● For example: vp create <template> --transition --directory packages/web
+● Pass --directory . to update the workspace root package.
 No files changed
 ```
 
 ## Safety
 
 - **Explicit mode.** `vp create` appends `--mode setup` to interactive runs of local Bingo generators, and `--mode transition` to transition runs. The starter also defaults to `--mode setup` when it runs without the flag, which covers direct `node bin/index.ts` runs.
-- **Clean tree.** `git status --porcelain --untracked-files=all` must be empty for the whole repository. Since the tree starts clean, git can show and restore every change the generator makes to tracked or untracked files. Files that `.gitignore` excludes stay out of the summary and the restore.
+- **Clean tree.** By default, `git status --porcelain --untracked-files=all` must be empty for the whole repository, so the result is easy to review and to undo with `git stash`.
+- **Snapshots.** Before and after the generator runs, `vp create` writes the work tree to a git tree object through a temporary copy of the index (`git add --all` and `git write-tree` with `GIT_INDEX_FILE`). The summary, the diff, and the restore compare these two trees, so they cover uncommitted edits under `--allow-dirty` and leave the real index unchanged. Files that `.gitignore` excludes stay out of the summary and the restore.
 - **No push.** `vp create` runs the generator with `core.hooksPath` set to a temporary directory whose `pre-push` hook rejects every push. It also records HEAD before the run and fails with the previous commit when HEAD moved. The starter never calls Bingo's CLI in transition mode, so its own generators cannot reach the fork path.
-- **Restore.** "No, restore the previous files" restores each file that the generator changed: `git restore --source=HEAD --staged --worktree` for tracked files, and deletion for new files. `--allow-dirty` on a dirty tree removes this option, because the previous state is not in HEAD.
+- **Restore.** "No, restore the previous files" and cancel restore each file that the generator changed: `git restore --source=<before tree> --worktree` for changed and deleted files, and deletion for new files.
 - **Overwrites.** `vp create` adds no merge layer. Bingo replaces each file the template emits and deletes the paths a template lists as `previously`. Keep your version of one file with `git restore <path>`.
 
 ## Steps After the Generator Runs
@@ -180,11 +195,11 @@ A generator must accept `--mode`, must not commit or push, and exits with 0 on s
 
 `packages/cli/templates/generator/src/template.ts`:
 
-- `prepare()` infers `name` from the existing `package.json`.
-- `produce()` writes `tsconfig.json`, the file the template owns. A transition writes it again.
-- `setup()` writes `package.json` and the example source file. A transition keeps the project's own versions of these files.
+- `prepare()` infers `name` and the existing `package.json` (the optional `packageJson` option, which Bingo neither prompts for nor reads from the command line).
+- `produce()` writes `tsconfig.json`, and a `package.json` that keeps the existing fields and sets `type`. A transition writes both again.
+- `setup()` writes the example source file. A transition keeps the project's own version.
 
-The split shows the rule for template authors: `produce()` holds the files a transition updates, and `setup()` holds the files a project changes after creation. To update part of a project file, infer its content in `prepare()` and write the merged result in `produce()`.
+The split shows the rule for template authors: `produce()` holds the files a transition updates, and `setup()` holds the files a project changes after creation. To update part of a file that the project also changes, infer its content in `prepare()` and write the merged result in `produce()`, as the starter does for `package.json`.
 
 ### Options Between Runs
 
@@ -199,7 +214,7 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 ## Delivery Plan
 
 1. Explicit mode, starter transition support, and `vp create --transition` for local generators (this RFC's first implementation).
-2. npm package names in `create.templates`, resolved to the installed package or run through `vp dlx`. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today.
+2. npm package names in `create.templates`, resolved to the installed package or run through `vp dlx`, with a compiled `bin` for published generators. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today.
 3. Re-run `rewriteMonorepoProject` for monorepo package targets, gated by a test that a second transition reports no changes.
 4. `--dry-run` through `produceTemplate` for generators that opt in.
 

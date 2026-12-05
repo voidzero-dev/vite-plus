@@ -167,7 +167,21 @@ the generated project is up to date with its generator
 ```
 ◇ Re-applying my-generator (./tools/my-generator) to tools/demo-pkg
 ● Running: node <workspace>/tools/my-generator/bin/index.ts --skip-requests --mode transition
-◇ tools/demo-pkg is up to date with my-generator
+◇ No changes: tools/demo-pkg matches my-generator
+● A transition re-applies the files that produce() returns. Files that only setup() returns stay as they are.
+```
+
+## `vp create my-generator --transition --no-interactive`
+
+at the monorepo root, non-interactive mode asks for --directory instead of updating the root package
+
+**Exit code:** 1
+
+```
+■ Choose the package to update with --directory
+● For example: vp create <template> --transition --directory packages/web
+● Pass --directory . to update the workspace root package.
+No files changed
 ```
 
 ## `vpt replace-file-content tools/demo-pkg/tsconfig.json '"strict": true' '"strict": false'`
@@ -199,14 +213,30 @@ the transition writes the files from produce() again
 ◇ 1 file changed
   M tools/demo-pkg/tsconfig.json
 ◇ Re-applied my-generator to tools/demo-pkg
-→ Review: git diff
-→ Undo: git restore --source=HEAD --staged --worktree :/ && git clean -fd :/
+→ Review: git status --short && git diff
+→ Undo: git stash --include-untracked
 ```
 
 ## `git status --short`
 
-only tsconfig.json changed; package.json and src/ come from setup() and stay
+only tsconfig.json changed; produce() keeps the package.json fields, and src/ comes from setup()
 
 ```
  M tools/demo-pkg/tsconfig.json
+```
+
+## `vpt replace-file-content tools/demo-pkg/tsconfig.json '"declaration": true' '"declaration": false'`
+
+
+## `vp create ./tools/my-generator --transition --no-interactive --allow-dirty --directory tools/demo-pkg`
+
+a path selects the generator; --allow-dirty still reports a dirty file that the generator writes again
+
+```
+◇ Re-applying ./tools/my-generator to tools/demo-pkg
+● Running: node <workspace>/tools/my-generator/bin/index.ts --skip-requests --mode transition
+◇ 1 file changed
+  M tools/demo-pkg/tsconfig.json
+◇ Re-applied ./tools/my-generator to tools/demo-pkg
+→ Review: git status --short && git diff
 ```

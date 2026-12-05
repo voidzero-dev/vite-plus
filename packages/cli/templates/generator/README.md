@@ -35,7 +35,8 @@ vp create <generator-name> --transition --directory packages/my-package
 
 `vp create` runs this generator with `--mode transition` in the target directory.
 The starter infers options with `prepare()` in `src/template.ts` and writes the files that `produce()` returns.
-Files that only `setup()` returns, such as `package.json` and `src/index.ts`, stay unchanged.
+`produce()` keeps the existing `package.json` fields and sets only the fields that the template owns.
+Files that only `setup()` returns, such as `src/index.ts`, stay unchanged.
 Pass options that `prepare()` cannot infer after `--`.
 
 ## Development
@@ -58,7 +59,7 @@ Edit `src/template.ts` to customize:
 - Options schema (using Zod)
 - `produce()`: files that every run writes, including `--transition`
 - `setup()`: starting files that only a new project gets
-- `prepare()`: option values inferred from an existing project
+- `prepare()`: option values inferred from an existing project, such as the existing `package.json` that `produce()` merges into
 - Scripts and suggestions
 
 More information about the [Bingo Templates](https://create.bingo/) can be found [here](https://create.bingo/build/concepts/creations).
