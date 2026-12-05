@@ -1,0 +1,15 @@
+const useCache = process.env.CACHE === '1';
+
+export default {
+  pack: {
+    external: ['old'],
+    deps: { neverBundle: ['new'], resolveDepSubpath: false },
+    dts: {
+      dtsInput: true,
+      emitDtsOnly: false,
+      incremental: useCache,
+      parallel: true,
+      tsc: { parallel: false },
+    },
+  },
+};

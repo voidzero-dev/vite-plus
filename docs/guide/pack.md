@@ -41,11 +41,15 @@ export default defineConfig({
 });
 ```
 
+### Upgrading from tsdown 0.23
+
+Run `vp migrate` to update [deprecated pack options](./migrate-rules.md#pack-configuration). Until you update them, `vp pack` and `build()` from `vite-plus/pack` still honor `external`, `noExternal`, and the old declaration options. They warn when you use these options. If you use `--fail-on-warn`, migrate before you build.
+
 ## Declaration Files
 
 With `dts` enabled, tsdown selects the declaration generator. It uses the project's `typescript`, or Oxc when the tsconfig enables `isolatedDeclarations`.
 
-If `typescript` is not installed, `vp pack` generates declarations with the `tsrs` compiler that Vite+ ships for type-aware linting. This support is experimental. tsrs reads compiler options only from the tsconfig file, so `dts.compilerOptions` and `dts.tsconfigRaw` require `typescript`.
+If `typescript` is missing or the installed version is 7.0, `vp pack` can use the bundled `tsrs` compiler automatically. This experimental fallback requires a tsconfig file. Move `dts.compilerOptions` and `dts.tsconfigRaw` into that file or use TypeScript 5 or 6. If you explicitly select `generator: 'tsgo'`, install TypeScript 7.1 or later or remove the setting to let `vp pack` select the generator.
 
 To use tsrs also when the project installs `typescript`, set the generator. `vp pack` then uses the `tsrs` that Vite+ ships and prints the same experimental notice. To use another `tsrs` installation, set `dts.tsrs.moduleUrl`. The experimental warning of the declaration plugin then stays.
 

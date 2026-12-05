@@ -163,7 +163,7 @@ export async function executeMonorepoTemplate(
     : 'utils';
   const libraryProjectPath = path.join(fullPath, libraryDir);
   setPackageName(libraryProjectPath, libraryPackageName);
-  removeNestedLibraryToolConfig(libraryProjectPath);
+  prepareLibraryConfig(libraryProjectPath, true);
   rewriteMonorepoProject(libraryProjectPath, workspaceInfo.packageManager, migrationOptions);
 
   alignMonorepoTypeScriptVersion(
@@ -177,20 +177,25 @@ export async function executeMonorepoTemplate(
   return { exitCode: 0, projectDir: templateInfo.targetDir };
 }
 
-/**
- * Remove the root-only lint and format options shipped by the standalone library template.
- *
- * The same remote template is also used by `vite:library`, where this config is
- * valid. A library created as a workspace member, however, gets its lint and
- * format config from the monorepo root, so retaining them here creates invalid
- * nested config.
- */
-export function removeNestedLibraryToolConfig(projectPath: string): void {
+/** Prepare the shared remote template for `vite:library` and `vite:monorepo`. */
+export function prepareLibraryConfig(projectPath: string, isMonorepo: boolean): void {
   const configPath = path.join(projectPath, 'vite.config.ts');
   if (!fs.existsSync(configPath)) {
     return;
   }
 
+  // The template pairs TypeScript 7.0 with tsgo: true. Migration would force
+  // the tsgo generator, which needs 7.1. Let vp pack select the compiler.
+  const source = fs.readFileSync(configPath, 'utf8');
+  const updated = source.replace(/(\bpack:\s*\{\s*dts:\s*)\{\s*tsgo:\s*true,?\s*\}/, '$1true');
+  if (updated !== source) {
+    fs.writeFileSync(configPath, updated);
+  }
+
+  // Workspace members inherit lint and format options from the root.
+  if (!isMonorepo) {
+    return;
+  }
   for (const configKey of ['lint', 'fmt']) {
     const result = removeConfigKey(configPath, configKey);
     if (result.updated) {

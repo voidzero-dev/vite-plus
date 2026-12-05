@@ -132,6 +132,11 @@ minimumReleaseAgeExclude:
   - resolve.exports@2.0.4
   - napi-windows-process-start-time@0.1.0
 overrides:
+  # tsdown 1.0 preview (rolldown/tsdown#1153). Remove these pins at release.
+  # To refresh these tarballs only, run pnpm install --config.block-exotic-subdeps=false.
+  tsdown: https://pkg.pr.new/tsdown@a1ff48e
+  '@tsdown/css': https://pkg.pr.new/@tsdown/css@a1ff48e
+  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@a1ff48e
   # tsrs provides the type-aware backend for Oxlint, including the vendored Vite workspace.
   oxlint-tsgolint: '-'
   rolldown: workspace:rolldown@*

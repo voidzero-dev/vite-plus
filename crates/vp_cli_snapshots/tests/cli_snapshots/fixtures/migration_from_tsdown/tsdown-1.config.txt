@@ -1,0 +1,16 @@
+import { defineConfig } from 'tsdown';
+
+export default defineConfig({
+  entry: 'src/index.ts',
+  external: ['peer'],
+  noExternal: ['inline'],
+  dts: {
+    dtsInput: true,
+    build: true,
+    incremental: true,
+    eager: false,
+    newContext: true,
+    vue: { extensions: ['.vue'] },
+    tsc: { parallel: false },
+  },
+});

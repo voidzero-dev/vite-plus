@@ -9,3 +9,61 @@ test('exposes every tsdown value export from vite-plus/pack', async () => {
   const missing = expected.filter((key) => available.get(key) === undefined);
   expect(missing, 'tsdown value exports missing from vite-plus/pack').toEqual([]);
 });
+
+test('keeps the tsdown integration functions available to existing callers', async () => {
+  const { buildWithConfigs, resolveUserConfig } = await import('../pack.ts');
+  expect(buildWithConfigs).toBeTypeOf('function');
+  expect(resolveUserConfig).toBeTypeOf('function');
+});
+
+test('resolves old dependency and declaration options after merging format overrides', async () => {
+  const { defineConfig, resolveUserConfig } = await import('../pack.ts');
+  const bundled = 'bundled';
+  const noExternal = (id: string) => id === bundled;
+  const dts = { emitDtsOnly: true, incremental: false, tsc: { eager: true } };
+  const config = defineConfig({
+    entry: [import.meta.filename],
+    logLevel: 'silent',
+    external: ['external'],
+    deps: { onlyBundle: [bundled] },
+    format: { esm: { noExternal, dts: { ...dts, parallel: true } }, cjs: { dts: false } },
+  });
+  const [esm, cjs] = await resolveUserConfig(config, {}, new Set());
+  expect(esm.deps.neverBundle).toEqual(['external']);
+  expect(esm.deps.alwaysBundle).toBe(noExternal);
+  expect(esm.deps.onlyBundle).toEqual(['bundled']);
+  expect(esm.dts).toMatchObject({ dtsOnly: true, tsc: { eager: true, parallel: true } });
+  expect(esm.dts).not.toHaveProperty('tsc.incremental');
+  expect(cjs.deps.neverBundle).toEqual(['external']);
+  expect(cjs.deps.alwaysBundle).toBeUndefined();
+  expect(cjs.dts).toBe(false);
+});
+
+test('preserves old dtsOnly precedence without mutating shared configuration', async () => {
+  const { resolveUserConfig } = await import('../pack.ts');
+  const dts = Object.freeze({ dtsOnly: false, dtsInput: true, incremental: true });
+  const [config] = await resolveUserConfig(
+    { entry: [import.meta.filename], logLevel: 'silent', dts },
+    {},
+    new Set(),
+  );
+  expect(config.dts).toMatchObject({ dtsOnly: true, tsc: { incremental: true } });
+  expect(dts.dtsOnly).toBe(false);
+});
+
+test('rejects conflicting old and new options instead of changing the bundle', async () => {
+  const { resolveUserConfig } = await import('../pack.ts');
+  await expect(
+    resolveUserConfig(
+      { external: ['a'], format: { esm: { deps: { neverBundle: ['b'] } } } },
+      {},
+      new Set(),
+    ),
+  ).rejects.toThrow('deps.neverBundle');
+  await expect(
+    resolveUserConfig({ noExternal: ['a'], deps: { alwaysBundle: ['b'] } }, {}, new Set()),
+  ).rejects.toThrow('deps.alwaysBundle');
+  await expect(
+    resolveUserConfig({ dts: { vue: true, tsc: { vue: false } } }, {}, new Set()),
+  ).rejects.toThrow('dts.tsc.vue');
+});

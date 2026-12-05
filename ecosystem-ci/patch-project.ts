@@ -126,12 +126,15 @@ if (project === 'vinext') {
   // declarations and the redundant escape that fail vinext's strict check.
   // Vite 8.4.1 requires options on transform and load (vitejs/vite#24257).
   // Drop the hook patch once vinext's tests pass those options.
+  // tsdown 1.0 no longer accepts the TypeScript 7.0 CLI as a declaration
+  // generator. Let vp pack select the compiler until vinext drops its tsgo path.
   execFileSync(
     'git',
     [
       'apply',
       join(import.meta.dirname, 'vinext-oxlint.patch'),
       join(import.meta.dirname, 'vinext-vite-hooks.patch'),
+      join(import.meta.dirname, 'vinext-tsdown.patch'),
     ],
     { cwd: repoRoot, stdio: 'inherit' },
   );

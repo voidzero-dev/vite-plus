@@ -43,3 +43,25 @@ steps = [
   ["vpt", "print-file", "vite.config.ts"],
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_from_tsdown_1"
+vp = "global"
+local-registry = true
+comment = "Upgrade a standalone tsdown 0.23 config, merge declaration settings into the existing tsc object, and preserve the result on a second migration."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.tsdown", "0.23.8"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/tsdown/package.json", '{"name":"tsdown","version":"0.23.8"}'], snapshot = false },
+  { argv = ["vpt", "cp", "tsdown-1.config.txt", "tsdown.config.ts"], snapshot = false },
+  { argv = ["vpt", "cp", "programmatic-build.txt", "build.mjs"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "tsdown.config.ts"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", "build.mjs"],
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["node", "build.mjs"], comment = "Use the two integration functions that moved to tsdown/internal in 1.0." },
+  ["vpt", "print-file", "dist/index.mjs"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "tsdown.config.ts"],
+]

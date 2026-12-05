@@ -83,7 +83,7 @@ This is the most complex step, using the upstream `vite-rolldown.config` with mo
 
 **Process**:
 
-1. Bundle `tsdown/dist/run.mjs` and `tsdown/dist/index.mjs` using Rolldown
+1. Bundle `tsdown/dist/run.mjs` and [`pack.ts`](pack.ts) using Rolldown. The latter re-exports tsdown, preserves the two integration functions from `tsdown/internal`, and maps deprecated pack options after tsdown merges format overrides.
 2. Detect third-party CJS modules using `find-create-require.ts`
 3. Bundle detected CJS dependencies using `build-cjs-deps.ts`
 4. Bundle type declarations using `rolldown-plugin-dts`
@@ -326,11 +326,11 @@ dist/
 
 ### Updating Tsdown
 
-1. Update `tsdown` version in `devDependencies`
+1. Update the `tsdown`, `@tsdown/css`, and `@tsdown/exe` catalog pins together. Remove the preview overrides when switching to a release.
 2. Run `pnpm install`
 3. Run `pnpm -C packages/core build`
 4. Check for new CJS dependencies (build will detect them automatically)
-5. Verify `bundledVersions.tsdown` in `package.json` is updated
+5. Check `bundledVersions.tsdown` in `package.json` and verify that `tsdown/internal` still exports `resolveUserConfig` and `buildWithConfigs`. The internal API has no semver guarantee.
 6. Test with `pnpm test`
 
 ---

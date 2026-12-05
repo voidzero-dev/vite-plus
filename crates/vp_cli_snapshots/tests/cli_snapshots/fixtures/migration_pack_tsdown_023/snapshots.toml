@@ -114,3 +114,49 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive"] },
   { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
+
+[[case]]
+name = "migration_pack_tsdown_1"
+vp = "global"
+comment = "Migrate tsdown 1.0 aliases on an existing project and keep declaration-only output."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', external: ['peer'], noExternal: ['inline'], dts: { emitDtsOnly: true, incremental: false, parallel: true } } };"], snapshot = false },
+  ["vp", "pack"],
+  ["vpt", "list-dir", "dist"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vp", "pack", "--fail-on-warn"] },
+  { argv = ["vpt", "list-dir", "dist"] },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_conflicts"
+vp = "global"
+comment = "Warn about conflicting dependency and declaration options and preserve dynamic incremental settings."
+steps = [
+  { argv = ["vpt", "cp", "tsdown-1-conflicts.config.txt", "vite.config.ts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_formats"
+vp = "global"
+comment = "Preserve ESM and CJS output when migrating base options and ESM overrides together."
+steps = [
+  { argv = ["vpt", "cp", "tsdown-1-formats.config.txt", "vite.config.ts"], snapshot = false },
+  { argv = ["vp", "pack"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  { argv = ["vp", "pack", "--fail-on-warn"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
