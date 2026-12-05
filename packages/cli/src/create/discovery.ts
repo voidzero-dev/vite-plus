@@ -9,17 +9,15 @@ import { isRelativePath } from './org-manifest.ts';
 import type { TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
-// Check if template name is a GitHub URL
-export function isGitHubUrl(templateName: string): boolean {
-  return (
-    templateName.startsWith('https://github.com/') ||
-    templateName.startsWith('github:') ||
-    templateName.includes('github.com/')
-  );
-}
+export function getDegitSource(url: string): string | null {
+  // Keep the GitLab host for degit, which defaults to GitHub.
+  if (/^gitlab:[^/#]+\/[^/#]+/.test(url)) {
+    return url;
+  }
+  if (/^(?:https:\/\/)?gitlab\.com\/[^/#]+\/[^/#]+/.test(url)) {
+    return url.startsWith('https://') ? url : `https://${url}`;
+  }
 
-// Convert GitHub URL to degit format
-export function parseGitHubUrl(url: string): string | null {
   // github:user/repo → user/repo
   if (url.startsWith('github:')) {
     return url.slice(7);
@@ -38,17 +36,22 @@ export function parseGitHubUrl(url: string): string | null {
   return null;
 }
 
-export function inferGitHubRepoName(templateName: string): string | null {
-  const degitPath = parseGitHubUrl(templateName);
+export function inferRemoteRepoName(templateName: string): string | null {
+  const degitPath = getDegitSource(templateName);
   if (!degitPath) {
     return null;
   }
 
-  const pathWithoutRef = degitPath
-    .split('#')[0]
+  let repoPath = degitPath.split(/[?#]/, 1)[0];
+  if (repoPath.startsWith('https://gitlab.com/')) {
+    // GitLab tree URLs insert /-/tree/<ref> before the optional template subdirectory.
+    repoPath = repoPath.replace(/\/-\/tree\/[^/]+/, '');
+  }
+  const repoName = repoPath
     .replace(/\/+$/, '')
-    .replace(/\.git$/, '');
-  const repoName = pathWithoutRef.split('/').pop();
+    .replace(/\.git$/, '')
+    .split('/')
+    .pop();
   return repoName || null;
 }
 
@@ -139,19 +142,16 @@ export function discoverTemplate(
     };
   }
 
-  // Check for GitHub URLs
-  if (isGitHubUrl(templateName)) {
-    const degitPath = parseGitHubUrl(templateName);
-    if (degitPath) {
-      return {
-        command: 'degit',
-        args: [degitPath, ...templateArgs],
-        envs,
-        type: TemplateType.remote,
-        parentDir,
-        interactive,
-      };
-    }
+  const degitSource = getDegitSource(templateName);
+  if (degitSource) {
+    return {
+      command: 'degit',
+      args: [degitSource, ...templateArgs],
+      envs,
+      type: TemplateType.remote,
+      parentDir,
+      interactive,
+    };
   }
 
   // Resolve a declared `create.templates` entry that points at a local package,
@@ -236,7 +236,7 @@ export function discoverTemplate(
  *
  * Skips expansion for:
  * - Builtin templates (`vite:*`)
- * - GitHub URLs
+ * - Remote repository templates
  * - Local paths (`./`, `../`, `/`)
  * - Names already starting with `create-` (or `@scope/create-`)
  */
@@ -246,8 +246,8 @@ export function expandCreateShorthand(templateName: string): string {
     return templateName;
   }
 
-  // Skip GitHub URLs
-  if (isGitHubUrl(templateName)) {
+  // Also keep bare GitHub URLs without a protocol.
+  if (templateName.includes('github.com/')) {
     return templateName;
   }
 

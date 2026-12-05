@@ -331,7 +331,6 @@ export async function writeEditorConfigs({
   interactive,
   conflictDecisions,
   silent = false,
-  extraVsCodeSettings,
   packageManager = PackageManager.pnpm,
 }: {
   projectRoot: string;
@@ -339,7 +338,6 @@ export async function writeEditorConfigs({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent?: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager?: PackageManager;
 }) {
   const editorIds = normalizeEditorSelection(editorId);
@@ -354,7 +352,6 @@ export async function writeEditorConfigs({
       interactive,
       conflictDecisions,
       silent,
-      extraVsCodeSettings,
       packageManager,
     });
   }
@@ -366,7 +363,6 @@ async function writeEditorConfig({
   interactive,
   conflictDecisions,
   silent,
-  extraVsCodeSettings,
   packageManager,
 }: {
   projectRoot: string;
@@ -374,7 +370,6 @@ async function writeEditorConfig({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager: PackageManager;
 }) {
   const editorConfig = EDITORS.find((e) => e.id === editorId);
@@ -386,17 +381,10 @@ async function writeEditorConfig({
   await fsPromises.mkdir(targetDir, { recursive: true });
 
   for (const [fileName, baseIncoming] of Object.entries<EditorConfigValue>(editorConfig.files)) {
-    let incoming = baseIncoming;
-    if (
-      editorId === 'vscode' &&
-      fileName === 'settings.json' &&
-      extraVsCodeSettings &&
-      typeof baseIncoming !== 'string'
-    ) {
-      incoming = { ...extraVsCodeSettings, ...baseIncoming };
-    } else if (editorId === 'jetbrains' && fileName === 'workspace.xml') {
-      incoming = jetbrainsWorkspaceConfig(packageManager);
-    }
+    const incoming =
+      editorId === 'jetbrains' && fileName === 'workspace.xml'
+        ? jetbrainsWorkspaceConfig(packageManager)
+        : baseIncoming;
     const filePath = path.join(targetDir, fileName);
     const jsonFormat = isJsonLikeFile(fileName);
 
