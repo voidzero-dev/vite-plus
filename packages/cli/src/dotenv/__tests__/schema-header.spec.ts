@@ -4,11 +4,14 @@ import type { ModeCheck } from '../schema-header.ts';
 import {
   adoptViteSchemaHeader,
   currentEnvVariable,
+  environmentsWithEnvFiles,
+  isPublicByDefault,
   itemsSensitiveByDefault,
   modeMismatchWarning,
   removeExamplePlaceholder,
   servesClientApp,
   setsCurrentEnv,
+  setTypesFilePath,
   typesFilePath,
 } from '../schema-header.ts';
 
@@ -162,6 +165,49 @@ describe('typesFilePath', () => {
   it('is undefined without the decorator in the header', () => {
     expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
     expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
+  });
+});
+
+describe('setTypesFilePath', () => {
+  it('replaces the path of @generateTsTypes in the header', () => {
+    const adopted = adoptViteSchemaHeader(INIT_SCHEMA);
+    const moved = setTypesFilePath(adopted, 'env.varlock.d.ts');
+    expect(typesFilePath(moved)).toBe('env.varlock.d.ts');
+    expect(moved).toContain('# @generateTsTypes(path=env.varlock.d.ts, importMetaEnv=none)');
+    expect(moved.slice(moved.indexOf('# @type=url'))).toBe(
+      adopted.slice(adopted.indexOf('# @type=url')),
+    );
+    expect(
+      typesFilePath(
+        setTypesFilePath('# @generateTsTypes(lang=ts, path="env.d.ts")\n# ---\n', 'x.d.ts'),
+      ),
+    ).toBe('x.d.ts');
+    expect(setTypesFilePath('A=1\n', 'x.d.ts')).toBe('A=1\n');
+  });
+});
+
+describe('isPublicByDefault', () => {
+  it('reads @defaultSensitive=false from the header', () => {
+    expect(isPublicByDefault(INIT_SCHEMA)).toBe(true);
+    expect(isPublicByDefault(adoptViteSchemaHeader(INIT_SCHEMA))).toBe(false);
+    expect(isPublicByDefault('# @defaultSensitive=true\n# ---\n')).toBe(false);
+  });
+});
+
+describe('environmentsWithEnvFiles', () => {
+  it('lists the environments that have env files', () => {
+    expect(
+      environmentsWithEnvFiles([
+        '.env',
+        '.env.local',
+        '.env.schema',
+        '.env.example',
+        '.env.production',
+        '.env.staging.local',
+        '.env.production.local',
+        'package.json',
+      ]),
+    ).toEqual(['production', 'staging']);
   });
 });
 
