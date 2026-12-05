@@ -497,6 +497,15 @@ export default {
     ]);
   });
 
+  it('points `esbuild.define` to the top-level `define` option', () => {
+    expect(
+      migrate(minifierConfig(`{ define: { APP_VERSION: JSON.stringify('1.2.3') } }`)).report
+        .warnings,
+    ).toEqual([
+      "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.define`). Set the top-level `define` option in place of `esbuild.define`, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
+    ]);
+  });
+
   it('adds esbuild to devDependencies when the user keeps it', () => {
     const input = `export default { build: { minify: 'esbuild' } };
 `;
@@ -949,9 +958,10 @@ describe('resolvedEsbuildMinify', () => {
           pure: undefined,
           keepNames: true,
           banner: '/*! Copyright */',
+          define: { APP_VERSION: '"1.2.3"' },
         },
       }).settings,
-    ).toEqual(['legalComments', 'drop', 'keepNames', 'banner']);
+    ).toEqual(['legalComments', 'drop', 'keepNames', 'banner', 'define']);
     expect(
       resolvedEsbuildMinify({ esbuild: { charset: 'utf8', legalComments: 'eof' } }).settings,
     ).toEqual(['charset', 'legalComments']);

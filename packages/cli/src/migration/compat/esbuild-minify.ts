@@ -7,11 +7,13 @@ export type EsbuildMinifierOption = (typeof ESBUILD_MINIFIER_OPTIONS)[number];
 /** The `esbuild` settings that each minifier option passes to esbuild. The
  * built-in minifiers do not read them. `supported` stops esbuild from emitting
  * the syntax that it disables. Vite 8 runs esbuild on each chunk only for
- * `build.minify: 'esbuild'`, so `banner` and `footer` apply only then. */
+ * `build.minify: 'esbuild'`, so `banner`, `footer`, and `define` apply to each
+ * chunk only then. Oxc applies `define` only to TypeScript and JSX modules. */
 export const ESBUILD_MINIFY_SETTINGS: Record<EsbuildMinifierOption, ReadonlySet<string>> = {
   minify: new Set([
     'banner',
     'charset',
+    'define',
     'drop',
     'dropLabels',
     'footer',
