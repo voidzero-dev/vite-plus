@@ -284,6 +284,13 @@ export function includePatternCoversDotFiles(pattern: string): boolean {
 
 const DEFAULT_INCLUDE_PATTERN = '**/*';
 
+function keepEntry(entry: JsonValue): boolean {
+  return (
+    typeof entry === 'string' &&
+    (entry === DEFAULT_INCLUDE_PATTERN || includePatternCoversDotFiles(entry))
+  );
+}
+
 /**
  * Widens the `include` list of a project's `tsconfig.json` to TypeScript's
  * default `**\/*`, so it covers `vite.config.ts`, tests and scripts as well as
@@ -317,9 +324,6 @@ export function widenTsconfigInclude(projectPath: string): boolean {
   }
 
   const include = config.include;
-  const keepEntry = (entry: JsonValue) =>
-    typeof entry === 'string' &&
-    (entry === DEFAULT_INCLUDE_PATTERN || includePatternCoversDotFiles(entry));
 
   let newText: string;
   if (!include.some((entry) => typeof entry === 'string' && includePatternCoversDotFiles(entry))) {

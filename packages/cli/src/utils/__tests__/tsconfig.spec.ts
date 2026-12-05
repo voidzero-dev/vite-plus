@@ -550,7 +550,7 @@ describe('includePatternCoversDotFiles', () => {
     '**/.*',
     'src/.hidden/**',
     '.eslintrc.cjs',
-    'src\\.hidden',
+    String.raw`src\.hidden`,
   ])('%s covers hidden paths', (pattern) => {
     expect(includePatternCoversDotFiles(pattern)).toBe(true);
   });
