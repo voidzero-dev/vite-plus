@@ -1535,11 +1535,18 @@ async fn fetch_package_manager_versions_with_config(
     npm_config: &NpmConfig,
 ) -> Result<Vec<js_semver::Version>, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let mut versions =
-        fetch_registry_versions(&package_manager_type.to_string(), npm_config).await?;
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let package_name = package_manager_type.to_string();
+    let mut versions = if matches!(package_manager_type, PackageManagerType::Yarn) {
+        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
+        let (mut versions, cli_dist_versions) = tokio::try_join!(
+            fetch_registry_versions(&package_name, npm_config),
+            fetch_registry_versions("@yarnpkg/cli-dist", npm_config),
+        )?;
+        versions.extend(cli_dist_versions);
+        versions
+    } else {
+        fetch_registry_versions(&package_name, npm_config).await?
+    };
     versions.sort();
     versions.dedup();
     Ok(versions)
@@ -1567,13 +1574,9 @@ async fn resolve_latest_satisfying_version(
     version_req: &str,
     npm_config: &NpmConfig,
 ) -> Result<Str, Error> {
-    ensure_managed_package_manager_allowed(package_manager_type)?;
     let package_name = package_manager_type.to_string();
-    let mut versions = fetch_registry_versions(&package_name, npm_config).await?;
-    // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let versions =
+        fetch_package_manager_versions_with_config(package_manager_type, npm_config).await?;
 
     let best = versions
         .iter()
@@ -5355,6 +5358,41 @@ mod tests {
             );
             modern.assert_hits(1);
             classic.assert_hits(0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn yarn_range_resolves_across_classic_and_modern_packages() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let classic = server.mock(|when, then| {
+            when.method(GET).path("/yarn");
+            then.status(200).json_body(serde_json::json!({ "versions": { "1.22.22": {} } }));
+        });
+        let modern = server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({ "versions": { "4.9.2": {} } }));
+        });
+        let config =
+            NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
+        let vp_home = create_temp_dir();
+        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+            for (requirement, expected) in [("^1", "1.22.22"), (">=1", "4.9.2")] {
+                let range = js_semver::Range::parse(requirement).unwrap();
+                let version = resolve_latest_satisfying_version(
+                    PackageManagerType::Yarn,
+                    &range,
+                    requirement,
+                    &config,
+                )
+                .await
+                .unwrap();
+                assert_eq!(version, expected);
+            }
+            classic.assert_hits(2);
+            modern.assert_hits(2);
         })
         .await;
     }
