@@ -62,7 +62,7 @@ A server without a client bundle, such as an Express or egg app, keeps `@default
 
 The schema stays plain varlock: `varlock run`, `varlock load`, and the varlock editor extensions read it without Vite+.
 
-A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()` and the `@varlock/vite-integration` dependency, and keeps `varlock` and `.env.schema` as they are. See [varlock Rules](/guide/migrate-rules#varlock-rules).
+A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()` and the `@varlock/vite-integration` dependency, moves an `ssrInjectMode` option to `dotenv.ssrInjectMode`, and keeps `varlock` and `.env.schema` as they are. See [varlock Rules](/guide/migrate-rules#varlock-rules).
 
 In CI or for a coding agent, run `vp dotenv init --no-interactive` to use the default answers instead of prompts.
 

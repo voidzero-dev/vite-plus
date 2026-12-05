@@ -4,14 +4,14 @@
 import { defineConfig } from '\''vite'\'';
 
 export default defineConfig({
-  plugins: [varlockVitePlugin({ ssrInjectMode: '\''resolved-env'\'' })],
+  plugins: [varlockVitePlugin({ ssrEntryModuleIds: ['\''src/server.ts'\''] })],
 });
 '`
 
 
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
-a plugin call with options stays, and so does the integration dependency, with a warning for each
+a plugin call with options that dotenv does not take stays, and so does the integration dependency, with a warning for each
 
 ```
 VITE+ - The Unified Toolchain for the Web
