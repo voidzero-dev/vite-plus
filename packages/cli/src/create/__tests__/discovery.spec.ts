@@ -319,9 +319,6 @@ describe('remote repository templates', () => {
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
     ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
-    ['bitbucket:workspace/repo', 'repo'],
-    ['https://bitbucket.org/workspace/repo.git#main', 'repo'],
-    ['bitbucket:workspace/repo/templates/web#main', 'web'],
   ])('should pass %s unchanged to degit', (source, directory) => {
     const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());
     expect(template.command).toBe('degit');
@@ -329,12 +326,11 @@ describe('remote repository templates', () => {
     expect(inferRemoteRepoName(source)).toBe(directory);
   });
 
-  it.each(['gitlab.com/group/subgroup/repo', 'bitbucket.org/workspace/repo'])(
-    'should resolve the bare repository URL %s over HTTPS',
-    (source) => {
-      expect(getDegitSource(source)).toBe(`https://${source}`);
-    },
-  );
+  it('should resolve a bare GitLab repository URL over HTTPS', () => {
+    expect(getDegitSource('gitlab.com/group/subgroup/repo')).toBe(
+      'https://gitlab.com/group/subgroup/repo',
+    );
+  });
 
   it.each(['https://git.example.com/group/repo', 'gitlab://git.example.com/group/repo'])(
     'should skip unsupported remote source %s',

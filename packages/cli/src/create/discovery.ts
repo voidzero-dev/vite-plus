@@ -10,11 +10,11 @@ import type { TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
 export function getDegitSource(url: string): string | null {
-  // Keep the host for degit, which defaults to GitHub.
-  if (/^(?:gitlab|bitbucket):[^/#]+\/[^/#]+/.test(url)) {
+  // Keep the GitLab host for degit, which defaults to GitHub.
+  if (/^gitlab:[^/#]+\/[^/#]+/.test(url)) {
     return url;
   }
-  if (/^(?:https:\/\/)?(?:gitlab\.com|bitbucket\.org)\/[^/#]+\/[^/#]+/.test(url)) {
+  if (/^(?:https:\/\/)?gitlab\.com\/[^/#]+\/[^/#]+/.test(url)) {
     return url.startsWith('https://') ? url : `https://${url}`;
   }
 
