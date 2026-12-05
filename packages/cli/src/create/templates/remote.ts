@@ -20,7 +20,7 @@ export async function executeRemoteTemplate(
     log.step('Generating project…');
   }
 
-  const isGitHubTemplate = templateInfo.command === 'degit';
+  const isDegitTemplate = templateInfo.command === 'degit';
   let result: ExecutionWithProjectDir;
   if (templateInfo.command === 'node') {
     // Template found locally - execute directly
@@ -37,7 +37,7 @@ export async function executeRemoteTemplate(
   } else {
     // TODO: prompt for project name if not provided for degit
     // Template not found - use package manager runner (npx/pnpm dlx/etc.)
-    if (!isGitHubTemplate) {
+    if (!isDegitTemplate) {
       // templateInfo.command is the npm package name (e.g. "create-vite", "@tanstack/cli")
       const packageExists = await checkNpmPackageExists(templateInfo.command);
       if (!packageExists) {
@@ -64,9 +64,9 @@ export async function executeRemoteTemplate(
     log.info(yellow('\nTroubleshooting:'));
     log.info(`  ${gray('•')} Command not found. Make sure Node.js is installed`);
     // log.info(`  ${gray('•')} Check if ${command} is available in PATH`);
-  } else if (isGitHubTemplate && exitCode !== 0) {
+  } else if (isDegitTemplate && exitCode !== 0) {
     log.info(yellow('\nTroubleshooting:'));
-    log.info(`  ${gray('•')} Make sure the GitHub repository exists`);
+    log.info(`  ${gray('•')} Make sure the repository exists`);
     log.info(`  ${gray('•')} Check your internet connection`);
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
   }

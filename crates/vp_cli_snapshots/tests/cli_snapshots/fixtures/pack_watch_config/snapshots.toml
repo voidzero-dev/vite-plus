@@ -1,5 +1,5 @@
 [[case]]
 name = "pack_watch_reloads_config"
 vp = "local"
-comment = "Changing pack.minify while watching applies the new configuration, including on Windows."
+comment = "Watch mode applies edits to pack.minify in the Vite config and pack.outDir in an imported file, including on Windows."
 steps = [["node", "verify.mjs"]]

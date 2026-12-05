@@ -10,7 +10,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use vp_pm_cli::get_package_manager_type_and_version;
+use vp_pm_cli::{ShimMode, get_package_manager_type_and_version, load_config};
 use vt_path::AbsolutePathBuf;
 use vt_workspace::find_workspace_root;
 
@@ -143,7 +143,17 @@ fn format_version(version: Option<String>) -> String {
     }
 }
 
-async fn get_node_version_info(cwd: &AbsolutePathBuf) -> Option<(String, String)> {
+pub(crate) async fn prefers_system_node() -> bool {
+    load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+}
+
+async fn get_node_version_info(cwd: &vt_path::AbsolutePath) -> Option<(String, String)> {
+    // Resolving a managed version can fetch the Node.js index even without installing Node.
+    if crate::homebrew::owns_current_exe() && prefers_system_node().await {
+        let (_, version) = crate::commands::env::system_node(cwd).await?;
+        return Some((version, "system".into()));
+    }
+
     // Try the full managed resolution chain
     if let Ok(resolution) = resolve_version(cwd).await {
         return Some((resolution.version, resolution.source));
@@ -246,6 +256,28 @@ mod tests {
     fn format_version_values() {
         assert_eq!(format_version(Some("1.2.3".to_string())), "v1.2.3");
         assert_eq!(format_version(None), "Not found");
+    }
+
+    #[tokio::test]
+    async fn standalone_version_keeps_managed_resolution_in_system_first_mode() {
+        use vp_pm_cli::{Config, ShimMode, save_config};
+        use vp_shared::{EnvConfig, env_vars};
+
+        let home = tempfile::tempdir().unwrap();
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                ("PATH", home.path().as_os_str()),
+                (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new("24.0.0")),
+            ],
+            |env| async move {
+                let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };
+                save_config(&config).await.unwrap();
+                let (version, _) = super::get_node_version_info(&env.dirs.data).await.unwrap();
+                assert_eq!(version, "24.0.0");
+            },
+        )
+        .await;
     }
 
     // The spawned `node` inherits this process's environment, so hold

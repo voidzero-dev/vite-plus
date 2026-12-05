@@ -904,7 +904,7 @@ const commandHelpDocs = {
             label: '-l, --logLevel <level>',
             description: 'Set log level: info, warn, error, silent',
           },
-          { label: '--fail-on-warn', description: 'Fail on warnings (default: true)' },
+          { label: '--fail-on-warn', description: 'Fail on warnings' },
           {
             label: '--no-write',
             description:

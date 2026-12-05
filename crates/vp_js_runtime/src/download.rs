@@ -44,7 +44,7 @@ pub async fn download_file(
     let archive_filename = target_path.as_path().file_name().unwrap_or_default().to_string_lossy();
 
     tracing::info!("Fetching archive: {archive_filename}");
-    tracing::debug!("Downloading {url} to {target_path:?}");
+    tracing::debug!("Downloading {} to {target_path:?}", vp_shared::redact_url_credentials(url));
 
     // Create progress bar (only in TTY and not in CI). Built once and reused
     // across retry attempts; its position is reset at the start of every
@@ -167,7 +167,7 @@ pub async fn download_file(
     })
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: url.into(),
+        url: vp_shared::redact_url_credentials(url),
         reason: vp_shared::format_error_chain(&e).into(),
     });
 
@@ -252,7 +252,7 @@ fn full_response(response: reqwest::Response) -> Result<reqwest::Response, Error
 pub async fn download_text(url: &str) -> Result<String, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Downloading text from {url}");
+    tracing::debug!("Downloading text from {}", vp_shared::redact_url_credentials(url));
 
     let content = (|| async { client.get(url).send().await?.error_for_status()?.text().await })
         .retry(
@@ -263,7 +263,7 @@ pub async fn download_text(url: &str) -> Result<String, Error> {
         )
         .await
         .map_err(|e| Error::DownloadFailed {
-            url: url.into(),
+            url: vp_shared::redact_url_credentials(url),
             reason: vp_shared::format_error_chain(&e).into(),
         })?;
 
@@ -281,7 +281,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
 ) -> Result<CachedFetchResponse<T>, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Fetching with cache headers from {url}");
+    tracing::debug!("Fetching with cache headers from {}", vp_shared::redact_url_credentials(url));
 
     (|| async {
         let mut request = client.get(url);
@@ -293,7 +293,10 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
         let response = request.send().await?.error_for_status()?;
 
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            tracing::debug!("Received 304 Not Modified for {url}");
+            tracing::debug!(
+                "Received 304 Not Modified for {}",
+                vp_shared::redact_url_credentials(url)
+            );
             return Ok(CachedFetchResponse {
                 body: None,
                 etag: None,
@@ -333,7 +336,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
     )
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: url.into(),
+        url: vp_shared::redact_url_credentials(url),
         reason: vp_shared::format_error_chain(&e).into(),
     })
 }
@@ -708,6 +711,24 @@ mod tests {
 
         bad_range_mock.assert_hits(1);
         assert_eq!(tokio::fs::read(target.as_path()).await.unwrap(), full_body);
+    }
+
+    #[tokio::test]
+    async fn download_errors_do_not_expose_url_credentials() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/SHASUMS256.txt");
+                then.status(404);
+            })
+            .await;
+        let url = format!("http://user:secret@{}", server.address());
+
+        let error = download_text(&format!("{url}/SHASUMS256.txt")).await.unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[test]
