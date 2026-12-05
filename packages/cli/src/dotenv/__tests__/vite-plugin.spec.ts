@@ -237,10 +237,15 @@ describe('dotenv Vite plugins', () => {
     );
   });
 
-  it('passes dotenv.ssrInjectMode to the integration', async () => {
+  it('passes dotenv.ssrInjectMode from the merged config to the integration', async () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
-    await loadPlugins({ root, dotenv: { ssrInjectMode: 'auto-load' } });
-    expect(importTime.pluginOptions.at(-1)).toEqual({ rootDir: root, ssrInjectMode: 'auto-load' });
+    const plugins = await loadPlugins({ root, dotenv: { ssrInjectMode: 'auto-load' } });
+    const options = importTime.pluginOptions.at(-1);
+    applied(plugins, { root, dotenv: { ssrInjectMode: 'auto-load' } }, buildEnv());
+    expect(options).toEqual({ rootDir: root, ssrInjectMode: 'auto-load' });
+    // A later config, as in `mergeConfig(defineConfig({}), { dotenv: { ssrInjectMode } })`.
+    applied(plugins, { root, dotenv: { ssrInjectMode: 'resolved-env' } }, buildEnv());
+    expect(options).toEqual({ rootDir: root, ssrInjectMode: 'resolved-env' });
   });
 
   it('accepts a config evaluated again for another root with the same schema', async () => {
@@ -317,9 +322,11 @@ describe('scanFailureMessage', () => {
     expect(scanFailureMessage({ status: null, signal: 'SIGTERM', error: undefined }, 'dist')).toBe(
       '`varlock scan` on dist was stopped by SIGTERM.',
     );
-    expect(scanFailureMessage({ status: 1, signal: null, error: undefined }, 'dist')).toContain(
+    const failure = scanFailureMessage({ status: 1, signal: null, error: undefined }, 'dist');
+    expect(failure).toContain(
       'it found sensitive values from the env config, or it could not load the config',
     );
+    expect(failure).toContain('mark its item `@public` in .env.schema');
   });
 });
 
@@ -332,6 +339,7 @@ function resolveGuard(
     schemaRoot?: string;
     warnings?: Array<string>;
     userEnv?: NodeJS.ProcessEnv;
+    plugins?: Array<{ name: string }>;
   } = {},
 ) {
   const schemaRoot = options.schemaRoot ?? path.join(os.tmpdir(), 'vp-dotenv-no-schema');
@@ -348,7 +356,12 @@ function resolveGuard(
     },
   );
   const logger = { warn: (message: string) => options.warnings?.push(message) };
-  return () => (plugin.configResolved as (config: unknown) => void)({ logger });
+  return () =>
+    (plugin.configResolved as (config: unknown) => void)({
+      command: run === 'build' ? 'build' : 'serve',
+      logger,
+      plugins: options.plugins,
+    });
 }
 
 function resetIntegrationOwner(): void {
@@ -360,16 +373,40 @@ function dotenvEntries(config: UserConfig): Array<unknown> {
 }
 
 describe('validationGuardPlugin', () => {
-  it('fails a Vitest run or a preview when the last load reported errors', () => {
+  it('fails a Vitest run when the last load reported errors', () => {
     expect(resolveGuard({ varlockLastError: 'STRIPE_SECRET_KEY is required' })).toThrow(
       'The env config failed validation, so the tests did not run.',
     );
     expect(resolveGuard({ varlockLoadedEnv: { errors: { STRIPE_SECRET_KEY: [] } } })).toThrow(
       'The env config failed validation',
     );
-    expect(resolveGuard({ varlockLastError: 'invalid' }, 'preview')).toThrow(
-      'The env config failed validation, so the preview did not start.',
-    );
+  });
+
+  it('warns in a preview, which serves the existing build output', () => {
+    const warnings: Array<string> = [];
+    expect(resolveGuard({ varlockLastError: 'invalid' }, 'preview', { warnings })).not.toThrow();
+    expect(warnings).toEqual([
+      'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+    ]);
+  });
+
+  it('warns when the config adds the varlock integration a second time', () => {
+    const warnings: Array<string> = [];
+    const integration = { name: 'inject-varlock-config' };
+    resolveGuard({ varlockLoadedEnv: { config: {} } }, 'build', {
+      warnings,
+      plugins: [integration, { name: 'vite:css' }],
+    })();
+    expect(warnings).toEqual([]);
+    resolveGuard({ varlockLoadedEnv: { config: {} } }, 'build', {
+      warnings,
+      plugins: [integration, integration],
+    })();
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        'The config adds varlockVitePlugin(), and Vite+ adds the varlock integration too',
+      ),
+    ]);
   });
 
   it('lets a valid config run, and leaves `vp dev` to the error page', () => {
