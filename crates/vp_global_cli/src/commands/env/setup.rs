@@ -25,7 +25,9 @@ use crate::{
     commands::{
         env::{bin_config::BinConfig, package_metadata::PackageMetadata},
         global::{LEGACY_PACKAGE_MANAGER_PACKAGES, install::uninstall},
-        shell::{ALL_SHELL_PROFILES, Shell, ShellProfileRoot, resolve_profile_path, sources_env},
+        shell::{
+            ALL_SHELL_PROFILES, Shell, ShellProfileRoot, profile_sources_env, resolve_profile_path,
+        },
     },
     error::Error,
     help,
@@ -1338,10 +1340,7 @@ pub(crate) fn escape_fish_double_quoted_string(value: &str) -> String {
 
 /// Escape only the literal suffix of a `$HOME`-relative path. Keep `$HOME`
 /// available for expansion when the POSIX or Fish environment file runs.
-pub(crate) fn escape_home_relative_double_quoted_path(
-    path_ref: &str,
-    escape: fn(&str) -> String,
-) -> String {
+fn escape_home_relative_double_quoted_path(path_ref: &str, escape: fn(&str) -> String) -> String {
     path_ref
         .strip_prefix("$HOME")
         .map_or_else(|| escape(path_ref), |suffix| format!("$HOME{}", escape(suffix)))
@@ -1530,28 +1529,8 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
         }
         let path = resolve_profile_path(profile, &config.user_home);
         let Ok(content) = std::fs::read_to_string(path) else { continue };
-        let env_file = config.dirs.config.join(profile.env_file);
-        let absolute = env_file.to_string();
-        let home_relative =
-            render_home_relative_path(env_file.as_path(), config.user_home.as_path());
-        let escape = match profile.env_file {
-            "env.fish" => escape_fish_double_quoted_string,
-            "env.nu" => escape_nu_double_quoted_string,
-            _ => escape_posix_double_quoted_string,
-        };
-        // Raw and escaped spellings of the absolute and home-relative path, plus
-        // the `~` form Nushell prefers. `sources_env` normalizes quoting that
-        // splits `$HOME` from the path and skips commented-out lines.
-        let relative_escaped = escape_home_relative_double_quoted_path(&home_relative, escape);
-        let mut accepted = vec![
-            absolute.clone(),
-            escape(&absolute),
-            home_relative.clone(),
-            relative_escaped.clone(),
-        ];
-        accepted.push(render_nu_path_ref(&home_relative));
-        accepted.push(render_nu_path_ref(&relative_escaped));
-        if sources_env(&content, &accepted) {
+        let env_file = config.dirs.config.join(profile.env_file).to_string();
+        if profile_sources_env(&content, &env_file, &config.user_home.to_string()) {
             return true;
         }
     }

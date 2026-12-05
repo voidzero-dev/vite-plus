@@ -18,7 +18,8 @@ use super::{
 };
 use crate::{
     commands::shell::{
-        ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path, sources_env,
+        ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, profile_sources_env,
+        resolve_profile_path,
     },
     error::Error,
     shim,
@@ -507,19 +508,10 @@ async fn check_package_manager_resolution(
 /// Returns `EnvSourcingStatus` indicating where (if anywhere) the sourcing was found.
 fn check_env_sourcing() -> EnvSourcingStatus {
     let config = vp_shared::EnvConfig::get();
-    let env_path = config.dirs.config.as_path().display().to_string();
-    let env_path = if let Ok(home_dir) = std::env::var("HOME") {
-        if let Some(suffix) = env_path.strip_prefix(&home_dir) {
-            format!("$HOME{suffix}")
-        } else {
-            env_path
-        }
-    } else {
-        env_path
-    };
+    let env_dir = config.dirs.config.as_path();
 
     // First: check IDE-relevant profiles (login/environment files visible to GUI apps)
-    if let Some(file) = check_profile_files(&env_path, IDE_SHELL_PROFILES) {
+    if let Some(file) = check_profile_files(env_dir, IDE_SHELL_PROFILES) {
         print_check(
             &style(output::CHECK).green().to_string(),
             "IDE integration",
@@ -529,7 +521,7 @@ fn check_env_sourcing() -> EnvSourcingStatus {
     }
 
     // Second: check all shell profiles (interactive terminal sessions)
-    if let Some(file) = check_profile_files(&env_path, ALL_SHELL_PROFILES) {
+    if let Some(file) = check_profile_files(env_dir, ALL_SHELL_PROFILES) {
         print_warning(
             "IDE integration",
             &format!(
@@ -731,28 +723,23 @@ fn print_path_fix(env_dir: &vt_path::AbsolutePath) {
     }
 }
 
-/// Search for vite-plus env sourcing line in the given profile files.
+/// Search the given profile files for a line that sources the vite-plus env file.
 ///
-/// Each entry in `profile_files` is `(filename, is_fish)`. When `is_fish` is true,
-/// searches for the `env.fish` pattern instead of `env`.
-///
-/// Returns `Some(display_path)` if any profile file contains a reference
-/// to the vite-plus env file, `None` otherwise.
-fn check_profile_files(env_dir: &str, profile_files: &[ShellProfile]) -> Option<String> {
+/// Returns `Some(display_path)` for the first profile that sources
+/// `<env_dir>/<profile.env_file>` in any spelling, `None` otherwise.
+fn check_profile_files(
+    env_dir: &std::path::Path,
+    profile_files: &[ShellProfile],
+) -> Option<String> {
     let config = vp_shared::EnvConfig::get();
     let user_home = &config.user_home;
-    let home_dir_display = user_home.as_path().display().to_string();
+    let home = user_home.as_path().display().to_string();
 
     for profile in profile_files {
         let full_path = resolve_profile_path(profile, user_home);
         if let Ok(content) = std::fs::read_to_string(&full_path) {
-            let mut search_strings = vec![format!("{env_dir}/{}", profile.env_file)];
-            if let Some(suffix) = env_dir.strip_prefix("$HOME") {
-                search_strings.push(format!("{home_dir_display}{suffix}/{}", profile.env_file));
-                search_strings.push(format!("~{suffix}/{}", profile.env_file));
-            }
-
-            if sources_env(&content, &search_strings) {
+            let env_file = env_dir.join(profile.env_file).display().to_string();
+            if profile_sources_env(&content, &env_file, &home) {
                 return Some(abbreviate_home(&full_path.as_path().display().to_string()));
             }
         }
@@ -1957,7 +1944,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Zsh,
                         path: ".zshenv",
@@ -1993,7 +1980,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Fish,
                         path: "fish/conf.d/vite-plus.fish",
@@ -2028,7 +2015,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::NushellData,
                         path: "nushell/vendor/autoload/vite-plus.nu",
@@ -2075,7 +2062,7 @@ mod tests {
                 ],
                 || {
                     let result = check_profile_files(
-                        "$HOME/.vite-plus",
+                        &fake_home.join(".vite-plus"),
                         &[ShellProfile {
                             root: ShellProfileRoot::Home,
                             path: ".profile",
@@ -2113,7 +2100,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[
                         ShellProfile {
                             root: ShellProfileRoot::Home,
@@ -2155,7 +2142,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Fish,
                         path: "fish/config.fish",
@@ -2194,7 +2181,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::NushellData,
                         path: "nushell/vendor/autoload/vite-plus.nu",
@@ -2227,7 +2214,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[
                         ShellProfile {
                             root: ShellProfileRoot::Home,
@@ -2268,7 +2255,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Zsh,
                         path: ".zshenv",
