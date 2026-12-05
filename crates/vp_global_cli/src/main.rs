@@ -339,7 +339,7 @@ fn dump_dirs_from_env_config() -> bool {
     true
 }
 
-fn is_homebrew_recovery_command(args: &[String]) -> bool {
+async fn is_homebrew_recovery_command(args: &[String]) -> bool {
     // A shim's arguments belong to the wrapped tool, even when they look like vp commands.
     if !args.first().is_some_and(|name| {
         std::path::Path::new(name).file_name().is_some_and(|name| name == "vp" || name == "vp.exe")
@@ -347,18 +347,21 @@ fn is_homebrew_recovery_command(args: &[String]) -> bool {
         return false;
     }
     let Ok(args) = try_parse_args_from(args.iter().cloned()) else { return false };
-    !args.version
-        && matches!(
-            args.command,
-            Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. })
-                | Some(cli::Commands::Env(cli::EnvArgs {
-                    command: Some(
-                        cli::EnvSubcommands::Doctor { .. }
-                            | cli::EnvSubcommands::On { .. }
-                            | cli::EnvSubcommands::Off { .. },
-                    ),
-                }))
-        )
+    if args.version {
+        // A fresh Homebrew install relies on `vp --version` to run first-start setup.
+        return args.command.is_none() && commands::version::prefers_system_node().await;
+    }
+    matches!(
+        args.command,
+        Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. })
+            | Some(cli::Commands::Env(cli::EnvArgs {
+                command: Some(
+                    cli::EnvSubcommands::Doctor { .. }
+                        | cli::EnvSubcommands::On { .. }
+                        | cli::EnvSubcommands::Off { .. },
+                ),
+            }))
+    )
 }
 
 fn main() -> ExitCode {
@@ -490,7 +493,7 @@ async fn run() -> ExitCode {
         && [vp_shared::env_vars::VP_SHIM_TOOL, "VITE_PLUS_SHIM_TOOL"]
             .iter()
             .all(|name| env::var_os(name).is_none())
-        && is_homebrew_recovery_command(&args);
+        && is_homebrew_recovery_command(&args).await;
     let configured_shim = homebrew
         && implicit_setup
         && commands::env::config::get_config_path().is_ok_and(|path| path.as_path().is_file())
@@ -714,8 +717,8 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn homebrew_recovery_commands_do_not_require_the_js_payload() {
+    #[tokio::test]
+    async fn homebrew_recovery_commands_do_not_require_the_js_payload() {
         for args in [
             s(&["vp", "env", "doctor"]),
             s(&["vp", "-C", "project", "env", "doctor", "node"]),
@@ -725,7 +728,7 @@ mod tests {
             s(&["vp", "-C=project", "upgrade", "--check"]),
             s(&["/brew/bin/vp", "upgrade", "--rollback"]),
         ] {
-            assert!(is_homebrew_recovery_command(&args), "{args:?}");
+            assert!(is_homebrew_recovery_command(&args).await, "{args:?}");
         }
         for args in [
             s(&["vp", "--help"]),
@@ -738,8 +741,37 @@ mod tests {
             s(&["/brew/bin/vpx", "env", "doctor"]),
             s(&["node", "implode", "--yes"]),
         ] {
-            assert!(!is_homebrew_recovery_command(&args), "{args:?}");
+            assert!(!is_homebrew_recovery_command(&args).await, "{args:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn homebrew_version_skips_setup_only_with_saved_system_first_node() {
+        use vp_pm_cli::{Config, ShimMode, save_config};
+
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            let version = s(&["vp", "--version"]);
+            assert!(!is_homebrew_recovery_command(&version).await);
+
+            let mut config = Config::default();
+            config.set_all_package_manager_shim_modes(ShimMode::SystemFirst);
+            save_config(&config).await.unwrap();
+            assert!(!is_homebrew_recovery_command(&version).await);
+
+            config.node_shim_mode = ShimMode::SystemFirst;
+            save_config(&config).await.unwrap();
+            assert!(is_homebrew_recovery_command(&version).await);
+            assert!(is_homebrew_recovery_command(&s(&["vp", "-C", "project", "-V"])).await);
+            for args in [
+                s(&["vp", "--version", "upgrade"]),
+                s(&["vp", "run", "test", "--version"]),
+                s(&["vpx", "--version"]),
+                s(&["node", "-V"]),
+            ] {
+                assert!(!is_homebrew_recovery_command(&args).await, "{args:?}");
+            }
+        })
+        .await;
     }
 
     #[test]

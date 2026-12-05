@@ -14,7 +14,7 @@ use vp_shared::{EnvConfig, ManagerPreference, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
-    commands::env::{config, setup},
+    commands::env::{EnvScope, config, setup},
     error::Error,
 };
 
@@ -308,9 +308,11 @@ async fn run(
 
     // 1. Prepare the payload before activating it. Upgrade has already done this in the in-place case.
     let previous_version = install::read_current_version(&dirs.data).await;
+    let mut prefer_system_node = false;
     let version_dir = if let Some(package) = user_package {
         // Save choices before network work so a failed install does not ask again.
-        save_management_preferences(node_override, default_mode).await?;
+        let settings = save_management_preferences(node_override, default_mode).await?;
+        prefer_system_node = settings.node_shim_mode == config::ShimMode::SystemFirst;
         tokio::fs::create_dir_all(package.join("bin")).await?;
         package.to_absolute_path_buf()
     } else if deploy {
@@ -373,20 +375,26 @@ async fn run(
             )
             .await?;
         } else if !skip_deps {
-            let preferred =
-                node_version.as_deref().filter(|version| runtime::supports_cli(version));
-            if let Some(version) = node_version.as_deref().filter(|_| preferred.is_none()) {
-                output::info(&format!(
-                    "Requested Node.js {version} does not support this Vite+ release; using a separate installation runtime."
-                ));
-            }
-            install::install_production_deps(
-                &version_dir,
-                registry,
-                true,
-                preferred.map(install::NodeVersion::Preferred),
-            )
-            .await?;
+            // An explicit setup selector takes precedence over the Homebrew preference.
+            let preferred = if let Some(version) = node_version.as_deref() {
+                if runtime::supports_cli(version) {
+                    Some(install::NodeVersion::Preferred(version))
+                } else {
+                    output::info(&format!(
+                        "Requested Node.js {version} does not support this Vite+ release; using a separate installation runtime."
+                    ));
+                    None
+                }
+            } else if prefer_system_node
+                && let Some((binary, version)) =
+                    crate::commands::env::system_node(&version_dir).await
+                && runtime::supports_cli(&version)
+            {
+                Some(install::NodeVersion::PreferSystem { binary, version })
+            } else {
+                None
+            };
+            install::install_production_deps(&version_dir, registry, true, preferred).await?;
         }
         if user_package.is_some() && !external::package_matches_binary(&version_dir) {
             return Err(Error::Other("Vite+ dependencies do not match this CLI version".into()));
@@ -435,14 +443,7 @@ async fn run(
         if deploy {
             remove_previous_install(previous_install.as_deref()).await?;
         }
-        if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
-            if let Err(error) = shell::configure().await {
-                output::warn(&format!(
-                    "Could not configure shell profiles: {error}. Add {} to PATH manually.",
-                    dirs.bin.as_path().display()
-                ));
-            }
-        }
+        configure_shell().await;
         if user_package.is_none() {
             save_management_preferences(node_override, default_mode).await?;
         }
@@ -504,34 +505,51 @@ fn management_choices(
     Ok((node_override, default_mode))
 }
 
+async fn configure_shell() {
+    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1")
+        && let Err(error) = shell::configure().await
+    {
+        output::warn(&format!(
+            "Could not configure shell profiles: {error}. Add {} to PATH manually.",
+            EnvConfig::get().dirs.bin.as_path().display()
+        ));
+    }
+}
+
 /// Homebrew mode changes skip dependency installation, but still need local first-start setup.
-pub(crate) async fn prepare_mode_change() -> Result<(), Error> {
+pub(crate) async fn prepare_mode_change(scope: EnvScope) -> Result<config::Config, Error> {
     if !crate::homebrew::owns_current_exe() {
-        return Ok(());
+        return Ok(config::load_config().await?);
     }
     let dirs = &EnvConfig::get().dirs;
     let configured = config::get_config_path()?.as_path().try_exists()?;
     let has_env = dirs.config.join("env").as_path().try_exists()?;
     if !configured || !has_env {
         crate::install_dirs::prepare(dirs)?;
-        if !configured {
-            let (node_override, default_mode) = management_choices(false)?;
-            save_management_preferences(node_override, default_mode).await?;
-        }
-        if !has_env {
-            if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
-                shell::configure().await?;
-            }
-            setup::create_env_files().await?;
-        }
     }
-    Ok(())
+    if !has_env {
+        configure_shell().await;
+        setup::create_env_files().await?;
+    }
+    // An unscoped command already specifies the mode for every tool.
+    if scope == EnvScope::All {
+        return Ok(config::load_config().await?);
+    }
+    let mut settings = if configured {
+        config::load_config().await?
+    } else {
+        let (node_override, default_mode) = management_choices(false)?;
+        save_management_preferences(node_override, default_mode).await?
+    };
+    // Detect existing system tools before creating shims for unconfigured families.
+    setup::initialize_package_manager_shim_modes(&std::env::current_exe()?, &mut settings).await?;
+    Ok(settings)
 }
 
 async fn save_management_preferences(
     node_override: Option<config::ShimMode>,
     default_mode: Option<config::ShimMode>,
-) -> Result<(), Error> {
+) -> Result<config::Config, Error> {
     let env = EnvConfig::get();
     let mut settings = config::load_config().await?;
     if let Some(mode) = node_override.or(default_mode) {
@@ -551,7 +569,7 @@ async fn save_management_preferences(
         }
     }
     config::save_config(&settings).await?;
-    Ok(())
+    Ok(settings)
 }
 
 fn interactive() -> bool {

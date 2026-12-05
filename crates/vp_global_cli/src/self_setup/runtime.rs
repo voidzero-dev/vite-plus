@@ -10,8 +10,7 @@ pub(super) async fn resolve() -> Result<Option<String>, Error> {
     let env = EnvConfig::get();
     let Some(selector) = env.setup_node_version.as_deref().map(str::trim).filter(|v| !v.is_empty())
     else {
-        // Keep the installer's pinned default unless a caller explicitly opts in.
-        // Project discovery and normal Node overrides do not apply here.
+        // Setup chooses the system or pinned runtime. Project overrides do not apply here.
         return Ok(None);
     };
     if env.env_forbidden {

@@ -18,13 +18,24 @@ If you already use Vite+, follow the [migration steps](#switch-an-existing-insta
 
 ## First use
 
-On first use, `vp` installs its matching CLI dependencies and configures your shell and tool-management preferences. This step needs access to Node.js downloads and your npm registry.
-Setup uses the release's pinned Node.js and pnpm versions, even if you choose to prefer system tools. A compatible [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) can override the installation runtime without changing Node.js selection for your projects.
+On first use, `vp` normally installs its matching CLI dependencies and configures your shell and tool-management preferences. Setup needs access to your npm registry and may need to download Node.js.
 `vp` stores dependencies in `<DATA>/cli-packages/<version>/<platform>`.
 `<DATA>` comes from the [Vite+ directory configuration](/guide/global-cli#installation-variables).
 
+If you already have Node.js on `PATH`, you can select it before installing CLI dependencies.
+
+```bash
+vp env off node
+vp --version
+vp --help
+```
+
+The first command saves your preference locally. In system-first mode, `vp --version` and `vp -V` skip installation and report the system Node.js version or `Not found`. The last command starts dependency setup.
+
+Setup runs the release's pinned pnpm with the system Node.js if it meets the requirements of both the CLI and pnpm. If Node.js is missing or incompatible, setup uses the release's pinned Node.js. An explicit [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) takes precedence over system-first selection.
+
 Open a new terminal after setup so the shims are available on `PATH`. Later invocations reuse the completed setup.
-Use [`vp env on` and `vp env off`](/guide/env) to change which tools `vp` manages.
+Use [`vp env on` and `vp env off`](/guide/env) to change which tools `vp` manages, even if dependency installation failed.
 
 ## Custom npm registry
 

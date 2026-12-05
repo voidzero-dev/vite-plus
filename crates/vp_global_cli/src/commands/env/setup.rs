@@ -227,7 +227,7 @@ pub(crate) async fn execute_for_binary(
 /// Existing main-bin shims must stay there: a parent shell can have cached them.
 /// `VP_ENV_FORBIDDEN=1` is the exception: every package manager becomes
 /// system-first, and a cached main-bin shim fails without running anything.
-async fn initialize_package_manager_shim_modes(
+pub(crate) async fn initialize_package_manager_shim_modes(
     current_exe: &std::path::Path,
     settings: &mut super::config::Config,
 ) -> Result<(), Error> {
