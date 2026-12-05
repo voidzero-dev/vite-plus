@@ -20,20 +20,67 @@ function readJsonObject(file: string): JsonObject {
 export const DOTENV_SCHEMA_FILE = '.env.schema';
 
 /**
+ * The paths of `varlock.loadPath` in the `package.json` of `root`, resolved
+ * from `root`, or `undefined` when it sets none. varlock reads the field in
+ * its working directory and then loads only these paths: a directory with its
+ * `.env.schema` and env files, or a file as an entry.
+ */
+export function varlockLoadPaths(root: string): Array<string> | undefined {
+  let config: JsonValue | undefined;
+  try {
+    config = readJsonObject(path.join(root, 'package.json')).varlock;
+  } catch {
+    return undefined;
+  }
+  if (!isObjectValue(config) || !config.loadPath) {
+    return undefined;
+  }
+  const entries = Array.isArray(config.loadPath) ? config.loadPath : [config.loadPath];
+  return entries
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => path.resolve(root, entry));
+}
+
+/**
+ * The files whose header configures the schema that varlock loads in `root`:
+ * `.env.schema` of each directory in `varlock.loadPath` and each file it
+ * names, or `root/.env.schema` without a `loadPath`. A file may not exist.
+ */
+export function schemaEntryFiles(root: string): Array<string> {
+  const loadPaths = varlockLoadPaths(root);
+  if (loadPaths === undefined) {
+    return [path.join(root, DOTENV_SCHEMA_FILE)];
+  }
+  return loadPaths.map((entry) =>
+    fs.statSync(entry, { throwIfNoEntry: false })?.isDirectory()
+      ? path.join(entry, DOTENV_SCHEMA_FILE)
+      : entry,
+  );
+}
+
+/**
+ * The directory whose `.env.schema` and `.env.[env]` files varlock loads in
+ * `root`: `root`, or the one directory of `varlock.loadPath`. `undefined` for
+ * several entries, each with its own environment, and for a file entry, next
+ * to which varlock loads no `.env.[env]` files.
+ */
+export function schemaDirectory(root: string): string | undefined {
+  const loadPaths = varlockLoadPaths(root);
+  if (loadPaths === undefined) {
+    return root;
+  }
+  const [entry] = loadPaths;
+  return loadPaths.length === 1 && fs.statSync(entry, { throwIfNoEntry: false })?.isDirectory()
+    ? entry
+    : undefined;
+}
+
+/**
  * Whether varlock has a schema to load in `root`: a `.env.schema` file, or a
- * `varlock.loadPath` in `package.json`, which varlock reads from the working
- * directory.
+ * `varlock.loadPath` in `package.json`.
  */
 export function hasDotenvSchema(root: string): boolean {
-  if (fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE))) {
-    return true;
-  }
-  try {
-    const config = readJsonObject(path.join(root, 'package.json')).varlock;
-    return isObjectValue(config) && Boolean(config.loadPath);
-  } catch {
-    return false;
-  }
+  return varlockLoadPaths(root) !== undefined || fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE));
 }
 
 /**
@@ -216,18 +263,22 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
  * The files that varlock loaded, from the `sources` of the `json-full` graph.
  * varlock lists them with the highest priority first, so they are reversed
  * into load order: `.env.schema`, `.env`, `.env.local`, `.env.[env]`, and
- * `.env.[env].local`.
+ * `.env.[env].local`. Their paths are relative to the `basePath` of the
+ * graph, a `varlock.loadPath` directory for example, and come out relative
+ * to `cwd`.
  */
-function loadedFiles(graph: JsonObject): Array<string> {
+function loadedFiles(graph: JsonObject, cwd: string): Array<string> {
   const sources = graph.sources;
   if (!Array.isArray(sources)) {
     return [];
   }
+  const base = typeof graph.basePath === 'string' ? graph.basePath : cwd;
   return sources
     .filter(isObjectValue)
     .filter((source) => source.enabled !== false)
     .map((source) => source.path)
     .filter((file): file is string => typeof file === 'string')
+    .map((file) => path.relative(cwd, path.resolve(base, file)))
     .toReversed();
 }
 
@@ -238,12 +289,13 @@ function loadedFiles(graph: JsonObject): Array<string> {
 export function unmatchedEnvWarning(
   graph: JsonObject | undefined,
   env: string,
+  cwd: string,
 ): string | undefined {
   if (!graph) {
     return undefined;
   }
   const names = new Set([`.env.${env}`, `.env.${env}.local`]);
-  if (loadedFiles(graph).some((file) => names.has(path.basename(file)))) {
+  if (loadedFiles(graph, cwd).some((file) => names.has(path.basename(file)))) {
     return undefined;
   }
   return `varlock loaded no .env.${env} or .env.${env}.local file for \`--env ${env}\`. Check the environment name.`;
@@ -255,7 +307,7 @@ export function unmatchedEnvWarning(
  * loaded, which show the environment that the check covered. A schema can
  * declare optional items that no file sets, so the two numbers can differ.
  */
-export function formatCheckPassMessage(graph: JsonObject | undefined): string {
+export function formatCheckPassMessage(graph: JsonObject | undefined, cwd: string): string {
   const config = graph?.config;
   if (!graph || !isObjectValue(config)) {
     return 'Found no errors in the env config';
@@ -264,7 +316,7 @@ export function formatCheckPassMessage(graph: JsonObject | undefined): string {
   const withValue = items.filter((item) => isObjectValue(item) && item.value !== undefined).length;
   const count = `${items.length} config ${items.length === 1 ? 'item' : 'items'}`;
   const message = `Found no errors in ${count} (${withValue} ${withValue === 1 ? 'has' : 'have'} a value)`;
-  const files = loadedFiles(graph);
+  const files = loadedFiles(graph, cwd);
   return files.length > 0 ? `${message}, loaded from ${files.join(', ')}` : message;
 }
 

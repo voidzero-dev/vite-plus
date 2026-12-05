@@ -17,6 +17,7 @@ import {
   detectFormattingOptions,
   readJsonFile,
 } from '../utils/json.ts';
+import { includePatternCoversDotFiles } from '../utils/tsconfig.ts';
 import {
   afterTrailingComment,
   insertFirstElement,
@@ -79,14 +80,14 @@ export function typesFileState(cwd: string, schema: string): TypesFileState {
 /**
  * Whether a tsconfig `include` entry covers `file`, a path relative to the
  * tsconfig. An entry without a wildcard can name a directory, which includes
- * every file below it.
+ * every file below it. As in TypeScript, `*` and `**` skip hidden files and
+ * directories, which only a segment of the entry that starts with `.` reaches.
  */
 export function includeCovers(entry: string, file: string): boolean {
   const pattern = entry.replace(/^\.\//, '').replace(/\/+$/, '');
-  if (pattern === '' || pattern === '.') {
-    return true;
-  }
-  return minimatch(file, pattern) || minimatch(file, `${pattern}/**/*`);
+  const glob = pattern === '' || pattern === '.' ? '**/*' : pattern;
+  // Without `dot`, minimatch skips hidden segments for wildcards as TypeScript does.
+  return minimatch(file, glob) || minimatch(file, `${glob}/**/*`);
 }
 
 /** `text` with `item` appended to the JSONC array at `key`, on one line when the array is. */
@@ -126,8 +127,8 @@ export type TsconfigIncludeResult =
  * Add `typesFile` to the `include` of the tsconfig that type-checks the app:
  * `tsconfig.app.json`, which Vite's templates reference from `tsconfig.json`,
  * or else `tsconfig.json`. A tsconfig without `include`, `files`, or `extends`
- * covers every file. One that inherits `include` or lists its files in
- * `files` cannot be checked here.
+ * covers every file outside hidden directories. One that inherits `include`
+ * or lists its files in `files` cannot be checked here.
  */
 export function includeInTsconfig(cwd: string, typesFile: string): TsconfigIncludeResult {
   const tsconfig = ['tsconfig.app.json', 'tsconfig.json']
@@ -143,16 +144,19 @@ export function includeInTsconfig(cwd: string, typesFile: string): TsconfigInclu
   } catch {
     return { status: 'unknown', tsconfig: name };
   }
-  const include = json.include;
-  if (!Array.isArray(include)) {
-    return json.files === undefined && json.extends === undefined
-      ? { status: 'covered' }
-      : { status: 'unknown', tsconfig: name };
-  }
   const file = path
     .relative(path.dirname(tsconfig), path.resolve(cwd, typesFile))
     .split(path.sep)
     .join('/');
+  const include = json.include;
+  if (!Array.isArray(include)) {
+    // The default `include`, `**/*`, skips a file with a hidden segment.
+    return json.files === undefined &&
+      json.extends === undefined &&
+      !includePatternCoversDotFiles(file)
+      ? { status: 'covered' }
+      : { status: 'unknown', tsconfig: name };
+  }
   if (include.some((entry) => typeof entry === 'string' && includeCovers(entry, file))) {
     return { status: 'covered' };
   }
