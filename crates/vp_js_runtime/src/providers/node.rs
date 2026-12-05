@@ -276,7 +276,6 @@ impl NodeProvider {
         let base_url = get_dist_url();
         let index_url = vt_str::format!("{base_url}/index.json");
 
-        tracing::debug!("Fetching version index from {index_url}");
         let response =
             fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, None).await?;
 
