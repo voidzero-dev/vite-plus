@@ -53,10 +53,18 @@ export interface EsbuildMinifierUse {
   path: string;
 }
 
+/** A minifier option that a build of the resolved config runs with esbuild. */
+export interface EsbuildMinifierState {
+  option: EsbuildMinifierOption;
+  /** The top-level `build` option selects esbuild. */
+  topLevel: boolean;
+  /** The environments that use esbuild. Empty when the config has none. */
+  environments: Array<string>;
+}
+
 /** What the resolved config of a project selects for minification. */
 export interface ResolvedEsbuildMinify {
-  /** Minifier options that select esbuild, at the top level or in an environment. */
-  minifiers: Array<EsbuildMinifierUse>;
+  minifiers: Array<EsbuildMinifierState>;
   /** esbuild minify settings with a value other than the Vite default. */
   settings: Array<string>;
 }
@@ -77,15 +85,33 @@ export function isEsbuildMinifierOption(value: unknown): value is EsbuildMinifie
   return ESBUILD_MINIFIER_OPTIONS.some((option) => option === value);
 }
 
-export function isEsbuildMinifierUse(value: unknown): value is EsbuildMinifierUse {
+export function isEsbuildMinifierState(value: unknown): value is EsbuildMinifierState {
   return (
     typeof value === 'object' &&
     value !== null &&
     'option' in value &&
     isEsbuildMinifierOption(value.option) &&
-    'path' in value &&
-    typeof value.path === 'string'
+    'topLevel' in value &&
+    typeof value.topLevel === 'boolean' &&
+    'environments' in value &&
+    Array.isArray(value.environments) &&
+    value.environments.every((name: unknown) => typeof name === 'string')
   );
+}
+
+/**
+ * The config paths to change for a minifier state. Each environment inherits
+ * the top-level option unless it sets its own, so a top-level esbuild minifier
+ * covers the environments that use esbuild.
+ */
+export function esbuildMinifierPaths({
+  option,
+  topLevel,
+  environments,
+}: EsbuildMinifierState): Array<EsbuildMinifierUse> {
+  return topLevel
+    ? [{ option, path: `build.${option}` }]
+    : environments.map((name) => ({ option, path: `environments.${name}.build.${option}` }));
 }
 
 export function isEsbuildMinifySetting(name: string): boolean {
@@ -95,9 +121,8 @@ export function isEsbuildMinifySetting(name: string): boolean {
 /**
  * Read the esbuild minifiers and minify settings from a resolved config. Vite
  * resolves `build` from the top-level option only, and each environment
- * inherits it. The environment values are the effective ones. The top-level
- * path covers them when it selects esbuild and an environment still uses it.
- * Otherwise each environment that selects esbuild gets its own path.
+ * inherits it. The environment values are the effective ones, so an option
+ * counts only when an environment uses esbuild.
  */
 export function resolvedEsbuildMinify(config: {
   build?: BuildOptions;
@@ -108,14 +133,14 @@ export function resolvedEsbuildMinify(config: {
     typeof config.esbuild === 'object' && config.esbuild !== null ? config.esbuild : {};
   return {
     minifiers: ESBUILD_MINIFIER_OPTIONS.flatMap((option) => {
-      const environments = Object.entries(config.environments ?? {});
-      const users = environments.filter(
-        ([, environment]) => environment?.build?.[option] === 'esbuild',
-      );
-      if (config.build?.[option] === 'esbuild' && (environments.length === 0 || users.length > 0)) {
-        return [{ option, path: `build.${option}` }];
+      const topLevel = config.build?.[option] === 'esbuild';
+      if (!config.environments) {
+        return topLevel ? [{ option, topLevel, environments: [] }] : [];
       }
-      return users.map(([name]) => ({ option, path: `environments.${name}.build.${option}` }));
+      const environments = Object.entries(config.environments).flatMap(([name, environment]) =>
+        environment?.build?.[option] === 'esbuild' ? [name] : [],
+      );
+      return environments.length > 0 ? [{ option, topLevel, environments }] : [];
     }),
     settings: Object.entries(esbuild).flatMap(([name, value]) =>
       isEsbuildMinifySetting(name) &&

@@ -141,28 +141,32 @@ steps = [
 [[case]]
 name = "workspace_app_first"
 vp = "global"
-comment = "The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first."
+comment = "The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/kit/package.json", "{ \"name\": \"kit\", \"private\": true, \"devDependencies\": { \"esbuild\": \"^0.28.0\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/kit/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`app` gets the `esbuild.drop` warning, because the switch in `shared` changes its minifier. `lib` gets no warning", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`app` and `kit` get the `esbuild.drop` warning, because the switch in `shared` changes their minifier. `lib` gets no warning", continue-on-failure = true },
 ]
 
 [[case]]
 name = "workspace_shared_first"
 vp = "global"
-comment = "The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first."
+comment = "The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
   { argv = ["vpt", "write-file", "packages/web/package.json", "{ \"name\": \"web\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/web/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/kit/package.json", "{ \"name\": \"kit\", \"private\": true, \"devDependencies\": { \"esbuild\": \"^0.28.0\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/kit/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
@@ -207,4 +211,22 @@ steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "import fs from 'node:fs';\n\nprocess.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';\nfs.appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\\n`);\n\nthrow new Error('VITE_API_URL is not set');\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "config-runs.log"], comment = "the check does not run a failed config again in the same process, so each line is `x`", continue-on-failure = true },
+]
+
+[[case]]
+name = "ssr_keeps_esbuild"
+vp = "global"
+comment = "A spread selects esbuild at the top level, which SSR inherits. The client environment sets its own literal."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { build: { minify: 'esbuild' } };\n\nexport default {\n  ...shared,\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'esbuild' } }, ssr: {} },\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the client switches to Oxc and loses `esbuild.drop`, and SSR still needs esbuild", continue-on-failure = true },
+]
+
+[[case]]
+name = "plugin_settings"
+vp = "global"
+comment = "A plugin supplies `esbuild.drop` only while `build.minify` selects esbuild."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  plugins: [\n    {\n      name: 'production-options',\n      config(config) {\n        if (config.build?.minify === 'esbuild') {\n          return { esbuild: { drop: ['console'] } };\n        }\n      },\n    },\n  ],\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.drop` from the config before the switch", continue-on-failure = true },
 ]

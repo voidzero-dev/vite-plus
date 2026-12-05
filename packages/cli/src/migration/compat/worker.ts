@@ -4,7 +4,7 @@ import type { OxlintConfig } from 'oxlint';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
 import { createMigrationReport } from '../report.ts';
-import type { EsbuildMinifierUse } from './esbuild-minify.ts';
+import type { EsbuildMinifierState } from './esbuild-minify.ts';
 import { resolvedEsbuildMinify } from './esbuild-minify.ts';
 import { checkManualChunksCompat } from './manual-chunks.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
@@ -29,7 +29,7 @@ function writeWorkerResult(
     | { lint: OxlintConfig | null }
     | {
         warnings: Array<string>;
-        esbuildMinifiers: Array<EsbuildMinifierUse>;
+        esbuildMinifiers: Array<EsbuildMinifierState>;
         esbuildSettings: Array<string>;
       },
 ): void {

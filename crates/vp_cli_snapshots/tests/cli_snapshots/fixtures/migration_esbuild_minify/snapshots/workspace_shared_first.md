@@ -1,6 +1,6 @@
 # workspace_shared_first
 
-The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first.
+The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first.
 
 ## `vpt rm vite.config.ts`
 
@@ -13,6 +13,16 @@ The `web` package spreads the config of the `shared` package and sets `esbuild.d
 
 
 ## `vpt write-file packages/web/vite.config.ts 'import shared from '\''../shared/vite.config.ts'\'';
+
+export default { ...shared, esbuild: { drop: ['\''console'\''] } };
+'`
+
+
+## `vpt write-file packages/kit/package.json '{ "name": "kit", "private": true, "devDependencies": { "esbuild": "^0.28.0" } }
+'`
+
+
+## `vpt write-file packages/kit/vite.config.ts 'import shared from '\''../shared/vite.config.ts'\'';
 
 export default { ...shared, esbuild: { drop: ['\''console'\''] } };
 '`
@@ -47,5 +57,6 @@ VITE+ - The Unified Toolchain for the Web
 • 2 config updates applied
 • Minification switched from esbuild to Oxc
 ! Warnings:
+  - packages/kit/vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `build.minify: 'esbuild'` again. See https://vite.dev/guide/migration#javascript-minification-by-oxc
   - packages/web/vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc
 ```
