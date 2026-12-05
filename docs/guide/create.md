@@ -115,12 +115,16 @@ Approval is recorded the way each package manager expects: pnpm's `allowBuilds`,
 
 ## Template Options
 
-Arguments after `--` are passed directly to the selected template.
-
-This matters when the template itself accepts flags. For example, you can forward Vite template selection like this:
+Put `vp create` options before `--` and the selected template's options after it. For example, `--template` belongs to `create-vite`, not `vp create`. Omitting the separator produces an `unexpected argument '--template'` error.
 
 ```bash
 vp create vite -- --template react-ts
+```
+
+When using `npm create`, the first `--` passes arguments to `vp create`; the second passes `--template react-ts` to `create-vite`:
+
+```bash
+npm create vite-plus@latest -- vite -- --template react-ts
 ```
 
 ## Examples

@@ -1,6 +1,6 @@
 {
   "name": "@voidzero-dev/vite-plus-core",
-  "version": "8.4.0",
+  "version": "8.4.1000",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -102,7 +102,7 @@
     "@oxc-project/runtime": "catalog:",
     "@oxc-project/types": "catalog:",
     "lightningcss": "catalog:",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "yuku": "0.29.0"
   },
   "devDependencies": {
@@ -230,7 +230,7 @@
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
   },
   "bundledVersions": {
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "rolldown": "1.3.4",
     "tsdown": "0.23.8"
   },

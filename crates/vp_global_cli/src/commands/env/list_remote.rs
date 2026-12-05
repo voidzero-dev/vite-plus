@@ -137,7 +137,9 @@ pub async fn execute(
             &sort,
             current_node.as_deref(),
             default_node.as_deref(),
-            &list_installed_versions(home.join("js_runtime").join("node").as_path()),
+            &list_installed_versions(
+                vp_js_runtime::JsRuntime::managed_dir(vp_js_runtime::JsRuntimeType::Node).as_path(),
+            ),
         )
     });
     let package_managers = scope.includes_package_managers().then(|| {

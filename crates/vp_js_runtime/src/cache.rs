@@ -11,7 +11,11 @@ const STAGING_SUFFIX: &str = ".staging";
 ///
 /// Returns `<DATA>/js_runtime`.
 pub fn get_cache_dir() -> Result<AbsolutePathBuf, Error> {
-    Ok(vp_shared::EnvConfig::get().dirs.data.join("js_runtime"))
+    Ok(runtime_root())
+}
+
+pub(crate) fn runtime_root() -> AbsolutePathBuf {
+    vp_shared::EnvConfig::get().dirs.data.join("js_runtime")
 }
 
 pub(crate) fn staging_dir(runtime_dir: &AbsolutePath, version: &str) -> AbsolutePathBuf {
