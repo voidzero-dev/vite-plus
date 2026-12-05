@@ -8,9 +8,11 @@ import {
   addFmtIgnorePattern,
   availableTypesFile,
   ignoreInFormatter,
+  ignoresFile,
   includeCovers,
   includeInTsconfig,
   isUserFile,
+  typesFileState,
 } from '../project-setup.ts';
 
 let dir: string;
@@ -45,6 +47,10 @@ describe('includeCovers', () => {
   });
 });
 
+function typesSchema(file: string) {
+  return `# @generateTsTypes(path=${file})\n# ---\n\nPORT=3000\n`;
+}
+
 describe('types file name', () => {
   it('tells a file of the user from one that varlock generated', () => {
     expect(isUserFile(path.join(dir, 'env.d.ts'))).toBe(false);
@@ -59,6 +65,24 @@ describe('types file name', () => {
     write('env.varlock.d.ts', 'export {};\n');
     expect(availableTypesFile(dir, 'env.d.ts')).toBe('env.varlock2.d.ts');
     expect(availableTypesFile(dir, 'src/env.d.ts')).toBe('src/env.varlock.d.ts');
+  });
+
+  it('tells where the types of a schema go', () => {
+    expect(typesFileState(dir, 'PORT=3000\n')).toEqual({ status: 'none' });
+    expect(typesFileState(dir, typesSchema('env.d.ts'))).toEqual({
+      status: 'generated',
+      typesFile: 'env.d.ts',
+    });
+    write('env.d.ts', '/// <reference types="vite/client" />\n');
+    expect(typesFileState(dir, typesSchema('env.d.ts'))).toEqual({
+      status: 'user-file',
+      typesFile: 'env.d.ts',
+      ownFile: 'env.varlock.d.ts',
+    });
+    expect(typesFileState(dir, typesSchema('env.varlock.d.ts'))).toEqual({
+      status: 'generated',
+      typesFile: 'env.varlock.d.ts',
+    });
   });
 });
 
@@ -143,7 +167,7 @@ describe('addFmtIgnorePattern', () => {
       'import { defineConfig } from "vite-plus";\n\nexport default defineConfig({\n  fmt: {\n    ignorePatterns: ["env.d.ts"],\n    semi: false,\n  },\n});\n',
     );
     expect(add('export default { fmt: { semi: false } };\n')).toBe(
-      "export default { fmt: { ignorePatterns: ['env.d.ts'], semi: false } };\n",
+      'export default { fmt: { ignorePatterns: ["env.d.ts"], semi: false } };\n',
     );
   });
 
@@ -152,12 +176,29 @@ describe('addFmtIgnorePattern', () => {
       "export default { fmt: { ignorePatterns: ['dist', 'env.d.ts'] } };\n",
     );
     expect(add('export default { fmt: { ignorePatterns: [] } };\n')).toBe(
-      "export default { fmt: { ignorePatterns: ['env.d.ts'] } };\n",
+      'export default { fmt: { ignorePatterns: ["env.d.ts"] } };\n',
     );
     expect(
       add("export default {\n  fmt: {\n    ignorePatterns: [\n      'dist',\n    ],\n  },\n};\n"),
     ).toBe(
       "export default {\n  fmt: {\n    ignorePatterns: [\n      'dist',\n      'env.d.ts',\n    ],\n  },\n};\n",
+    );
+  });
+
+  it('keeps the comment at the end of the last pattern with that pattern', () => {
+    expect(
+      add(
+        "export default {\n  fmt: {\n    ignorePatterns: [\n      'dist', // build output\n    ],\n  },\n};\n",
+      ),
+    ).toBe(
+      "export default {\n  fmt: {\n    ignorePatterns: [\n      'dist', // build output\n      'env.d.ts',\n    ],\n  },\n};\n",
+    );
+    expect(
+      add(
+        "export default {\n  fmt: {\n    ignorePatterns: [\n      'dist' /* build output */\n    ],\n  },\n};\n",
+      ),
+    ).toBe(
+      "export default {\n  fmt: {\n    ignorePatterns: [\n      'dist', /* build output */\n      'env.d.ts'\n    ],\n  },\n};\n",
     );
   });
 
@@ -177,15 +218,34 @@ describe('addFmtIgnorePattern', () => {
   });
 
   it('keeps a config that already ignores the file', () => {
-    for (const pattern of ['env.d.ts', './env.d.ts', '*.d.ts', '**/*.d.ts']) {
+    for (const pattern of ['env.d.ts', '*.d.ts', '**/*.d.ts']) {
       const source = `export default { fmt: { ignorePatterns: ['${pattern}'] } };\n`;
       expect(add(source)).toBe(source);
     }
   });
 
+  it('adds the file when a pattern only seems to cover it', () => {
+    // The formatter does not resolve `./`, and a `!` pattern includes files again.
+    expect(add("export default { fmt: { ignorePatterns: ['./env.d.ts'] } };\n")).toBe(
+      "export default { fmt: { ignorePatterns: ['./env.d.ts', 'env.d.ts'] } };\n",
+    );
+    expect(
+      add("export default { fmt: { ignorePatterns: ['fixtures/**', '!fixtures/keep.ts'] } };\n"),
+    ).toBe(
+      "export default { fmt: { ignorePatterns: ['fixtures/**', '!fixtures/keep.ts', 'env.d.ts'] } };\n",
+    );
+    expect(add("export default { fmt: { ignorePatterns: ['*.d.ts', '!env.d.ts'] } };\n")).toBe(
+      "export default { fmt: { ignorePatterns: ['*.d.ts', '!env.d.ts', 'env.d.ts'] } };\n",
+    );
+  });
+
   it('adds fmt to a config without it, in the style of the file', () => {
+    // Without a string to follow, the quotes are the formatter default.
     expect(add('export default {};\n')).toBe(
-      "export default { fmt: { ignorePatterns: ['env.d.ts'] } };\n",
+      'export default { fmt: { ignorePatterns: ["env.d.ts"] } };\n',
+    );
+    expect(add("export default { server: { host: 'localhost' } } as const;\n")).toBe(
+      "export default { fmt: { ignorePatterns: ['env.d.ts'] }, server: { host: 'localhost' } } as const;\n",
     );
     expect(
       add(
@@ -203,7 +263,22 @@ describe('addFmtIgnorePattern', () => {
     );
     // The `fmt` under `lint` is not the formatter config.
     expect(add('export default { lint: { fmt: {} } };\n')).toBe(
-      "export default { fmt: { ignorePatterns: ['env.d.ts'] }, lint: { fmt: {} } };\n",
+      'export default { fmt: { ignorePatterns: ["env.d.ts"] }, lint: { fmt: {} } };\n',
+    );
+  });
+
+  it('keeps the comment above the first property with that property', () => {
+    expect(add('export default {\n  // the app plugins\n  plugins: [],\n};\n')).toBe(
+      'export default {\n  fmt: { ignorePatterns: ["env.d.ts"] },\n  // the app plugins\n  plugins: [],\n};\n',
+    );
+    expect(add('export default { // the config\n  plugins: [],\n};\n')).toBe(
+      'export default { // the config\n  fmt: { ignorePatterns: ["env.d.ts"] },\n  plugins: [],\n};\n',
+    );
+    expect(add('export default {\n  // nothing yet\n};\n')).toBe(
+      'export default {\n  fmt: { ignorePatterns: ["env.d.ts"] },\n  // nothing yet\n};\n',
+    );
+    expect(add('export default { /* nothing yet */ };\n')).toBe(
+      'export default { fmt: { ignorePatterns: ["env.d.ts"] } /* nothing yet */ };\n',
     );
   });
 
@@ -218,6 +293,16 @@ describe('addFmtIgnorePattern', () => {
         'export default defineConfig(({ mode }) => {\n  if (mode) return { plugins: [] };\n  return {};\n});\n',
       ),
     ).toBeUndefined();
+  });
+});
+
+describe('ignoresFile', () => {
+  it('lets the last matching pattern decide', () => {
+    expect(ignoresFile(['env.d.ts'], 'env.d.ts')).toBe(true);
+    expect(ignoresFile(['**/*.d.ts', '!env.d.ts'], 'env.d.ts')).toBe(false);
+    expect(ignoresFile(['!env.d.ts', '*.d.ts'], 'env.d.ts')).toBe(true);
+    expect(ignoresFile(['!fixtures/keep.ts'], 'env.d.ts')).toBe(false);
+    expect(ignoresFile(['./env.d.ts'], 'env.d.ts')).toBe(false);
   });
 });
 
@@ -274,5 +359,11 @@ describe('ignoreInFormatter', () => {
       status: 'present',
       configFile: path.join('..', '..', 'vite.config.ts'),
     });
+  });
+
+  it('asks the user when the workspace root is unknown', () => {
+    write('vite.config.ts', 'export default {};\n');
+    expect(ignoreInFormatter(dir, 'env.d.ts', null)).toEqual({ status: 'unknown-root' });
+    expect(read('vite.config.ts')).toBe('export default {};\n');
   });
 });

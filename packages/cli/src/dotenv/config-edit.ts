@@ -1,9 +1,9 @@
 // Text edits of a Vite config object that keep the style of the file: its
 // quotes, indentation, semicolons, and whether an object spans lines.
 
-import type { Node, ObjectExpression } from '@oxc-project/types';
+import type { Node, ObjectExpression, Span } from '@oxc-project/types';
 
-import { parseSource, propertyName } from '../migration/ast-utils.ts';
+import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
 
 function isNode(value: unknown): value is Node {
   return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
@@ -75,13 +75,23 @@ function isConfigObject(object: ObjectExpression, parents: ReadonlyMap<Node, Nod
   );
 }
 
-/** The Vite config object literals in `source`, in source order. */
-export function configObjects(file: string, source: string): Array<ObjectExpression> {
-  const { program } = parseSource(file, source);
+export interface ConfigSource {
+  /** The Vite config object literals, in source order. */
+  objects: Array<ObjectExpression>;
+  /** The comments in the file. */
+  comments: ReadonlyArray<Span>;
+  /** The quote of the first string literal, or `"`, the formatter default. */
+  quote: '"' | "'";
+}
+
+/** Parse a Vite config `file` for edits that keep its style. */
+export function parseConfig(file: string, source: string): ConfigSource {
+  const { program, comments } = parseSource(file, source);
   // `walk` enters a node before its children, so the ancestors of a node are
   // in `parents` when it is checked.
   const parents = new Map<Node, Node>();
   const objects: Array<ObjectExpression> = [];
+  let quote: ConfigSource['quote'] | undefined;
   walk(program, (node, parent) => {
     if (parent) {
       parents.set(node, parent);
@@ -89,8 +99,12 @@ export function configObjects(file: string, source: string): Array<ObjectExpress
     if (node.type === 'ObjectExpression' && isConfigObject(node, parents)) {
       objects.push(node);
     }
+    if (quote === undefined && isString(node)) {
+      const first = source[node.start];
+      quote = first === "'" || first === '"' ? first : undefined;
+    }
   });
-  return objects;
+  return { objects, comments, quote: quote ?? '"' };
 }
 
 /** The values of the `key` properties of `objects`. */
@@ -109,27 +123,66 @@ export function lineIndent(source: string, offset: number): string {
 }
 
 /**
+ * The end of a comment that follows `offset` on the same line, such as
+ * `// build output` after `'dist',`, or `offset` when there is none. Text
+ * inserted there stays off that comment.
+ */
+export function afterTrailingComment(
+  source: string,
+  offset: number,
+  comments: ReadonlyArray<Span>,
+): number {
+  const comment = comments.find(
+    (candidate) =>
+      candidate.start >= offset &&
+      /^[ \t]*$/.test(source.slice(offset, candidate.start)) &&
+      !source.slice(candidate.start, candidate.end).includes('\n'),
+  );
+  return comment?.end ?? offset;
+}
+
+/**
  * `source` with `property`, such as `fmt: { ... }`, added as the first
- * property of `object`, on its own line when the object spans lines.
+ * property of `object`, on its own line when the object spans lines. The
+ * comments above the first property stay with it.
  */
 export function insertFirstProperty(
   source: string,
   object: ObjectExpression,
   property: string,
+  comments: ReadonlyArray<Span>,
 ): string {
   const [first] = object.properties;
-  if (first === undefined) {
-    return `${source.slice(0, object.start)}{ ${property} }${source.slice(object.end)}`;
+  const end = first?.start ?? object.end - 1;
+  const multiline = source.slice(object.start, end).includes('\n');
+  // In an object that spans lines, a comment on the line of `{` belongs to that line.
+  const leading = comments.find(
+    (comment) =>
+      comment.start > object.start &&
+      comment.end <= end &&
+      (!multiline || source.slice(object.start, comment.start).includes('\n')),
+  );
+  const insert = (offset: number, text: string) =>
+    `${source.slice(0, offset)}${text}${source.slice(offset)}`;
+  // An object without properties gets the property after `{`, unless a
+  // comment on a line of its own takes the place of the first property.
+  if (first === undefined && (leading === undefined || !multiline)) {
+    const hasComments = comments.some(
+      (comment) => comment.start > object.start && comment.end < object.end,
+    );
+    return hasComments
+      ? insert(object.start + 1, ` ${property}`)
+      : `${source.slice(0, object.start)}{ ${property} }${source.slice(object.end)}`;
   }
-  const multiline = source.slice(object.start, first.start).includes('\n');
-  const separator = multiline ? `\n${lineIndent(source, first.start)}` : ' ';
-  return `${source.slice(0, first.start)}${property},${separator}${source.slice(first.start)}`;
+  const anchor = leading?.start ?? first?.start ?? end;
+  const separator = multiline ? `\n${lineIndent(source, anchor)}` : ' ';
+  return insert(anchor, `${property},${separator}`);
 }
 
-/** `value` as a string literal, in the quote style of the imports in `source`. */
-export function stringLiteral(source: string, value: string): string {
-  const quote = /\bfrom\s+"/.test(source) && !/\bfrom\s+'/.test(source) ? '"' : "'";
-  return `${quote}${value}${quote}`;
+/** `value` as a string literal in `quote`. */
+export function stringLiteral(value: string, quote: ConfigSource['quote']): string {
+  const escaped = value.replaceAll('\\', String.raw`\\`).replaceAll(quote, `\\${quote}`);
+  return `${quote}${escaped}${quote}`;
 }
 
 /**
@@ -143,9 +196,9 @@ export function addConfigProperty(
   key: string,
   value: string,
 ): string | undefined {
-  const objects = configObjects(file, source);
+  const { objects, comments } = parseConfig(file, source);
   if (objects.length !== 1 || propertyValues(objects, key).length > 0) {
     return undefined;
   }
-  return insertFirstProperty(source, objects[0], `${key}: ${value}`);
+  return insertFirstProperty(source, objects[0], `${key}: ${value}`, comments);
 }
