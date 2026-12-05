@@ -95,8 +95,9 @@ export function isEsbuildMinifySetting(name: string): boolean {
 /**
  * Read the esbuild minifiers and minify settings from a resolved config. Vite
  * resolves `build` from the top-level option only, and each environment
- * inherits it. A top-level esbuild minifier therefore covers the environments,
- * and only an environment that overrides it gets its own path.
+ * inherits it. The environment values are the effective ones. The top-level
+ * path covers them when it selects esbuild and an environment still uses it.
+ * Otherwise each environment that selects esbuild gets its own path.
  */
 export function resolvedEsbuildMinify(config: {
   build?: BuildOptions;
@@ -106,15 +107,16 @@ export function resolvedEsbuildMinify(config: {
   const esbuild =
     typeof config.esbuild === 'object' && config.esbuild !== null ? config.esbuild : {};
   return {
-    minifiers: ESBUILD_MINIFIER_OPTIONS.flatMap((option) =>
-      config.build?.[option] === 'esbuild'
-        ? [{ option, path: `build.${option}` }]
-        : Object.entries(config.environments ?? {}).flatMap(([name, environment]) =>
-            environment?.build?.[option] === 'esbuild'
-              ? [{ option, path: `environments.${name}.build.${option}` }]
-              : [],
-          ),
-    ),
+    minifiers: ESBUILD_MINIFIER_OPTIONS.flatMap((option) => {
+      const environments = Object.entries(config.environments ?? {});
+      const users = environments.filter(
+        ([, environment]) => environment?.build?.[option] === 'esbuild',
+      );
+      if (config.build?.[option] === 'esbuild' && (environments.length === 0 || users.length > 0)) {
+        return [{ option, path: `build.${option}` }];
+      }
+      return users.map(([name]) => ({ option, path: `environments.${name}.build.${option}` }));
+    }),
     settings: Object.entries(esbuild).flatMap(([name, value]) =>
       isEsbuildMinifySetting(name) &&
       value !== undefined &&

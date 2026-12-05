@@ -1,11 +1,15 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import type { Node, Program } from '@oxc-project/types';
 import type { OxlintConfig } from 'oxlint';
 
 import { runCommandSilently } from '../../utils/command.ts';
+import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
+import { memberName, parseSource } from '../ast-utils.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
@@ -48,6 +52,60 @@ async function runConfigWorker(rootDir: string, ...args: Array<string>): Promise
   return stdout;
 }
 
+// `module.exports`, `exports.name`, or a member of either.
+function isCommonJsExport(node: Node): boolean {
+  if (node.type !== 'MemberExpression') {
+    return false;
+  }
+  if (node.object.type === 'Identifier') {
+    return (
+      node.object.name === 'exports' ||
+      (node.object.name === 'module' && memberName(node) === 'exports')
+    );
+  }
+  return isCommonJsExport(node.object);
+}
+
+function isCommonJs(program: Program): boolean {
+  return (
+    !program.body.some(
+      (statement) =>
+        statement.type === 'ImportDeclaration' ||
+        statement.type === 'ExportAllDeclaration' ||
+        statement.type === 'ExportDefaultDeclaration' ||
+        statement.type === 'ExportNamedDeclaration',
+    ) &&
+    program.body.some(
+      (statement) =>
+        statement.type === 'ExpressionStatement' &&
+        statement.expression.type === 'AssignmentExpression' &&
+        isCommonJsExport(statement.expression.left),
+    )
+  );
+}
+
+/**
+ * Choose the config loader from the config source, before the config runs.
+ * The runner loader cannot run CommonJS, and a retry with the bundle loader
+ * would run the config twice in one process.
+ */
+function compatLoaderArgs(rootDir: string): Array<string> {
+  const file = VITE_CONFIG_FILES.map((name) => path.join(rootDir, name)).find((candidate) =>
+    existsSync(candidate),
+  );
+  if (!file) {
+    return [];
+  }
+  if (/\.c[jt]s$/.test(file)) {
+    return ['bundle'];
+  }
+  try {
+    return isCommonJs(parseSource(file, readFileSync(file, 'utf8')).program) ? ['bundle'] : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefined {
   const output = stdout.toString();
   const markerIndex = output.lastIndexOf(prefix);
@@ -77,7 +135,7 @@ export async function checkRolldownCompatibility(
   report: MigrationReport,
 ): Promise<ResolvedEsbuildMinify | undefined> {
   try {
-    const stdout = await runConfigWorker(rootDir);
+    const stdout = await runConfigWorker(rootDir, ...compatLoaderArgs(rootDir));
     const result = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX);
     const warnings = result?.warnings;
     if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {

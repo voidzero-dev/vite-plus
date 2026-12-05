@@ -44,23 +44,26 @@ async function main(): Promise<void> {
 
   const { resolveConfig } = await import('../../index.js');
   const { withConfigMetadataResolution } = await import('../../define-config.js');
-  const readLint = process.argv[3] === 'lint';
+  const probe = process.argv[3];
+  const readLint = probe === 'lint';
   // Bundling supports CommonJS lint configs. The runner avoids bundler warnings
-  // during compatibility checks, but it cannot load a CommonJS config, so the
-  // check then bundles the config. Neither probe needs lazy plugin factories.
-  // The compatibility check resolves the config as `vite build` does, so a
-  // config function gets the production mode.
-  const resolveBuildConfig = (configLoader: 'bundle' | 'runner') =>
-    resolveConfig(
-      { root: rootDir, logLevel: 'silent', configLoader },
-      'build',
-      'production',
-      'production',
-    );
+  // during compatibility checks, but it cannot run CommonJS, so the parent
+  // asks for the bundle loader for a CommonJS config. Neither probe needs lazy
+  // plugin factories. The compatibility check resolves the config as
+  // `vite build` does, so a config function gets the production mode.
   const config = await withConfigMetadataResolution(() =>
     readLint
       ? resolveConfig({ root: rootDir, logLevel: 'silent', configLoader: 'bundle' }, 'build')
-      : resolveBuildConfig('runner').catch(() => resolveBuildConfig('bundle')),
+      : resolveConfig(
+          {
+            root: rootDir,
+            logLevel: 'silent',
+            configLoader: probe === 'bundle' ? 'bundle' : 'runner',
+          },
+          'build',
+          'production',
+          'production',
+        ),
   );
   if (readLint) {
     const lint = config.lint ? importRuleMetadata(config.lint) : null;

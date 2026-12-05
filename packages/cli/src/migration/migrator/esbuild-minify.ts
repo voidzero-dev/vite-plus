@@ -95,8 +95,8 @@ function unwrapExpression(node: Node): Node {
 
 /** What the migration applied to a project before the config worker resolves it. */
 export interface EsbuildMinifierMigration {
-  /** Options whose `'esbuild'` literals the migration replaced. */
-  switched: Set<EsbuildMinifierOption>;
+  /** The `'esbuild'` literals that the migration replaced. */
+  switched: Array<EsbuildMinifierUse>;
   dynamic: Array<EsbuildMinifierUse>;
   esbuildSettings: Array<string>;
   unknownEsbuildSettings: boolean;
@@ -300,9 +300,14 @@ function ignoredSettings(option: EsbuildMinifierOption, settings: Iterable<strin
 }
 
 // The fix for each ignored setting. Oxc lowers syntax for `build.target`,
-// which replaces `esbuild.supported`.
-function settingsAdvice(option: EsbuildMinifierOption, settings: ReadonlyArray<string>): string {
-  const keep = `set \`build.${option}: 'esbuild'\` again and add \`esbuild\` to devDependencies.`;
+// which replaces `esbuild.supported`. `paths` are the switched options.
+function settingsAdvice(
+  option: EsbuildMinifierOption,
+  settings: ReadonlyArray<string>,
+  paths: ReadonlyArray<string>,
+): string {
+  const restore = paths.map((path) => `\`${path}: 'esbuild'\``).join(' and ');
+  const keep = `set ${restore} again and add \`esbuild\` to devDependencies.`;
   if (option === 'cssMinify') {
     return `Check the CSS output, or ${keep}`;
   }
@@ -320,12 +325,13 @@ function esbuildSettingsWarning(
   configLabel: string,
   option: EsbuildMinifierOption,
   settings: ReadonlyArray<string>,
+  paths: ReadonlyArray<string>,
 ): string {
   const subject =
     settings.length > 0
       ? `the esbuild minify settings (${settings.map((setting) => `\`esbuild.${setting}\``).join(', ')})`
       : 'esbuild minify settings that a spread or variable in this config can set';
-  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${settingsAdvice(option, settings)} See ${MIGRATION_GUIDE_URL[option]}`;
+  return `${configLabel}: ${builtInMinifiers([option])} does not apply ${subject}. ${settingsAdvice(option, settings, paths)} See ${MIGRATION_GUIDE_URL[option]}`;
 }
 
 /** Find Vite configs that select esbuild with a literal that the migration can replace. */
@@ -459,7 +465,7 @@ export function migrateEsbuildMinifiers(
     return undefined;
   }
   const migration: EsbuildMinifierMigration = {
-    switched: new Set(),
+    switched: [],
     dynamic: project.dynamic,
     esbuildSettings: project.esbuildSettings,
     unknownEsbuildSettings: project.unknownEsbuildSettings,
@@ -485,12 +491,13 @@ export function migrateEsbuildMinifiers(
     return migration;
   }
   fs.writeFileSync(project.configPath, content);
-  migration.switched = new Set(project.literals.map((literal) => literal.option));
+  migration.switched = project.literals.map(({ option, path }) => ({ option, path }));
   if (report) {
     report.switchedEsbuildMinifierConfigCount += 1;
     report.switchedEsbuildMinifiers = ESBUILD_MINIFIER_OPTIONS.filter(
       (option) =>
-        migration.switched.has(option) || report.switchedEsbuildMinifiers.includes(option),
+        migration.switched.some((literal) => literal.option === option) ||
+        report.switchedEsbuildMinifiers.includes(option),
     );
   }
   return migration;
@@ -498,8 +505,9 @@ export function migrateEsbuildMinifiers(
 
 /**
  * Warn about esbuild minification after the config worker resolved the
- * project. `resolved` is undefined when the worker failed; the warnings then
- * use what the static scan found.
+ * project. `resolved` is the config after the switch, and `before` is the
+ * config before it. Each is undefined when the worker failed or did not run;
+ * the warnings then use what the static scan found.
  */
 export function reportEsbuildMinifiers(
   projectPath: string,
@@ -507,6 +515,7 @@ export function reportEsbuildMinifiers(
   migration: EsbuildMinifierMigration | undefined,
   resolved: ResolvedEsbuildMinify | undefined,
   report: MigrationReport,
+  before?: ResolvedEsbuildMinify,
 ): void {
   if (declaresEsbuild(projectPath, rootDir)) {
     return;
@@ -521,15 +530,24 @@ export function reportEsbuildMinifiers(
   for (const minifier of minifiers.values()) {
     warnMigration(esbuildMinifierWarning(configLabel, minifier), report);
   }
-  if (!migration) {
-    return;
-  }
-  const settings = new Set([...migration.esbuildSettings, ...(resolved?.settings ?? [])]);
-  const unknown = !resolved && migration.unknownEsbuildSettings;
+  // A minifier that selects esbuild before the switch and not after it changed
+  // in this project, also when the literal is in an imported config.
+  const switched =
+    before && resolved
+      ? before.minifiers.filter(
+          (minifier) =>
+            !resolved.minifiers.some(
+              (after) => after.option === minifier.option && after.path === minifier.path,
+            ),
+        )
+      : (migration?.switched ?? []);
+  const settings = new Set([...(migration?.esbuildSettings ?? []), ...(resolved?.settings ?? [])]);
+  const unknown = !resolved && !!migration?.unknownEsbuildSettings;
   for (const option of ESBUILD_MINIFIER_OPTIONS) {
+    const paths = switched.filter((minifier) => minifier.option === option).map(({ path }) => path);
     const ignored = ignoredSettings(option, settings);
-    if (migration.switched.has(option) && (ignored.length > 0 || unknown)) {
-      warnMigration(esbuildSettingsWarning(configLabel, option, ignored), report);
+    if (paths.length > 0 && (ignored.length > 0 || unknown)) {
+      warnMigration(esbuildSettingsWarning(configLabel, option, ignored, paths), report);
     }
   }
 }
