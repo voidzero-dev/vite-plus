@@ -9,37 +9,26 @@ vi.mock('../../utils/command.ts', () => ({
 }));
 
 import { runCommandSilently } from '../../utils/command.ts';
-import type { EsbuildMinifierState } from '../compat/esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX } from '../compat/protocol.ts';
+import type { CompatResult } from '../compat/runner.ts';
 import {
   checkRolldownCompatibility,
   readLintConfigInWorker,
   ROLLDOWN_COMPAT_RESULT_PREFIX,
 } from '../compat/runner.ts';
-import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
 
+function workerOutput(stdout: string, exitCode = 0) {
+  return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) };
+}
+
 function mockWorkerOutput(stdout: string, exitCode = 0): void {
-  mockRunCommandSilently.mockResolvedValue({
-    exitCode,
-    stdout: Buffer.from(stdout),
-    stderr: Buffer.alloc(0),
-  });
+  mockRunCommandSilently.mockResolvedValue(workerOutput(stdout, exitCode));
 }
 
-interface CompatWorkerResult {
-  warnings: Array<string>;
-  esbuildMinifiers: Array<EsbuildMinifierState>;
-  esbuildSettings: Array<string>;
-}
-
-function compatWorkerOutput(result: CompatWorkerResult) {
-  return {
-    exitCode: 0,
-    stdout: Buffer.from(`${ROLLDOWN_COMPAT_RESULT_PREFIX}${JSON.stringify(result)}\n`),
-    stderr: Buffer.alloc(0),
-  };
+function compatWorkerOutput(result: CompatResult) {
+  return workerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}${JSON.stringify(result)}\n`);
 }
 
 beforeEach(() => {
@@ -47,15 +36,14 @@ beforeEach(() => {
 });
 
 describe('checkRolldownCompatibility', () => {
-  it('merges warnings returned by the isolated config worker', async () => {
+  it('returns the warnings from the isolated config worker', async () => {
     mockWorkerOutput(
       `project config output\n${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":["manualChunks warning"]}\n`,
     );
-    const report = createMigrationReport();
 
-    await checkRolldownCompatibility('/project', report);
-
-    expect(report.warnings).toEqual(['manualChunks warning']);
+    expect((await checkRolldownCompatibility('/project'))?.warnings).toEqual([
+      'manualChunks warning',
+    ]);
     expect(mockRunCommandSilently).toHaveBeenCalledWith({
       command: process.execPath,
       // fileURLToPath yields OS-native separators: '/' on POSIX, '\' on Windows.
@@ -92,7 +80,7 @@ describe('checkRolldownCompatibility', () => {
         fs.writeFileSync(path.join(rootDir, file), config);
         mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[]}\n`);
 
-        await checkRolldownCompatibility(rootDir, createMigrationReport());
+        await checkRolldownCompatibility(rootDir);
 
         // The runner loader cannot run CommonJS, and a retry in the same
         // process would run the config twice.
@@ -123,7 +111,7 @@ describe('checkRolldownCompatibility', () => {
       fs.writeFileSync(path.join(rootDir, 'vite.config.js'), 'export default {};\n');
       mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[]}\n`);
 
-      await checkRolldownCompatibility(rootDir, createMigrationReport());
+      await checkRolldownCompatibility(rootDir);
 
       expect(mockRunCommandSilently.mock.calls.map(([{ args }]) => args.slice(1))).toEqual(
         ssr ? [[rootDir], [rootDir, 'ssr']] : [[rootDir]],
@@ -140,36 +128,43 @@ describe('checkRolldownCompatibility', () => {
         path.join(rootDir, 'package.json'),
         JSON.stringify({ scripts: { 'build:server': 'vite build --ssr ./server.js' } }),
       );
+      fs.writeFileSync(path.join(rootDir, 'vite.config.js'), 'export default {};\n');
       // The client sets its own minifier. The SSR build inherits the top-level
       // esbuild minifier, and a plugin adds `pure` only for that build.
       mockRunCommandSilently
         .mockResolvedValueOnce(
           compatWorkerOutput({
             warnings: ['manualChunks warning'],
-            esbuildMinifiers: [{ option: 'cssMinify', topLevel: false, environments: ['client'] }],
-            esbuildSettings: ['drop'],
+            esbuild: {
+              minifiers: [{ option: 'cssMinify', topLevel: false, environments: ['client'] }],
+              settings: ['drop'],
+            },
           }),
         )
         .mockResolvedValueOnce(
           compatWorkerOutput({
-            warnings: ['manualChunks warning'],
-            esbuildMinifiers: [
-              { option: 'minify', topLevel: true, environments: ['ssr'] },
-              { option: 'cssMinify', topLevel: false, environments: ['client'] },
-            ],
-            esbuildSettings: ['drop', 'pure'],
+            warnings: ['other warning'],
+            esbuild: {
+              minifiers: [
+                { option: 'minify', topLevel: true, environments: ['ssr'] },
+                { option: 'cssMinify', topLevel: false, environments: ['client'] },
+              ],
+              settings: ['drop', 'pure'],
+            },
           }),
         );
-      const report = createMigrationReport();
 
-      await expect(checkRolldownCompatibility(rootDir, report)).resolves.toEqual({
-        minifiers: [
-          { option: 'minify', topLevel: true, environments: ['ssr'] },
-          { option: 'cssMinify', topLevel: false, environments: ['client'] },
-        ],
-        settings: ['drop', 'pure'],
+      // The client resolution reports the compatibility warnings.
+      await expect(checkRolldownCompatibility(rootDir)).resolves.toEqual({
+        warnings: ['manualChunks warning'],
+        esbuild: {
+          minifiers: [
+            { option: 'minify', topLevel: true, environments: ['ssr'] },
+            { option: 'cssMinify', topLevel: false, environments: ['client'] },
+          ],
+          settings: ['drop', 'pure'],
+        },
       });
-      expect(report.warnings).toEqual(['manualChunks warning']);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
@@ -177,32 +172,31 @@ describe('checkRolldownCompatibility', () => {
 
   it('returns the esbuild minifiers and settings that the worker resolved', async () => {
     mockWorkerOutput(
-      `${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[],"esbuildMinifiers":[{"option":"minify","topLevel":false,"environments":["client"]},{"option":"unknown","topLevel":true,"environments":[]},"minify",{"option":"cssMinify","topLevel":true,"environments":[]},{"option":"minify","topLevel":"yes","environments":[]},{"option":"minify","topLevel":true,"environments":[1]}],"esbuildSettings":["drop",1]}\n`,
+      `${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[],"esbuild":{"minifiers":[{"option":"minify","topLevel":false,"environments":["client"]},{"option":"unknown","topLevel":true,"environments":[]},"minify",{"option":"cssMinify","topLevel":true,"environments":[]},{"option":"minify","topLevel":"yes","environments":[]},{"option":"minify","topLevel":true,"environments":[1]}],"settings":["drop",1]}}\n`,
     );
 
-    await expect(checkRolldownCompatibility('/project', createMigrationReport())).resolves.toEqual({
-      minifiers: [
-        { option: 'minify', topLevel: false, environments: ['client'] },
-        { option: 'cssMinify', topLevel: true, environments: [] },
-      ],
-      settings: ['drop'],
+    await expect(checkRolldownCompatibility('/project')).resolves.toEqual({
+      warnings: [],
+      esbuild: {
+        minifiers: [
+          { option: 'minify', topLevel: false, environments: ['client'] },
+          { option: 'cssMinify', topLevel: true, environments: [] },
+        ],
+        settings: ['drop'],
+      },
     });
   });
 
   it('skips compatibility checking when project config crashes the worker', async () => {
     mockWorkerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":["incomplete result"]}\n`, 7);
-    const report = createMigrationReport();
 
-    await expect(checkRolldownCompatibility('/project', report)).resolves.toBeUndefined();
-    expect(report.warnings).toEqual([]);
+    await expect(checkRolldownCompatibility('/project')).resolves.toBeUndefined();
   });
 
   it('skips compatibility checking when the worker cannot start', async () => {
     mockRunCommandSilently.mockRejectedValue(new Error('spawn failed'));
-    const report = createMigrationReport();
 
-    await expect(checkRolldownCompatibility('/project', report)).resolves.toBeUndefined();
-    expect(report.warnings).toEqual([]);
+    await expect(checkRolldownCompatibility('/project')).resolves.toBeUndefined();
   });
 });
 

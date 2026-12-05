@@ -78,7 +78,10 @@ function migrate(
   writeProject(config, options);
   const report = createMigrationReport();
   const migration = migrateEsbuildMinifiers(rootDir, rootDir, options.keepEsbuild ?? false, report);
-  reportEsbuildMinifiers(rootDir, rootDir, migration, options.resolved, report, options.before);
+  reportEsbuildMinifiers(rootDir, rootDir, migration, report, {
+    before: options.before,
+    after: options.resolved,
+  });
   return { config: readConfig(options.file), report };
 }
 
@@ -185,7 +188,9 @@ export default defineConfig({ ...shared, build: { ...{ outDir: 'out' }, minify: 
   environments: { ssr: { build: { minify: true } } },
 };
 `);
-    expect(report.switchedEsbuildMinifiers).toEqual(['minify', 'cssMinify']);
+    // The summary names the minifiers in a fixed order, so the report keeps
+    // the order of the switched literals.
+    expect(report.switchedEsbuildMinifiers).toEqual(['cssMinify', 'minify']);
   });
 
   it('warns about an esbuild minifier that remains after the switch', () => {
@@ -262,7 +267,7 @@ export default defineConfig({ build: { minify: 'esbuild' } });
 
     expect(config).toBe(input);
     expect(report.switchedEsbuildMinifierConfigCount).toBe(0);
-    expect(detectEsbuildMinifiers([rootDir], rootDir).size).toBe(0);
+    expect(detectEsbuildMinifiers([rootDir], rootDir)).toEqual([]);
   });
 
   it('does not warn for a computed boolean minifier', () => {
@@ -530,7 +535,7 @@ export default {
       packageJson: { devDependencies: { typescript: '^5.9.0', vite: '^7.3.0' } },
     });
 
-    migrateEsbuildMinifiers(rootDir, rootDir, true);
+    migrateEsbuildMinifiers(rootDir, rootDir, true, createMigrationReport());
 
     expect(
       Object.keys(
@@ -550,7 +555,7 @@ export default {
     migrateEsbuildMinifiers(rootDir, rootDir, false, report);
 
     expect(readConfig()).toBe(input);
-    expect(detectEsbuildMinifiers([rootDir], rootDir).size).toBe(0);
+    expect(detectEsbuildMinifiers([rootDir], rootDir)).toEqual([]);
     expect(report.warnings).toEqual([]);
   });
 
@@ -567,7 +572,7 @@ export default {
       `export default { build: { minify: 'esbuild' } };\n`,
     );
 
-    expect(detectEsbuildMinifiers([rootDir, packageDir], rootDir).size).toBe(0);
+    expect(detectEsbuildMinifiers([rootDir, packageDir], rootDir)).toEqual([]);
   });
 });
 
@@ -580,20 +585,17 @@ describe('detectEsbuildMinifiers', () => {
 };
 `);
 
-    expect(detectEsbuildMinifiers([rootDir], rootDir)).toEqual(
-      new Map([
-        [
-          rootDir,
-          {
-            configPath: path.join(rootDir, 'vite.config.ts'),
-            options: new Set(['minify', 'cssMinify']),
-            paths: ['build.minify', 'environments.client.build.cssMinify'],
-            esbuildSettings: ['pure'],
-            unknownEsbuildSettings: false,
-          },
+    expect(detectEsbuildMinifiers([rootDir], rootDir)).toEqual([
+      {
+        configPath: path.join(rootDir, 'vite.config.ts'),
+        literals: [
+          { option: 'minify', path: 'build.minify' },
+          { option: 'cssMinify', path: 'environments.client.build.cssMinify' },
         ],
-      ]),
-    );
+        esbuildSettings: ['pure'],
+        unknownEsbuildSettings: false,
+      },
+    ]);
   });
 });
 
@@ -608,7 +610,7 @@ function detectDropConsoleProject(): EsbuildMinifierPlan['projects'] {
 
 describe('confirmEsbuildMinifierMigration', () => {
   it('does not ask without esbuild minifiers', async () => {
-    expect(await confirmEsbuildMinifierMigration(new Map(), rootDir, true)).toBe(false);
+    expect(await confirmEsbuildMinifierMigration([], rootDir, true)).toBe(false);
     expect(mockSelect).not.toHaveBeenCalled();
     expect(mockInfo).not.toHaveBeenCalled();
   });
@@ -692,19 +694,15 @@ describe('reportEsbuildMinifiers', () => {
   it('warns about each esbuild minifier in the resolved config', () => {
     const report = createMigrationReport();
 
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      undefined,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report, {
+      after: {
         minifiers: [
           { option: 'minify', topLevel: true, environments: ['client', 'ssr'] },
           { option: 'cssMinify', topLevel: true, environments: ['client', 'ssr'] },
         ],
         settings: [],
       },
-      report,
-    );
+    });
 
     expect(report.warnings).toEqual([
       expect.stringMatching(
@@ -719,16 +717,12 @@ describe('reportEsbuildMinifiers', () => {
   it('names the environment build that selects esbuild', () => {
     const report = createMigrationReport();
 
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      undefined,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report, {
+      after: {
         minifiers: [{ option: 'minify', topLevel: false, environments: ['client'] }],
         settings: [],
       },
-      report,
-    );
+    });
 
     expect(report.warnings).toEqual([
       "vite.config.ts: esbuild minification (`environments.client.build.minify: 'esbuild'`) needs the `esbuild` package, which Vite 8 no longer installs. Add `esbuild` to devDependencies, or set `environments.client.build.minify` to `true` to use Oxc. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
@@ -742,17 +736,13 @@ export default { ...shared, esbuild: { drop: ['console'] } };
     const report = createMigrationReport();
 
     const migration = migrateEsbuildMinifiers(rootDir, rootDir, false, report);
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      migration,
-      { minifiers: [], settings: ['drop'] },
-      report,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, migration, report, {
+      before: {
         minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
         settings: ['drop'],
       },
-    );
+      after: { minifiers: [], settings: ['drop'] },
+    });
 
     expect(report.warnings).toEqual([
       "vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc",
@@ -762,17 +752,13 @@ export default { ...shared, esbuild: { drop: ['console'] } };
   it('names the environment path that the switch changed in the rollback advice', () => {
     const report = createMigrationReport();
 
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      undefined,
-      { minifiers: [], settings: ['drop'] },
-      report,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report, {
+      before: {
         minifiers: [{ option: 'minify', topLevel: false, environments: ['client'] }],
         settings: ['drop'],
       },
-    );
+      after: { minifiers: [], settings: ['drop'] },
+    });
 
     expect(report.warnings).toEqual([
       expect.stringContaining(
@@ -785,7 +771,10 @@ export default { ...shared, esbuild: { drop: ['console'] } };
     const report = createMigrationReport();
     const resolved = { minifiers: [], settings: ['drop'] };
 
-    reportEsbuildMinifiers(rootDir, rootDir, undefined, resolved, report, resolved);
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report, {
+      before: resolved,
+      after: resolved,
+    });
 
     expect(report.warnings).toEqual([]);
   });
@@ -793,7 +782,7 @@ export default { ...shared, esbuild: { drop: ['console'] } };
   it('does not warn when the worker cannot resolve the config', () => {
     const report = createMigrationReport();
 
-    reportEsbuildMinifiers(rootDir, rootDir, undefined, undefined, report);
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report);
 
     expect(report.warnings).toEqual([]);
   });
@@ -803,16 +792,12 @@ export default { ...shared, esbuild: { drop: ['console'] } };
     const report = createMigrationReport();
 
     const migration = migrateEsbuildMinifiers(rootDir, rootDir, true, report);
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      migration,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, migration, report, {
+      after: {
         minifiers: [{ option: 'minify', topLevel: true, environments: ['client'] }],
         settings: [],
       },
-      report,
-    );
+    });
 
     expect(report.warnings).toEqual([]);
   });
@@ -821,16 +806,12 @@ export default { ...shared, esbuild: { drop: ['console'] } };
     writeProject(`export default {};\n`, { packageJson: { devDependencies: { esbuild: '*' } } });
     const report = createMigrationReport();
 
-    reportEsbuildMinifiers(
-      rootDir,
-      rootDir,
-      undefined,
-      {
+    reportEsbuildMinifiers(rootDir, rootDir, undefined, report, {
+      after: {
         minifiers: [{ option: 'minify', topLevel: true, environments: ['client'] }],
         settings: [],
       },
-      report,
-    );
+    });
 
     expect(report.warnings).toEqual([]);
   });
@@ -850,11 +831,13 @@ export default { ...shared, esbuild: { drop: ['console'] } };
       rootDir,
       rootDir,
       migrateEsbuildMinifiers(rootDir, rootDir, false, report),
-      { minifiers: [], settings: ['drop'] },
       report,
       {
-        minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
-        settings: ['drop'],
+        before: {
+          minifiers: [{ option: 'minify', topLevel: true, environments: ['client', 'ssr'] }],
+          settings: ['drop'],
+        },
+        after: { minifiers: [], settings: ['drop'] },
       },
     );
 
@@ -866,7 +849,7 @@ export default { ...shared, esbuild: { drop: ['console'] } };
 
 function rootPlan(keepEsbuild: boolean): EsbuildMinifierPlan {
   return {
-    projects: new Map([[rootDir, detectEsbuildMinifiers([rootDir], rootDir).get(rootDir)!]]),
+    projects: detectEsbuildMinifiers([rootDir], rootDir),
     keepEsbuild,
   };
 }
