@@ -30,6 +30,8 @@ Options:
   --interactive                          Enable interactive prompts
   --no-interactive                       Run in non-interactive mode
   --list                                 List all available templates
+  --transition                           Re-apply a Bingo generator to an existing project
+  --allow-dirty                          Allow --transition with uncommitted changes
   -h, --help                             Show this help message
 
 Examples:
@@ -39,6 +41,7 @@ Examples:
   vp create vite:monorepo                        # Create a Vite+ monorepo
   vp create github:user/repo                     # Use a GitHub template
   vp create @your-org                            # Open an org template picker
+  vp create my-generator --transition            # Re-apply a generator here
 
 Documentation: https://viteplus.dev/guide/create
 ```
@@ -73,6 +76,8 @@ Options:
   --interactive                          Enable interactive prompts
   --no-interactive                       Run in non-interactive mode
   --list                                 List all available templates
+  --transition                           Re-apply a Bingo generator to an existing project
+  --allow-dirty                          Allow --transition with uncommitted changes
   -h, --help                             Show this help message
 
 Examples:
@@ -82,6 +87,7 @@ Examples:
   vp create vite:monorepo                        # Create a Vite+ monorepo
   vp create github:user/repo                     # Use a GitHub template
   vp create @your-org                            # Open an org template picker
+  vp create my-generator --transition            # Re-apply a generator here
 
 Documentation: https://viteplus.dev/guide/create
 ```
@@ -116,6 +122,8 @@ Options:
   --interactive                          Enable interactive prompts
   --no-interactive                       Run in non-interactive mode
   --list                                 List all available templates
+  --transition                           Re-apply a Bingo generator to an existing project
+  --allow-dirty                          Allow --transition with uncommitted changes
   -h, --help                             Show this help message
 
 Examples:
@@ -125,6 +133,7 @@ Examples:
   vp create vite:monorepo                        # Create a Vite+ monorepo
   vp create github:user/repo                     # Use a GitHub template
   vp create @your-org                            # Open an org template picker
+  vp create my-generator --transition            # Re-apply a generator here
 
 Documentation: https://viteplus.dev/guide/create
 ```

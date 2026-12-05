@@ -37,6 +37,7 @@ catalog:
   '@vitest/spy': 5.1.2
   '@vitest/utils': 5.1.2
   bingo: ^0.17.0
+  bingo-fs: ^0.9.0
   cac: ^7.1.0
   consola: ^3.4.2
   cross-spawn: ^7.0.5

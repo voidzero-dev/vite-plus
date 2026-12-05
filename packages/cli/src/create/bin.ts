@@ -107,6 +107,7 @@ import {
   executeRemoteTemplate,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
+import { runTransition } from './transition.ts';
 import {
   deriveDefaultPackageName,
   detectLauncherPackageManager,
@@ -180,6 +181,10 @@ export interface Options {
    * non-interactive runs that need a ready-to-use project.
    */
   approveBuilds?: boolean;
+  /** Re-apply a Bingo generator to an existing project (`--transition`). */
+  transition: boolean;
+  /** Allow `--transition` with uncommitted changes. */
+  allowDirty: boolean;
 }
 
 function parseArgs() {
@@ -199,6 +204,8 @@ function parseArgs() {
       hooks: parsed.hooks,
       packageManager: parsed.packageManager,
       approveBuilds: parsed.approveBuilds ?? false,
+      transition: parsed.transition ?? false,
+      allowDirty: parsed.allowDirty ?? false,
     } satisfies Options,
     templateArgs: parsed.templateArgs,
   };
@@ -288,6 +295,18 @@ async function main() {
   // #region Prepare Stage
   if (options.interactive) {
     intro(vitePlusHeader());
+  }
+
+  if (options.transition) {
+    await runTransition({
+      templateName,
+      templateArgs,
+      directory: options.directory,
+      interactive: options.interactive,
+      allowDirty: options.allowDirty,
+      verbose: options.verbose,
+    });
+    return;
   }
 
   // check --directory option is valid

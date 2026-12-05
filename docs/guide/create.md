@@ -103,6 +103,8 @@ If no suitable template is available through `vp create`, use your framework or 
 - `--list` prints the available built-in and popular templates
 - `--hooks` enables pre-commit hook setup (dispatcher + `.vite-hooks` + `staged` config)
 - `--no-hooks` skips hook setup
+- `--transition` re-applies a local Bingo generator to an existing project. See [Re-apply a generator](#re-apply-a-generator).
+- `--allow-dirty` lets `--transition` run with uncommitted changes
 
 ::: info
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
@@ -196,8 +198,8 @@ This requires a monorepo workspace. If you don't have one yet, create it first w
 
 The scaffolded generator package contains:
 
-- `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/) and a `produce()` function that returns the files to generate
-- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCli`
+- `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/), and functions that return the files to generate
+- `bin/index.ts` is the CLI entry. It runs Bingo's `runTemplateCli` for interactive runs and Bingo's `runTemplate` API for `vp create --no-interactive` and `--transition`
 
 If the monorepo has a parent directory matching `generators` or `tools`, the new package is placed there by default.
 
@@ -242,7 +244,7 @@ vp create component
 vp create component -- --name @your-org/button
 ```
 
-When the generator depends on `bingo`, Vite+ appends `--skip-requests` automatically so it skips Bingo's outbound network requests (such as GitHub API calls).
+When the generator depends on `bingo`, `vp create` appends `--skip-requests` so it skips Bingo's outbound network requests (such as GitHub API calls). Interactive runs also get `--mode setup`, because Bingo's CLI otherwise selects transition mode in a directory that contains `.git`.
 
 After the generator runs, the created package goes through the regular monorepo integration: workspace registration, dependency installation, and formatting.
 
@@ -258,7 +260,14 @@ export default createTemplate({
   options: {
     name: z.string().describe('Package name'),
   },
-  async produce({ options }) {
+  async produce() {
+    return {
+      files: {
+        'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true } }, null, 2),
+      },
+    };
+  },
+  async setup({ options }) {
     return {
       files: {
         'package.json': JSON.stringify({ name: options.name, version: '0.0.0' }, null, 2),
@@ -272,9 +281,36 @@ export default createTemplate({
 ```
 
 - `options` defines the generator's prompts and flags using Zod schemas
-- `produce()` returns the [files](https://www.create.bingo/build/concepts/creations#files) to create, plus optional [scripts](https://www.create.bingo/build/concepts/creations#scripts) to run after generation and [suggestions](https://www.create.bingo/build/concepts/creations#suggestions) to print for the user
+- `produce()` returns the [files](https://www.create.bingo/build/concepts/creations#files) that the template owns, plus optional [scripts](https://www.create.bingo/build/concepts/creations#scripts) to run after generation and [suggestions](https://www.create.bingo/build/concepts/creations#suggestions) to print for the user. Every run writes these files.
+- [`setup()`](https://www.create.bingo/build/apis/create-template#setup) returns the starting files of a new project, such as `package.json` and source files. Only new projects get these files.
+- [`prepare()`](https://www.create.bingo/build/apis/create-template#prepare) infers option values from an existing project for `--transition`. The starter reads `name` from `package.json`.
 
 See the [Bingo documentation](https://www.create.bingo/) for the full template API.
+
+### Re-apply a generator
+
+After you change a generator, re-apply it to the projects that use it with `--transition`. The generator runs in Bingo's [transition mode](https://www.create.bingo/execution/#transition-mode) against the existing files:
+
+```bash
+# Re-apply a registered generator to the project in the current directory
+vp create component --transition
+
+# Re-apply it to a package in the monorepo
+vp create component --transition --directory packages/button
+```
+
+The target must contain a `package.json` and be inside a git repository with no uncommitted changes. `vp create` then:
+
+1. Runs the generator in the target directory with `--mode transition`.
+2. Formats the changed files.
+3. Lists the changed files. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files.
+4. Installs dependencies when a `package.json` changed.
+
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. Review the result with `git diff`, and keep your version of a file with `git restore <path>`. When the generator changes nothing, `vp create` reports that the project is up to date.
+
+`--transition` accepts local Bingo generators registered in `create.templates`. Without a template name, interactive mode shows a picker over the registered entries. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. The restore option is then not available.
+
+Generators scaffolded before `--transition` existed need the current `bin/index.ts` and `src/template.ts` layout from `vp create vite:generator`.
 
 ## Organization Templates
 
