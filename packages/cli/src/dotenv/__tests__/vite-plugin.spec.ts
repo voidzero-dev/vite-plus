@@ -485,6 +485,14 @@ describe('validationGuardPlugin mode check', () => {
   });
 });
 
+// Vite's own keys, and an env-prefixed key for each of two prefixes.
+const VITE_ENV = {
+  MODE: 'production',
+  PROD: true,
+  BASE_URL: '/',
+  VITE_TOKEN: 'v',
+  APP_TOKEN: 'a',
+};
 describe('clientEnvFilterPlugin', () => {
   it('removes sensitive keys from import.meta.env and keeps public ones', () => {
     const plugin = clientEnvFilterPlugin({
@@ -504,6 +512,33 @@ describe('clientEnvFilterPlugin', () => {
       'Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET.',
     );
     expect(warnings[0]).toContain('or when the schema does not declare it');
+  });
+
+  it("keeps Vite's own keys and follows envPrefix", () => {
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: {
+        config: {
+          MODE: { isSensitive: true },
+          PROD: { isSensitive: true },
+          BASE_URL: { isSensitive: true },
+          VITE_TOKEN: { isSensitive: true },
+          APP_TOKEN: { isSensitive: true },
+        },
+      },
+    } as never);
+    const warnings: Array<string> = [];
+    const logger = { warn: (message: string) => warnings.push(message) };
+    const env = { ...VITE_ENV };
+    (plugin.configResolved as (config: unknown) => void)({ env, logger });
+    expect(env).toEqual({ MODE: 'production', PROD: true, BASE_URL: '/', APP_TOKEN: 'a' });
+    const custom = { ...VITE_ENV };
+    (plugin.configResolved as (config: unknown) => void)({
+      env: custom,
+      envPrefix: ['VITE_', 'APP_'],
+      logger,
+    });
+    expect(custom).toEqual({ MODE: 'production', PROD: true, BASE_URL: '/' });
+    expect(warnings.at(-1)).toContain('import.meta.env: VITE_TOKEN, APP_TOKEN.');
   });
 
   it('stays quiet when no sensitive key reached the client env', () => {

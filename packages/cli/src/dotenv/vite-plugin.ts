@@ -390,15 +390,21 @@ export function validationGuardPlugin(
  * browser. A value that only varlock knows, such as a decrypted or
  * secret-manager value, would then reach client code in `vp dev`. The keys are
  * removed in `configResolved`, after the integration has loaded the schema
- * and before Vite builds `import.meta.env`.
+ * and before Vite builds `import.meta.env`. Only keys with an env prefix are
+ * candidates: `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` come from Vite,
+ * even when the schema declares an item of that name.
  */
 export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
   return {
     name: 'vite-plus:dotenv-client-env',
     configResolved(config) {
       const items = state.varlockLoadedEnv?.config ?? {};
+      const prefixes = [config.envPrefix ?? 'VITE_'].flat();
       const removed = Object.keys(items).filter(
-        (key) => items[key]?.isSensitive && Object.hasOwn(config.env, key),
+        (key) =>
+          items[key]?.isSensitive &&
+          Object.hasOwn(config.env, key) &&
+          prefixes.some((prefix) => key.startsWith(prefix)),
       );
       for (const key of removed) {
         delete config.env[key];
