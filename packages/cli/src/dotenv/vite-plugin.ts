@@ -87,18 +87,17 @@ async function importVarlockIntegration(schemaRoot: string): Promise<VarlockInte
   }
 }
 
+/** One `defineConfig` call's dotenv plugins, and the schema root they load. */
+interface DotenvGroup {
+  schemaRoot: string;
+}
+
 /**
  * The dotenv plugin group that owns each config resolution. Vite passes the
  * same `ConfigEnv` object to every plugin's `apply` during one resolution, so
  * the first group claims it and later copies stay out. Copies appear when
  * configs compose, for example `mergeConfig(defineConfig(a), defineConfig(b))`.
  */
-/** One `defineConfig` call's dotenv plugins, and the schema root they load. */
-interface DotenvGroup {
-  schemaRoot: string;
-  ssrInjectMode?: DotenvOptions['ssrInjectMode'];
-}
-
 const resolutionOwners = new WeakMap<ConfigEnv, DotenvGroup>();
 
 function schemaConflict(first: string, second: string): Error {
@@ -166,6 +165,8 @@ interface GateOptions {
   enabled?: (options: DotenvOptions) => boolean;
   /** Claim the process-wide schema root when the plugin applies. */
   claimProcess?: boolean;
+  /** Called with the merged dotenv options when the plugin applies. */
+  onApply?: (options: DotenvOptions) => void;
 }
 
 /**
@@ -176,7 +177,7 @@ interface GateOptions {
 export function gateDotenvPlugin(
   plugin: Plugin,
   group: DotenvGroup,
-  { enabled = () => true, claimProcess = false }: GateOptions = {},
+  { enabled = () => true, claimProcess = false, onApply }: GateOptions = {},
 ): Plugin {
   const original = plugin.apply;
   plugin.apply = (config, env) => {
@@ -187,6 +188,7 @@ export function gateDotenvPlugin(
     if (claimProcess) {
       claimIntegration(group.schemaRoot);
     }
+    onApply?.(options);
     if (typeof original === 'function') {
       return original(config, env);
     }
@@ -206,7 +208,7 @@ export function scanFailureMessage(
     return `\`varlock scan\` on ${target} was stopped by ${result.signal}.`;
   }
   if (result.status !== 0) {
-    return `\`varlock scan\` failed on ${target}: it found sensitive values from the env config, or it could not load the config. See its output above. To skip this check, set \`dotenv.scanBuildOutput: false\` in vite.config.ts.`;
+    return `\`varlock scan\` failed on ${target}: it found sensitive values from the env config, or it could not load the config. See its output above. If a reported value is not a secret, such as a host name, mark its item \`@public\` in ${DOTENV_SCHEMA_FILE}. To skip this check, set \`dotenv.scanBuildOutput: false\` in vite.config.ts.`;
   }
   return undefined;
 }
@@ -267,11 +269,18 @@ function loadedValue(state: VarlockLoadState, variable: string): string | undefi
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : undefined;
 }
 
+/** The name of the main plugin of `@varlock/vite-integration`. */
+const VARLOCK_INTEGRATION_PLUGIN = 'inject-varlock-config';
+
 /**
- * Stop `vp test` and `vp preview` when the env config is invalid. Vite
- * resolves both with `command: 'serve'`, and for `serve` the integration only
- * installs a dev-server error page instead of exiting. Preview never calls
- * `configureServer`, and tests that never read the invalid value would pass.
+ * Stop `vp test` when the env config is invalid, and warn in `vp preview`.
+ * Vite resolves both with `command: 'serve'`, and for `serve` the integration
+ * only installs a dev-server error page instead of exiting. Tests that never
+ * read the invalid value would pass. Preview never calls `configureServer`;
+ * it serves the build output, so it starts with a warning.
+ *
+ * Also warn when the config adds `varlockVitePlugin()` itself, so the
+ * integration runs twice.
  *
  * Also warn when varlock and Vite load the env files of different
  * environments: varlock picks `.env.[env]` files from its `@currentEnv`
@@ -288,7 +297,7 @@ export function validationGuardPlugin(
   schemaRoot: string,
   userEnv: () => NodeJS.ProcessEnv = () => process.env,
 ): Plugin {
-  let blocked: 'tests' | 'preview' | undefined;
+  let invalidEnv: 'fail-tests' | 'warn-preview' | undefined;
   let modeCommand: Pick<ModeCheck, 'mode' | 'defaultMode' | 'command'> | undefined;
   return {
     name: 'vite-plus:dotenv-validation',
@@ -299,13 +308,13 @@ export function validationGuardPlugin(
         // the integration's error page instead.
         const vitest = command === 'serve' && config.environments?.['__vitest__'] !== undefined;
         if (isPreview) {
-          blocked = 'preview';
+          invalidEnv = 'warn-preview';
           modeCommand = { mode, defaultMode: 'production', command: 'preview' };
         } else if (vitest) {
-          blocked = 'tests';
+          invalidEnv = 'fail-tests';
           modeCommand = { mode, defaultMode: 'test', command: 'test' };
         } else {
-          blocked = undefined;
+          invalidEnv = undefined;
           modeCommand =
             command === 'build'
               ? { mode, defaultMode: 'production', command: 'build' }
@@ -314,11 +323,30 @@ export function validationGuardPlugin(
       },
     },
     configResolved(config) {
+      // Like Vite, timestamp only the logs of a server, not build output.
+      const timestamp = config.command === 'serve';
       const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
-      if (blocked && (state.varlockLastError !== undefined || loaded?.errors)) {
-        const outcome = blocked === 'tests' ? 'the tests did not run' : 'the preview did not start';
-        throw new Error(
-          `The env config failed validation, so ${outcome}. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.`,
+      if (invalidEnv && (state.varlockLastError !== undefined || loaded?.errors)) {
+        if (invalidEnv === 'fail-tests') {
+          const error = new Error(
+            'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
+          );
+          // The frames point into Vite's plugin runner, not at the cause.
+          error.stack = `${error.name}: ${error.message}`;
+          throw error;
+        }
+        config.logger.warn(
+          'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+          { timestamp },
+        );
+      }
+      const integrations = (config.plugins ?? []).filter(
+        (plugin) => plugin.name === VARLOCK_INTEGRATION_PLUGIN,
+      ).length;
+      if (integrations > 1) {
+        config.logger.warn(
+          'The config adds varlockVitePlugin(), and Vite+ adds the varlock integration too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it), or set `dotenv: { schema: false }` to keep only yours.',
+          { timestamp },
         );
       }
       if (modeCommand === undefined) {
@@ -343,8 +371,7 @@ export function validationGuardPlugin(
           ),
       });
       if (warning !== undefined) {
-        // Like Vite, timestamp only the logs of a server, not build output.
-        config.logger.warn(warning, { timestamp: config.command === 'serve' });
+        config.logger.warn(warning, { timestamp });
       }
     },
   };
@@ -418,14 +445,21 @@ async function loadDotenvPlugins(
   // root it loaded. Vitest projects change `root` in ways `defineConfig` cannot
   // see, and a reload would replace the env of every project, so the
   // integration stays on the root where the schema was detected.
-  const varlockPlugins = flattenPlugins(
-    integration.varlockVitePlugin({
-      rootDir: group.schemaRoot,
-      ssrInjectMode: group.ssrInjectMode,
-    }),
-  );
+  // The integration reads `ssrInjectMode` when it builds the SSR init code, so
+  // the option follows the merged config, which `apply` receives.
+  const pluginOptions: NonNullable<Parameters<VarlockIntegration['varlockVitePlugin']>[0]> = {
+    rootDir: group.schemaRoot,
+  };
+  const varlockPlugins = flattenPlugins(integration.varlockVitePlugin(pluginOptions));
   const shared = [
-    ...varlockPlugins.map((plugin) => gateDotenvPlugin(plugin, group, { claimProcess: true })),
+    ...varlockPlugins.map((plugin) =>
+      gateDotenvPlugin(plugin, group, {
+        claimProcess: true,
+        onApply: (options) => {
+          pluginOptions.ssrInjectMode = options.ssrInjectMode;
+        },
+      }),
+    ),
     gateDotenvPlugin(clientEnvFilterPlugin(integration), group),
   ];
   if (role === 'follower') {
@@ -529,7 +563,7 @@ export function dotenvPlugins(config: UserConfig): Array<PluginOption> {
       ? [requireSchemaPlugin(path.resolve(config.root ?? process.cwd()))]
       : [];
   }
-  return [lazyDotenvEntry({ schemaRoot, ssrInjectMode: config.dotenv?.ssrInjectMode }, 'root')];
+  return [lazyDotenvEntry({ schemaRoot }, 'root')];
 }
 
 /**
@@ -546,7 +580,5 @@ export function dotenvProjectPlugins(
     return [];
   }
   const schemaRoot = enclosingSchemaRoot ?? integrationOwner();
-  return schemaRoot === undefined
-    ? []
-    : [lazyDotenvEntry({ schemaRoot, ssrInjectMode: config.dotenv?.ssrInjectMode }, 'follower')];
+  return schemaRoot === undefined ? [] : [lazyDotenvEntry({ schemaRoot }, 'follower')];
 }
