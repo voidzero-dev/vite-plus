@@ -34,6 +34,7 @@ export interface MigrationReport {
   frameworkShimAdded: boolean;
   packageManagerBootstrapConfigured: boolean;
   vitePeerDependencyRuleRemoved: boolean;
+  vitestPeerDependencyRuleRemoved: boolean;
   dependencyUpgrades: Array<DependencyVersionChange>;
   warnings: Array<string>;
   manualSteps: Array<string>;
@@ -64,6 +65,7 @@ export function createMigrationReport(): MigrationReport {
     frameworkShimAdded: false,
     packageManagerBootstrapConfigured: false,
     vitePeerDependencyRuleRemoved: false,
+    vitestPeerDependencyRuleRemoved: false,
     dependencyUpgrades: [],
     warnings: [],
     manualSteps: [],

@@ -56,7 +56,7 @@ import {
   setDirectViteEdge,
   pnpmPeerDependencyRuleKeys,
   takePnpmWorkspaceSettings,
-  trackVitePeerDependencyRuleRemoval,
+  trackPeerDependencyRuleRemoval,
   vitestEcosystemCatalogReferencesPending,
   workspaceUsesVitestDirectly,
   workspaceUsesWebdriverio,
@@ -982,7 +982,7 @@ export function ensureVitePlusBootstrap(
   if (!fs.existsSync(packageJsonPath)) {
     return result;
   }
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
     workspaceInfo.packageManager,
     report,
@@ -1284,7 +1284,7 @@ export function ensureVitePlusBootstrap(
   if (result.changed && report) {
     report.packageManagerBootstrapConfigured = true;
   }
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
   return result;
 }
 
