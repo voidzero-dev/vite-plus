@@ -10,7 +10,7 @@ The `create` command is the fastest way to start with Vite+. It can be used in a
 - Create a new standalone application or library
 - Add a new app or library inside an existing project
 
-This command supports built-in templates, community templates, and remote templates from GitHub, or from public GitLab and Bitbucket repositories.
+This command supports built-in templates, community templates, and remote templates from GitHub, GitLab.com, and Bitbucket Cloud.
 
 ## Usage
 
@@ -70,7 +70,7 @@ Vite+ ships with these built-in templates:
 - Use shorthand templates like `vite`, `@tanstack/start`, `svelte`, `next-app`, `nuxt`, `react-router`, and `vue`
 - Use full package names like `create-vite` or `create-next-app`
 - Use local monorepo templates declared in [`create.templates`](#code-generators) (for example an internal component or service generator)
-- Use remote templates from GitHub (`github:user/repo`), or from public GitLab (`gitlab:group/repo`, or `gitlab://gitlab.example.com/group/repo` for a self-hosted instance) and Bitbucket (`bitbucket:workspace/repo`) repositories
+- Use remote templates from GitHub (`github:user/repo`), public GitLab.com repositories (`gitlab:group/repo`), and public Bitbucket Cloud repositories (`bitbucket:workspace/repo`)
 
 Run `vp create --list` to see the built-in templates and the common shorthand templates Vite+ recognizes.
 
@@ -149,8 +149,8 @@ vp create github:user/repo
 vp create https://github.com/user/template-repo
 vp create gitlab:group/repo
 vp create https://gitlab.com/group/subgroup/repo
-vp create gitlab://gitlab.example.com/group/repo
 vp create bitbucket:workspace/repo
+vp create https://bitbucket.org/workspace/repo
 ```
 
 ## Code Generators
@@ -291,7 +291,7 @@ There are two common layouts. Pick the one that matches the org's template count
 └── README.md
 ```
 
-**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts its templates on GitHub, or in public GitLab or Bitbucket repositories), `@org/create` stays a thin index.
+**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts its templates on GitHub, GitLab.com, or Bitbucket Cloud), `@org/create` stays a thin index.
 
 ```
 @your-org/create/
@@ -336,12 +336,12 @@ The manifest lives at `createConfig.templates` in `@org/create`'s `package.json`
 
 Each entry supports:
 
-| Field         | Required | Notes                                                                                                                                                                                                                                                                 |
-| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                                                         |
-| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                                                             |
-| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub repository, a public GitLab or Bitbucket repository, a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
-| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                                                 |
+| Field         | Required | Notes                                                                                                                                                                                                                                                                           |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                                                                   |
+| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                                                                       |
+| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub repository, a public GitLab.com or Bitbucket Cloud repository, a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
+| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                                                           |
 
 An invalid manifest is a hard error, not a silent fall-through — a maintainer who shipped a manifest should hear about the offending field, e.g. `@your-org/create: createConfig.templates[2].template must be a non-empty string`.
 

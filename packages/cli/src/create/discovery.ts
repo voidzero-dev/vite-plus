@@ -9,14 +9,13 @@ import { isRelativePath } from './org-manifest.ts';
 import type { TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
-// GitLab and Bitbucket sources must keep their host when passed to degit, which defaults to GitHub.
-// `gitlab://<host>/` selects a self-hosted GitLab instance.
-const HOSTED_DEGIT_SOURCE =
-  /^(?:gitlab:|bitbucket:|gitlab:\/\/[^/#]+\/|https:\/\/(?:gitlab\.com|bitbucket\.org)\/)[^/#]+\/[^/#]+/;
-
 export function getDegitSource(url: string): string | null {
-  if (HOSTED_DEGIT_SOURCE.test(url)) {
+  // Keep the host for degit, which defaults to GitHub.
+  if (/^(?:gitlab|bitbucket):[^/#]+\/[^/#]+/.test(url)) {
     return url;
+  }
+  if (/^(?:https:\/\/)?(?:gitlab\.com|bitbucket\.org)\/[^/#]+\/[^/#]+/.test(url)) {
+    return url.startsWith('https://') ? url : `https://${url}`;
   }
 
   // github:user/repo → user/repo
@@ -43,21 +42,11 @@ export function inferRemoteRepoName(templateName: string): string | null {
     return null;
   }
 
-  let repoPath = degitPath.split('#', 1)[0];
-  const url = URL.parse(degitPath);
-  if (url?.host) {
-    // Drop the revision selector in browser URLs, keeping any template subdirectory.
-    const pathname = url.pathname.replaceAll(/%2f/gi, '/');
-    repoPath =
-      url.protocol === 'https:' && url.hostname === 'bitbucket.org'
-        ? pathname.replace(/^(\/[^/]+\/[^/]+)\/src\/[^/]+/, '$1')
-        : pathname.replace(/\/-\/(?:tree|blob)\/[^/]+/, '');
-  }
-  const repoName = repoPath
+  const pathWithoutRef = degitPath
+    .split(/[?#]/, 1)[0]
     .replace(/\/+$/, '')
-    .split('/')
-    .pop()
-    ?.replace(/\.git$/, '');
+    .replace(/\.git$/, '');
+  const repoName = pathWithoutRef.split('/').pop();
   return repoName || null;
 }
 
