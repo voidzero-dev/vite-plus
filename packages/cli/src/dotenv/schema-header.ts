@@ -5,6 +5,8 @@
 const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
 const BLANK_LINE = /^[ \t]*\r?$/;
 const TS_TYPES_DECORATOR = /@generateTsTypes\(([^()]*)\)/;
+// The deprecated form of `@generateTsTypes(...)`, which varlock still supports.
+const LEGACY_TS_TYPES_DECORATOR = /@generateTypes\(([^()]*\blang\s*=\s*(?:'ts'|"ts"|ts\b)[^()]*)\)/;
 const PUBLIC_BY_DEFAULT = /@defaultSensitive=false\b/;
 const CURRENT_ENV_DECORATOR = /@currentEnv=\$([A-Za-z_]\w*)\b/;
 const ANY_CURRENT_ENV_DECORATOR = /@(?:currentEnv|envFlag)\b/;
@@ -111,26 +113,40 @@ export function removeExamplePlaceholder(schema: string): string {
 
 const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s)]+))/;
 
-/** The file that `@generateTsTypes(path=...)` in the header writes, if any. */
+/** The decorator in `header` that generates TypeScript types, preferring the current form. */
+function tsTypesDecorator(header: string): RegExp | undefined {
+  return [TS_TYPES_DECORATOR, LEGACY_TS_TYPES_DECORATOR].find((decorator) =>
+    decorator.test(header),
+  );
+}
+
+/**
+ * The file that `@generateTsTypes(path=...)`, or the deprecated
+ * `@generateTypes(lang=ts, path=...)`, in the header writes, if any.
+ */
 export function typesFilePath(schema: string): string | undefined {
   const header = schemaHeader(schema);
-  const args = header === undefined ? undefined : TS_TYPES_DECORATOR.exec(header)?.[1];
+  if (header === undefined) {
+    return undefined;
+  }
+  const args = tsTypesDecorator(header)?.exec(header)?.[1];
   const match = args === undefined ? undefined : TYPES_PATH_ARGUMENT.exec(args);
   return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
 }
 
-/** `schema` with the `path` of `@generateTsTypes(...)` in the header set to `file`. */
+/** `schema` with the `path` of the types decorator in the header set to `file`. */
 export function setTypesFilePath(schema: string, file: string): string {
   const header = schemaHeader(schema);
-  if (header === undefined) {
+  const decorator = header === undefined ? undefined : tsTypesDecorator(header);
+  if (header === undefined || decorator === undefined) {
     return schema;
   }
-  const updated = header.replace(TS_TYPES_DECORATOR, (_decorator, args: string) => {
+  const updated = header.replace(decorator, (match, args: string) => {
     // The match starts with the separator before `path`, which stays.
     const withPath = args.replace(TYPES_PATH_ARGUMENT, (argument) =>
       argument.replace(/path\s*=[\s\S]*$/, `path=${file}`),
     );
-    return `@generateTsTypes(${withPath})`;
+    return `${match.slice(0, match.indexOf('(') + 1)}${withPath})`;
   });
   return updated + schema.slice(header.length);
 }
@@ -142,7 +158,16 @@ export function isPublicByDefault(schema: string): boolean {
 }
 
 // Env files that are not the values of one environment.
-const NOT_ENVIRONMENTS = new Set(['schema', 'local', 'example', 'sample', 'default', 'defaults']);
+const NOT_ENVIRONMENTS = new Set([
+  'schema',
+  'local',
+  'example',
+  'sample',
+  'template',
+  'dist',
+  'default',
+  'defaults',
+]);
 
 /**
  * The environments that have their own env files among `fileNames`, as
@@ -269,7 +294,7 @@ export function modeMismatchWarning(check: ModeCheck): string | undefined {
     if (check.hasCurrentEnv || !check.envFileExists(mode)) {
       return undefined;
     }
-    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` and an \`APP_ENV\` item to the .env.schema header, and run \`APP_ENV=${mode} ${commandLine}\`.`;
+    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and an \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`.`;
   }
   if (value === mode || check.setInEnvironment) {
     return undefined;

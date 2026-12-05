@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { addConfigProperty, configObjects } from '../config-edit.ts';
+import { addConfigProperty, parseConfig, stringLiteral } from '../config-edit.ts';
 
 function add(source: string) {
   return addConfigProperty('vite.config.ts', source, 'dotenv', "{ ssrInjectMode: 'auto-load' }");
+}
+
+function quote(source: string) {
+  return parseConfig('vite.config.ts', source).quote;
 }
 
 describe('addConfigProperty', () => {
@@ -52,9 +56,38 @@ describe('addConfigProperty', () => {
     ).toBeUndefined();
   });
 
+  it('keeps comments with the property they describe', () => {
+    expect(
+      add(
+        "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  // React support\n  plugins: [],\n});\n",
+      ),
+    ).toBe(
+      "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  dotenv: { ssrInjectMode: 'auto-load' },\n  // React support\n  plugins: [],\n});\n",
+    );
+  });
+});
+
+describe('parseConfig', () => {
   it('does not take nested objects for the config', () => {
     expect(
-      configObjects('vite.config.ts', 'export default { server: { proxy: {} } };\n'),
+      parseConfig('vite.config.ts', 'export default { server: { proxy: {} } };\n').objects,
     ).toHaveLength(1);
+  });
+
+  it('takes the quote of the first string, or double quotes', () => {
+    expect(quote("import { defineConfig } from 'vite-plus';\nexport default {};\n")).toBe("'");
+    expect(quote('const { defineConfig } = require("vite-plus");\nmodule.exports = {};\n')).toBe(
+      '"',
+    );
+    expect(quote("export default { server: { host: 'localhost' } };\n")).toBe("'");
+    expect(quote('export default { server: { port: 3000 } };\n')).toBe('"');
+  });
+});
+
+describe('stringLiteral', () => {
+  it('escapes the quote and backslashes', () => {
+    expect(stringLiteral('env.d.ts', '"')).toBe('"env.d.ts"');
+    expect(stringLiteral("it's", "'")).toBe(String.raw`'it\'s'`);
+    expect(stringLiteral(String.raw`a\b`, '"')).toBe(String.raw`"a\\b"`);
   });
 });
