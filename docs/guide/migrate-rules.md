@@ -436,7 +436,7 @@ The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). W
 - Removes the `@varlock/vite-integration` dependency when no source file imports it.
 - Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports. When the project's range allows older versions, such as `^1.10.0`, migration keeps it and warns, with the `vp add` command that updates it.
 
-`.env.schema` stays unchanged, so the project loads the same values as before, and code that imports `varlock/env` keeps working. To add the types file to the tsconfig and to the formatter ignores, run `vp dotenv init`, which leaves an existing schema unchanged.
+`.env.schema` stays unchanged, so the project loads the same values as before, and code that imports `varlock/env` keeps working. To add the types file to the tsconfig and to the formatter ignores, run `vp dotenv init`, which leaves an existing schema unchanged. The migration summary names this command.
 
 ## Continuous Integration Rules
 
