@@ -381,6 +381,7 @@
     "@voidzero-dev/vite-plus-prompts": "workspace:*",
     "@voidzero-dev/vite-task-client": "0.2.0",
     "bingo": "catalog:",
+    "bingo-fs": "catalog:",
     "cac": "catalog:",
     "cross-spawn": "catalog:",
     "detect-indent": "catalog:",

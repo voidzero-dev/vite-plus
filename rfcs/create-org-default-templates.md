@@ -423,7 +423,9 @@ shorthand-expanded).
   `template` through the existing `discoverTemplate` path. A workspace
   package name or a relative `./path` runs that package's `bin`; if it
   carries a `bingo` dependency, `--skip-requests` is appended (execution
-  hint only).
+  hint only). Interactive runs also get `--mode setup`, and
+  `vp create <name> --transition` re-applies the entry to an existing
+  package ([RFC: Re-apply Generators](./create-transition.md)).
 - An entry whose `template` resolves to a local package without a `bin`
   fails with a clear error instead of falling through to an unrelated
   `create-<name>` npm package.

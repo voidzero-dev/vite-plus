@@ -16,7 +16,7 @@ Arguments:
   [TEMPLATE_OPTIONS]...  Arguments passed to the template without changes
 
 Options:
-  --directory <DIR>                      Target directory for the generated project
+  --directory <DIR>                      Target directory (with --transition: the package to update)
   --agent <NAME>                         Write coding agent instructions to AGENTS.md, CLAUDE.md, etc.
   --no-agent                             Skip writing coding agent instructions
   --editor <NAME>                        Write editor config files for the specified editor
@@ -31,6 +31,8 @@ Options:
   --interactive                          Enable interactive prompts
   --no-interactive                       Run in non-interactive mode
   --list                                 List all available templates
+  --transition                           Re-apply a Bingo generator to an existing project
+  --allow-dirty                          Allow --transition with uncommitted changes
   -h, --help                             Show this help message
 
 Examples:
@@ -40,6 +42,7 @@ Examples:
   vp create vite:monorepo                        # Create a Vite+ monorepo
   vp create github:user/repo                     # Use a GitHub template
   vp create @your-org                            # Open an org template picker
+  vp create my-generator --transition            # Re-apply a generator here
 
 Documentation: https://viteplus.dev/guide/create
 ```

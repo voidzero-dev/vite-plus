@@ -3860,6 +3860,8 @@ export interface CreateArgs {
   verbose?: boolean;
   interactive?: boolean;
   list?: boolean;
+  transition?: boolean;
+  allowDirty?: boolean;
   templateArgs: Array<string>;
 }
 
