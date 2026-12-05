@@ -91,7 +91,7 @@ jobs:
           cache: false
 
       - name: Build static docs
-        run: vp run build:cloudflare
+        run: vp run build
         working-directory: docs
         env:
           # Use the PR's stable alias for absolute links and piped installers.
