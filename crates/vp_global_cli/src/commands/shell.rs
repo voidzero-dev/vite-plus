@@ -224,9 +224,12 @@ impl ShellProfile {
     /// command on it names the env file, as in
     /// `[ -f "$HOME"/.vite-plus/env ] && . "$HOME"/.vite-plus/env`. Block words
     /// such as `if`, `then` and `fi` can be on the line when the block opens and
-    /// closes on it. A line that continues a command from the line before or onto
-    /// the next line does not qualify. A command that reads a variable from an
-    /// earlier line, such as `. "$vp_env"`, does not qualify.
+    /// closes on it. These lines do not qualify:
+    /// - a line in a block that an earlier line opens, because the line can be
+    ///   the only command in the block;
+    /// - a line that continues a command from an earlier line or onto the next
+    ///   line, also across blank and comment lines after `&&`, `||` or `|`;
+    /// - a command that reads a variable from an earlier line, such as `. "$vp_env"`.
     pub(crate) fn env_source_lines(
         &self,
         content: &str,
@@ -236,13 +239,29 @@ impl ShellProfile {
         let env_file = env_dir.join(self.env_file).display().to_string();
         let home = home.display().to_string();
         let shell = self.shell();
+        let variables = FxHashMap::from_iter([("HOME".to_owned(), vec![home.clone()])]);
+        // Whether an earlier line continues its command on this line.
         let mut continued = false;
+        // The blocks that earlier lines opened and did not close.
+        let mut blocks = 0;
         let mut indexes = Vec::new();
         for (index, line) in content.lines().enumerate() {
-            let continues = continues_on_next_line(line, shell);
-            if !continued && !continues && line_only_sources_env(line, shell, &env_file, &home) {
+            let tokens = split_shell_words(&vt_str::format!("{line}\n"), shell);
+            // A blank or comment line keeps a pending `&&`, `||` or `|`.
+            if matches!(tokens.as_slice(), [ShellToken::Operator('\n')]) {
+                continue;
+            }
+            let continues = !matches!(tokens.last(), Some(ShellToken::Operator('\n')));
+            let scan = ProfileLine::scan(&tokens, shell, blocks, &env_file, &variables);
+            if blocks == 0
+                && !continued
+                && !continues
+                && scan.only_env_file
+                && profile_sources_env(line, shell, &env_file, &home)
+            {
                 indexes.push(index);
             }
+            blocks = scan.blocks;
             continued = continues;
         }
         indexes
@@ -287,62 +306,105 @@ fn profile_sources_env(content: &str, shell: Shell, env_file: &str, home: &str) 
     scan.sources(split_shell_words(content, shell), env_file)
 }
 
-/// Whether the command on `line` continues on the next line, after a trailing
-/// backslash, `&&`, `||` or `|`.
-fn continues_on_next_line(line: &str, shell: Shell) -> bool {
-    let tokens = split_shell_words(&vt_str::format!("{line}\n"), shell);
-    !matches!(tokens.last(), Some(ShellToken::Operator('\n')))
+/// The blocks and commands of one profile line.
+struct ProfileLine {
+    /// The blocks that are open after the line.
+    blocks: usize,
+    /// Each command on the line names the env file, and each block word on it
+    /// belongs to a block that opens and closes on the line.
+    only_env_file: bool,
 }
 
-/// Whether `line` sources `env_file` on its own, and each other command on it
-/// names `env_file` or holds only block words that open and close on the line.
-fn line_only_sources_env(line: &str, shell: Shell, env_file: &str, home: &str) -> bool {
-    if !profile_sources_env(line, shell, env_file, home) {
-        return false;
-    }
-    let variables = FxHashMap::from_iter([("HOME".to_owned(), vec![home.to_owned()])]);
-    // The blocks that the line opened and did not close yet.
-    let mut blocks = 0_usize;
-    let mut command_start = true;
-    // Whether the current command has words other than block words, and
-    // whether one of these words is `env_file`.
-    let mut has_words = false;
-    let mut names_env_file = false;
-    for token in split_shell_words(line, shell) {
-        let word = match token {
-            ShellToken::Word(word) => word,
-            ShellToken::Operator(_) => {
-                if has_words && !names_env_file {
-                    return false;
-                }
-                command_start = true;
-                has_words = false;
-                names_env_file = false;
-                continue;
-            }
-        };
-        if command_start {
-            match word.plain_text().unwrap_or_default() {
-                "if" | "case" | "for" | "select" | "while" | "until" | "{" | "begin" => {
-                    blocks += 1;
+impl ProfileLine {
+    /// Scan the `tokens` of one line, with `blocks` open before it.
+    fn scan(
+        tokens: &[ShellToken],
+        shell: Shell,
+        blocks: usize,
+        env_file: &str,
+        variables: &FxHashMap<String, Vec<String>>,
+    ) -> Self {
+        let mut line = Self { blocks, only_env_file: true };
+        // The blocks that this line opened and did not close.
+        let mut own_blocks = 0_usize;
+        let mut command_start = true;
+        let mut previous = "";
+        // Whether the current command has words other than block words and
+        // command prefixes, and whether one of these words is `env_file`.
+        let mut has_words = false;
+        let mut names_env_file = false;
+        for token in tokens {
+            let word = match token {
+                ShellToken::Word(word) => word,
+                ShellToken::Operator(_) => {
+                    line.only_env_file &= names_env_file || !has_words;
+                    command_start = true;
+                    has_words = false;
+                    names_env_file = false;
                     continue;
                 }
-                "fi" | "esac" | "done" | "}" | "end" => {
-                    let Some(open) = blocks.checked_sub(1) else {
-                        return false;
-                    };
-                    blocks = open;
-                    continue;
+            };
+            let text = word.plain_text().unwrap_or_default();
+            match block_word(shell, text, command_start, previous) {
+                Some(BlockWord::Open) => {
+                    line.blocks += 1;
+                    own_blocks += 1;
                 }
-                "then" | "elif" | "else" | "do" if blocks == 0 => return false,
-                text if COMMAND_PREFIXES.contains(&text) => continue,
-                _ => command_start = false,
+                Some(BlockWord::Close) => {
+                    line.blocks = line.blocks.saturating_sub(1);
+                    match own_blocks.checked_sub(1) {
+                        Some(open) => own_blocks = open,
+                        None => line.only_env_file = false,
+                    }
+                }
+                Some(BlockWord::Inside) => line.only_env_file &= own_blocks > 0,
+                None if command_start && COMMAND_PREFIXES.contains(&text) => {}
+                None => {
+                    command_start = false;
+                    has_words = true;
+                    names_env_file |=
+                        word.expand(variables).iter().any(|value| same_path(value, env_file));
+                }
             }
+            previous = text;
         }
-        has_words = true;
-        names_env_file |= word.expand(&variables).iter().any(|value| same_path(value, env_file));
+        line.only_env_file &= (names_env_file || !has_words) && own_blocks == 0;
+        line
     }
-    (names_env_file || !has_words) && blocks == 0
+}
+
+/// How a word changes the open blocks.
+#[derive(Clone, Copy)]
+enum BlockWord {
+    /// `if`, `{`, or Fish `begin`.
+    Open,
+    /// `fi`, `}`, or Fish `end`.
+    Close,
+    /// `then`, `else` or `do`, which belong in an open block.
+    Inside,
+}
+
+/// The block word that `text` is in `shell`, after the word `previous`.
+fn block_word(shell: Shell, text: &str, command_start: bool, previous: &str) -> Option<BlockWord> {
+    match (shell, text) {
+        // Nushell blocks are braces, in any position.
+        (Shell::NuShell, "{") => Some(BlockWord::Open),
+        (Shell::NuShell, "}") => Some(BlockWord::Close),
+        (Shell::NuShell, _) => None,
+        _ if !command_start => None,
+        // Fish `else if` continues the open `if`.
+        (Shell::Fish, "if") if previous == "else" => Some(BlockWord::Inside),
+        (Shell::Fish, "if" | "for" | "while" | "switch" | "function" | "begin") => {
+            Some(BlockWord::Open)
+        }
+        (Shell::Fish, "end") => Some(BlockWord::Close),
+        (Shell::Fish, "else" | "case") => Some(BlockWord::Inside),
+        (Shell::Fish, _) => None,
+        (_, "if" | "case" | "for" | "select" | "while" | "until" | "{") => Some(BlockWord::Open),
+        (_, "fi" | "esac" | "done" | "}") => Some(BlockWord::Close),
+        (_, "then" | "elif" | "else" | "do") => Some(BlockWord::Inside),
+        _ => None,
+    }
 }
 
 /// The most values that one word or variable keeps, so that a profile cannot
@@ -579,9 +641,20 @@ fn split_shell_words(content: &str, shell: Shell) -> Vec<ShellToken> {
     let mut tokens = Vec::new();
     let mut word = ShellWord::default();
     let mut chars = content.chars().peekable();
+    let mut previous = None;
     while let Some(character) = chars.next() {
         match character {
             ' ' | '\t' | '\r' | '<' | '>' => finish_word(&mut tokens, &mut word),
+            // `>&`, `<&` and `&>` redirect file descriptors, and POSIX `>|`
+            // overrides `noclobber`. These do not end the command.
+            '&' if shell != Shell::NuShell
+                && (matches!(previous, Some('<' | '>')) || chars.peek() == Some(&'>')) =>
+            {
+                finish_word(&mut tokens, &mut word);
+            }
+            '|' if shell == Shell::Posix && previous == Some('>') => {
+                finish_word(&mut tokens, &mut word);
+            }
             ';' | '&' | '|' | '(' | ')' => {
                 finish_word(&mut tokens, &mut word);
                 tokens.push(ShellToken::Operator(character));
@@ -657,6 +730,7 @@ fn split_shell_words(content: &str, shell: Shell) -> Vec<ShellToken> {
             }
             _ => word.push(character),
         }
+        previous = Some(character);
     }
     finish_word(&mut tokens, &mut word);
     tokens
