@@ -5,21 +5,9 @@
 const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
 const BLANK_LINE = /^[ \t]*\r?$/;
 const TS_TYPES_DECORATOR = /@generateTsTypes\(([^()]*)\)/;
-const VITE_PLUS_PLUGIN_DECORATOR = /@plugin\(\s*vite-plus\s*\)/;
 const PUBLIC_BY_DEFAULT = /@defaultSensitive=false\b/;
 const CURRENT_ENV_DECORATOR = /@currentEnv=\$([A-Za-z_]\w*)\b/;
 const ANY_CURRENT_ENV_DECORATOR = /@(?:currentEnv|envFlag)\b/;
-const VITE_MODE_CALL = /\bviteMode\(\s*\)/;
-
-/** The variable through which `vp` passes the Vite mode to varlock. */
-export const VITE_MODE_ENV = 'VP_VITE_MODE';
-/** The name of the resolver function that reads `VITE_MODE_ENV` in the schema. */
-export const VITE_MODE_FUNCTION = 'viteMode';
-
-/** The environment variable that `vp dotenv init` adds. */
-const MODE_ENVIRONMENT_VARIABLE = 'APP_ENV';
-/** `.env.<name>` files that do not hold the values of an environment. */
-const NOT_ENVIRONMENTS = new Set(['schema', 'local', 'example', 'sample', 'template', 'defaults']);
 
 interface HeaderRange {
   /** The end of the last comment line in the last header block. */
@@ -79,36 +67,10 @@ function schemaHeader(schema: string): string | undefined {
 }
 
 /**
- * Replace `@generateTsTypes(...)` in the header with `@plugin(vite-plus)
- * @generateVitePlusTypes(...)` and the same options, so that the generated
- * types also apply to `ENV` from `vite-plus/dotenv`. `defaultImportMetaEnv`
- * sets `importMetaEnv` when the options do not. A schema without a header
- * stays unchanged.
- */
-export function adoptVitePlusTypeGenerator(schema: string, defaultImportMetaEnv?: string): string {
-  const header = schemaHeader(schema);
-  if (header === undefined) {
-    return schema;
-  }
-  const rewritten = header.replace(TS_TYPES_DECORATOR, (_match, args: string) => {
-    const options = args.trim() ? args : '';
-    const withImportMeta =
-      defaultImportMetaEnv === undefined || /\bimportMetaEnv\s*=/.test(options)
-        ? options
-        : [options, `importMetaEnv=${defaultImportMetaEnv}`].filter(Boolean).join(', ');
-    const pluginDecorator = VITE_PLUS_PLUGIN_DECORATOR.test(header) ? '' : '@plugin(vite-plus) ';
-    return `${pluginDecorator}@generateVitePlusTypes(${withImportMeta})`;
-  });
-  return rewritten + schema.slice(header.length);
-}
-
-/**
- * Adapt the header that `varlock init` writes to a Vite+ project:
+ * Adapt the header that `varlock init` writes to a Vite project:
  *
- * - `@generateTsTypes(...)` becomes `@plugin(vite-plus)
- *   @generateVitePlusTypes(...)` with the same options, plus
- *   `importMetaEnv=none`, because Vite exposes only `VITE_*` variables on
- *   `import.meta.env`.
+ * - `@generateTsTypes(...)` gets `importMetaEnv=none`, because Vite exposes
+ *   only `VITE_*` variables on `import.meta.env`, and `vite/client` types them.
  * - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`,
  *   so that, like in Vite, only `VITE_*` variables are public by default.
  *   `inferVitePrefix: false` keeps it for a project without a client bundle,
@@ -116,72 +78,25 @@ export function adoptVitePlusTypeGenerator(schema: string, defaultImportMetaEnv?
  *
  * A schema without a header stays unchanged.
  */
-export function adoptVitePlusSchemaHeader(
+export function adoptViteSchemaHeader(
   schema: string,
   options: { inferVitePrefix?: boolean } = {},
 ): string {
-  const adopted = adoptVitePlusTypeGenerator(schema, 'none');
-  const header = schemaHeader(adopted);
-  if (header === undefined || options.inferVitePrefix === false) {
-    return adopted;
-  }
-  return (
-    header.replace(PUBLIC_BY_DEFAULT, "@defaultSensitive=inferFromPrefix('VITE_')") +
-    adopted.slice(header.length)
-  );
-}
-
-/**
- * Add `@currentEnv=$APP_ENV` and an `APP_ENV` item that follows the Vite
- * mode, so that `vp build` loads `.env.production` as Vite does. The item
- * defaults to `viteMode()` and then to `development`, so a value from the
- * environment or an env file still takes priority. `environments` are the
- * names for the enum. `viteMode()` comes from `@plugin(vite-plus)`, so a
- * schema without that decorator stays unchanged, like a schema without a
- * header, or with `@currentEnv` or an `APP_ENV` item already.
- */
-export function addModeEnvironment(schema: string, environments: ReadonlyArray<string>): string {
-  const range = findHeader(schema);
-  const header = range === undefined ? '' : schema.slice(0, range.end);
-  if (
-    range === undefined ||
-    !VITE_PLUS_PLUGIN_DECORATOR.test(header) ||
-    ANY_CURRENT_ENV_DECORATOR.test(header) ||
-    new RegExp(`^${MODE_ENVIRONMENT_VARIABLE}=`, 'm').test(schema)
-  ) {
+  const header = schemaHeader(schema);
+  if (header === undefined) {
     return schema;
   }
-  const item = [
-    '',
-    '',
-    '# The environment, which selects the .env.[env] files to load. It follows the',
-    '# Vite mode of vp dev, vp build, vp preview, and vp test (or their --mode).',
-    `# @public @type=enum(${environments.join(', ')})`,
-    `${MODE_ENVIRONMENT_VARIABLE}=fallback(${VITE_MODE_FUNCTION}(), development)`,
-  ].join('\n');
-  return (
-    `${schema.slice(0, range.commentsEnd)}\n# @currentEnv=$${MODE_ENVIRONMENT_VARIABLE}` +
-    schema.slice(range.commentsEnd, range.end) +
-    item +
-    schema.slice(range.end)
-  );
-}
-
-/**
- * The environment names for the enum that `addModeEnvironment` writes: the
- * default Vite modes, then the names of `.env.<name>` and `.env.<name>.local`
- * files among `fileNames`.
- */
-export function environmentNames(fileNames: ReadonlyArray<string>): Array<string> {
-  const found = new Set<string>();
-  for (const fileName of fileNames) {
-    const name = /^\.env\.([\w-]+?)(?:\.local)?$/.exec(fileName)?.[1];
-    if (name !== undefined && !NOT_ENVIRONMENTS.has(name)) {
-      found.add(name);
+  let adopted = header.replace(TS_TYPES_DECORATOR, (match, args: string) => {
+    if (/\bimportMetaEnv\s*=/.test(args)) {
+      return match;
     }
+    const options = args.trim() ? `${args}, ` : '';
+    return `@generateTsTypes(${options}importMetaEnv=none)`;
+  });
+  if (options.inferVitePrefix !== false) {
+    adopted = adopted.replace(PUBLIC_BY_DEFAULT, "@defaultSensitive=inferFromPrefix('VITE_')");
   }
-  const defaults = ['development', 'production', 'test'];
-  return [...defaults, ...[...found].filter((name) => !defaults.includes(name)).toSorted()];
+  return adopted + schema.slice(header.length);
 }
 
 // A Vite command that serves or builds a client app, as in `vp build`,
@@ -189,36 +104,18 @@ export function environmentNames(fileNames: ReadonlyArray<string>): Array<string
 // names a task, or `vite-node` and `vitepress`.
 const CLIENT_APP_COMMAND =
   /(?:^|[\s;&|(])(?:vp|vite-plus)\s+(?:dev|build|preview)\b|(?:^|[\s;&|(])vite(?=\s*$|\s*[;&|)]|\s+(?:dev|serve|build|preview)\b|\s+[-./])/;
-// A command that runs Vitest, which also uses the Vite mode.
-const TEST_COMMAND = /(?:^|[\s;&|(])(?:(?:vp|vite-plus)\s+test|vitest)\b/;
-
-export interface ViteUsage {
-  /** The project serves or builds a client app with Vite, so `VITE_*` reaches the browser. */
-  clientApp: boolean;
-  /** The project runs a command whose Vite mode `viteMode()` can follow. */
-  runsVite: boolean;
-}
 
 /**
- * How a project uses Vite, from its `package.json` scripts and whether it has
- * an `index.html`. `vp dotenv init` adapts the schema only to the parts that
- * apply: a server such as an Express or egg app has no client bundle.
+ * Whether a project serves or builds a client app with Vite, from its
+ * `package.json` scripts and whether it has an `index.html`. Only then does
+ * `VITE_*` reach the browser. A server, such as an Express or egg app, has no
+ * client bundle.
  */
-export function detectViteUsage(
+export function servesClientApp(
   scripts: Readonly<Record<string, string>>,
   hasIndexHtml: boolean,
-): ViteUsage {
-  const commands = Object.values(scripts);
-  const clientApp = hasIndexHtml || commands.some((command) => CLIENT_APP_COMMAND.test(command));
-  return {
-    clientApp,
-    runsVite: clientApp || commands.some((command) => TEST_COMMAND.test(command)),
-  };
-}
-
-/** Whether the schema uses `viteMode()`, so that its environment can follow the Vite mode. */
-export function followsViteMode(schema: string): boolean {
-  return VITE_MODE_CALL.test(schema);
+): boolean {
+  return hasIndexHtml || Object.values(scripts).some((command) => CLIENT_APP_COMMAND.test(command));
 }
 
 /**
@@ -230,6 +127,15 @@ export function currentEnvVariable(schema: string): string | undefined {
   return header === undefined ? undefined : CURRENT_ENV_DECORATOR.exec(header)?.[1];
 }
 
+/**
+ * Whether the header selects the environment with `@currentEnv` (or the older
+ * `@envFlag`). varlock then ignores its `--env` option.
+ */
+export function setsCurrentEnv(schema: string): boolean {
+  const header = schemaHeader(schema);
+  return header !== undefined && ANY_CURRENT_ENV_DECORATOR.test(header);
+}
+
 export interface ModeCheck {
   /** Vite's resolved mode. */
   mode: string;
@@ -237,54 +143,44 @@ export interface ModeCheck {
   defaultMode: string;
   /** The `vp` command, for the suggested command line. */
   command: string;
-  /** The variable that `@currentEnv` names, if any. */
+  /** Whether the header has `@currentEnv`, also one that a function computes. */
+  hasCurrentEnv: boolean;
+  /** The variable that `@currentEnv=$NAME` names, if any. */
   currentEnvVariable: string | undefined;
   /** The value that varlock resolved for that variable. */
   currentEnvValue: string | undefined;
-  /** Whether the schema uses `viteMode()`. */
-  followsMode: boolean;
-  /** Whether `.env.[mode]` or `.env.[mode].local` exists, which Vite would load. */
-  modeFileExists: boolean;
-  /** Whether the user set the `@currentEnv` variable in the environment. */
+  /** Whether the user set the `@currentEnv` variable in the environment of this run. */
   setInEnvironment: boolean;
-  /** The value of `VITE_MODE_ENV`, which `viteMode()` returns. */
-  viteModeValue: string | undefined;
+  /** Whether `.env.[name]` or `.env.[name].local` exists in the schema root. */
+  envFileExists: (name: string) => boolean;
 }
 
 /**
- * The warning for a Vite mode that does not select the varlock environment.
- * varlock picks `.env.[env]` files from the `@currentEnv` variable, and the
- * values it resolves override the ones Vite reads from `.env.[mode]`.
+ * The warning for a Vite mode whose env files varlock does not load.
  *
- * For the default mode of the command, it warns only when `.env.[mode]`
- * exists, because Vite would read no other file, and not when the user set
- * the variable in the environment for this run.
+ * Vite loads `.env.[mode]`, and varlock loads `.env.[env]` for the value of
+ * its `@currentEnv` variable, or none without `@currentEnv`. The Vite mode
+ * does not select the varlock environment, so the two can differ. Vite+ warns
+ * when they differ and an env file of either environment exists, unless the
+ * user set the variable for this run.
  */
 export function modeMismatchWarning(check: ModeCheck): string | undefined {
-  const { mode, defaultMode, command, currentEnvVariable: variable, currentEnvValue } = check;
-  if (variable !== undefined && currentEnvValue === mode) {
-    return undefined;
-  }
-  if (mode === defaultMode && (!check.modeFileExists || check.setInEnvironment)) {
-    return undefined;
-  }
-  const ignored = `varlock does not load .env.${mode}, and its values override the ones Vite reads from that file`;
+  const { mode, currentEnvVariable: variable, currentEnvValue: value } = check;
+  const commandLine = `vp ${check.command}${mode === check.defaultMode ? '' : ` --mode ${mode}`}`;
   if (variable === undefined) {
-    return `Vite mode "${mode}" does not select an env file: .env.schema has no @currentEnv, so ${ignored}. To follow the Vite mode, add \`@currentEnv=$${MODE_ENVIRONMENT_VARIABLE}\` and \`${MODE_ENVIRONMENT_VARIABLE}=fallback(${VITE_MODE_FUNCTION}(), development)\` to .env.schema.`;
-  }
-  const current = currentEnvValue === undefined ? 'not set' : `"${currentEnvValue}"`;
-  if (check.followsMode) {
-    let reason: string;
-    if (check.setInEnvironment) {
-      reason = `${variable} is ${current} in the environment, which takes priority over ${VITE_MODE_FUNCTION}()`;
-    } else if (check.viteModeValue === undefined) {
-      reason = `${VITE_MODE_FUNCTION}() returns nothing, because Vite did not start through vp dev, vp build, vp preview, or vp test`;
-    } else if (check.viteModeValue === mode) {
-      reason = `${variable} is ${current} from an env file or an earlier source in .env.schema, which takes priority over ${VITE_MODE_FUNCTION}()`;
-    } else {
-      reason = `${VITE_MODE_FUNCTION}() returns "${check.viteModeValue}" from the command line, and \`mode\` in vite.config.ts does not change it`;
+    // A computed `@currentEnv` has no variable to set, so there is nothing to suggest.
+    if (check.hasCurrentEnv || !check.envFileExists(mode)) {
+      return undefined;
     }
-    return `Vite mode "${mode}" does not select the varlock environment: ${reason}, so ${ignored}.`;
+    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` and an \`APP_ENV\` item to the .env.schema header, and run \`APP_ENV=${mode} ${commandLine}\`.`;
   }
-  return `Vite mode "${mode}" does not select the varlock environment: ${variable} is ${current}, so ${ignored}. To follow the Vite mode, set \`${variable}=fallback(${VITE_MODE_FUNCTION}(), development)\` in .env.schema, or run \`${variable}=${mode} vp ${command}\`.`;
+  if (value === mode || check.setInEnvironment) {
+    return undefined;
+  }
+  if (!check.envFileExists(mode) && (value === undefined || !check.envFileExists(value))) {
+    return undefined;
+  }
+  const loaded = value === undefined ? 'no .env.[env] files' : `.env.${value}`;
+  const current = value === undefined ? 'not set' : `"${value}"`;
+  return `varlock loads ${loaded} for Vite mode "${mode}", because ${variable} is ${current}. To load .env.${mode}, run \`${variable}=${mode} ${commandLine}\`.`;
 }

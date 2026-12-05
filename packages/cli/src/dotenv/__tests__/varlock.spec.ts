@@ -6,14 +6,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
 import type { JsonObject } from '../../utils/json-value.ts';
-import { hasVitePlusInstalled, preseedVarlockDependency } from '../dependency.ts';
 import {
   buildVarlockInvocation,
   findPackageRoot,
+  findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
   parseLoadOutput,
   renderMaskedValues,
+  supportedVarlockRange,
+  varlockVersionWarning,
   withVarlockDefaults,
 } from '../varlock.ts';
 
@@ -235,42 +237,41 @@ describe('package lookups', () => {
     expect(findPackageRoot(path.join(dir, 'file.js'), 'missing')).toBeUndefined();
   });
 
-  it('adds varlock at the bundled version in sorted order, keeping the formatting', () => {
-    const file = path.join(dir, 'package.json');
-    const original =
-      '{\n\t"name": "app",\n\t"dependencies": {\n\t\t"react": "^19.0.0",\n\t\t"zod": "^4.0.0"\n\t}\n}\n';
-    fs.writeFileSync(file, original);
-
-    expect(preseedVarlockDependency(dir, '1.25.0')).toBe(original);
-    expect(fs.readFileSync(file, 'utf8')).toBe(
-      '{\n\t"name": "app",\n\t"dependencies": {\n\t\t"react": "^19.0.0",\n\t\t"varlock": "1.25.0",\n\t\t"zod": "^4.0.0"\n\t}\n}\n',
+  it("finds the project's varlock first", () => {
+    const pkg = path.join(dir, 'node_modules', 'varlock');
+    fs.mkdirSync(path.join(pkg, 'dist'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkg, 'package.json'),
+      JSON.stringify({
+        name: 'varlock',
+        version: '1.99.0',
+        bin: { varlock: './bin/cli.js' },
+        exports: { './env': './dist/env.js' },
+      }),
     );
+    fs.writeFileSync(path.join(pkg, 'dist', 'env.js'), '');
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"app"}');
+
+    expect(findVarlockPackage(dir)).toEqual({
+      root: pkg,
+      cli: path.join(pkg, 'bin', 'cli.js'),
+      version: '1.99.0',
+    });
   });
 
-  it('adds a dependencies field when there is none', () => {
-    fs.writeFileSync(path.join(dir, 'package.json'), '{\n  "name": "app"\n}\n');
+  it('reads the supported range from the vite-plus peer dependency', () => {
+    expect(supportedVarlockRange()).toMatch(/^\^1\./);
+  });
+});
 
-    expect(preseedVarlockDependency(dir, '1.25.0')).toBe('{\n  "name": "app"\n}\n');
-    expect(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe(
-      '{\n  "name": "app",\n  "dependencies": {\n    "varlock": "1.25.0"\n  }\n}\n',
+describe('varlockVersionWarning', () => {
+  it('warns only outside the supported range', () => {
+    expect(varlockVersionWarning('1.25.0', '^1.25.0')).toBeUndefined();
+    expect(varlockVersionWarning('1.30.2', '^1.25.0')).toBeUndefined();
+    expect(varlockVersionWarning('unknown', '^1.25.0')).toBeUndefined();
+    expect(varlockVersionWarning('1.24.0', '^1.25.0')).toMatch(
+      /^varlock 1\.24\.0 is installed, but this version of Vite\+ supports varlock \^1\.25\.0\./,
     );
-  });
-
-  it('finds vite-plus in node_modules of the directory or a parent', () => {
-    const app = path.join(dir, 'packages', 'app');
-    fs.mkdirSync(app, { recursive: true });
-    expect(hasVitePlusInstalled(app)).toBe(false);
-    fs.mkdirSync(path.join(dir, 'node_modules', 'vite-plus'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'node_modules', 'vite-plus', 'package.json'), '{}');
-    expect(hasVitePlusInstalled(app)).toBe(true);
-  });
-
-  it('leaves an existing varlock dependency and a missing package.json alone', () => {
-    expect(preseedVarlockDependency(dir, '1.25.0')).toBeUndefined();
-    const content = JSON.stringify({ dependencies: { varlock: '^1.20.0' } });
-    fs.writeFileSync(path.join(dir, 'package.json'), content);
-
-    expect(preseedVarlockDependency(dir, '1.25.0')).toBeUndefined();
-    expect(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe(content);
+    expect(varlockVersionWarning('2.0.0', '^1.25.0')).toContain('varlock 2.0.0');
   });
 });

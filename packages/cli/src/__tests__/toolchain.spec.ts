@@ -28,7 +28,6 @@ describe('toolchain export', () => {
       'oxlint',
       'oxfmt',
       'tsrs',
-      'varlock',
       'tsdown',
       'vite-task',
       'oxc',
