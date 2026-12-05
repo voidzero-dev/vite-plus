@@ -1,7 +1,7 @@
 // The project setup that `vp dotenv init` adds for the types file that varlock
 // generates: TypeScript must see it, and the formatter must skip it, because
-// varlock rewrites it in its own style on every load. The edits keep the
-// style of each file, so a formatted project stays formatted.
+// varlock rewrites it in its own style on every load. The edits follow the
+// quotes, indentation, and line breaks of each file.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import {
 } from '../utils/json.ts';
 import {
   afterTrailingComment,
+  insertFirstElement,
   insertFirstProperty,
   lineIndent,
   parseConfig,
@@ -162,16 +163,42 @@ export function includeInTsconfig(cwd: string, typesFile: string): TsconfigInclu
   return { status: 'added', tsconfig: name };
 }
 
+/** The directories above `file`, such as `a` and `a/b` for `a/b/c.ts`. */
+function parentDirectories(file: string): Array<string> {
+  const parts = file.split('/');
+  return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
+}
+
+/**
+ * Whether the `.gitignore` style `pattern` matches `file` or a directory
+ * above it. A pattern with a `/` before its end is anchored to the root, one
+ * without matches at any depth, and one that ends in `/` matches directories
+ * only.
+ */
+function ignorePatternMatches(pattern: string, file: string): boolean {
+  const directoryOnly = pattern.endsWith('/');
+  const trimmed = pattern.replace(/\/+$/, '');
+  const anchored = trimmed.includes('/');
+  const glob = trimmed.replace(/^\//, '');
+  if (glob === '') {
+    return false;
+  }
+  const candidates = directoryOnly ? parentDirectories(file) : [file, ...parentDirectories(file)];
+  return candidates.some((candidate) =>
+    minimatch(candidate, glob, { dot: true, matchBase: !anchored }),
+  );
+}
+
 /**
  * Whether formatter ignore patterns, which work like `.gitignore` lines,
- * ignore `file`: the last pattern that matches decides, and a `!` pattern
- * includes the file again.
+ * ignore `file`, a path relative to the root: the last pattern that matches
+ * decides, and a `!` pattern includes the file again.
  */
 export function ignoresFile(patterns: ReadonlyArray<string>, file: string): boolean {
   let ignored = false;
   for (const pattern of patterns) {
     const negated = pattern.startsWith('!');
-    if (minimatch(file, negated ? pattern.slice(1) : pattern, { dot: true, matchBase: true })) {
+    if (ignorePatternMatches(negated ? pattern.slice(1) : pattern, file)) {
       ignored = !negated;
     }
   }
@@ -223,7 +250,7 @@ export function addFmtIgnorePattern(
     source.slice(0, offset) + text + source.slice(offset);
   const last = array.elements.at(-1);
   if (!last) {
-    return `${source.slice(0, array.start)}[${literal}]${source.slice(array.end)}`;
+    return insertFirstElement(source, array, literal, comments);
   }
   const afterLast = source.slice(last.end, array.end - 1);
   const trailingComma = /^\s*,/.exec(afterLast);

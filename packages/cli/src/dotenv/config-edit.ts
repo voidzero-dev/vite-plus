@@ -1,7 +1,7 @@
 // Text edits of a Vite config object that keep the style of the file: its
 // quotes, indentation, semicolons, and whether an object spans lines.
 
-import type { Node, ObjectExpression, Span } from '@oxc-project/types';
+import type { ArrayExpression, Node, ObjectExpression, Span } from '@oxc-project/types';
 
 import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
 
@@ -142,6 +142,50 @@ export function afterTrailingComment(
 }
 
 /**
+ * `source` with `entry` added as the first entry of the object or array
+ * literal `literal`, whose first entry starts at `firstStart`, on its own line
+ * when the literal spans lines. The comments above the first entry stay with
+ * it.
+ */
+function insertFirstEntry(
+  source: string,
+  literal: Span,
+  firstStart: number | undefined,
+  entry: string,
+  comments: ReadonlyArray<Span>,
+): string {
+  const end = firstStart ?? literal.end - 1;
+  const multiline = source.slice(literal.start, end).includes('\n');
+  // In a literal that spans lines, a comment on the line of `{` or `[` belongs to that line.
+  const leading = comments.find(
+    (comment) =>
+      comment.start > literal.start &&
+      comment.end <= end &&
+      (!multiline || source.slice(literal.start, comment.start).includes('\n')),
+  );
+  const insert = (offset: number, text: string) =>
+    `${source.slice(0, offset)}${text}${source.slice(offset)}`;
+  // An empty literal gets the entry after `{` or `[`, unless a comment on a
+  // line of its own takes the place of the first entry. Objects pad their
+  // braces with spaces, and arrays do not.
+  if (firstStart === undefined && (leading === undefined || !multiline)) {
+    const isObject = source[literal.start] === '{';
+    const hasComments = comments.some(
+      (comment) => comment.start > literal.start && comment.end < literal.end,
+    );
+    if (hasComments) {
+      const spaced = /\s/.test(source[literal.start + 1] ?? '');
+      return insert(literal.start + 1, isObject ? ` ${entry}` : `${entry}${spaced ? '' : ' '}`);
+    }
+    const [open, close] = isObject ? ['{ ', ' }'] : ['[', ']'];
+    return `${source.slice(0, literal.start)}${open}${entry}${close}${source.slice(literal.end)}`;
+  }
+  const anchor = leading?.start ?? firstStart ?? end;
+  const separator = multiline ? `\n${lineIndent(source, anchor)}` : ' ';
+  return insert(anchor, `${entry},${separator}`);
+}
+
+/**
  * `source` with `property`, such as `fmt: { ... }`, added as the first
  * property of `object`, on its own line when the object spans lines. The
  * comments above the first property stay with it.
@@ -152,31 +196,20 @@ export function insertFirstProperty(
   property: string,
   comments: ReadonlyArray<Span>,
 ): string {
-  const [first] = object.properties;
-  const end = first?.start ?? object.end - 1;
-  const multiline = source.slice(object.start, end).includes('\n');
-  // In an object that spans lines, a comment on the line of `{` belongs to that line.
-  const leading = comments.find(
-    (comment) =>
-      comment.start > object.start &&
-      comment.end <= end &&
-      (!multiline || source.slice(object.start, comment.start).includes('\n')),
-  );
-  const insert = (offset: number, text: string) =>
-    `${source.slice(0, offset)}${text}${source.slice(offset)}`;
-  // An object without properties gets the property after `{`, unless a
-  // comment on a line of its own takes the place of the first property.
-  if (first === undefined && (leading === undefined || !multiline)) {
-    const hasComments = comments.some(
-      (comment) => comment.start > object.start && comment.end < object.end,
-    );
-    return hasComments
-      ? insert(object.start + 1, ` ${property}`)
-      : `${source.slice(0, object.start)}{ ${property} }${source.slice(object.end)}`;
-  }
-  const anchor = leading?.start ?? first?.start ?? end;
-  const separator = multiline ? `\n${lineIndent(source, anchor)}` : ' ';
-  return insert(anchor, `${property},${separator}`);
+  return insertFirstEntry(source, object, object.properties[0]?.start, property, comments);
+}
+
+/**
+ * `source` with `element` added as the first element of `array`, on its own
+ * line when the array spans lines.
+ */
+export function insertFirstElement(
+  source: string,
+  array: ArrayExpression,
+  element: string,
+  comments: ReadonlyArray<Span>,
+): string {
+  return insertFirstEntry(source, array, array.elements[0]?.start, element, comments);
 }
 
 /** `value` as a string literal in `quote`. */
