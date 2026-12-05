@@ -749,6 +749,62 @@ exec "$TEST_SYSTEM_NODE" "$@"
   }
   server.off('request', recordRequest);
 
+  for (const [mode, tool, nodeManager] of [
+    ['on', 'pnpm', 'no'],
+    ['off', 'node', 'yes'],
+  ]) {
+    const fresh = environment(`deferred-${tool}`, true, false, false, false);
+    fresh.PATH = path.dirname(publicVp);
+    fresh.VP_NODE_MANAGER = nodeManager;
+    fresh.VP_PM_MANAGER = 'no';
+    delete fresh.VP_PNPM_MANAGER;
+    const before = installs;
+    await run(publicVp, ['env', mode, tool], fresh);
+    if (tool === 'node') {
+      // Shell startup can load the completion script before Homebrew is on PATH.
+      const vp = path.join(fresh.VP_HOME, 'bin/vp');
+      assert.equal(fs.readlinkSync(vp), publicVp);
+      const startup = { ...fresh, PATH: '/usr/bin:/bin' };
+      const checkStartup = async (shell, args) => {
+        const result = await run(shell, args, startup);
+        assert.equal(result.stderr, '');
+        assert.equal(result.stdout.split('\n')[0], vp);
+        assert.match(result.stdout, /vp v\d+\./);
+      };
+      await checkStartup('/bin/bash', ['-c', '. "$VP_HOME/env"; type -P vp; vp --version']);
+      const fish = process.env.PATH.split(path.delimiter)
+        .filter(path.isAbsolute)
+        .map((dir) => path.join(dir, 'fish'))
+        .find((file) => fs.existsSync(file));
+      if (fish) {
+        await checkStartup(fish, [
+          '--no-config',
+          '-c',
+          'source "$VP_HOME/env.fish"; command -s vp; vp --version',
+        ]);
+      }
+    }
+    assert.equal(installs, before);
+
+    // Keep the installer defaults exported across both commands. The explicit choice wins.
+    const checkMode = () => {
+      const config = JSON.parse(fs.readFileSync(path.join(fresh.VP_HOME, 'config.json'), 'utf8'));
+      assert.equal(config.nodeShimMode, 'system_first');
+      assert.equal(
+        config.packageManagerShimModes.pnpm,
+        tool === 'pnpm' ? 'managed' : 'system_first',
+      );
+      const [active, inactive] = mode === 'on' ? ['bin', 'fallback-bin'] : ['fallback-bin', 'bin'];
+      assert.equal(fs.readlinkSync(path.join(fresh.VP_HOME, active, tool)), publicVp);
+      assert.ok(!fs.existsSync(path.join(fresh.VP_HOME, inactive, tool)));
+    };
+    checkMode();
+    seedStubPnpm(fresh.VP_HOME);
+    await run(publicVp, ['--help'], fresh);
+    assert.equal(installs, before + 1);
+    checkMode();
+  }
+
   for (const split of [false, true]) {
     // seedPnpm = false: the fresh-root assertions below require an empty start, so
     // the stub pnpm is seeded inside the loop, after that check, instead.

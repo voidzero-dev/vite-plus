@@ -106,7 +106,17 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
     }
     // Setup diagnostics must not pollute the original command's machine-readable stdout.
     output::route_user_output_to_stderr();
-    let installed_binary = run(&binary, bundled, user_package.as_deref()).await?;
+    // A mode change or earlier setup already saved preferences for this Homebrew binary.
+    // Reuse them during deferred installation and repair. Explicit installers can override them.
+    let reuse_preferences = reuse
+        && crate::homebrew::owns_current_exe()
+        && !EnvConfig::get().env_forbidden
+        && match &external {
+            Some(state) => state.has_preferences().await?,
+            None => false,
+        };
+    let installed_binary =
+        run(&binary, bundled, user_package.as_deref(), reuse_preferences).await?;
     if let Some(state) = external {
         state.save(&installed_binary).await?;
     }
@@ -217,6 +227,7 @@ async fn run(
     source: &Path,
     bundled: bool,
     user_package: Option<&AbsolutePath>,
+    reuse_preferences: bool,
 ) -> Result<AbsolutePathBuf, Error> {
     let env = EnvConfig::get();
     let dirs = &env.dirs;
@@ -245,6 +256,7 @@ async fn run(
     // A package upgrade can change the executable path or expire its receipt.
     // Preferences belong to the user, not to that particular binary.
     let configured = externally_owned && config::get_config_path()?.as_path().is_file();
+    let reuse_preferences = reuse_preferences && configured;
     let (node_override, default_mode) = management_choices(in_place || configured)?;
     let version = env!("CARGO_PKG_VERSION");
     let registry = std::env::var(env_vars::NPM_CONFIG_REGISTRY)
@@ -311,7 +323,11 @@ async fn run(
     let mut prefer_system_node = false;
     let version_dir = if let Some(package) = user_package {
         // Save choices before network work so a failed install does not ask again.
-        let settings = save_management_preferences(node_override, default_mode).await?;
+        let settings = if reuse_preferences {
+            config::load_config().await?
+        } else {
+            save_management_preferences(node_override, default_mode).await?
+        };
         prefer_system_node = settings.node_shim_mode == config::ShimMode::SystemFirst;
         tokio::fs::create_dir_all(package.join("bin")).await?;
         package.to_absolute_path_buf()
@@ -444,7 +460,7 @@ async fn run(
             remove_previous_install(previous_install.as_deref()).await?;
         }
         configure_shell().await;
-        if user_package.is_none() {
+        if user_package.is_none() && !reuse_preferences {
             save_management_preferences(node_override, default_mode).await?;
         }
     }
@@ -516,20 +532,54 @@ async fn configure_shell() {
     }
 }
 
-/// Homebrew mode changes skip dependency installation, but still need local first-start setup.
-pub(crate) async fn prepare_mode_change(scope: EnvScope) -> Result<config::Config, Error> {
-    if !crate::homebrew::owns_current_exe() {
-        return Ok(config::load_config().await?);
+/// Serialize Homebrew mode changes with first-start setup without installing dependencies.
+pub(crate) async fn change_mode(scope: EnvScope, mode: config::ShimMode) -> Result<(), Error> {
+    let binary = std::env::current_exe()?;
+    let state = if let Some(homebrew) = crate::homebrew::current() {
+        crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
+        Some(external::SetupState::new(
+            homebrew.binary.as_path(),
+            local_install_version().as_deref(),
+        )?)
+    } else {
+        None
+    };
+    let _lock = if let Some(state) = &state { Some(state.lock().await?) } else { None };
+    let mut settings = if state.is_some() {
+        prepare_mode_change(scope, &binary).await?
+    } else {
+        config::load_config().await?
+    };
+    if let EnvScope::PackageManager(package_manager) = scope {
+        settings.set_package_manager_shim_mode(package_manager, mode);
+    } else {
+        settings.set_shim_modes(scope.includes_node(), scope.includes_package_managers(), mode);
     }
+    setup::refresh_shims(&binary, &settings, false, false).await?;
+    config::save_config(&settings).await?;
+    if let Some(state) = state {
+        state.save_preferences().await?;
+    }
+    Ok(())
+}
+
+async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::Config, Error> {
     let dirs = &EnvConfig::get().dirs;
     let configured = config::get_config_path()?.as_path().try_exists()?;
-    let has_env = dirs.config.join("env").as_path().try_exists()?;
-    if !configured || !has_env {
-        crate::install_dirs::prepare(dirs)?;
+    #[cfg(unix)]
+    {
+        // Shell startup can load completions before Homebrew is on PATH.
+        let target = setup::resolve_unix_vp_shim_target(binary).await?;
+        tokio::fs::create_dir_all(&dirs.bin).await?;
+        if let Err(error) = tokio::fs::symlink(target, dirs.bin.join("vp")).await
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
+        }
     }
-    if !has_env {
-        configure_shell().await;
+    if !dirs.config.join("env").as_path().try_exists()? {
         setup::create_env_files().await?;
+        configure_shell().await;
     }
     // An unscoped command already specifies the mode for every tool.
     if scope == EnvScope::All {
@@ -542,7 +592,7 @@ pub(crate) async fn prepare_mode_change(scope: EnvScope) -> Result<config::Confi
         save_management_preferences(node_override, default_mode).await?
     };
     // Detect existing system tools before creating shims for unconfigured families.
-    setup::initialize_package_manager_shim_modes(&std::env::current_exe()?, &mut settings).await?;
+    setup::initialize_package_manager_shim_modes(binary, &mut settings).await?;
     Ok(settings)
 }
 

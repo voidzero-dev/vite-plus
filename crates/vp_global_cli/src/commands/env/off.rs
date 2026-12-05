@@ -5,27 +5,13 @@
 
 use std::process::ExitStatus;
 
-use super::{
-    config::{ShimMode, save_config},
-    spec::EnvScope,
-};
+use super::{config::ShimMode, spec::EnvScope};
 use crate::{error::Error, help};
 
 /// Execute the `vp env off` command.
 pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
     let scope = EnvScope::parse(scope.as_deref())?;
-    let mut config = crate::self_setup::prepare_mode_change(scope).await?;
-    if let EnvScope::PackageManager(package_manager) = scope {
-        config.set_package_manager_shim_mode(package_manager, ShimMode::SystemFirst);
-    } else {
-        config.set_shim_modes(
-            scope.includes_node(),
-            scope.includes_package_managers(),
-            ShimMode::SystemFirst,
-        );
-    }
-    super::setup::refresh_shims(&std::env::current_exe()?, &config, false, false).await?;
-    save_config(&config).await?;
+    crate::self_setup::change_mode(scope, ShimMode::SystemFirst).await?;
 
     let component = match scope {
         EnvScope::All => "Node.js and package-manager management".into(),
