@@ -954,6 +954,14 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
 }
 
+export interface ScriptRunnerDetectionOptions {
+  /**
+   * Count uses that migration keeps with a warning, when the profile reports them.
+   * Turn it off to ask only whether migration would change something.
+   */
+  includeKeptUses?: boolean;
+}
+
 /**
  * Detect supported invocations, or retained uses when the profile requests warnings.
  */
@@ -961,10 +969,12 @@ export function detectScriptRunnerProject(
   runner: ScriptRunnerMigration,
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
+  const detectKeptUses = includeKeptUses && runner.detectKeptUses === true;
   return packageDirs(rootDir, packages).some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!runner.detectKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!detectKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -973,11 +983,11 @@ export function detectScriptRunnerProject(
     ];
     return (
       commands.some((command) =>
-        runner.detectKeptUses
+        detectKeptUses
           ? runner.commandPattern.test(command)
           : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
       ) ||
-      (runner.detectKeptUses &&
+      (detectKeptUses &&
         findRunnerUse(runner, dir, {
           retainUnverified:
             ownsRunnerAtRuntime(runner, pkg) ||

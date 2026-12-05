@@ -629,9 +629,19 @@ describe('ts-node migration', () => {
     });
     const report = createMigrationReport();
     expect(detectTsNodeProject(root)).toBe(true);
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
     expect(migrateTsNodeToVpx(root, undefined, report).changed).toBe(false);
     expect(report.tsNodeMigrated).toBe(false);
     expect(report.warnings).toContainEqual(expect.stringContaining('type-checks'));
+  });
+
+  it('separates kept uses from uses that migration changes', () => {
+    write('src/register.cjs', "require('ts-node').register();\n");
+    expect(detectTsNodeProject(root)).toBe(true);
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
+
+    write('package.json', { scripts: { seed: 'ts-node -T a.ts' } });
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(true);
   });
 
   it('retains workspace and nested-package dependencies until all their users migrate', () => {
