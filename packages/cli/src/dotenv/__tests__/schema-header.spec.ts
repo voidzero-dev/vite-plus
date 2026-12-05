@@ -12,6 +12,7 @@ import {
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
+  typesDecoratorName,
   typesFilePath,
 } from '../schema-header.ts';
 
@@ -165,6 +166,8 @@ describe('typesFilePath', () => {
   it('reads the deprecated @generateTypes(lang=ts, ...)', () => {
     const legacy = '# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n';
     expect(typesFilePath(legacy)).toBe('env.d.ts');
+    expect(typesDecoratorName(legacy)).toBe('@generateTypes');
+    expect(typesDecoratorName(INIT_SCHEMA)).toBe('@generateTsTypes');
     expect(setTypesFilePath(legacy, 'env.varlock.d.ts')).toBe(
       '# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n',
     );
@@ -173,6 +176,7 @@ describe('typesFilePath', () => {
 
   it('is undefined without the decorator in the header', () => {
     expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
+    expect(typesDecoratorName('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
     expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
   });
 });

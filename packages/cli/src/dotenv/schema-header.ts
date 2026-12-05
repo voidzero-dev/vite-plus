@@ -134,6 +134,16 @@ export function typesFilePath(schema: string): string | undefined {
   return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
 }
 
+/**
+ * The name of the types decorator in the header, `@generateTsTypes` or the
+ * deprecated `@generateTypes`, if it has one.
+ */
+export function typesDecoratorName(schema: string): string | undefined {
+  const header = schemaHeader(schema);
+  const match = header === undefined ? undefined : tsTypesDecorator(header)?.exec(header);
+  return match?.[0].slice(0, match[0].indexOf('('));
+}
+
 /** `schema` with the `path` of the types decorator in the header set to `file`. */
 export function setTypesFilePath(schema: string, file: string): string {
   const header = schemaHeader(schema);
