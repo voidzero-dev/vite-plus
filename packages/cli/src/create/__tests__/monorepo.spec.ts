@@ -10,7 +10,7 @@ import { readJsonFile } from '../../utils/json.ts';
 import {
   alignMonorepoTypeScriptVersion,
   dropAliasedRuntimeDevDeps,
-  removeNestedLibraryToolConfig,
+  prepareLibraryConfig,
 } from '../templates/monorepo.ts';
 
 function writePackageJson(directory: string, devDependencies: Record<string, string>): void {
@@ -213,7 +213,7 @@ describe('alignMonorepoTypeScriptVersion', () => {
   });
 });
 
-describe('removeNestedLibraryToolConfig', () => {
+describe('prepareLibraryConfig', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -222,6 +222,41 @@ describe('removeNestedLibraryToolConfig', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('keeps declarations automatic for a library (nested: %s)', (nested) => {
+    const configPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(
+      configPath,
+      `export default defineConfig({
+  pack: {
+    dts: {
+      tsgo: true,
+    },
+    exports: true,
+  },
+  lint: {},
+  fmt: {},
+});`,
+    );
+
+    prepareLibraryConfig(tmpDir, nested);
+
+    const content = fs.readFileSync(configPath, 'utf8');
+    expect(content).toContain('dts: true');
+    expect(content).toContain('exports: true');
+    expect(content.includes('lint:')).toBe(!nested);
+    expect(content.includes('fmt:')).toBe(!nested);
+  });
+
+  it('leaves a template with additional declaration options unchanged', () => {
+    const configPath = path.join(tmpDir, 'vite.config.ts');
+    const source = 'export default { pack: { dts: { tsgo: true, sourcemap: true } } };';
+    fs.writeFileSync(configPath, source);
+
+    prepareLibraryConfig(tmpDir, false);
+
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(source);
   });
 
   it('removes root-only lint and format options from the nested library config', () => {
@@ -243,7 +278,7 @@ export default defineConfig({
 `,
     );
 
-    removeNestedLibraryToolConfig(tmpDir);
+    prepareLibraryConfig(tmpDir, true);
 
     const content = fs.readFileSync(configPath, 'utf8');
     expect(content).not.toContain('lint:');
@@ -263,7 +298,7 @@ export default defineConfig({
 `,
     );
 
-    removeNestedLibraryToolConfig(tmpDir);
+    prepareLibraryConfig(tmpDir, true);
 
     expect(fs.readFileSync(configPath, 'utf8')).not.toContain('lint:');
   });

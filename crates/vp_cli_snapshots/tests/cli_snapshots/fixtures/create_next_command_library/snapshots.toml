@@ -4,4 +4,5 @@ vp = "global"
 steps = [
   { argv = ["vp", "create", "vite:library", "--no-interactive"], comment = "verify next command suggests vp run", timeout = 120000, continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite-plus-library/pnpm-workspace.yaml"], comment = "standalone library workspace settings on modern pnpm", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite-plus-library/vite.config.ts"], comment = "The standalone library enables declarations and lets vp pack select the generator." },
 ]
