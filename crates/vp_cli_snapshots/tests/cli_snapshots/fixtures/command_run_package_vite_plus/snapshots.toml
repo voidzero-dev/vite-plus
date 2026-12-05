@@ -1,20 +1,24 @@
 [[case]]
 name = "command_run_package_vite_plus"
-vp = "global"
+vp = ["local", "global"]
 local-registry = true
 comment = """
 The workspace root keeps TypeScript 6 while the model package declares TypeScript 7.1,
 so pnpm installs a separate vite-plus instance for the package. `vp run` from the root
 runs the package's built-ins with that instance: its Vite matches the one the package's
-config imports, and `vp pack` loads its compiler for tsgo declarations.
+config imports, and `vp pack` loads its compiler for tsgo declarations. Each built-in
+keeps its cache config, so its second run replays.
 """
 steps = [
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-installations.mjs"],
   ["vp", "run", "--cache", "--filter", "model", "test"],
   { argv = ["vp", "run", "--cache", "--filter", "model", "test"], comment = "the package's own vp keeps the built-in cache config" },
-  ["vp", "run", "--filter", "model", "build"],
-  { argv = ["vp", "run", "build:model"], comment = "a root script that builds the package with `-C`" },
-  ["vp", "run", "--filter", "model", "pack"],
+  ["vp", "run", "--cache", "--filter", "model", "build"],
+  ["vp", "run", "--cache", "--filter", "model", "build"],
+  { argv = ["vp", "run", "--cache", "build:model"], comment = "a root script that builds the package with `-C`" },
+  ["vp", "run", "--cache", "build:model"],
+  ["vp", "run", "--cache", "--filter", "model", "pack"],
+  ["vp", "run", "--cache", "--filter", "model", "pack"],
   ["vpt", "print-file", "packages/model/dist/index.d.mts"],
 ]

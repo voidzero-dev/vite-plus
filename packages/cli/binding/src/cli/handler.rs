@@ -1,4 +1,4 @@
-use std::iter;
+use std::{ffi::OsStr, iter};
 
 use clap::{Parser, error::ErrorKind};
 use vt::{
@@ -10,7 +10,7 @@ use vt_path::AbsolutePath;
 use vt_str::Str;
 
 use super::{
-    resolver::{SubcommandResolver, cache_config_for, resolve_vite_config_fields},
+    resolver::{PackageCli, SubcommandResolver, cache_config_for, resolve_vite_config_fields},
     types::{CLIArgs, SynthesizableSubcommand, ViteConfigResolverFn},
 };
 
@@ -61,8 +61,9 @@ impl CommandHandler for VitePlusCommandHandler {
         let is_vpr = program == "vpr";
 
         // A leading global `-C <dir>` keeps running in a child vp, which applies the
-        // directory, runtime, and toolchain like a direct invocation. A built-in subcommand
-        // only adds its cache config, so its tracked envs and inputs apply (#3503).
+        // directory like a direct invocation, in the `vite-plus` that `<dir>` resolves
+        // (see `child_vp`). A built-in subcommand only adds its cache config, so its
+        // tracked envs and inputs apply (#3503).
         if command.args.first().is_some_and(|arg| arg.starts_with("-C")) {
             // `vpr` always means `vp run`, which has no built-in cache config to attach.
             if is_vpr {
@@ -82,17 +83,9 @@ impl CommandHandler for VitePlusCommandHandler {
             let target_dir = command.cwd.join(dir).clean();
             let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
             rebase_package_inputs(&mut cache_config, target.as_ref().map(|path| path.as_str()));
-            // The target's own `vite-plus` applies the directory, as the global CLI's would.
-            if let Some(package_cli) = self.resolver.package_cli(&target_dir) {
-                return Ok(HandledCommand::Synthesized(
-                    package_cli
-                        .resolve(&command.args, cache_config, &command.envs)
-                        .into_synthetic_plan_request(),
-                ));
-            }
-            return Ok(HandledCommand::Synthesized(
-                command.to_synthetic_plan_request(cache_config),
-            ));
+            // The target's `vite-plus` applies the directory, as the global CLI's would.
+            let package_cli = self.resolver.package_cli(&target_dir);
+            return Ok(child_vp(command, package_cli, cache_config));
         }
         let cli_args = match CLIArgs::try_parse_from(
             iter::once("vp")
@@ -118,8 +111,11 @@ impl CommandHandler for VitePlusCommandHandler {
                 }) {
                     return Ok(HandledCommand::Verbatim);
                 }
-                // A package with its own `vite-plus` runs every built-in in that installation.
-                if let Some(package_cli) = self.resolver.package_cli(&command.cwd) {
+                // A package with its own `vite-plus` runs every built-in in that
+                // installation's CLI, started with this Node.js like the built-ins
+                // resolved here.
+                let package_cli = self.resolver.package_cli(&command.cwd);
+                if let Some(package_cli) = package_cli.as_ref().filter(|cli| !cli.is_running()) {
                     let cache_config = cache_config_for(&subcmd);
                     return Ok(HandledCommand::Synthesized(
                         package_cli
@@ -128,10 +124,8 @@ impl CommandHandler for VitePlusCommandHandler {
                     ));
                 }
                 if matches!(subcmd, SynthesizableSubcommand::Check { .. }) {
-                    // Check is a composite command (fmt + lint) — run as a subprocess in task scripts
-                    return Ok(HandledCommand::Synthesized(
-                        command.to_synthetic_plan_request(cache_config_for(&subcmd)),
-                    ));
+                    // Check is a composite command (fmt + lint), so it runs in a child `vp`.
+                    return Ok(child_vp(command, package_cli, cache_config_for(&subcmd)));
                 }
                 let resolved = self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
                 Ok(HandledCommand::Synthesized(resolved.into_synthetic_plan_request()))
@@ -146,6 +140,40 @@ impl CommandHandler for VitePlusCommandHandler {
             }
         }
     }
+}
+
+/// Run the task command in a child `vp` with `cache_config`. The `vp` on `PATH`
+/// runs it unless it would start another installation than `package_cli`, the one
+/// that the command's target directory resolves; then that installation's CLI runs it.
+fn child_vp(
+    command: &ScriptCommand,
+    package_cli: Option<PackageCli>,
+    cache_config: UserCacheConfig,
+) -> HandledCommand {
+    HandledCommand::Synthesized(match package_cli {
+        Some(package_cli) if !path_vp_runs(command, &package_cli) => package_cli
+            .resolve(&command.args, cache_config, &command.envs)
+            .into_synthetic_plan_request(),
+        _ => command.to_synthetic_plan_request(cache_config),
+    })
+}
+
+/// Whether the `vp` on the task's `PATH` runs `package_cli`'s installation. A
+/// package manager's `node_modules/.bin/vp` starts the `vite-plus` beside it.
+/// Another `vp`, such as the global CLI, selects the installation and Node.js
+/// runtime from its directory, like a direct invocation.
+fn path_vp_runs(command: &ScriptCommand, package_cli: &PackageCli) -> bool {
+    let path_env = vt::get_path_env(&command.envs).map_or(OsStr::new(""), |path| path.as_ref());
+    let Ok(bin) = vp_command::resolve_bin("vp", Some(path_env), &command.cwd) else {
+        return false;
+    };
+    let Some(bin_dir) = bin.as_path().parent() else { return false };
+    if !bin_dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".bin")) {
+        return true;
+    }
+    bin_dir
+        .parent()
+        .is_some_and(|node_modules| package_cli.is_installed_at(&node_modules.join("vite-plus")))
 }
 
 fn split_leading_chdir(args: &[Str]) -> Option<(&str, &[Str])> {
@@ -300,25 +328,90 @@ mod tests {
         assert_eq!(rebased_inputs(None), [auto]);
     }
 
-    async fn plan(
-        handler: &mut VitePlusCommandHandler,
-        cwd: &AbsolutePathBuf,
-        args: &[&str],
-    ) -> SyntheticPlanRequest {
-        let mut command = ScriptCommand {
-            program: Str::from("vp"),
-            args: args.iter().map(|arg| Str::from(*arg)).collect(),
-            envs: Arc::new(EnvMap::default()),
-            cwd: cwd.clone().into(),
-        };
-        match handler.handle_command(&mut command).await.unwrap() {
-            HandledCommand::Synthesized(plan) => plan,
-            other => panic!("`vp {}` was not synthesized: {other:?}", args.join(" ")),
+    /// A task command's directory and environment. Vite Task puts the task's package
+    /// `node_modules/.bin` and the workspace's first on `PATH`.
+    struct Task {
+        cwd: AbsolutePathBuf,
+        envs: Arc<EnvMap>,
+    }
+
+    impl Task {
+        fn new(cwd: &AbsolutePath, path: &[&AbsolutePath]) -> Self {
+            let path = std::env::join_paths(path.iter().map(|dir| dir.as_path())).unwrap();
+            let mut envs = EnvMap::default();
+            for (name, value) in
+                [(OsStr::new("PATH"), path.as_os_str()), ("VP_RUN".as_ref(), "1".as_ref())]
+            {
+                envs.insert(vt_casefold::EnvName::new(Arc::from(name)), Arc::from(value));
+            }
+            Self { cwd: cwd.to_absolute_path_buf(), envs: Arc::new(envs) }
         }
+
+        async fn plan(
+            &self,
+            handler: &mut VitePlusCommandHandler,
+            args: &[&str],
+        ) -> SyntheticPlanRequest {
+            let mut command = ScriptCommand {
+                program: Str::from("vp"),
+                args: args.iter().map(|arg| Str::from(*arg)).collect(),
+                envs: Arc::clone(&self.envs),
+                cwd: self.cwd.clone().into(),
+            };
+            match handler.handle_command(&mut command).await.unwrap() {
+                HandledCommand::Synthesized(plan) => plan,
+                other => panic!("`vp {}` was not synthesized: {other:?}", args.join(" ")),
+            }
+        }
+    }
+
+    /// Put a `vp` executable in `bin_dir` and return the directory.
+    fn add_vp(bin_dir: AbsolutePathBuf) -> AbsolutePathBuf {
+        fs::create_dir_all(bin_dir.as_path()).unwrap();
+        // Windows finds `vp.cmd` through `PATHEXT`; Unix needs the executable bit.
+        let vp = bin_dir.join(if cfg!(windows) { "vp.cmd" } else { "vp" });
+        fs::write(&vp, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&vp, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        bin_dir
+    }
+
+    /// The `node_modules/.bin` with the `vp` that a package manager links for `dir`.
+    fn package_bin(dir: &AbsolutePath) -> AbsolutePathBuf {
+        add_vp(dir.join("node_modules").join(".bin"))
     }
 
     fn plan_args(plan: &SyntheticPlanRequest) -> Vec<&str> {
         plan.args.iter().map(Str::as_str).collect()
+    }
+
+    /// Assert that `plan` runs `vp <args>` through the `vp` on the task's `PATH`.
+    fn assert_runs_path_vp(plan: &SyntheticPlanRequest, task: &Task, args: &[&str]) {
+        let command = format!("`vp {}`", args.join(" "));
+        assert_eq!(plan.program.as_ref(), OsStr::new("vp"), "{command}");
+        assert_eq!(plan_args(plan), args, "{command}");
+        assert_eq!(*plan.envs, *task.envs, "{command}");
+    }
+
+    /// Assert that `plan` runs `vp <args>` with the CLI entry of the package at
+    /// `package_dir`, started with `runtime`, in the task's environment.
+    fn assert_runs_cli(
+        plan: &SyntheticPlanRequest,
+        task: &Task,
+        runtime: &Arc<OsStr>,
+        package_dir: &AbsolutePath,
+        args: &[&str],
+    ) {
+        let command = format!("`vp {}`", args.join(" "));
+        assert_eq!(&plan.program, runtime, "{command}");
+        let (entry, vp_args) = plan.args.split_first().unwrap();
+        let expected_entry = package_dir.join("dist").join("bin.js");
+        assert!(same_file::is_same_file(entry.as_str(), expected_entry).unwrap(), "{command}");
+        assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args, "{command}");
+        assert_eq!(*plan.envs, *task.envs, "{command}");
     }
 
     fn parse(args: &[&str]) -> SynthesizableSubcommand {
@@ -333,16 +426,16 @@ mod tests {
         let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
         let (_temp, root, resolver) = resolver_in_workspace(&runtime);
         let app = root.join("packages").join("app");
-        fs::create_dir_all(app.as_path()).unwrap();
+        let task = Task::new(&app, &[&package_bin(&root)]);
         let mut handler = VitePlusCommandHandler::new(resolver);
 
-        // A package that resolves this installation resolves its built-ins here.
-        let in_process = plan(&mut handler, &app, &["build"]).await;
+        // A package that resolves this installation resolves its built-ins here, and
+        // its check runs in the `vp` on `PATH`, which starts this installation.
+        let in_process = task.plan(&mut handler, &["build"]).await;
         assert_eq!(plan_args(&in_process), ["tool.js", "build"]);
-        let check = plan(&mut handler, &app, &["check"]).await;
-        assert_eq!(check.program.as_ref(), OsStr::new("vp"));
+        assert_runs_path_vp(&task.plan(&mut handler, &["check"]).await, &task, &["check"]);
 
-        let entry = install_vite_plus(&app).join("dist").join("bin.js");
+        let package_dir = install_vite_plus(&app);
         for args in [
             &["build"][..],
             &["build", "--mode", "staging"],
@@ -355,11 +448,8 @@ mod tests {
             &["preview"],
             &["doc"],
         ] {
-            let plan = plan(&mut handler, &app, args).await;
-            assert_eq!(plan.program, runtime, "`vp {}`", args.join(" "));
-            let (plan_entry, vp_args) = plan.args.split_first().unwrap();
-            assert!(same_file::is_same_file(plan_entry.as_str(), &entry).unwrap());
-            assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args);
+            let plan = task.plan(&mut handler, args).await;
+            assert_runs_cli(&plan, &task, &runtime, &package_dir, args);
             assert_eq!(
                 plan.cache_config,
                 cache_config_for(&parse(args)),
@@ -374,7 +464,7 @@ mod tests {
         let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
         let (_temp, root, resolver) = resolver_in_workspace(&runtime);
         let app = root.join("packages").join("app");
-        fs::create_dir_all(app.as_path()).unwrap();
+        let task = Task::new(&root, &[&package_bin(&root)]);
         let mut handler = VitePlusCommandHandler::new(resolver);
         let args = ["-C", "packages/app", "pack"];
         let rebased = |plan: &SyntheticPlanRequest| {
@@ -384,17 +474,46 @@ mod tests {
         let auto = UserInputEntry::Auto(vt::config::user::AutoTracking { auto: true });
         let inputs = [auto, glob("!packages/app/dist/**", InputBase::Workspace)];
 
-        let in_path = plan(&mut handler, &root, &args).await;
-        assert_eq!(in_path.program.as_ref(), OsStr::new("vp"));
-        assert_eq!(plan_args(&in_path), args);
-        assert_eq!(rebased(&in_path), inputs);
+        // The `vp` on `PATH` starts the installation that the target resolves.
+        let in_running = task.plan(&mut handler, &args).await;
+        assert_runs_path_vp(&in_running, &task, &args);
+        assert_eq!(rebased(&in_running), inputs);
 
-        let entry = install_vite_plus(&app).join("dist").join("bin.js");
-        let in_target = plan(&mut handler, &root, &args).await;
-        assert_eq!(in_target.program, runtime);
-        let (plan_entry, vp_args) = in_target.args.split_first().unwrap();
-        assert!(same_file::is_same_file(plan_entry.as_str(), &entry).unwrap());
-        assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args);
+        let package_dir = install_vite_plus(&app);
+        let in_target = task.plan(&mut handler, &args).await;
+        assert_runs_cli(&in_target, &task, &runtime, &package_dir, &args);
         assert_eq!(rebased(&in_target), inputs);
+
+        // The global CLI selects the target's installation and runtime itself.
+        let global = Task::new(&root, &[&add_vp(root.join("global-bin"))]);
+        assert_runs_path_vp(&global.plan(&mut handler, &args).await, &global, &args);
+    }
+
+    #[tokio::test]
+    async fn leaving_a_package_runs_the_target_installation() {
+        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
+        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let running = root.join("node_modules").join("vite-plus");
+        let app = root.join("packages").join("app");
+        install_vite_plus(&app);
+        let (app_bin, root_bin) = (package_bin(&app), package_bin(&root));
+        let path: [&AbsolutePath; 2] = [&app_bin, &root_bin];
+        let mut handler = VitePlusCommandHandler::new(resolver);
+
+        // The `vp` on `PATH` is the package's own, so the root's must be named.
+        let task = Task::new(&app, &path);
+        for args in [&["-C", "../..", "fmt", "--check"][..], &["-C../..", "check"]] {
+            let plan = task.plan(&mut handler, args).await;
+            assert_runs_cli(&plan, &task, &runtime, &running, args);
+        }
+        // `cd ../.. && vp check` keeps the package's `PATH`.
+        let after_cd = Task::new(&root, &path);
+        let plan = after_cd.plan(&mut handler, &["check"]).await;
+        assert_runs_cli(&plan, &after_cd, &runtime, &running, &["check"]);
+
+        // A target that resolves no `vite-plus` keeps the `vp` on `PATH`.
+        let outside = tempfile::tempdir().unwrap();
+        let args = ["-C", outside.path().to_str().unwrap(), "fmt"];
+        assert_runs_path_vp(&task.plan(&mut handler, &args).await, &task, &args);
     }
 }

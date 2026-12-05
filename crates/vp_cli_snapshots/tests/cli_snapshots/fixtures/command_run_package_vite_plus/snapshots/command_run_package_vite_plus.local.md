@@ -3,7 +3,8 @@
 The workspace root keeps TypeScript 6 while the model package declares TypeScript 7.1,
 so pnpm installs a separate vite-plus instance for the package. `vp run` from the root
 runs the package's built-ins with that instance: its Vite matches the one the package's
-config imports, and `vp pack` loads its compiler for tsgo declarations.
+config imports, and `vp pack` loads its compiler for tsgo declarations. Each built-in
+keeps its cache config, so its second run replays.
 
 ## `vp install --ignore-scripts`
 
@@ -17,8 +18,6 @@ The model package has its own vite-plus: true
 ## `vp run --cache --filter model test`
 
 ```
-VITE+ - The Unified Toolchain for the Web
-
 ~/packages/model$ vp test
 Server uses this package's Vite: true
 
@@ -37,8 +36,6 @@ Server uses this package's Vite: true
 the package's own vp keeps the built-in cache config
 
 ```
-VITE+ - The Unified Toolchain for the Web
-
 ~/packages/model$ vp test ◉ cache hit, replaying
 Server uses this package's Vite: true
 
@@ -55,14 +52,14 @@ Server uses this package's Vite: true
 vp run: cache hit, <duration> saved.
 ```
 
-## `vp run --filter model build`
+## `vp run --cache --filter model build`
 
 ```
-VITE+ - The Unified Toolchain for the Web
-
-~/packages/model$ vp build ⊘ cache disabled
+~/packages/model$ vp build
 Build uses this package's Vite: true
+transforming...
 ✓ 5 modules transformed.
+rendering chunks...
 computing gzip size...
 dist/index.html                <size> kB │ gzip: <size> kB
 dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
@@ -70,16 +67,34 @@ dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
 ✓ built in <duration>
 ```
 
-## `vp run build:model`
+## `vp run --cache --filter model build`
+
+```
+~/packages/model$ vp build ◉ cache hit, replaying
+Build uses this package's Vite: true
+transforming...
+✓ 5 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                <size> kB │ gzip: <size> kB
+dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `vp run --cache build:model`
 
 a root script that builds the package with `-C`
 
 ```
-VITE+ - The Unified Toolchain for the Web
-
-$ vp -C packages/model build ⊘ cache disabled
+$ vp -C packages/model build
 Build uses this package's Vite: true
+transforming...
 ✓ 5 modules transformed.
+rendering chunks...
 computing gzip size...
 dist/index.html                <size> kB │ gzip: <size> kB
 dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
@@ -87,12 +102,28 @@ dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
 ✓ built in <duration>
 ```
 
-## `vp run --filter model pack`
+## `vp run --cache build:model`
 
 ```
-VITE+ - The Unified Toolchain for the Web
+$ vp -C packages/model build ◉ cache hit, replaying
+Build uses this package's Vite: true
+transforming...
+✓ 5 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                <size> kB │ gzip: <size> kB
+dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
 
-~/packages/model$ vp pack ⊘ cache disabled
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `vp run --cache --filter model pack`
+
+```
+~/packages/model$ vp pack
 ℹ entry: src/index.ts
 ℹ tsconfig: tsconfig.json
 ℹ Build start
@@ -103,6 +134,25 @@ warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
 ✔ Build complete in <duration>
+```
+
+## `vp run --cache --filter model pack`
+
+```
+~/packages/model$ vp pack ◉ cache hit, replaying
+ℹ entry: src/index.ts
+ℹ tsconfig: tsconfig.json
+ℹ Build start
+ℹ Cleaning <n> files
+warn: TypeScript Go is experimental. Some options will be unavailable.
+ℹ Emit types with TypeScript Go
+ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
+ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
+ℹ 2 files, total: <size> kB
+✔ Build complete in <duration>
+
+---
+vp run: cache hit, <duration> saved.
 ```
 
 ## `vpt print-file packages/model/dist/index.d.mts`
