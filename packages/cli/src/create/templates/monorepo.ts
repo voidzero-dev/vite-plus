@@ -15,6 +15,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { getScopeFromPackageName } from '../../utils/package.ts';
 import { templatesDir } from '../../utils/path.ts';
 import { isPreviewVitePlusVersion } from '../../utils/preview-registry.ts';
+import { removeTsconfigInclude } from '../../utils/tsconfig.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
@@ -136,6 +137,7 @@ export async function executeMonorepoTemplate(
     silent: options?.silent,
   };
   rewriteMonorepoProject(appProjectPath, workspaceInfo.packageManager, migrationOptions);
+  removeTsconfigInclude(appProjectPath);
   // Drop the migrator's aliased vite/vitest devDeps for npm/yarn/bun (pnpm
   // keeps them so its workspace override stays effective; see the helper).
   dropAliasedRuntimeDevDeps(appProjectPath, workspaceInfo.packageManager);

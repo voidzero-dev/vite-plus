@@ -8,6 +8,7 @@ import {
   findTsconfigFiles,
   hasTypesToRewriteInTsconfig,
   removeDeprecatedTsconfigFalseOption,
+  removeTsconfigInclude,
   rewriteTypesInTsconfig,
 } from '../tsconfig.ts';
 
@@ -391,5 +392,54 @@ describe('removeDeprecatedTsconfigFalseOption — combined removal', () => {
         }
       }"
     `);
+  });
+});
+
+describe('removeTsconfigInclude', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsconfig-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function readTsconfig() {
+    return fs.readFileSync(path.join(tmpDir, 'tsconfig.json'), 'utf8');
+  }
+
+  it('removes the include list and keeps comments', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  "compilerOptions": {
+    /* Linting */
+    "noUnusedLocals": true
+  },
+  "include": ["src"]
+}
+`,
+    );
+
+    expect(removeTsconfigInclude(tmpDir)).toBe(true);
+    expect(readTsconfig()).toMatchInlineSnapshot(`
+      "{
+        "compilerOptions": {
+          /* Linting */
+          "noUnusedLocals": true
+        }
+      }
+      "
+    `);
+  });
+
+  it('keeps a tsconfig with project references', () => {
+    const tsconfig = '{ "include": ["src"], "references": [{ "path": "./tsconfig.node.json" }] }';
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
+
+    expect(removeTsconfigInclude(tmpDir)).toBe(false);
+    expect(readTsconfig()).toBe(tsconfig);
   });
 });

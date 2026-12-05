@@ -71,6 +71,7 @@ import {
   selectPackageManager,
 } from '../utils/prompts.ts';
 import { accent, formatDuration, muted, log, printHeader, success } from '../utils/terminal.ts';
+import { removeTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
@@ -1198,6 +1199,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     resumeCreateProgress();
   }
 
+  // create-vite's `vanilla-ts` tsconfig includes only `src`, which leaves the
+  // `vite.config.ts` Vite+ adds, tests and scripts outside every tsconfig program.
+  const isApplicationTemplate = selectedTemplateName === BuiltinTemplate.application;
+
   // A `create-xxx` CLI that already generates a Vite+ project made its own
   // toolchain choices (e.g. keeping ESLint), so skip migration like `vp migrate`
   // does for Vite+ projects. Monorepo packages still need the rewrite to align
@@ -1371,6 +1376,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       },
       supportCatalog,
     });
+    if (isApplicationTemplate) {
+      removeTsconfigInclude(fullPath);
+    }
     if (supportCatalog) {
       ensureCreateCatalogEntries(
         workspaceInfo.rootDir,
@@ -1425,6 +1433,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packageManager,
       );
       rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
+      if (isApplicationTemplate) {
+        removeTsconfigInclude(fullPath);
+      }
     }
     setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
     for (const framework of detectFramework(fullPath)) {

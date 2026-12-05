@@ -269,6 +269,38 @@ export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): bo
   return true;
 }
 
+/**
+ * Removes the `include` list from a project's `tsconfig.json`, so TypeScript's
+ * default `**\/*` covers `vite.config.ts`, tests and scripts as well as `src`.
+ * Otherwise type-aware linting and editors check those files in an inferred
+ * program with default compiler options.
+ *
+ * A tsconfig with `files` or project references keeps its layout. Returns
+ * whether the file changed.
+ */
+export function removeTsconfigInclude(projectPath: string): boolean {
+  const tsconfigPath = path.join(projectPath, 'tsconfig.json');
+  let text: string;
+  try {
+    text = fs.readFileSync(tsconfigPath, 'utf8');
+  } catch {
+    return false;
+  }
+  const config: unknown = parseJsonc(text);
+  if (
+    !isJsonObject(config) ||
+    !Array.isArray(config.include) ||
+    config.files !== undefined ||
+    (Array.isArray(config.references) && config.references.length > 0)
+  ) {
+    return false;
+  }
+
+  const edits = modify(text, ['include'], undefined, {});
+  fs.writeFileSync(tsconfigPath, applyEdits(text, edits));
+  return true;
+}
+
 /** Returns the nearest `tsconfig.json` in `dir` or one of its parents. */
 export function findNearestTsconfig(dir: string): string | undefined {
   let current = path.resolve(dir);
