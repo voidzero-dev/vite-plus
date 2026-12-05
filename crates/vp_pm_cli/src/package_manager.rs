@@ -1376,7 +1376,7 @@ async fn fetch_dist_tag_version(
         name: package_manager_type.to_string().into(),
         version: tag.into(),
         // SAFETY: every package manager has at least one dist-tag package.
-        url: urls.last().unwrap().clone(),
+        url: vp_shared::redact_url_credentials(urls.last().unwrap()),
     })
 }
 
@@ -1593,7 +1593,7 @@ async fn resolve_latest_satisfying_version(
         Error::PackageManagerVersionNotFound {
             name: package_name.clone().into(),
             version: version_req.into(),
-            url: npm_config.package_metadata_url(&package_name).into(),
+            url: vp_shared::redact_url_credentials(&npm_config.package_metadata_url(&package_name)),
         }
     })
 }
@@ -1892,7 +1892,7 @@ async fn download_package_manager_inner(
             Error::PackageManagerVersionNotFound {
                 name: package_manager_type.to_string().into(),
                 version: version.clone(),
-                url: tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&tgz_url),
             }
         } else if expected_hash.is_some() {
             name_hashed_artifact(err, package_manager_type, &version)
@@ -2076,7 +2076,7 @@ async fn download_native_package_manager(
             Error::PackageManagerVersionNotFound {
                 name: package_name.clone(),
                 version: version.clone(),
-                url: platform_tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&platform_tgz_url),
             }
         } else {
             err
@@ -2254,10 +2254,16 @@ async fn fetch_registry_integrity(
             if let Some(integrity) = metadata.dist.integrity() {
                 return Ok(integrity);
             }
-            tracing::debug!("{version_url} omits dist.integrity, read the package document");
+            tracing::debug!(
+                "{} omits dist.integrity, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) if is_not_found(&err) => {
-            tracing::debug!("{version_url} not found, read the package document");
+            tracing::debug!(
+                "{} not found, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) => return Err(err),
     }
@@ -2281,7 +2287,7 @@ async fn fetch_registry_integrity(
         return Err(Error::PackageManagerVersionNotFound {
             name: package_manager_type.to_string().into(),
             version: version.clone(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
         });
     };
     metadata.dist.integrity().ok_or_else(unavailable)
@@ -4562,6 +4568,41 @@ mod tests {
         assert_eq!(name, "yarn");
         assert_eq!(version, "10000000000.0.0");
         assert!(url.ends_with("/@yarnpkg/cli-dist"), "{url}");
+    }
+
+    #[tokio::test]
+    async fn version_not_found_error_redacts_registry_credentials() {
+        use httpmock::prelude::*;
+
+        let temp_dir = create_temp_dir();
+        let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(
+            &temp_dir_path,
+            r#"{"name": "test-package", "packageManager": "yarn@10000000000.0.0"}"#,
+        );
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({"versions": {}}));
+        });
+        let registry = format!("http://user:secret@{}", server.address());
+        let vp_home = create_temp_dir();
+
+        let result = EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async { PackageManager::builder(&temp_dir_path).build().await },
+        )
+        .await;
+
+        let Err(error @ Error::PackageManagerVersionNotFound { .. }) = result else {
+            panic!("Expected PackageManagerVersionNotFound error, got {result:?}");
+        };
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[tokio::test]
