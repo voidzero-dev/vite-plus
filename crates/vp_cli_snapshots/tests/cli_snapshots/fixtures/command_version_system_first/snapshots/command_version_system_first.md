@@ -1,6 +1,6 @@
 # command_version_system_first
 
-In system-first mode, as VP_ENV_FORBIDDEN=1 installs it, `vp --version` reports the system Node.js and pnpm that commands run, not the versions that the project selects. It reads the pnpm version from its manifest and never runs it.
+In system-first mode, `vp --version` reports the system Node.js and reads package manager metadata without running pnpm or Yarn. It keeps the project selection when a launcher can switch versions.
 
 ## `node setup-system-tools.cjs`
 
@@ -38,6 +38,43 @@ Environment:
   Node.js          <version>
 system: the rows match
 ```
+
+## `vpt write-file package.json '{"name":"command-version-system-first","private":true,"devEngines":{"packageManager":{"name":"pnpm","version":"11.22.0","onFail":"download"}}}'`
+
+
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 node version-environment.cjs devEngines`
+
+pnpm can switch to the version selected by devEngines.packageManager.
+
+```
+Environment:
+  Package manager  pnpm <version>
+  Node.js          <version>
+devEngines: the rows match
+```
+
+## `vpt write-file package.json '{"name":"command-version-system-first","private":true}'`
+
+
+## `vpt rm pnpm-lock.yaml`
+
+
+## `vpt write-file .yarnrc.yml 'yarnPath: ./project-yarn.cjs'`
+
+
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH} VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 node version-environment.cjs yarnPath`
+
+With yarnPath, the launcher version cannot identify the Yarn release that runs.
+
+```
+Environment:
+  Package manager  yarn default
+  Node.js          <version>
+yarnPath: the rows match
+```
+
+## `vpt rm .yarnrc.yml`
+
 
 ## `vpt write-file package.json '{"name":"command-version-system-first","private":true,"packageManager":"pnpm@10.18.0"}'`
 

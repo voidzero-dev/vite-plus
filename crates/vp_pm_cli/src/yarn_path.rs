@@ -27,16 +27,17 @@ pub(crate) async fn apply_effective_version(
     if manager.client != PackageManagerType::Yarn || !manager.is_managed() {
         return Ok(());
     }
-    let home = &vp_shared::EnvConfig::get().user_home;
-    if may_delegate(cwd, home, std::env::vars_os()) {
+    if project_may_delegate(cwd) {
         manager.version = query_version(cwd, manager).await?;
     }
     Ok(())
 }
 
-/// Whether an rc file or variable can make the launcher delegate. A false match
-/// only costs one `yarn --version`, so this looks for the setting names in the
-/// current, parent, and home directories instead of parsing the files.
+pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+    may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
+}
+
+/// Look for signs of delegation in the environment and rc files without running Yarn.
 fn may_delegate(
     cwd: &AbsolutePath,
     home: &AbsolutePath,

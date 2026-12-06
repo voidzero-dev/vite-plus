@@ -10,7 +10,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use vp_pm_cli::{PackageManagerSource, PackageManagerType, get_package_manager_type_and_version};
+use vp_pm_cli::get_package_manager_type_and_version;
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::find_workspace_root;
@@ -163,6 +163,7 @@ pub(crate) async fn prefers_system_node() -> bool {
 enum SelectedNode {
     System { node: AbsolutePathBuf, version: String },
     Managed(VersionResolution),
+    PathFallback(String),
 }
 
 impl SelectedNode {
@@ -178,13 +179,29 @@ impl SelectedNode {
                 return None;
             }
         }
-        resolve_version(cwd).await.ok().map(Self::Managed)
+        match resolve_version(cwd).await {
+            Ok(resolution) => Some(Self::Managed(resolution)),
+            // A bare PATH probe can run a managed binary rejected by find_system_tool.
+            Err(_) if vp_shared::EnvConfig::get().env_forbidden => None,
+            Err(_) => detect_system_node_version().map(Self::PathFallback),
+        }
+    }
+
+    fn display_version(&self) -> String {
+        match self {
+            Self::System { version, .. } | Self::PathFallback(version) => format!("v{version}"),
+            Self::Managed(resolution) => match resolution.source.as_str() {
+                "lts" | "default" | "system" => format!("v{}", resolution.version),
+                source => format!("v{} ({source})", resolution.version),
+            },
+        }
     }
 
     /// Like `prepend_js_runtime_to_path_env`, move a managed bin directory to the
     /// front, and keep the position of a system one.
     fn prepend_bin_dir(&self, path: &mut ToolPathEnv) -> Option<()> {
         let (bin_dir, dedupe_anywhere) = match self {
+            Self::PathFallback(_) => return Some(()),
             Self::System { node, .. } => (node.parent()?.to_absolute_path_buf(), true),
             Self::Managed(resolution) => (
                 vp_js_runtime::JsRuntime::managed(
@@ -199,58 +216,38 @@ impl SelectedNode {
     }
 }
 
-fn get_node_version_info(node: Option<&SelectedNode>) -> Option<(String, String)> {
-    match node {
-        Some(SelectedNode::System { version, .. }) => Some((version.clone(), "system".to_string())),
-        Some(SelectedNode::Managed(resolution)) => {
-            Some((resolution.version.clone(), resolution.source.clone()))
-        }
-        // Fallback: detect system Node version (with VP_BYPASS to avoid hitting the shim)
-        None => Some((detect_system_node_version()?, "system".to_string())),
-    }
-}
-
 fn get_package_manager_info(
-    cwd: &AbsolutePathBuf,
+    cwd: &AbsolutePath,
     config: Option<&config::Config>,
     node: Option<&SelectedNode>,
 ) -> Option<String> {
     let (root, _) = find_workspace_root(cwd).ok()?;
     let (package_manager, version, _, source) =
         get_package_manager_type_and_version(&root, None).ok()?;
-    // pnpm and yarn switch to the version that the `packageManager` field pins.
-    let switches_to_pin = source == PackageManagerSource::PackageManagerField
-        && matches!(package_manager, PackageManagerType::Pnpm | PackageManagerType::Yarn);
-    if !switches_to_pin
-        && let Some(config) = config
-        && let Some(version) = system_package_manager_version(package_manager, config, node)
+    if let Some(system_first) =
+        config.and_then(|config| SystemFirstPackageManager::new(package_manager, config))
+        && let Some(executable) = system_first.executable_for_version(node)
+        && let Some(version) =
+            vp_pm_cli::system_version_for_project(package_manager, &executable, cwd, &root, source)
     {
         return Some(format!("{package_manager} v{version}"));
     }
-    // a devEngines range (e.g. "^11.0.0") has no meaningful "v" prefix
-    if version.starts_with(|c: char| c.is_ascii_digit()) {
+    // A devEngines range such as 11.x is not an exact version.
+    if js_semver::Version::parse(&version).is_ok() {
         Some(format!("{package_manager} v{version}"))
     } else {
         Some(format!("{package_manager} {version}"))
     }
 }
 
-/// The version of the system package manager that a system-first command runs.
-///
-/// It is read from the package manifest: running the package manager in a
-/// project can run project code, such as Yarn's `yarnPath`.
-fn system_package_manager_version(
-    package_manager: PackageManagerType,
-    config: &config::Config,
-    node: Option<&SelectedNode>,
-) -> Option<String> {
-    let system_first = SystemFirstPackageManager::new(package_manager, config)?;
-    let mut path = ToolPathEnv::from_env();
-    if let Some(node) = node {
-        node.prepend_bin_dir(&mut path)?;
+impl SystemFirstPackageManager {
+    fn executable_for_version(&self, node: Option<&SelectedNode>) -> Option<AbsolutePathBuf> {
+        let mut path = ToolPathEnv::from_env();
+        if let Some(node) = node {
+            node.prepend_bin_dir(&mut path)?;
+        }
+        self.executable(path.path())
     }
-    let executable = system_first.executable(path.path())?;
-    vp_pm_cli::version_from_package_json(package_manager, &executable).map(|v| v.to_string())
 }
 
 fn detect_system_node_version() -> Option<String> {
@@ -301,12 +298,8 @@ pub async fn execute(cwd: AbsolutePathBuf) -> Result<ExitStatus, Error> {
     let package_manager_info = get_package_manager_info(&cwd, config.as_ref(), node.as_ref())
         .unwrap_or(NOT_FOUND.to_string());
 
-    let node_info = get_node_version_info(node.as_ref())
-        .map(|(v, s)| match s.as_str() {
-            "lts" | "default" | "system" => format!("v{v}"),
-            _ => format!("v{v} ({s})"),
-        })
-        .unwrap_or(NOT_FOUND.to_string());
+    let node_info =
+        node.as_ref().map(SelectedNode::display_version).unwrap_or(NOT_FOUND.to_string());
 
     let env_rows = [("Package manager", package_manager_info), ("Node.js", node_info)];
 
@@ -351,8 +344,7 @@ mod tests {
                 let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };
                 save_config(&config).await.unwrap();
                 let node = super::SelectedNode::select(&env.dirs.data, Some(&config)).await;
-                let (version, _) = super::get_node_version_info(node.as_ref()).unwrap();
-                assert_eq!(version, "24.0.0");
+                assert_eq!(node.unwrap().display_version(), "v24.0.0 (VP_NODE_VERSION)");
             },
         )
         .await;

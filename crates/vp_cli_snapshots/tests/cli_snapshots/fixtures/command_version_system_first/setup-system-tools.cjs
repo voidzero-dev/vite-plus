@@ -1,6 +1,4 @@
-// A system Node.js, copied from the runner's before the project pins another
-// version, and a fake system pnpm. The pnpm manifest says 9.15.9 while
-// `--version` prints 8.0.0, and every run leaves a marker file.
+// Copy the runner's Node.js before the project pins another version.
 const { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
@@ -8,21 +6,28 @@ mkdirSync('system-bin');
 copyFileSync(process.execPath, path.join('system-bin', 'node'));
 writeFileSync('.node-version', `${process.versions.node === '20.20.2' ? '22.23.4' : '20.20.2'}\n`);
 
-const pnpmPackage = path.join('system-lib', 'node_modules', 'pnpm');
-mkdirSync(path.join(pnpmPackage, 'bin'), { recursive: true });
+// Each launcher leaves a marker and reports a version distinct from its manifest.
+function installManager(name, version) {
+  const dir = path.join('system-lib', 'node_modules', name);
+  mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
+  const bin = path.join(dir, 'bin', `${name}.cjs`);
+  writeFileSync(
+    bin,
+    [
+      '#!/bin/sh',
+      `echo "$*" >> '${path.resolve(`${name}-ran`)}'`,
+      `if [ "$1" = "--version" ]; then echo 8.0.0; else echo "system ${name} $*"; fi`,
+      '',
+    ].join('\n'),
+  );
+  chmodSync(bin, 0o755);
+  symlinkSync(path.join('..', bin), path.join('system-bin', name));
+}
+
+installManager('pnpm', '11.29.0');
+installManager('yarn', '1.22.22');
 writeFileSync(
-  path.join(pnpmPackage, 'package.json'),
-  JSON.stringify({ name: 'pnpm', version: '9.15.9' }),
+  'project-yarn.cjs',
+  "require('node:fs').writeFileSync('yarn-ran', 'project'); console.log('4.18.0');\n",
 );
-const pnpm = path.join(pnpmPackage, 'bin', 'pnpm.cjs');
-writeFileSync(
-  pnpm,
-  [
-    '#!/bin/sh',
-    `echo "$*" >> '${path.resolve('pnpm-ran')}'`,
-    'if [ "$1" = "--version" ]; then echo 8.0.0; else echo "system pnpm $*"; fi',
-    '',
-  ].join('\n'),
-);
-chmodSync(pnpm, 0o755);
-symlinkSync(path.join('..', pnpm), path.join('system-bin', 'pnpm'));

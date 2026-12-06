@@ -1,16 +1,23 @@
 [[case]]
 name = "command_version_system_first"
 vp = "global"
-# The fake system pnpm is a shell script.
+# The fake system package managers are shell scripts.
 skip-platforms = ["windows"]
 # The pnpm pin must not be downloaded, so prewarming it would be wasted.
 prewarm-package-managers = false
-comment = "In system-first mode, as VP_ENV_FORBIDDEN=1 installs it, `vp --version` reports the system Node.js and pnpm that commands run, not the versions that the project selects. It reads the pnpm version from its manifest and never runs it."
+comment = "In system-first mode, `vp --version` reports the system Node.js and reads package manager metadata without running pnpm or Yarn. It keeps the project selection when a launcher can switch versions."
 steps = [
   { argv = ["node", "setup-system-tools.cjs"], snapshot = false },
   { argv = ["node", "version-environment.cjs", "managed"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"]], comment = "Managed mode reports the pinned Node.js and the lockfile's pnpm." },
   ["vp", "env", "off"],
   { argv = ["node", "version-environment.cjs", "system"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "System-first mode reports the system Node.js first on PATH and the version in the system pnpm manifest, without a source suffix." },
+  { argv = ["vpt", "write-file", "package.json", '{"name":"command-version-system-first","private":true,"devEngines":{"packageManager":{"name":"pnpm","version":"11.22.0","onFail":"download"}}}'], snapshot = false },
+  { argv = ["node", "version-environment.cjs", "devEngines"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "pnpm can switch to the version selected by devEngines.packageManager." },
+  { argv = ["vpt", "write-file", "package.json", '{"name":"command-version-system-first","private":true}'], snapshot = false },
+  { argv = ["vpt", "rm", "pnpm-lock.yaml"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: ./project-yarn.cjs"], snapshot = false },
+  { argv = ["node", "version-environment.cjs", "yarnPath"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "With yarnPath, the launcher version cannot identify the Yarn release that runs." },
+  { argv = ["vpt", "rm", ".yarnrc.yml"], snapshot = false },
   { argv = ["vpt", "write-file", "package.json", '{"name":"command-version-system-first","private":true,"packageManager":"pnpm@10.18.0"}'], snapshot = false },
   { argv = ["node", "version-environment.cjs", "pinned"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "pnpm switches to the version that packageManager pins, so that pin is reported." },
   { argv = ["vp", "install"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Commands run that system pnpm." },

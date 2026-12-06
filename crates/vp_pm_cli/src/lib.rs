@@ -45,7 +45,7 @@ pub use package_manager::{
     resolve_environment_package_manager, resolve_environment_package_manager_spec,
     resolve_package_manager_from_package_json, resolve_package_manager_install_dir,
     resolve_package_manager_version, resolve_package_manager_version_for_cwd,
-    version_from_package_json,
+    system_version_for_project,
 };
 pub use request::HttpClient;
 pub use resolution::{

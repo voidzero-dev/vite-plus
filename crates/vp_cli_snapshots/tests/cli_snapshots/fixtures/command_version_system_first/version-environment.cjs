@@ -21,7 +21,14 @@ if (mode === 'managed') {
   assert.equal(row('Package manager'), 'pnpm default');
 } else {
   assert.equal(row('Node.js'), process.version);
-  assert.equal(row('Package manager'), mode === 'pinned' ? 'pnpm v10.18.0' : 'pnpm v9.15.9');
+  const expected = {
+    system: 'pnpm v11.29.0',
+    devEngines: 'pnpm v11.22.0',
+    yarnPath: 'yarn default',
+    pinned: 'pnpm v10.18.0',
+  };
+  assert.equal(row('Package manager'), expected[mode]);
 }
 assert.ok(!existsSync('pnpm-ran'), 'vp --version ran the system pnpm');
+assert.ok(!existsSync('yarn-ran'), 'vp --version ran Yarn');
 console.log(`${mode}: the rows match`);
