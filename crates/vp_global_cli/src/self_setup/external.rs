@@ -136,7 +136,9 @@ impl SetupState {
         let parent = self.path.parent().ok_or(Error::CliBinaryNotFound)?;
         tokio::fs::create_dir_all(parent).await?;
         let receipt = Receipt { source: self.source, binary };
-        vp_shared::replace_file_durably(&self.path, serde_json::to_vec(&receipt)?.as_slice())?;
+        let temporary = tempfile::NamedTempFile::new_in(parent)?;
+        tokio::fs::write(temporary.path(), serde_json::to_vec(&receipt)?).await?;
+        temporary.persist(&self.path).map_err(|error| error.error)?;
         Ok(())
     }
 }
