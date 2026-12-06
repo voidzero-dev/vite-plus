@@ -193,7 +193,7 @@ event-listener = "5.4.2"
 fast-glob = "1.1.0"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
-fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
+fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
 futures = "0.3.32"
 futures-util = "0.3.31"
 glob = "0.3.3"
@@ -317,16 +317,16 @@ vp_setup = { path = "crates/vp_setup" }
 vp_shared = { path = "crates/vp_shared" }
 vp_static_config = { path = "crates/vp_static_config" }
 vp_toolchain = { path = "crates/vp_toolchain" }
-vt = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
-vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d9755bd81154c674f1bcec33e816f282552bbe0b" }
+vt = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
+vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "2d01e63edb051ab711b208557ebb09e999fbffa7" }
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"

@@ -2719,7 +2719,8 @@ mod tests {
             assert_eq!(&*root.path, &*root_dir, "{workspace}");
             assert_eq!(cwd.as_str(), "packages/app", "{workspace}");
             let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
-            let env = [("PNPM_CONFIG_PM_ON_FAIL", env_policy), ("pnpm_config_pm_on_fail", None)];
+            // Windows treats both names as one variable, so set the uppercase one last.
+            let env = [("pnpm_config_pm_on_fail", None), ("PNPM_CONFIG_PM_ON_FAIL", env_policy)];
             let reported = EnvConfig::with_vars(env, |_| {
                 system_version_for_project(
                     client,
