@@ -30,8 +30,13 @@ function packageJson(name: string) {
   return `${JSON.stringify({ name, type: 'module' })}\n`;
 }
 
+// `path.relative` returns `packages\a` on Windows. Compare with `/` on every platform.
+function relativePosix(from: string, to: string) {
+  return path.relative(from, to).replaceAll('\\', '/');
+}
+
 function packageNames(configs: Array<InlineConfig>, root: string) {
-  return configs.map((config) => path.relative(root, config.cwd ?? '')).toSorted();
+  return configs.map((config) => relativePosix(root, config.cwd ?? '')).toSorted();
 }
 
 describe('expandWorkspaceConfigs', () => {
@@ -131,6 +136,35 @@ describe('expandWorkspaceConfigs', () => {
     }
   });
 
+  it('keeps packages whose entry is set only for a format', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/main.ts': 'export const a = 1;',
+      'packages/b/package.json': packageJson('b'),
+      'packages/b/src/main.ts': 'export const b = 1;',
+    });
+    const loadPackageConfigs = async (dir: string): Promise<Array<UserConfig>> =>
+      relativePosix(root, dir) === 'packages/b'
+        ? [{ format: { esm: { entry: ['src/main.ts'] } } }]
+        : [];
+
+    // Only the pack block of package b sets a format entry.
+    const packageConfigs = await expandWorkspaceConfigs(
+      { cwd: root, workspace: ['packages/*'] },
+      { loadPackageConfigs },
+    );
+    expect(packageNames(packageConfigs, root)).toEqual(['packages/b']);
+
+    // The root block sets a format entry for every package.
+    const rootConfigs = await expandWorkspaceConfigs({
+      cwd: root,
+      workspace: ['packages/*'],
+      format: { esm: { entry: ['src/main.ts'] } },
+    });
+    expect(packageNames(rootConfigs, root)).toEqual(['packages/a', 'packages/b']);
+  });
+
   it('throws when no package matches the workspace', async () => {
     const root = createProject({ 'package.json': packageJson('root') });
 
@@ -149,7 +183,7 @@ describe('expandWorkspaceConfigs', () => {
       'packages/b/src/main.ts': 'export const b = 1;',
     });
     const loadPackageConfigs = async (dir: string): Promise<Array<UserConfig>> =>
-      path.relative(root, dir) === 'packages/b' ? [{ entry: ['src/main.ts'], outDir: 'lib' }] : [];
+      relativePosix(root, dir) === 'packages/b' ? [{ entry: ['src/main.ts'], outDir: 'lib' }] : [];
 
     const configs = await expandWorkspaceConfigs(
       { cwd: root, workspace: ['packages/*'], outDir: 'dist', dts: false },
@@ -199,7 +233,7 @@ describe('expandWorkspaceConfigs', () => {
 
     expect(configs.map((config) => config.platform)).toEqual(['node', 'browser']);
     for (const config of configs) {
-      expect(path.relative(root, config.cwd ?? '')).toBe('packages/a');
+      expect(relativePosix(root, config.cwd ?? '')).toBe('packages/a');
     }
   });
 });

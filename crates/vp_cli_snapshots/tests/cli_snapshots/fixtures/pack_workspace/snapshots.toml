@@ -10,6 +10,7 @@ steps = [
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
   { argv = ["vpt", "stat-file", "packages/b/dist/index.mjs", "--assert", "file"], comment = "package b is built", snapshot = false },
   { argv = ["vpt", "stat-file", "packages/c/lib/main.mjs", "--assert", "file"], comment = "package c is built with the entry and outDir from its own pack block", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
   { argv = ["vpt", "stat-file", "dist", "--assert", "missing"], comment = "the entry-less root is not built", snapshot = false },
 ]
 
@@ -21,6 +22,8 @@ steps = [
   { argv = ["vp", "pack", "--filter", "a"], comment = "builds only package a" },
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
   { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
+  { argv = ["vp", "pack", "--filter", "d"], comment = "builds only package d, which sets its entry for the esm format" },
+  { argv = ["vpt", "list-dir", "packages/d/dist"], comment = "package d is built" },
 ]
 
 [[case]]

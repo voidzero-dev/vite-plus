@@ -40,6 +40,22 @@ function normalizeWorkspace(option: NonNullable<InlineConfig['workspace']>): Wor
   return option;
 }
 
+/**
+ * Whether the config sets `entry` at the top level or in the override of one
+ * format, as in `format: { esm: { entry: ['src/main.ts'] } }`.
+ */
+function hasEntry(config: InlineConfig): boolean {
+  if (config.entry) {
+    return true;
+  }
+  const { format } = config;
+  return (
+    typeof format === 'object' &&
+    !Array.isArray(format) &&
+    Object.values(format).some((overrides) => overrides?.entry)
+  );
+}
+
 async function findWorkspacePackages(
   workspace: Workspace,
   rootCwd: string,
@@ -82,8 +98,9 @@ async function findWorkspacePackages(
  *   per element. `workspace.config: false` skips the package configs.
  * - Each expanded config keeps `workspace` set, so tsdown takes the config
  *   name from the package's `package.json` and logs it as the `[name]` label.
- * - tsdown skips a package config without `entry`. `vp pack` also keeps a
- *   package that has tsdown's default `src/index.ts` entry.
+ * - tsdown skips a package config without a top-level `entry`. `vp pack` also
+ *   keeps a package with an `entry` for one format, or with tsdown's default
+ *   `src/index.ts` entry.
  *
  * @throws When `workspace` matches no package, with tsdown's error message.
  */
@@ -117,7 +134,7 @@ export async function expandWorkspaceConfigs(
         ...mergeConfig(config, { ...packageConfig, cwd }),
         ...flags,
       };
-      if (merged.entry || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
+      if (hasEntry(merged) || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
         expanded.push(merged);
       }
     }

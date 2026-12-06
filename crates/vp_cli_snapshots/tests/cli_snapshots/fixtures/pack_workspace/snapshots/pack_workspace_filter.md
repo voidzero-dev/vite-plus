@@ -26,3 +26,23 @@ index.mjs
 
 package b is not built
 
+
+## `vp pack --filter d`
+
+builds only package d, which sets its entry for the esm format
+
+```
+ℹ [d] entry: src/main.ts
+ℹ Build start
+ℹ [d] dist/main.mjs  <size> kB │ gzip: <size> kB
+ℹ [d] 1 files, total: <size> kB
+✔ [d] Build complete in <duration>
+```
+
+## `vpt list-dir packages/d/dist`
+
+package d is built
+
+```
+main.mjs
+```
