@@ -1235,20 +1235,86 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_vite_plus_lines_keeps_blocks_in_each_shell() {
+    fn test_remove_vite_plus_lines_keeps_the_only_command_of_a_branch() {
         let matcher = default_source_matcher();
         for (profile, content) in [
             (&POSIX, "function load_vp {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
             (&POSIX, "function load_vp\n{\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (
+                &POSIX,
+                "if [ -n \"$PS1\" ]; then\n  . \"$HOME/.vite-plus/env\"\nelse\n  echo b\nfi\n",
+            ),
+            (
+                &POSIX,
+                "if [ -n a ]; then\n  echo a\nelif [ -n b ]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n",
+            ),
             (&ZSH, "function {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
             (&ZSH, "if [[ -f ~/.vite-plus/env ]] {\n  . ~/.vite-plus/env\n}\n"),
             (&ZSH, "for f (~/.vite-plus/env) {\n  . ~/.vite-plus/env\n}\n"),
             (&ZSH, "repeat 1 {\n  . ~/.vite-plus/env\n}\n"),
-            (&FISH, "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n"),
-            (&FISH, "function vp_env\n  source ~/.vite-plus/env.fish\nend\n"),
+            // A short Zsh loop body: a removal would make the next line the body.
+            (&ZSH, "for f in a b\n  . \"$HOME/.vite-plus/env\"\nexport A=1\n"),
         ] {
             let result = remove_vite_plus_lines(content, &matcher, profile);
             assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    /// Interactive checks often hold other settings next to the source line.
+    /// Bash and Zsh keep a branch with other commands, and Fish accepts an empty one.
+    #[test]
+    fn test_remove_vite_plus_lines_in_a_branch_with_other_commands() {
+        let matcher = default_source_matcher();
+        for (profile, content, expected) in [
+            (
+                &POSIX,
+                "if [[ $- == *i* ]]; then\n\
+                 \x20 export EDITOR=vim\n\
+                 \x20 . \"$HOME/.vite-plus/env\"\n\
+                 fi\n",
+                "if [[ $- == *i* ]]; then\n  export EDITOR=vim\nfi\n",
+            ),
+            (
+                &POSIX,
+                "case $- in\n\
+                 \x20 *i*)\n\
+                 \x20   . \"$HOME/.vite-plus/env\"\n\
+                 \x20   ;;\n\
+                 esac\n",
+                "case $- in\n  *i*)\n    ;;\nesac\n",
+            ),
+            (
+                &ZSH,
+                "if [[ -o interactive ]]; then\n\
+                 \x20 . \"$HOME/.vite-plus/env\"\n\
+                 \x20 export EDITOR=vim\n\
+                 fi\n",
+                "if [[ -o interactive ]]; then\n  export EDITOR=vim\nfi\n",
+            ),
+            (
+                &ZSH,
+                "if [[ -o interactive ]] {\n\
+                 \x20 export EDITOR=vim\n\
+                 \x20 . \"$HOME/.vite-plus/env\"\n\
+                 }\n",
+                "if [[ -o interactive ]] {\n  export EDITOR=vim\n}\n",
+            ),
+            (
+                &FISH,
+                "if status is-interactive\n\
+                 \x20 set -gx EDITOR vim\n\
+                 \x20 source \"$HOME/.vite-plus/env.fish\"\n\
+                 end\n",
+                "if status is-interactive\n  set -gx EDITOR vim\nend\n",
+            ),
+            (
+                &FISH,
+                "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n",
+                "if test -f ~/.vite-plus/env.fish\nend\n",
+            ),
+        ] {
+            let result = remove_vite_plus_lines(content, &matcher, profile);
+            assert_eq!(&*result, expected);
         }
     }
 
@@ -1326,6 +1392,10 @@ mod tests {
             ),
             (&ZSH, "for f (~/.zsh/*.zsh)\n{\n  source \"$f\"\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
             (&ZSH, "for f (~/.zsh/*.zsh); source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
+            // A short Zsh loop after `in` ends with its command.
+            (&ZSH, "for f in ~/.zsh/*.zsh(N); source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f in ~/.zsh/*.zsh(N)\n  source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f in a b; do\n  echo \"$f\"\ndone\n", ". \"$HOME/.vite-plus/env\"\n"),
             (
                 &FISH,
                 "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n",
