@@ -34,8 +34,8 @@ pub use documentation::documentation_url;
 pub use env_config::{EnvConfig, ManagerPreference};
 pub use error::format_error_chain;
 pub use http::{
-    HttpClientError, download_timeout, redact_url_credentials, request_timeout,
-    set_user_agent_version, shared_http_client, shared_http_client_without_redirects,
+    HttpClientError, RedactedUrl, download_timeout, request_timeout, set_user_agent_version,
+    shared_http_client, shared_http_client_without_redirects,
 };
 #[cfg(unix)]
 pub use interactivity::is_background_job;

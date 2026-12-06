@@ -44,7 +44,7 @@ pub async fn download_file(
     let archive_filename = target_path.as_path().file_name().unwrap_or_default().to_string_lossy();
 
     tracing::info!("Fetching archive: {archive_filename}");
-    tracing::debug!("Downloading {} to {target_path:?}", vp_shared::redact_url_credentials(url));
+    tracing::debug!("Downloading {} to {target_path:?}", vp_shared::RedactedUrl::new(url));
 
     // Create progress bar (only in TTY and not in CI). Built once and reused
     // across retry attempts; its position is reset at the start of every
@@ -167,7 +167,7 @@ pub async fn download_file(
     })
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: vp_shared::redact_url_credentials(url),
+        url: vp_shared::RedactedUrl::new(url),
         reason: vp_shared::format_error_chain(&e).into(),
     });
 
@@ -266,7 +266,7 @@ pub async fn download_text(url: &str) -> Result<String, Error> {
 pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Downloading {}", vp_shared::redact_url_credentials(url));
+    tracing::debug!("Downloading {}", vp_shared::RedactedUrl::new(url));
 
     let content = (|| async { client.get(url).send().await?.error_for_status()?.bytes().await })
         .retry(
@@ -278,7 +278,7 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
         .when(is_retryable_request_error)
         .await
         .map_err(|e| Error::DownloadFailed {
-            url: vp_shared::redact_url_credentials(url),
+            url: vp_shared::RedactedUrl::new(url),
             reason: vp_shared::format_error_chain(&e).into(),
         })?;
 
@@ -309,7 +309,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
 ) -> Result<CachedFetchResponse<T>, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Fetching with cache headers from {}", vp_shared::redact_url_credentials(url));
+    tracing::debug!("Fetching with cache headers from {}", vp_shared::RedactedUrl::new(url));
 
     (|| async {
         let mut request = client.get(url);
@@ -321,10 +321,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
         let response = request.send().await?.error_for_status()?;
 
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            tracing::debug!(
-                "Received 304 Not Modified for {}",
-                vp_shared::redact_url_credentials(url)
-            );
+            tracing::debug!("Received 304 Not Modified for {}", vp_shared::RedactedUrl::new(url));
             return Ok(CachedFetchResponse {
                 body: None,
                 etag: None,
@@ -364,7 +361,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
     )
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: vp_shared::redact_url_credentials(url),
+        url: vp_shared::RedactedUrl::new(url),
         reason: vp_shared::format_error_chain(&e).into(),
     })
 }
