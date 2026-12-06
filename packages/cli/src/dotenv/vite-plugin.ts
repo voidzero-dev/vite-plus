@@ -12,7 +12,12 @@ import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import type { ModeCheck } from './schema-header.ts';
-import { currentEnvVariable, modeMismatchWarning, setsCurrentEnv } from './schema-header.ts';
+import {
+  currentEnvVariable,
+  modeMismatchWarning,
+  setsCurrentEnv,
+  unloadedModeFilesError,
+} from './schema-header.ts';
 import {
   DOTENV_SCHEMA_FILE,
   findVarlockPackage,
@@ -382,6 +387,74 @@ export function validationGuardPlugin(
 }
 
 /**
+ * Keep a function `external` of the user a function. The integration's
+ * `config` hook adds `cloudflare:workers` to `build.rollupOptions.external`
+ * as an array, and Vite merges a function and an array into an array, which
+ * Rolldown rejects. The plugin is changed in place, as in `gateDotenvPlugin`.
+ */
+export function keepExternalFunction(plugin: Plugin): Plugin {
+  const hook = plugin.config;
+  if (typeof hook !== 'function') {
+    return plugin;
+  }
+  plugin.config = async function config(userConfig, env) {
+    const result = await hook.call(this, userConfig, env);
+    const added = result?.build?.rollupOptions?.external;
+    const user =
+      userConfig.build?.rolldownOptions?.external ?? userConfig.build?.rollupOptions?.external;
+    if (!result?.build || typeof user !== 'function' || !Array.isArray(added)) {
+      return result;
+    }
+    const ids = new Set(added.filter((entry): entry is string => typeof entry === 'string'));
+    const merged: typeof user = (id, ...rest) => ids.has(id) || user(id, ...rest);
+    return {
+      ...result,
+      build: {
+        ...result.build,
+        rollupOptions: { ...result.build.rollupOptions, external: merged },
+      },
+    };
+  };
+  return plugin;
+}
+
+/**
+ * Stop `vp build` before it writes output when the Vite mode has env files
+ * that varlock does not load (see `unloadedModeFilesError`). The `config`
+ * hook runs before the integration's, which ends the process when a value
+ * that only those files set is missing, so the reason comes first. `vp dev`
+ * and `vp test` warn instead (`validationGuardPlugin`).
+ */
+export function unloadedModeFilesPlugin(schemaRoot: string): Plugin {
+  return {
+    name: 'vite-plus:dotenv-mode-files',
+    apply: 'build',
+    config: {
+      order: 'pre',
+      handler(_config, { mode }) {
+        const schemaDir = schemaDirectory(schemaRoot);
+        if (schemaDir === undefined) {
+          return;
+        }
+        const schemaFile = path.join(schemaDir, DOTENV_SCHEMA_FILE);
+        if (!fs.existsSync(schemaFile) || setsCurrentEnv(fs.readFileSync(schemaFile, 'utf8'))) {
+          return;
+        }
+        const files = [`.env.${mode}`, `.env.${mode}.local`].filter((file) =>
+          fs.existsSync(path.join(schemaDir, file)),
+        );
+        if (files.length > 0) {
+          const error = new Error(unloadedModeFilesError(mode, files));
+          // The frames point into Vite's plugin runner, not at the cause.
+          error.stack = `${error.name}: ${error.message}`;
+          throw error;
+        }
+      },
+    },
+  };
+}
+
+/**
  * Remove sensitive values from Vite's client env.
  *
  * varlock writes every resolved value into `process.env`, sensitive ones
@@ -395,26 +468,56 @@ export function validationGuardPlugin(
  * even when the schema declares an item of that name.
  */
 export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
+  let removed: Array<string> = [];
   return {
     name: 'vite-plus:dotenv-client-env',
     configResolved(config) {
       const items = state.varlockLoadedEnv?.config ?? {};
       const prefixes = [config.envPrefix ?? 'VITE_'].flat();
-      const removed = Object.keys(items).filter(
-        (key) =>
-          items[key]?.isSensitive &&
-          Object.hasOwn(config.env, key) &&
-          prefixes.some((prefix) => key.startsWith(prefix)),
+      const candidates = Object.keys(config.env).filter((key) =>
+        prefixes.some((prefix) => key.startsWith(prefix)),
       );
+      const sensitive = candidates.filter((key) => items[key]?.isSensitive);
+      // Vite reads `.env.[mode]` itself, also when varlock does not load it.
+      // A key that only such a file sets is not in the graph, where varlock
+      // puts every key of the files it loads, and not in `process.env`, where
+      // varlock and the shell put their values.
+      const unloaded = candidates.filter(
+        (key) => items[key] === undefined && !Object.hasOwn(process.env, key),
+      );
+      removed = [...sensitive, ...unloaded];
       for (const key of removed) {
         delete config.env[key];
       }
-      if (removed.length > 0) {
+      const timestamp = config.command === 'serve';
+      if (sensitive.length > 0) {
         config.logger.warn(
-          `Removed values that varlock treats as sensitive from import.meta.env: ${removed.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.`,
-          { timestamp: config.command === 'serve' },
+          `Removed values that varlock treats as sensitive from import.meta.env: ${sensitive.join(', ')}. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.`,
+          { timestamp },
         );
       }
+      if (unloaded.length > 0) {
+        config.logger.warn(
+          `Removed values from import.meta.env that come from an env file that varlock does not load, such as .env.${config.mode} without @currentEnv: ${unloaded.join(', ')}. varlock does not validate them. Load the file through @currentEnv, or set the values in a file that varlock loads.`,
+          { timestamp },
+        );
+      }
+    },
+    // Vite copies `config.env` for `%KEY%` in HTML when it creates its HTML
+    // plugin, before `configResolved`, so the removed keys are still there.
+    // This hook runs before that replacement.
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html, context) {
+        const used = removed.filter((key) => html.includes(`%${key}%`));
+        if (used.length > 0) {
+          const file = path.basename(context.filename);
+          throw new Error(
+            `${file} reads ${used.map((key) => `%${key}%`).join(', ')}, which Vite+ removed from import.meta.env (see the warning above), so the page would get the value anyway. Mark a value that is not a secret \`@public\` in ${DOTENV_SCHEMA_FILE}, or remove it from ${file}.`,
+          );
+        }
+        return html;
+      },
     },
   };
 }
@@ -460,7 +563,10 @@ async function loadDotenvPlugins(
   const pluginOptions: NonNullable<Parameters<VarlockIntegration['varlockVitePlugin']>[0]> = {
     rootDir: group.schemaRoot,
   };
-  const varlockPlugins = flattenPlugins(integration.varlockVitePlugin(pluginOptions));
+  const varlockPlugins = flattenPlugins(integration.varlockVitePlugin(pluginOptions)).map(
+    (plugin) =>
+      plugin.name === VARLOCK_INTEGRATION_PLUGIN ? keepExternalFunction(plugin) : plugin,
+  );
   const shared = [
     ...varlockPlugins.map((plugin) =>
       gateDotenvPlugin(plugin, group, {
@@ -477,6 +583,7 @@ async function loadDotenvPlugins(
   }
   return [
     ...shared,
+    gateDotenvPlugin(unloadedModeFilesPlugin(group.schemaRoot), group),
     gateDotenvPlugin(
       validationGuardPlugin(integration, group.schemaRoot, getPreInjectionProcessEnv),
       group,
@@ -577,10 +684,15 @@ export function dotenvPlugins(config: UserConfig): Array<PluginOption> {
 }
 
 /**
- * The plugins that reuse a loaded schema in an independent Vitest project, or
- * none. `enclosingSchemaRoot` is the schema of the root config that declares
- * an inline project. A `defineProject` file is loaded after the root config
- * has claimed its schema, so it uses the process-wide owner.
+ * The plugins that load the schema of an independent Vitest project, or none.
+ * `enclosingSchemaRoot` is the schema of the root config that declares an
+ * inline project. A `defineProject` file is loaded after the root config has
+ * claimed its schema, so it uses the process-wide owner.
+ *
+ * A project that sets its own `root` looks for a schema there, and so does a
+ * project that no config before it loaded a schema for, such as a
+ * `defineProject` file that `vp test` runs alone. Such a schema loads as for
+ * a root config, and fails like one when the process has loaded another.
  */
 export function dotenvProjectPlugins(
   config: UserConfig,
@@ -589,6 +701,11 @@ export function dotenvProjectPlugins(
   if (process.env[CONFIG_METADATA_ENV] === '1' || config.dotenv?.schema === false) {
     return [];
   }
-  const schemaRoot = enclosingSchemaRoot ?? integrationOwner();
-  return schemaRoot === undefined ? [] : [lazyDotenvEntry({ schemaRoot }, 'follower')];
+  const owner = enclosingSchemaRoot ?? integrationOwner();
+  const own =
+    config.root !== undefined || owner === undefined ? detectSchemaRoot(config) : undefined;
+  if (own !== undefined && own !== owner) {
+    return [lazyDotenvEntry({ schemaRoot: own }, 'root')];
+  }
+  return owner === undefined ? [] : [lazyDotenvEntry({ schemaRoot: owner }, 'follower')];
 }

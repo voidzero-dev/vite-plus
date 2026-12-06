@@ -147,22 +147,118 @@ export default { html: buildErrorPageHtml };
     }
   });
 
-  it('keeps a second call with different options', () => {
+  it('keeps all calls when their options differ', () => {
+    const imports = "import { varlockVitePlugin } from '@varlock/vite-integration';\n";
+    for (const plugins of [
+      "[varlockVitePlugin({ ssrInjectMode: 'resolved-env' }), varlockVitePlugin({ ssrInjectMode: 'auto-load' })]",
+      // A call without options would take the options of the other.
+      "[varlockVitePlugin({ ssrInjectMode: 'resolved-env' }), varlockVitePlugin()]",
+    ]) {
+      const source = `${imports}export default { plugins: ${plugins} };\n`;
+      expect(removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true })).toEqual({
+        source,
+        removed: 0,
+        kept: 2,
+      });
+    }
+  });
+
+  it('keeps calls under a condition', () => {
+    const imports = "import { varlockVitePlugin } from '@varlock/vite-integration';\n";
+    for (const config of [
+      // Moving the options would apply them to staging builds too.
+      `defineConfig(({ mode }) => ({
+  plugins: mode === 'production'
+    ? [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })]
+    : [varlockVitePlugin()],
+}))`,
+      `defineConfig(({ mode }) => ({
+  plugins: mode === 'production' ? [varlockVitePlugin()] : [],
+}))`,
+      `defineConfig(({ mode }) => {
+  if (mode === 'production') {
+    return { plugins: [varlockVitePlugin()] };
+  }
+  return {};
+})`,
+    ]) {
+      const source = `${imports}export default ${config};\n`;
+      expect(
+        removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true }),
+      ).toMatchObject({ source, removed: 0 });
+    }
+  });
+
+  it('keeps a call outside the plugins list of the config, and the other calls', () => {
     const source = `import { varlockVitePlugin } from '@varlock/vite-integration';
-export default {
-  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' }), varlockVitePlugin({ ssrInjectMode: 'auto-load' })],
-};
+const extra = [varlockVitePlugin()];
+export default defineConfig({ plugins: [varlockVitePlugin()] });
+`;
+    expect(removeVarlockVitePlugin('vite.config.ts', source)).toEqual({
+      source,
+      removed: 0,
+      kept: 2,
+    });
+  });
+
+  it('keeps the import for a use other than a call', () => {
+    const source = `import { varlockVitePlugin } from '@varlock/vite-integration';
+const plugin = varlockVitePlugin;
+export default defineConfig({ plugins: [plugin()] });
+`;
+    expect(removeVarlockVitePlugin('vite.config.ts', source)).toEqual({
+      source,
+      removed: 0,
+      kept: 1,
+    });
+  });
+
+  it('removes calls in two plugin lists of one config with the same options', () => {
+    const source = `import { varlockVitePlugin } from '@varlock/vite-integration';
+export default defineConfig({
+  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })],
+  worker: { plugins: () => [] },
+});
 `;
     expect(removeVarlockVitePlugin('vite.config.ts', source, { moveOptions: true })).toEqual({
-      source: `import { varlockVitePlugin } from '@varlock/vite-integration';
-export default {
-  plugins: [varlockVitePlugin({ ssrInjectMode: 'auto-load' })],
-};
+      source: `export default defineConfig({
+  worker: { plugins: () => [] },
+});
 `,
       removed: 1,
-      kept: 1,
+      kept: 0,
       dotenvOptions: "{ ssrInjectMode: 'resolved-env' }",
     });
+  });
+
+  it('puts varlock/auto-load in place of the import when the config reads varlock/env', () => {
+    const source = `import { defineConfig } from 'vite-plus';
+import { varlockVitePlugin } from "@varlock/vite-integration";
+import { ENV } from 'varlock/env';
+
+export default defineConfig({
+  plugins: [varlockVitePlugin()],
+  server: { port: ENV.PORT },
+});
+`;
+    expect(removeVarlockVitePlugin('vite.config.ts', source).source)
+      .toBe(`import { defineConfig } from 'vite-plus';
+import "varlock/auto-load";
+import { ENV } from 'varlock/env';
+
+export default defineConfig({
+  server: { port: ENV.PORT },
+});
+`);
+    // A config that already loads the schema, or reads only types, needs no import.
+    for (const other of [
+      `${source}import 'varlock/auto-load';\n`,
+      source.replace("import { ENV } from 'varlock/env'", "import type { ENV } from 'varlock/env'"),
+    ]) {
+      expect(removeVarlockVitePlugin('vite.config.ts', other).source).not.toContain(
+        'import "varlock/auto-load"',
+      );
+    }
   });
 });
 
@@ -336,8 +432,49 @@ export default defineConfig(() => ({
       devDependencies: { '@varlock/vite-integration': '^1.5.0' },
     });
     expect(report.warnings).toEqual([
-      'Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration itself, so both would run. Move `ssrInjectMode` to `dotenv: { ssrInjectMode }` and remove the call, or set `dotenv: { schema: false }` to keep only yours.',
+      'Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration itself, so both would run. The migration moves the calls only when each one is an item of the `plugins` list of the config and all pass the same options, with `ssrInjectMode` as the only one. Move `ssrInjectMode` to `dotenv: { ssrInjectMode }` and remove the calls, or set `dotenv: { schema: false }` to keep only yours.',
       'Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.',
     ]);
+  });
+
+  it('keeps the plugin when the config does not export the Vite+ defineConfig', () => {
+    const plain = `import { varlockVitePlugin } from '@varlock/vite-integration';
+
+export default { plugins: [varlockVitePlugin()] };
+`;
+    for (const [config, extra] of [
+      [plain, {}],
+      [VITE_CONFIG.replace("from 'vite'", "from 'vite-plugin-helpers'"), {}],
+      // The import rewrite keeps `vite` imports of a package that runs vite.
+      [VITE_CONFIG, { dependencies: { varlock: '^1.25.0', vite: '^7.0.0' } }],
+      [VITE_CONFIG, { name: 'vite-plugin-env' }],
+      [
+        VITE_CONFIG.replace('export default defineConfig(', 'const config = defineConfig(').concat(
+          'export default config;\n',
+        ),
+        {},
+      ],
+    ] as const) {
+      packageJson(extra);
+      write('vite.config.ts', config);
+      const report = createMigrationReport();
+
+      migrateVarlockToVitePlus(dir, undefined, report);
+
+      expect(read('vite.config.ts')).toBe(config);
+      expect(report.warnings[0]).toBe(
+        'Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only to `export default defineConfig(...)` from `vite-plus`, and this config exports something else. To switch, export the config through `defineConfig` and remove the call.',
+      );
+    }
+  });
+
+  it('removes the plugin from a config that exports defineConfig from vite-plus or vitest/config', () => {
+    for (const module of ['vite-plus', 'vitest/config']) {
+      write('vite.config.ts', VITE_CONFIG.replace("from 'vite'", `from '${module}'`));
+
+      migrateVarlockToVitePlus(dir);
+
+      expect(read('vite.config.ts')).not.toContain('varlock');
+    }
   });
 });

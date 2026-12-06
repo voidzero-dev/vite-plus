@@ -30,6 +30,7 @@ import {
   adoptViteSchemaHeader,
   currentEnvVariable,
   environmentsWithEnvFiles,
+  hasExamplePlaceholder,
   isPublicByDefault,
   itemsSensitiveByDefault,
   markItemsPublic,
@@ -231,7 +232,7 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   }
   const files = environments.map((name) => `.env.${name}`).join(', ');
   const them = environments.length === 1 ? 'it' : 'them';
-  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and a \`@public\` \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
+  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. \`vp build\` stops when its mode has env files that varlock does not load. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and a \`@public\` \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
 }
 
 /**
@@ -263,9 +264,10 @@ function holdsBytes(file: string, bytes: Buffer): boolean {
  * schema to Vite (`adoptNewSchema`), write the types, add the types file to
  * the tsconfig and to the formatter ignores, and point out env files that
  * varlock does not load. An existing schema stays unchanged: Vite+ sets up
- * the project for it, and points out what it would set differently. When
- * `varlock init` replaces a schema that it cannot parse, Vite+ puts the
- * original back and fails.
+ * the project for it, and points out what it would set differently. A
+ * schema that still has the placeholder of `varlock init` is the draft of a
+ * run that stopped, so it counts as new. When `varlock init` replaces a
+ * schema that it cannot parse, Vite+ puts the original back and fails.
  *
  * `originalSchema` holds the bytes of the schema before the run. `options`
  * must keep varlock from prompting when there is one (`buildVarlockInvocation`).
@@ -278,6 +280,8 @@ async function runInit(
   const { cwd } = options;
   const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
   const hadSchema = originalSchema !== undefined;
+  // A draft that an earlier run left gets the setup of a new schema.
+  const isNew = !hadSchema || hasExamplePlaceholder(originalSchema.toString('utf8'));
   const { exitCode } = await runCommand(options);
   // `varlock init` skips a schema that it cannot parse and writes a new one
   // in its place.
@@ -288,14 +292,13 @@ async function runInit(
     );
     return 1;
   }
-  // varlock writes a new schema before its first prompt. When it fails after
-  // that, the schema is not adapted, and a later run would keep it as one of
-  // the user, so it goes.
+  // varlock writes a new schema before its first prompt, and the user may
+  // edit it before varlock parses it again, so it stays when varlock fails.
+  // While it has the placeholder, a later run adapts it as a new schema.
   if (exitCode !== 0) {
-    if (!hadSchema && fs.existsSync(schemaFile)) {
-      fs.rmSync(schemaFile);
+    if (isNew && fs.existsSync(schemaFile)) {
       warnMsg(
-        `Removed the ${DOTENV_SCHEMA_FILE} that varlock wrote before it stopped. Run \`vp dotenv init\` again.`,
+        `varlock stopped before \`vp dotenv init\` finished, and ${DOTENV_SCHEMA_FILE} stays as it is. Fix it if needed (\`vp dotenv check\` shows the errors), then run \`vp dotenv init\` again to finish the setup.`,
       );
     }
     return exitCode;
@@ -309,7 +312,7 @@ async function runInit(
     readScripts(path.join(cwd, 'package.json')),
     fs.existsSync(path.join(cwd, 'index.html')),
   );
-  if (!hadSchema) {
+  if (isNew) {
     const adopted = adoptNewSchema(cwd, schema, clientApp);
     if (adopted !== schema) {
       fs.writeFileSync(schemaFile, adopted);
@@ -344,7 +347,7 @@ async function runInit(
     warnMsg(
       `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so any command that loads the schema, such as \`vp dev\`, \`vp build\`, or \`vp dotenv check\`, replaces it. Set \`path=${types.ownFile}\` in \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
     );
-  } else if (hadSchema) {
+  } else if (!isNew) {
     const typesFile = isUserFile(path.join(cwd, 'env.d.ts'))
       ? availableTypesFile(cwd, 'env.d.ts')
       : 'env.d.ts';
@@ -360,7 +363,7 @@ async function runInit(
   // so the warning above names the next step.
   if (types.status !== 'user-file') {
     log(
-      hadSchema
+      !isNew
         ? 'Run `vp dotenv check` to validate the values.'
         : `Review ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv check\` to validate the values.`,
     );

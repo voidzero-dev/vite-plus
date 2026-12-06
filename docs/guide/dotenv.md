@@ -60,7 +60,7 @@ It also writes the generated types file with `varlock codegen`, which reads the 
 - `init` adds the file to `fmt.ignorePatterns` in `vite.config.ts`, because varlock rewrites it in its own style on every load, and `vp check` would report its format. In a workspace package, the setting belongs in the root config, which keeps the format settings of every package, so `init` prints the pattern to add there, relative to the root. A types file outside the workspace root needs no pattern, because the formatter does not look there. When `fmt` is not an object literal that `init` can edit, it prints a warning too, and you add the pattern yourself.
 - The edits keep the quotes, indentation, and comments of each file. When an added entry makes a line too long for the formatter, run `vp fmt`.
 
-When the project has env files of an environment, such as `.env.production`, `init` points out that varlock does not load them yet (see [Vite modes](#vite-modes)). For a project that already has `.env.schema`, `vp dotenv init` runs `varlock init` without its prompts, leaves the schema as it is, and sets up its types file. When varlock cannot parse the schema, `init` keeps your file and fails, and `vp dotenv check` shows the parse error. When the types file is one of your own, such as the `env.d.ts` of create-vue, `init` leaves it too, and asks you to point `@generateTsTypes(path=...)` at another file, because any command that loads the schema, such as `vp dev` or `vp dotenv check`, would replace it. In a client app, `init` also points out a schema that makes items public by default.
+When the project has env files of an environment, such as `.env.production`, `init` points out that varlock does not load them yet, and that `vp build` stops for them (see [Vite modes](#vite-modes)). For a project that already has `.env.schema`, `vp dotenv init` runs `varlock init` without its prompts, leaves the schema as it is, and sets up its types file. When varlock cannot parse the schema, `init` keeps your file and fails, and `vp dotenv check` shows the parse error. When the types file is one of your own, such as the `env.d.ts` of create-vue, `init` leaves it too, and asks you to point `@generateTsTypes(path=...)` at another file, because any command that loads the schema, such as `vp dev` or `vp dotenv check`, would replace it. In a client app, `init` also points out a schema that makes items public by default.
 
 A server without a client bundle, such as an Express or egg app, keeps `@defaultSensitive=false`, so only the variables that you mark `@sensitive` are secrets. `init` says so. Run its commands through [`vp dotenv exec`](#vp-dotenv-exec).
 
@@ -69,6 +69,8 @@ The schema stays plain varlock: `varlock run`, `varlock load`, and the varlock e
 A project that already uses varlock through `@varlock/vite-integration` can run `vp migrate` (`vp migrate --full` on a project that already uses Vite+). It removes `varlockVitePlugin()` and the `@varlock/vite-integration` dependency, moves an `ssrInjectMode` option to `dotenv.ssrInjectMode`, and keeps `varlock` and `.env.schema` as they are. It warns when the `varlock` range allows versions that this version of Vite+ does not support. See [varlock Rules](/guide/migrate-rules#varlock-rules). When a config still adds `varlockVitePlugin()`, the integration runs twice, and `vp dev`, `vp build`, `vp preview`, and `vp test` print a warning.
 
 `vp dotenv init --no-interactive` uses the default answers instead of prompts, for example for a coding agent. In CI or without a terminal, `init` does the same.
+
+`varlock init` writes the new schema before its first prompt, and lets you edit it before it continues. When it then stops with an error, for example on a syntax error in your edit, `init` keeps the file as it is and prints the next steps: fix the file, then run `vp dotenv init` again. While the file still has the `EXAMPLE_ITEM` placeholder, the next run sets it up as a new schema. When you cancel a prompt with Ctrl+C, varlock still ends with success, so `init` cannot tell, and finishes the setup of the schema that varlock wrote. Review the schema, or delete it and run `init` again.
 
 From now on, `vp dev` validates before it serves the app. When a required value is missing or has the wrong type, the terminal and the browser show varlock's error. `vp build` stops with exit code 1, and `vp test` fails before any test runs. `vp preview` serves the existing build output, so it starts with a warning. Add the value to `.env.local` and try again. In application code, use the typed `ENV` object:
 
@@ -80,7 +82,7 @@ ENV.API_PORT; // number, not string
 ENV.STRIPE_SECRET_KEY; // sensitive: never inlined into client code
 ```
 
-`import.meta.env.VITE_*` keeps working for the `VITE_*` variables that the schema declares (see [Sensitive values](#sensitive-values)). `ENV` is the recommended API: it is typed, it coerces numbers and booleans, and a variable marked `@public` reaches client code without the prefix.
+`import.meta.env.VITE_*` keeps working for the `VITE_*` variables that the schema declares (see [Sensitive values](#sensitive-values)). `ENV` is the recommended API: it is typed, it coerces numbers and booleans, and a variable marked `@public` reaches client code without the prefix. Web Workers cannot read `ENV` yet: the integration sets it up in client and server code, but not in worker bundles, so a worker that reads it throws `varlock ENV not initialized`. Send the values that a worker needs from the page with `postMessage`, or read a `VITE_*` value through `import.meta.env`.
 
 ## The `.env.schema` file
 
@@ -153,7 +155,9 @@ APP_ENV=production vp build
 APP_ENV=test vp test
 ```
 
-`vp dev`, `vp build`, `vp preview`, and `vp test` print a warning when the Vite mode and the varlock environment differ and an env file of either one exists: with `@currentEnv`, when its variable has another value than the mode; without it, when `.env.[mode]` exists. The warning names the file that varlock loads and the command that selects the mode's files. A variable that you set in the environment for the run turns the warning off.
+`vp dev`, `vp preview`, and `vp test` print a warning when the Vite mode and the varlock environment differ and an env file of either one exists: with `@currentEnv`, when its variable has another value than the mode; without it, when `.env.[mode]` exists. The warning names the file that varlock loads and the command that selects the mode's files. A variable that you set in the environment for the run turns the warning off. `vp build` prints the same warning with `@currentEnv`.
+
+Without `@currentEnv`, `vp build` stops instead when `.env.[mode]` or `.env.[mode].local` exists, for example `.env.production` in a production build. Vite would still put the values of these files in `import.meta.env` and `%KEY%` replacements, so the bundle would mix values that varlock did not validate with the values of `ENV`. The error names the files and the command that loads them. Add `@currentEnv` as above, or set [`dotenv.schema: false`](/config/dotenv#schema) to build without varlock.
 
 ::: info Planned
 A later release will pass the Vite mode to varlock as the default environment, as varlock's Next.js integration does with the Next.js environment. `vp build` would then load `.env.production` and `vp test` `.env.test` without `@currentEnv`, and a schema with `@currentEnv` would keep full control.
@@ -182,7 +186,8 @@ The import has costs. Every command that evaluates `vite.config.ts` loads the sc
 A variable is sensitive when the schema marks it `@sensitive`, or when `@defaultSensitive` makes it sensitive. `inferFromPrefix('VITE_')` does that for every variable without the prefix that is not marked `@public`. A sensitive value is protected in these places:
 
 - **Client bundles.** `vp build` inlines only public values. After the build writes the client output, Vite+ runs [`vp dotenv scan`](#vp-dotenv-scan) on it. If a sensitive value appears there, for example through a hard-coded copy, the scan lists each match and the build fails. A short value that is not a secret, such as `HOST=localhost`, can match unrelated text: mark its item `@public`. See [`dotenv.scanBuildOutput`](/config/dotenv#scanbuildoutput).
-- **`import.meta.env`.** Vite copies every `VITE_*` key from the process environment into `import.meta.env`, which reaches the browser. Vite+ removes the keys that varlock treats as sensitive and prints a warning that names them. With another `envPrefix`, this applies to the keys with that prefix. Vite's own `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` always stay. varlock also treats a variable as sensitive when an env file sets it but the schema does not declare it, so declare each `VITE_*` variable that client code reads in `.env.schema`. Read sensitive values in server code through `ENV`.
+- **`import.meta.env`.** Vite copies every `VITE_*` key from the process environment into `import.meta.env`, which reaches the browser. Vite+ removes the keys that varlock treats as sensitive and prints a warning that names them. With another `envPrefix`, this applies to the keys with that prefix. Vite's own `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` always stay. varlock also treats a variable as sensitive when an env file sets it but the schema does not declare it, so declare each `VITE_*` variable that client code reads in `.env.schema`. Keys that only an env file which varlock does not load sets, such as `.env.staging` without `@currentEnv`, go too, because varlock does not validate them. Read sensitive values in server code through `ENV`.
+- **`index.html`.** Vite replaces `%VITE_*%` in HTML with values of the process environment. A `%KEY%` for a key that Vite+ removed from `import.meta.env` fails `vp build`, and `vp dev` shows the error, because the page would get the value anyway. Mark a value that is not a secret `@public` in the schema, or remove it from the HTML.
 - **Logs.** In `vp dev` and in server-side code, `console.log` and the other console methods print a masked value instead of the secret. Use the `@redact` root decorator in the schema to change this.
 - **HTTP responses.** Server-side code that would send a sensitive value in a response body throws an error instead.
 
@@ -375,3 +380,13 @@ The schema holds names, types, and descriptions. The values live in git-ignored 
 ## Disabling
 
 Delete `.env.schema` and Vite+ returns to plain Vite `.env` behavior. To keep the file but skip loading, set [`dotenv.schema: false`](/config/dotenv#schema) in `vite.config.ts`.
+
+Set it in a config that `defineConfig` receives. In `export default mergeConfig(defineConfig(base), { dotenv: { schema: false } })`, the inner `defineConfig` has already added the integration, which loads the schema before the merged option applies. Wrap the result in `defineConfig` instead:
+
+```ts [vite.config.ts]
+import { defineConfig, mergeConfig } from 'vite-plus';
+
+import base from './vite.base';
+
+export default defineConfig(mergeConfig(base, { dotenv: { schema: false } }));
+```

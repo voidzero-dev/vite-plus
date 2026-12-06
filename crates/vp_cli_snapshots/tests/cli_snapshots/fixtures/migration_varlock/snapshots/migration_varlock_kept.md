@@ -22,7 +22,7 @@ VITE+ - The Unified Toolchain for the Web
 • 1 config update applied, 1 file had imports rewritten
 • Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
 ! Warnings:
-  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration itself, so both would run. Move `ssrInjectMode` to `dotenv: { ssrInjectMode }` and remove the call, or set `dotenv: { schema: false }` to keep only yours.
+  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds the varlock integration itself, so both would run. The migration moves the calls only when each one is an item of the `plugins` list of the config and all pass the same options, with `ssrInjectMode` as the only one. Move `ssrInjectMode` to `dotenv: { ssrInjectMode }` and remove the calls, or set `dotenv: { schema: false }` to keep only yours.
   - Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.
 ```
 

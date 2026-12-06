@@ -324,11 +324,21 @@ describe('addFmtIgnorePattern', () => {
     );
   });
 
+  it('leaves a config whose defineConfig has no fmt option', () => {
+    for (const module of ['vite', 'vitest/config']) {
+      expect(
+        add(`import { defineConfig } from '${module}';\nexport default defineConfig({});\n`),
+      ).toBeUndefined();
+    }
+  });
+
   it('gives up on a fmt value that is not an object literal', () => {
     expect(add("import fmt from './fmt';\nexport default { fmt };\n")).toBeUndefined();
     expect(add('export default { fmt: { ignorePatterns: patterns } };\n')).toBeUndefined();
     // A spread can bring `ignorePatterns`, which a new key would replace.
     expect(add('export default { fmt: { ...base } };\n')).toBeUndefined();
+    // A spread can bring `fmt`, which would replace the new key.
+    expect(add('export default defineConfig({ ...base, plugins: [] });\n')).toBeUndefined();
     // A callback that returns one of two configs.
     expect(
       add(

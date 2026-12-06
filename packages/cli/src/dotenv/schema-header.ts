@@ -111,6 +111,15 @@ export function removeExamplePlaceholder(schema: string): string {
   return schema.replace(EXAMPLE_PLACEHOLDER, '');
 }
 
+/**
+ * Whether `schema` still has the unchanged `EXAMPLE_ITEM` placeholder, so it
+ * is the draft of a `varlock init` that stopped before `vp dotenv init` could
+ * adapt it.
+ */
+export function hasExamplePlaceholder(schema: string): boolean {
+  return EXAMPLE_PLACEHOLDER.test(schema);
+}
+
 const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s)]+))/;
 
 /** The decorator in `header` that generates TypeScript types, preferring the current form. */
@@ -346,6 +355,24 @@ export interface ModeCheck {
   setInEnvironment: boolean;
   /** Whether `.env.[name]` or `.env.[name].local` exists in the schema root. */
   envFileExists: (name: string) => boolean;
+}
+
+/**
+ * The error that stops `vp build` when the mode has env files and the schema
+ * has no `@currentEnv`, so varlock does not load them. Vite would still read
+ * them for `import.meta.env`, and the build would mix the values of two
+ * environments without validating one of them. `files` are the env files of
+ * the mode that exist.
+ */
+export function unloadedModeFilesError(
+  mode: string,
+  files: ReadonlyArray<string>,
+  defaultMode = 'production',
+): string {
+  const commandLine = `vp build${mode === defaultMode ? '' : ` --mode ${mode}`}`;
+  const names = files.join(' and ');
+  const them = files.length === 1 ? 'it' : 'them';
+  return `The build stopped: Vite mode "${mode}" has ${names}, but varlock does not load ${them}, because .env.schema has no @currentEnv. Vite would still read ${them} for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and a \`@public\` \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`. To build without varlock, set \`dotenv.schema: false\` in vite.config.ts.`;
 }
 
 /**
