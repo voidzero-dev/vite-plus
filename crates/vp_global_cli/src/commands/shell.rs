@@ -225,11 +225,11 @@ impl ShellProfile {
     /// `[ -f "$HOME"/.vite-plus/env ] && . "$HOME"/.vite-plus/env`. Block words
     /// such as `if`, `then` and `fi` can be on the line when the block opens and
     /// closes on it. These lines do not qualify:
-    /// - a POSIX or Zsh line in a block branch that an earlier line opens, when
-    ///   the branch has no other command, as in `if …; then` or `function name {`.
-    ///   Bash and Zsh reject an empty branch. Fish and Nushell accept an empty
-    ///   block, and Nushell reads a `source` file when it parses the profile,
-    ///   before a guard can run;
+    /// - a line in a block branch that an earlier line opens, when no other
+    ///   command stays in the branch and the shell rejects an empty branch.
+    ///   Bash rejects `then fi` and `{ }`. Zsh, Fish and Nushell accept an
+    ///   empty body, but a short Zsh body such as `for f in …; command` needs
+    ///   its command, or the next line becomes the body;
     /// - a line that continues a command from an earlier line or onto the next
     ///   line, also across blank and comment lines after `&&`, `||` or `|`;
     /// - a command that reads a variable from an earlier line, such as `. "$vp_env"`.
@@ -267,11 +267,15 @@ impl ShellProfile {
                 && scan.only_env_file
                 && profile_sources_env(line, shell, &env_file, &home);
             if !removable {
-                kept_branches.extend(scan.branches);
-            } else if !in_block || matches!(syntax, BlockSyntax::Fish | BlockSyntax::Nushell) {
+                kept_branches.extend(scan.branches.iter().map(|open| open.branch));
+            } else if !in_block {
                 indexes.push(index);
-            } else if let Some(&branch) = scan.branches.first() {
-                branch_lines.push((index, branch));
+            } else if let Some(open) = scan.branches.first() {
+                if syntax.allows_empty(open.block) {
+                    indexes.push(index);
+                } else {
+                    branch_lines.push((index, open.branch));
+                }
             }
             continued = continues;
         }
@@ -343,6 +347,19 @@ enum BlockSyntax {
     Zsh,
     Fish,
     Nushell,
+}
+
+impl BlockSyntax {
+    /// Whether the shell accepts a `block` with an empty body.
+    const fn allows_empty(self, block: Block) -> bool {
+        match self {
+            // Bash rejects `then fi` and `{ }`.
+            Self::Posix => false,
+            // Without its command, a short body takes the next line.
+            Self::Zsh => !matches!(block, Block::Short),
+            Self::Fish | Self::Nushell => true,
+        }
+    }
 }
 
 /// A block that a profile line opened and did not close.
@@ -420,8 +437,8 @@ impl BlockStack {
 
     /// The branch that a command at this point belongs to. A command in a
     /// block head, such as the condition of an `if`, belongs to no branch.
-    fn command_branch(&self) -> Option<usize> {
-        self.open.last().filter(|open| !open.block.is_head()).map(|open| open.branch)
+    fn command_branch(&self) -> Option<OpenBlock> {
+        self.open.last().copied().filter(|open| !open.block.is_head())
     }
 }
 
@@ -453,7 +470,7 @@ struct LineScan {
     /// line belongs to a block that opens and closes on the line.
     only_env_file: bool,
     /// The branches of the commands on the line, in order.
-    branches: Vec<usize>,
+    branches: Vec<OpenBlock>,
 }
 
 /// Scan the `tokens` of one profile line and update the open `blocks`.
@@ -644,10 +661,10 @@ fn scan_profile_line(
             }
             None if command_start && COMMAND_PREFIXES.contains(&text) => {}
             None => {
-                if let Some(branch) = blocks.command_branch()
-                    && branches.last() != Some(&branch)
+                if let Some(open) = blocks.command_branch()
+                    && branches.last().is_none_or(|last| last.branch != open.branch)
                 {
-                    branches.push(branch);
+                    branches.push(open);
                 }
                 if command_start && text == "[[" {
                     test_open = true;

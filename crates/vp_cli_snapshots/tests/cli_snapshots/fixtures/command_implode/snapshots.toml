@@ -125,3 +125,18 @@ steps = [
   ["vpt", "print-file", "$HOME/.config/fish/config.fish"],
   { argv = ["fish", "--no-config", "-i", "-c", "source ~/.config/fish/config.fish; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
 ]
+
+[[case]]
+name = "implode_zsh_empty_interactive_branch"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["zsh"]
+comment = "Zsh accepts an empty branch, so cleanup removes the only source line of an interactive branch."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.zshenv", "if [[ -o interactive ]]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.zshenv"],
+  { argv = ["zsh", "-f", "-i", "-c", ". \"$HOME/.zshenv\"; print ok"], comment = "An interactive shell without system startup files loads the profile without errors" },
+]

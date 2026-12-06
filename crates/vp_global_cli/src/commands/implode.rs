@@ -1248,10 +1248,6 @@ mod tests {
                 &POSIX,
                 "if [ -n a ]; then\n  echo a\nelif [ -n b ]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n",
             ),
-            (&ZSH, "function {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
-            (&ZSH, "if [[ -f ~/.vite-plus/env ]] {\n  . ~/.vite-plus/env\n}\n"),
-            (&ZSH, "for f (~/.vite-plus/env) {\n  . ~/.vite-plus/env\n}\n"),
-            (&ZSH, "repeat 1 {\n  . ~/.vite-plus/env\n}\n"),
             // A short Zsh loop body: a removal would make the next line the body.
             (&ZSH, "for f in a b\n  . \"$HOME/.vite-plus/env\"\nexport A=1\n"),
         ] {
@@ -1261,7 +1257,6 @@ mod tests {
     }
 
     /// Interactive checks often hold other settings next to the source line.
-    /// Bash and Zsh keep a branch with other commands, and Fish accepts an empty one.
     #[test]
     fn test_remove_vite_plus_lines_in_a_branch_with_other_commands() {
         let matcher = default_source_matcher();
@@ -1307,14 +1302,33 @@ mod tests {
                  end\n",
                 "if status is-interactive\n  set -gx EDITOR vim\nend\n",
             ),
-            (
-                &FISH,
-                "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n",
-                "if test -f ~/.vite-plus/env.fish\nend\n",
-            ),
         ] {
             let result = remove_vite_plus_lines(content, &matcher, profile);
             assert_eq!(&*result, expected);
+        }
+    }
+
+    /// Zsh and Fish accept a block with an empty body, so the only source line
+    /// of a branch goes.
+    #[test]
+    fn test_remove_vite_plus_lines_leaves_an_empty_branch_in_zsh_and_fish() {
+        const ZSH_SOURCE: &str = "  . \"$HOME/.vite-plus/env\"\n";
+        const FISH_SOURCE: &str = "  source ~/.vite-plus/env.fish\n";
+        let matcher = default_source_matcher();
+        for (profile, source, block) in [
+            (&ZSH, ZSH_SOURCE, "if [[ -o interactive ]]; then\n%fi\n"),
+            (&ZSH, ZSH_SOURCE, "if [[ -o login ]]; then\n  :\nelse\n%fi\n"),
+            (&ZSH, ZSH_SOURCE, "while read -r line; do\n%done\n"),
+            (&ZSH, ZSH_SOURCE, "function {\n%}\n"),
+            (&ZSH, ZSH_SOURCE, "if [[ -f ~/.vite-plus/env ]] {\n%}\n"),
+            (&ZSH, ZSH_SOURCE, "for f (~/.vite-plus/env) {\n%}\n"),
+            (&ZSH, ZSH_SOURCE, "repeat 1 {\n%}\n"),
+            (&FISH, FISH_SOURCE, "if test -f ~/.vite-plus/env.fish\n%end\n"),
+            (&FISH, FISH_SOURCE, "function vp_env\n%end\n"),
+        ] {
+            let content = block.replace('%', source);
+            let result = remove_vite_plus_lines(&content, &matcher, profile);
+            assert_eq!(&*result, block.replace('%', ""), "kept: {content:?}");
         }
     }
 
