@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const { existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
-const { delimiter, dirname, join, resolve } = require('node:path');
+const { delimiter, join, resolve } = require('node:path');
+const { readVersions, runVp, writeExecutable } = require('./helpers.cjs');
 
 // Use a private runtime cache. The runner shares its own Node.js installs across cases.
 const home = resolve('range-home');
@@ -20,39 +20,25 @@ delete env.VP_NODE_VERSION;
 delete env.PNPM_CONFIG_PM_ON_FAIL;
 delete env.pnpm_config_pm_on_fail;
 
-function vp(...args) {
-  return execFileSync('vp', args, { env, encoding: 'utf8', timeout: 10000 }).replace(
-    /\x1b\[[0-9;]*m/g,
-    '',
-  );
-}
-
-function executable(file, script) {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `#!/bin/sh\nset -eu\n${script}\n`, { mode: 0o755 });
-}
-
 function cacheNode(version) {
-  executable(
+  writeExecutable(
     join(nodes, version, 'bin/node'),
-    `
-    if [ "$1" = "--version" ]; then echo v${version}; else exec "$TEST_NODE" "$@"; fi
-  `,
+    `set -eu
+if [ "$1" = "--version" ]; then echo v${version}; else exec "$TEST_NODE" "$@"; fi`,
   );
 }
 
 function pnpm(file, version) {
   // Model the JS launcher's startup check and run the project's preinstall script.
-  executable(
+  writeExecutable(
     file,
-    `
-    : > pnpm-ran
-    runtime=$(node --version)
-    if [ "${version}" = 11.29.0 ] && [ "$runtime" = v20.20.2 ]; then exit 1; fi
-    if [ "$1" = "--version" ]; then echo ${version}; exit; fi
-    export npm_config_user_agent="pnpm/${version} node/$runtime"
-    exec /bin/sh -c "$(node -p 'require("./package.json").scripts.preinstall')"
-  `,
+    `set -eu
+: > pnpm-ran
+runtime=$(node --version)
+if [ "${version}" = 11.29.0 ] && [ "$runtime" = v20.20.2 ]; then exit 1; fi
+if [ "$1" = "--version" ]; then echo ${version}; exit; fi
+export npm_config_user_agent="pnpm/${version} node/$runtime"
+exec /bin/sh -c "$(node -p 'require("./package.json").scripts.preinstall')"`,
   );
 }
 
@@ -84,19 +70,18 @@ writeFileSync(
     scripts: { preinstall: "node -p 'process.env.npm_config_user_agent'" },
   }),
 );
-vp('env', 'off', 'pnpm');
+runVp(['env', 'off', 'pnpm'], env);
 
 function reportedPnpm() {
   rmSync('pnpm-ran', { force: true });
-  const output = vp('--version');
-  assert.ok(!existsSync('pnpm-ran'), 'vp --version started pnpm');
+  const { packageManager } = readVersions(env);
   assert.ok(!existsSync(join(nodes, '26.14.0')), 'vp --version installed Node.js');
-  return /^\s*Package manager\s+pnpm v(\S+)/m.exec(output)?.[1];
+  return /^pnpm v(\S+)/.exec(packageManager)?.[1];
 }
 
 function check(node, expected) {
   const reported = reportedPnpm();
-  const install = vp('install');
+  const install = runVp(['install'], env);
   const used = /pnpm\/(\S+) node\/v(\S+)/.exec(install);
   assert.equal(used?.[2], node, install);
   assert.equal(used[1], expected);

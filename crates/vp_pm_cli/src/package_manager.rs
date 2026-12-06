@@ -463,22 +463,9 @@ impl PackageManagerBuilder {
     }
 }
 
-/// Reads npm's version from the `package.json` of the npm package that `npm` resolves into.
-///
-/// `npm --version` prints this field, but it starts Node.js and loads npm first. That cost is a
-/// large share of short commands such as `vp run`. Only npm reads its manifest:
-///
-/// - In an npm project without a pinned version, `vp` uses the npm on PATH and must ask for
-///   its version. For pnpm, yarn, and bun, `vp` resolves the version itself; they run
-///   `--version` only in system-first mode.
-/// - pnpm and yarn can switch to the version that the project selects (`packageManager`,
-///   `yarnPath`) before they answer, so their manifest on disk can disagree with `--version`.
-///   npm does not switch.
-///
-/// The PATH entry is normally a symlink into the package (`bin/npm` ->
-/// `lib/node_modules/npm/bin/npm-cli.js`). Returns `None` when the nearest `package.json`
-/// within four parents is not npm's, for example for a version-manager shim, Corepack, or
-/// Windows `npm.cmd`; the caller then runs `npm --version`.
+/// Read npm's version without starting Node.js for short commands such as `vp run`.
+/// npm does not switch versions on startup, so its manifest agrees with `npm --version`.
+/// Launchers such as Corepack may have no npm manifest. The caller then runs `npm --version`.
 pub fn npm_version_from_package_json(npm: &AbsolutePath) -> Option<Version> {
     version_from_package_json(PackageManagerType::Npm, npm, None)
 }
@@ -493,25 +480,25 @@ pub fn system_version_for_project(
     source: PackageManagerSource,
     node_version: Option<&str>,
 ) -> Option<Version> {
+    use PackageManagerSource::{DevEnginesPackageManager, PackageManagerField};
+    use PackageManagerType::{Pnpm, Yarn};
+
     let version = version_from_package_json(client, executable, node_version)?;
-    let use_project_version = match client {
-        PackageManagerType::Yarn => {
-            source == PackageManagerSource::PackageManagerField
-                || crate::yarn_path::project_may_delegate(cwd)
+    match (client, source) {
+        (Yarn, PackageManagerField) => None,
+        (Yarn, _) if crate::yarn_path::project_may_delegate(cwd) => None,
+        (Pnpm, PackageManagerField) => {
+            let keep_launcher = version.major >= 11
+                && matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn));
+            keep_launcher.then_some(version)
         }
-        PackageManagerType::Pnpm => match source {
-            PackageManagerSource::PackageManagerField => {
-                version.major < 11
-                    || !matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn))
-            }
-            PackageManagerSource::DevEnginesPackageManager if version.major >= 11 => {
-                pnpm_prefers_project_version(root, &version)
-            }
-            _ => false,
-        },
-        PackageManagerType::Npm | PackageManagerType::Bun => false,
-    };
-    (!use_project_version).then_some(version)
+        (Pnpm, DevEnginesPackageManager)
+            if version.major >= 11 && pnpm_prefers_project_version(root, &version) =>
+        {
+            None
+        }
+        _ => Some(version),
+    }
 }
 
 /// pnpm applies environment settings after workspace settings. Only valid
@@ -542,14 +529,12 @@ fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> boo
     let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
     let Some(required) = &entry.version else { return false };
     let Ok(range) = js_semver::Range::parse(required) else { return false };
-    let policy = pnpm_policy_override(root).unwrap_or_else(|| {
-        // pnpm defaults a single declaration to download, but uses positional defaults for arrays.
-        match &field {
-            vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
-            vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
-        }
-    });
-    match policy {
+    // pnpm defaults a single declaration to download and uses positional defaults for arrays.
+    let project_policy = match &field {
+        vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
+        vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
+    };
+    match pnpm_policy_override(root).unwrap_or(project_policy) {
         // Even a matching launcher may switch to a different version locked within the range.
         OnFail::Download => true,
         // A rejected launcher fails the version probe, so vp falls back to the project selection.
@@ -560,12 +545,8 @@ fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> boo
     }
 }
 
-/// Reads the version of the `client` installation that `executable` resolves into from its
-/// `package.json`, without running it.
-///
-/// Running a package manager in a project can run project code: Yarn loads `yarnPath`, for
-/// example. Returns `None` when the nearest `package.json` within four parents does not belong
-/// to `client`, for example for a version-manager shim, Corepack, or a standalone binary.
+/// Read the nearest manifest within four parents of the resolved executable.
+/// A shim's manifest can belong to a different package, such as Corepack.
 fn version_from_package_json(
     client: PackageManagerType,
     executable: &AbsolutePath,
@@ -578,27 +559,24 @@ fn version_from_package_json(
 
     #[derive(Deserialize)]
     struct Manifest {
-        #[serde(default)]
         name: Str,
-        #[serde(default)]
         version: Str,
         engines: Option<Engines>,
     }
 
-    let names: &[&str] = match client {
-        PackageManagerType::Npm => &["npm"],
-        PackageManagerType::Pnpm => &["pnpm", "@pnpm/exe"],
-        PackageManagerType::Yarn => &["yarn", "@yarnpkg/cli-dist"],
-        PackageManagerType::Bun => &["bun"],
-    };
     let executable = fs::canonicalize(executable.as_path()).ok()?;
-    let manifest = executable
+    let contents = executable
         .ancestors()
         .skip(1)
         .take(4)
         .find_map(|dir| fs::read(dir.join("package.json")).ok())?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
-    if !names.contains(&manifest.name.as_str()) {
+    let manifest: Manifest = serde_json::from_slice(&contents).ok()?;
+    let manager = match manifest.name.as_str() {
+        "@pnpm/exe" => PackageManagerType::Pnpm,
+        "@yarnpkg/cli-dist" => PackageManagerType::Yarn,
+        name => PackageManagerType::from_name(name)?,
+    };
+    if manager != client {
         return None;
     }
     // The JS launcher must start before it can apply the project's policy.
@@ -608,7 +586,8 @@ fn version_from_package_json(
         && let Some(required) = manifest.engines.and_then(|engines| engines.node)
     {
         let node = js_semver::Version::parse(node_version?).ok()?;
-        if !js_semver::Range::parse(&required).ok()?.satisfies(&node) {
+        let range = js_semver::Range::parse(&required).ok()?;
+        if !range.satisfies(&node) {
             return None;
         }
     }
@@ -2641,6 +2620,7 @@ mod tests {
         for (name, version, node, compatible) in [
             ("pnpm", "11.29.0", Some("22.13.0"), true),
             ("pnpm", "11.29.0", Some("22.12.0"), false),
+            ("pnpm", "11.29.0", Some("invalid"), false),
             ("pnpm", "11.29.0", None, false),
             ("@pnpm/exe", "11.29.0", Some("20.20.2"), true),
             ("pnpm", "12.0.0", None, true),
@@ -2659,6 +2639,9 @@ mod tests {
 
     #[test]
     fn pnpm_version_reporting_respects_dev_engines_and_workspace_policy() {
+        const LAUNCHER: Option<Version> = Some(Version::new(11, 29, 0));
+        const PROJECT: Option<Version> = None;
+
         let project = create_temp_dir();
         let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
         let dir = cwd.join("node_modules/pnpm");
@@ -2667,20 +2650,22 @@ mod tests {
         let executable = dir.join("pnpm");
         fs::write(&executable, "").unwrap();
 
-        for (requirement, policy, workspace, use_project_version) in [
-            ("11.22.0", None, "", true),
-            ("11.22.0", Some("ignore"), "", false),
-            ("11.22.0", Some("error"), "", true),
-            ("11.29.0", Some("error"), "", false),
-            ("^11.0.0", Some("error"), "", false),
-            ("^12.0.0", Some("error"), "", true),
-            ("11.22.0", Some("error"), "pmOnFail: warn", false),
-            ("11.22.0", Some("ignore"), "pmOnFail: error", true),
-            ("^11.0.0", Some("download"), "pmOnFail: error", false),
-            ("11.22.0", Some("download"), "pmOnFail: ignore", false),
-            ("11.22.0", Some("warn"), "pmOnFail: download", true),
-            ("^11.0.0", Some("download"), "", true),
-            ("^12.0.0", Some("download"), "", true),
+        let clear_policy =
+            [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)];
+        for (requirement, policy, workspace, expected) in [
+            ("11.22.0", None, "", PROJECT),
+            ("11.22.0", Some("ignore"), "", LAUNCHER),
+            ("11.22.0", Some("error"), "", PROJECT),
+            ("11.29.0", Some("error"), "", LAUNCHER),
+            ("^11.0.0", Some("error"), "", LAUNCHER),
+            ("^12.0.0", Some("error"), "", PROJECT),
+            ("11.22.0", Some("error"), "pmOnFail: warn", LAUNCHER),
+            ("11.22.0", Some("ignore"), "pmOnFail: error", PROJECT),
+            ("^11.0.0", Some("download"), "pmOnFail: error", LAUNCHER),
+            ("11.22.0", Some("download"), "pmOnFail: ignore", LAUNCHER),
+            ("11.22.0", Some("warn"), "pmOnFail: download", PROJECT),
+            ("^11.0.0", Some("download"), "", PROJECT),
+            ("^12.0.0", Some("download"), "", PROJECT),
         ] {
             let manifest = serde_json::json!({
                 "devEngines": {"packageManager": {
@@ -2691,24 +2676,17 @@ mod tests {
             create_pnpm_workspace_yaml(&cwd, &format!("packages: []\n{workspace}\n"));
             let (root, _) = find_workspace_root(&cwd).unwrap();
             let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
-            let reported = EnvConfig::with_vars(
-                [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)],
-                |_| {
-                    system_version_for_project(
-                        client,
-                        &executable,
-                        &cwd,
-                        &root,
-                        source,
-                        Some("24.23.0"),
-                    )
-                },
-            );
-            assert_eq!(
-                reported,
-                (!use_project_version).then_some(Version::new(11, 29, 0)),
-                "{manifest}, {workspace}"
-            );
+            let reported = EnvConfig::with_vars(clear_policy, |_| {
+                system_version_for_project(
+                    client,
+                    &executable,
+                    &cwd,
+                    &root,
+                    source,
+                    Some("24.23.0"),
+                )
+            });
+            assert_eq!(reported, expected, "{manifest}, {workspace}");
         }
     }
 
@@ -2727,11 +2705,10 @@ mod tests {
             let executable = package_dir.join(bin);
             fs::create_dir_all(executable.as_path().parent().unwrap()).unwrap();
             fs::write(&executable, "").unwrap();
-            fs::write(
-                package_dir.join("package.json"),
-                format!(r#"{{"name":"{package}","version":"9.15.9"}}"#),
-            )
-            .unwrap();
+            create_package_json(
+                &package_dir,
+                &format!(r#"{{"name":"{package}","version":"9.15.9"}}"#),
+            );
             assert_eq!(
                 version_from_package_json(client, &executable, None),
                 Some(Version::new(9, 15, 9)),

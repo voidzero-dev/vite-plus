@@ -18,10 +18,11 @@
 
 use std::{collections::HashMap, io::BufReader};
 
+use vp_pm_cli::{PackageManager, PackageManagerType};
 use vp_shared::{PrependOptions, output, prepend_tools_to_path_env};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
-use crate::{error::Error, js_executor::JsExecutor};
+use crate::{error::Error, js_executor::JsExecutor, shim::dispatch};
 
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -109,48 +110,33 @@ pub(crate) fn warn_missing_local_cli_if_project(cwd: &AbsolutePath) {
     }
 }
 
-/// A system-first package manager, looked up as delegated package-manager commands run it.
-///
-/// Create it before the selected Node.js bin directory goes on PATH. That directory also
-/// contains npm, and a managed install first on PATH can belong to another managed Node.js,
-/// so only a package manager outside Vite+ is kept from before the change.
+/// Remember an external package manager before adding Node.js to PATH.
+/// A managed executable may belong to a parent runtime, so look it up again
+/// after selecting the current runtime.
 pub(crate) struct SystemFirstPackageManager {
-    kind: vp_pm_cli::PackageManagerType,
+    kind: PackageManagerType,
     outside_vite_plus: Option<AbsolutePathBuf>,
 }
 
 impl SystemFirstPackageManager {
-    /// Returns `None` unless `kind` is in system-first mode.
-    pub(crate) fn new(
-        kind: vp_pm_cli::PackageManagerType,
-        config: &env::config::Config,
-    ) -> Option<Self> {
-        (config.package_manager_shim_mode_for(kind) == env::config::ShimMode::SystemFirst).then(
-            || Self {
-                kind,
-                outside_vite_plus: crate::shim::dispatch::find_tool_outside_vite_plus(
-                    &kind.to_string(),
-                ),
-            },
-        )
+    fn new(kind: PackageManagerType, config: &env::config::Config) -> Option<Self> {
+        if config.package_manager_shim_mode_for(kind) != env::config::ShimMode::SystemFirst {
+            return None;
+        }
+        let outside_vite_plus = dispatch::find_tool_outside_vite_plus(&kind.to_string());
+        Some(Self { kind, outside_vite_plus })
     }
 
-    pub(crate) const fn kind(&self) -> vp_pm_cli::PackageManagerType {
-        self.kind
+    fn executable_on_process_path(&self) -> Option<AbsolutePathBuf> {
+        self.outside_vite_plus
+            .clone()
+            .or_else(|| dispatch::find_system_tool(&self.kind.to_string()))
     }
 
-    /// The executable once `path` lists the selected Node.js bin directory. Without a system
-    /// package manager, this is the one that directory supplies, such as the npm of a managed
-    /// Node.js.
-    pub(crate) fn executable(&self, path: &std::ffi::OsStr) -> Option<AbsolutePathBuf> {
-        self.outside_vite_plus.clone().or_else(|| {
-            crate::shim::dispatch::find_system_tool_on_path(&self.kind.to_string(), path)
-        })
-    }
-
-    /// Like [`Self::executable`], after the selected Node.js bin directory went on the process PATH.
-    pub(crate) fn executable_on_process_path(&self) -> Option<AbsolutePathBuf> {
-        self.executable(&std::env::var_os("PATH").unwrap_or_default())
+    /// Probe JavaScript launchers only after the selected Node.js is on PATH.
+    pub(crate) async fn resolve(&self, cwd: &AbsolutePath) -> Option<PackageManager> {
+        let executable = self.executable_on_process_path()?;
+        PackageManager::from_system_executable(self.kind, &executable, cwd).await
     }
 }
 
@@ -160,17 +146,13 @@ fn uses_project_runtime(cwd: &AbsolutePath) -> bool {
     cwd.join("package.json").as_path().exists()
 }
 
-/// Select the configured JS runtime and prepend its bin directory to PATH.
-/// This should be called before executing any package manager command.
-///
-/// If `project_path` contains a package.json, uses the project's runtime
-/// (based on devEngines.runtime). Otherwise, falls back to the CLI's runtime.
-pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Result<(), Error> {
+/// Prepare PATH for package manager commands and retain the original system-first
+/// selection for dispatch.
+pub(crate) async fn prepend_js_runtime_to_path_env(
+    project_path: &AbsolutePath,
+) -> Result<Option<SystemFirstPackageManager>, Error> {
     let config = env::config::load_config().await?;
-    let mut executor = JsExecutor::new(None);
-
-    // Report a spec error after the runtime selection, as before. For an
-    // invalid package.json, the runtime selection gives the parse position.
+    // Defer spec errors so runtime selection can report the position of invalid JSON.
     let spec = env::package_manager::resolve_current_spec(project_path).await;
     let system_first = match &spec {
         Ok(Some(package_manager)) => {
@@ -181,12 +163,12 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
 
     let (node_bin_prefix, system_runtime) = if config.node_shim_mode
         == env::config::ShimMode::SystemFirst
-        && let Some(system_node) = crate::shim::dispatch::find_system_tool("node")
+        && let Some(system_node) = dispatch::find_system_tool("node")
         && let Some(bin_dir) = system_node.parent()
     {
         (bin_dir.to_absolute_path_buf(), true)
     } else {
-        // The else branch selects a managed runtime: a system-first system Node is handled above.
+        let mut executor = JsExecutor::new(None);
         let runtime = if uses_project_runtime(project_path) {
             executor.ensure_project_runtime(project_path).await?
         } else {
@@ -203,19 +185,19 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         &["node"],
         PrependOptions { dedupe_anywhere: system_runtime },
     )?;
-    spec?;
-    if let Some(system_first) = &system_first
-        && let Some(system_path) = system_first.executable_on_process_path()
+    let spec = spec?;
+    if let Some(manager) = &system_first
+        && let Some(system_path) = manager.executable_on_process_path()
         && let Some(bin_dir) = system_path.parent()
     {
         prepend_tools_to_path_env(
             bin_dir,
-            &[system_first.kind().to_string().as_str()],
+            &[&manager.kind.to_string()],
             PrependOptions { dedupe_anywhere: true },
         )?;
-        return Ok(());
-    }
-    if let Some(package_manager) = env::package_manager::resolve_current(project_path).await? {
+    } else if let Some(package_manager) =
+        env::package_manager::resolve_selection(project_path, spec, None).await?
+    {
         let (install_dir, _, _) = vp_pm_cli::download_package_manager_for_cwd(
             project_path,
             package_manager.package_manager_type,
@@ -231,7 +213,7 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         )?;
     }
 
-    Ok(())
+    Ok(system_first)
 }
 
 // Global package management

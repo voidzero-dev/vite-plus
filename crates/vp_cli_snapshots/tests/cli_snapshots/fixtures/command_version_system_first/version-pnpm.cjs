@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { existsSync, mkdirSync, writeFileSync } = require('node:fs');
+const { writeFileSync } = require('node:fs');
 const path = require('node:path');
+const { readVersions, writeExecutable } = require('./helpers.cjs');
 
 delete process.env.PNPM_CONFIG_PM_ON_FAIL;
 delete process.env.pnpm_config_pm_on_fail;
@@ -12,25 +13,21 @@ writeFileSync('package.json', JSON.stringify({ name: 'project', devEngines: { pa
 
 // Keep both launchers in the case workspace so the runner's Node.js stays untouched.
 const bin = path.resolve('pnpm/bin');
-mkdirSync(bin, { recursive: true });
+writeExecutable(path.join(bin, 'pnpm'), `: > '${path.resolve('pnpm-ran')}'\necho 11.29.0`);
 writeFileSync(
   'pnpm/package.json',
   JSON.stringify({ name: 'pnpm', version: '11.29.0', engines: { node: '>=22.13' } }),
 );
-writeFileSync(path.join(bin, 'pnpm'), `#!/bin/sh\n: > '${path.resolve('pnpm-ran')}'\necho 11.29.0\n`, {
-  mode: 0o755,
-});
 
 function check(node, expected, overrides = {}, expectedNode = `v${node}`) {
-  writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho v${node}\n`, { mode: 0o755 });
-  const output = execFileSync('vp', ['--version'], {
-    env: { ...process.env, PATH: [bin, process.env.PATH].join(path.delimiter), ...overrides },
-    encoding: 'utf8',
-    timeout: 10000,
-  }).replace(/\x1b\[[0-9;]*m/g, '');
-  assert.ok(!existsSync('pnpm-ran'), 'vp --version ran the system pnpm');
-  assert.equal(/^\s*Node\.js\s{2,}(.+)$/m.exec(output)?.[1].trim(), expectedNode);
-  assert.equal(/^\s*Package manager\s{2,}(.+)$/m.exec(output)?.[1].trim(), `pnpm v${expected}`);
+  writeExecutable(path.join(bin, 'node'), `echo v${node}`);
+  const reported = readVersions({
+    ...process.env,
+    PATH: [bin, process.env.PATH].join(path.delimiter),
+    ...overrides,
+  });
+  assert.equal(reported.node, expectedNode);
+  assert.equal(reported.packageManager, `pnpm v${expected}`);
 }
 
 check('24.23.0', '11.29.0');

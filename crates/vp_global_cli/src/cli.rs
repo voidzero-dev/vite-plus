@@ -727,28 +727,9 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    // Report a spec error after the prepend, as before. For an invalid
-    // package.json, the runtime selection there gives the parse position.
-    let spec = commands::env::package_manager::resolve_current_spec(&cwd).await;
-    let system_first = if let Ok(Some(selected)) = &spec {
-        commands::SystemFirstPackageManager::new(
-            selected.package_manager_type,
-            &commands::env::config::load_config().await?,
-        )
-    } else {
-        None
-    };
-    // Read the version after the prepend, so a JS-based manager runs on the selected Node.js.
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    spec?;
-    let result = if let Some(system_first) = &system_first
-        && let Some(system_path) = system_first.executable_on_process_path()
-        && let Some(manager) = vp_pm_cli::PackageManager::from_system_executable(
-            system_first.kind(),
-            &system_path,
-            &cwd,
-        )
-        .await
+    let system_first = commands::prepend_js_runtime_to_path_env(&cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(&cwd).await
     {
         vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
     } else {

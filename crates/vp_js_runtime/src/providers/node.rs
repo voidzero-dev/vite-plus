@@ -120,7 +120,7 @@ impl NodeProvider {
             return Ok(None);
         }
         let index = self.fetch_version_index().await?;
-        Ok(Self::preferred_install(matches, &index))
+        Ok(Self::preferred_install(&matches, &index))
     }
 
     /// Like `find_cached_version`, but never fetch the index to determine LTS status.
@@ -134,7 +134,7 @@ impl NodeProvider {
             [version] => Some(version.to_string().into()),
             _ => {
                 let cache = load_cache(&cache_dir.join("node/index_cache.json")).await?;
-                Self::preferred_install(matches, &cache.versions)
+                Self::preferred_install(&matches, &cache.versions)
             }
         }
     }
@@ -174,26 +174,20 @@ impl NodeProvider {
     }
 
     fn preferred_install(
-        matching_versions: Vec<Version>,
+        matching_versions: &[Version],
         version_index: &[NodeVersionEntry],
     ) -> Option<Str> {
-        // Build a set of LTS versions for fast lookup
-        let lts_versions: std::collections::HashSet<String> = version_index
+        let lts_versions: std::collections::HashSet<&str> = version_index
             .iter()
-            .filter(|e| e.is_lts())
-            .map(|e| e.version.strip_prefix('v').unwrap_or(&e.version).to_string())
+            .filter(|entry| entry.is_lts())
+            .map(|entry| entry.version.strip_prefix('v').unwrap_or(&entry.version))
             .collect();
 
-        // Prefer LTS: find highest LTS cached version first
-        let lts_max =
-            matching_versions.iter().filter(|v| lts_versions.contains(&v.to_string())).max();
-
-        if let Some(version) = lts_max {
-            return Some(version.to_string().into());
-        }
-
-        // Fallback to highest non-LTS
-        matching_versions.into_iter().max().map(|v| v.to_string().into())
+        // LTS status takes precedence over the version number.
+        matching_versions
+            .iter()
+            .max_by_key(|&version| (lts_versions.contains(version.to_string().as_str()), version))
+            .map(|version| version.to_string().into())
     }
 
     /// Get the archive format for a platform

@@ -7,8 +7,8 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  writeFileSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 
@@ -148,22 +148,16 @@ if (scenario === 'managed-node-later') {
   const runtimes = join(env.VP_HOME, 'js_runtime');
   const seed = join(env.VP_HOME, 'runtime-seed');
   renameSync(runtimes, seed);
-  const seededNode = join(seed, 'node', process.versions.node);
-  const selectedNode = join(runtimes, 'node', process.versions.node);
+  const projectNode = process.versions.node;
+  const seededNode = join(seed, 'node', projectNode);
+  const selectedNode = join(runtimes, 'node', projectNode);
   mkdirSync(dirname(selectedNode), { recursive: true });
-  const npm = JSON.parse(
+  const { version: projectNpm } = JSON.parse(
     readFileSync(join(seededNode, 'lib/node_modules/npm/package.json'), 'utf8'),
   );
-  const otherNode = process.versions.node === '22.23.4' ? '20.20.2' : '22.23.4';
-  const otherRuntime = join(runtimes, 'node', otherNode, 'bin');
-  function setupOtherNpm() {
-    mkdirSync(otherRuntime, { recursive: true });
-    writeFileSync(join(otherRuntime, '../package.json'), '{"name":"npm","version":"10.0.1"}');
-    executable(
-      join(otherRuntime, 'npm'),
-      '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.0.1; else node -p "\'npm-agent:npm/10.0.1\'"; fi\n',
-    );
-  }
+  const otherNode = projectNode === '22.23.4' ? '20.20.2' : '22.23.4';
+  const otherBin = join(runtimes, 'node', otherNode, 'bin');
+  const otherNpm = '10.0.1';
   const subdir = scenario === 'managed-npm-subdir';
   writeFileSync(
     'package.json',
@@ -174,12 +168,29 @@ if (scenario === 'managed-node-later') {
       scripts: { preinstall: 'node -p "\'npm-agent:\' + process.env.npm_config_user_agent"' },
     }),
   );
-  writeFileSync('.node-version', `${process.versions.node}\n`);
+  writeFileSync('.node-version', `${projectNode}\n`);
+
+  function setupOtherNpm() {
+    mkdirSync(otherBin, { recursive: true });
+    const manifest = { name: 'npm', version: otherNpm };
+    writeFileSync(join(dirname(otherBin), 'package.json'), JSON.stringify(manifest));
+    executable(
+      join(otherBin, 'npm'),
+      `#!/bin/sh
+if [ "\${1-}" = "--version" ]; then
+  echo ${otherNpm}
+else
+  node -p "'npm-agent:npm/${otherNpm}'"
+fi
+`,
+    );
+  }
 
   function reportedNpm(cwd) {
     const output = run(['--version'], cwd).replace(/\x1b\[[0-9;]*m/g, '');
     return /^\s*Package manager\s{2,}(.+)$/m.exec(output)?.[1].trim();
   }
+
   function installedNpm(cwd) {
     const output = run(['install'], cwd);
     assert.doesNotMatch(output, /shadowed-by-other-runtime/);
@@ -187,6 +198,7 @@ if (scenario === 'managed-node-later') {
     assert.ok(version, output);
     return `npm v${version}`;
   }
+
   if (subdir) {
     // The root selects its own Node.js. A directory without a manifest uses
     // the CLI runtime for install, even though the project pin is visible.
@@ -198,19 +210,19 @@ if (scenario === 'managed-node-later') {
     writeFileSync('cli/.node-version', otherNode);
     writeFileSync('cli/package.json', '{"name":"vite-plus"}');
     assert.equal(reportedNpm('src'), 'npm default');
-    assert.ok(!existsSync(otherRuntime));
+    assert.ok(!existsSync(otherBin));
     setupOtherNpm();
-    symlinkSync(process.execPath, join(otherRuntime, 'node'));
-    assert.equal(reportedNpm(root), `npm v${npm.version}`);
-    assert.equal(installedNpm(root), `npm v${npm.version}`);
-    assert.equal(reportedNpm('src'), 'npm v10.0.1');
-    assert.equal(installedNpm('src'), 'npm v10.0.1');
+    symlinkSync(process.execPath, join(otherBin, 'node'));
+    assert.equal(reportedNpm(root), `npm v${projectNpm}`);
+    assert.equal(installedNpm(root), `npm v${projectNpm}`);
+    assert.equal(reportedNpm('src'), `npm v${otherNpm}`);
+    assert.equal(installedNpm('src'), `npm v${otherNpm}`);
   } else {
     // A parent left another managed npm on PATH. Before the project's Node.js
     // exists, --version must keep the project declaration and avoid downloads.
     setupOtherNpm();
-    executable(join(otherRuntime, 'node'), '#!/bin/sh\necho shadowed-by-other-runtime\nexit 1\n');
-    env.PATH = [otherRuntime, env.PATH].join(delimiter);
+    executable(join(otherBin, 'node'), '#!/bin/sh\necho shadowed-by-other-runtime\nexit 1\n');
+    env.PATH = [otherBin, env.PATH].join(delimiter);
     assert.ok(!existsSync(selectedNode));
     assert.equal(reportedNpm(root), 'npm v10.9.0');
     assert.ok(!existsSync(selectedNode));
@@ -218,7 +230,7 @@ if (scenario === 'managed-node-later') {
     // Make the runtime available offline for the first install.
     symlinkSync(seededNode, selectedNode);
     const installed = installedNpm(root);
-    assert.equal(installed, `npm v${npm.version}`);
+    assert.equal(installed, `npm v${projectNpm}`);
     assert.equal(reportedNpm(root), installed);
   }
 } else if (scenario === 'relative-system-npm') {

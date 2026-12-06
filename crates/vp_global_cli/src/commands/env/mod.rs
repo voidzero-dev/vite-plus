@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// Run `path --version` and return the version without a `v` prefix.
-pub(crate) async fn read_tool_version(path: &vt_path::AbsolutePath) -> Option<String> {
+pub(crate) async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
     let output =
         tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
     output
@@ -64,6 +64,10 @@ pub(crate) async fn node_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Opt
         .output()
         .await
         .ok()?;
+    parse_node_version(&output)
+}
+
+pub(super) fn parse_node_version(output: &std::process::Output) -> Option<String> {
     let version = std::str::from_utf8(&output.stdout).ok()?.trim();
     let version = version.strip_prefix('v').unwrap_or(version);
     (output.status.success() && !version.is_empty()).then(|| version.to_owned())

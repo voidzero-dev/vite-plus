@@ -11,10 +11,10 @@ use std::{
 
 use serde::Deserialize;
 use vp_js_runtime::{JsRuntime, JsRuntimeType};
-use vp_pm_cli::{PackageManagerType, get_package_manager_type_and_version};
+use vp_pm_cli::{PackageManagerSource, PackageManagerType, get_package_manager_type_and_version};
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
-use vt_workspace::find_workspace_root;
+use vt_workspace::{WorkspaceRoot, find_workspace_root};
 
 use crate::{
     commands::{
@@ -27,6 +27,7 @@ use crate::{
     error::Error,
     help,
     js_executor::JsExecutor,
+    shim::dispatch,
 };
 
 #[derive(Debug, Deserialize)]
@@ -173,7 +174,7 @@ impl SelectedNode {
         let forbidden = vp_shared::EnvConfig::get().env_forbidden;
         if forbidden || config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
         {
-            if let Some(node) = crate::shim::dispatch::find_system_tool("node")
+            if let Some(node) = dispatch::find_system_tool("node")
                 && let Some(version) = node_version(&node, cwd).await
             {
                 return Some(Self::System { node, version });
@@ -221,46 +222,50 @@ async fn get_package_manager_info(
     node: Option<&SelectedNode>,
 ) -> Option<String> {
     let (root, _) = find_workspace_root(cwd).ok()?;
-    let (package_manager, version, _, source) =
-        get_package_manager_type_and_version(&root, None).ok()?;
-    if let Some(system_first) =
-        config.and_then(|config| SystemFirstPackageManager::new(package_manager, config))
+    let (kind, declared, _, source) = get_package_manager_type_and_version(&root, None).ok()?;
+    if let Some(manager) = config.and_then(|config| SystemFirstPackageManager::new(kind, config))
+        && let Some(info) = manager.version_info(cwd, &root, source, node).await
     {
-        // npm can come from the runtime itself. A system pnpm can also depend
-        // on this runtime, even when its launcher lives outside Vite+.
-        let managed = system_first.managed_runtime_for_version(cwd, node).await;
+        return Some(info);
+    }
+
+    // Only exact versions get a prefix. Keep ranges such as 11.x as declared.
+    let prefix = if js_semver::Version::parse(&declared).is_ok() { "v" } else { "" };
+    Some(format!("{kind} {prefix}{declared}"))
+}
+
+impl SystemFirstPackageManager {
+    async fn version_info(
+        &self,
+        cwd: &AbsolutePath,
+        root: &WorkspaceRoot,
+        source: PackageManagerSource,
+        node: Option<&SelectedNode>,
+    ) -> Option<String> {
+        // npm can come from Node.js itself. An external pnpm may require a specific Node.js.
+        let managed = self.managed_runtime_for_version(cwd, node).await;
+        let executable = self.executable_for_version(node, managed.as_ref())?;
         let node_version = match node {
             Some(SelectedNode::System { version, .. }) => Some(version.as_str()),
             _ => managed.as_ref().map(JsRuntime::version),
         };
-        if let Some(executable) = system_first.executable_for_version(node, managed.as_ref())
-            && let Some(version) = vp_pm_cli::system_version_for_project(
-                package_manager,
-                &executable,
-                cwd,
-                &root,
-                source,
-                node_version,
-            )
-        {
-            return Some(format!("{package_manager} v{version}"));
-        }
+        let version = vp_pm_cli::system_version_for_project(
+            self.kind,
+            &executable,
+            cwd,
+            root,
+            source,
+            node_version,
+        )?;
+        Some(format!("{} v{version}", self.kind))
     }
-    // A devEngines range such as 11.x is not an exact version.
-    if js_semver::Version::parse(&version).is_ok() {
-        Some(format!("{package_manager} v{version}"))
-    } else {
-        Some(format!("{package_manager} {version}"))
-    }
-}
 
-impl SystemFirstPackageManager {
     async fn managed_runtime_for_version(
         &self,
         cwd: &AbsolutePath,
         node: Option<&SelectedNode>,
     ) -> Option<JsRuntime> {
-        let needs_runtime = match self.kind() {
+        let needs_runtime = match self.kind {
             PackageManagerType::Pnpm => true,
             PackageManagerType::Npm => self.outside_vite_plus.is_none(),
             PackageManagerType::Yarn | PackageManagerType::Bun => false,
@@ -291,7 +296,7 @@ impl SystemFirstPackageManager {
         if let Some(executable) = &self.outside_vite_plus {
             return Some(executable.clone());
         }
-        if self.kind() == PackageManagerType::Npm
+        if self.kind == PackageManagerType::Npm
             && !matches!(node, Some(SelectedNode::System { .. }))
         {
             // Install obtains the selected runtime before looking up npm. Searching
@@ -301,13 +306,13 @@ impl SystemFirstPackageManager {
                 return None;
             }
             let path = std::env::join_paths([runtime.get_bin_prefix().as_path()]).ok()?;
-            return self.executable(&path);
+            return dispatch::find_system_tool_on_path(&self.kind.to_string(), &path);
         }
         let mut path = ToolPathEnv::from_env();
         if let Some(node) = node {
             node.prepend_bin_dir(&mut path, managed)?;
         }
-        self.executable(path.path())
+        dispatch::find_system_tool_on_path(&self.kind.to_string(), path.path())
     }
 }
 
@@ -317,15 +322,7 @@ fn detect_system_node_version() -> Option<String> {
         .env(vp_shared::env_vars::VP_BYPASS, "1")
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version = String::from_utf8(output.stdout).ok()?;
-    let version = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    if version.is_empty() {
-        return None;
-    }
-    Some(version.to_string())
+    super::env::parse_node_version(&output)
 }
 
 /// Execute the `--version` command.

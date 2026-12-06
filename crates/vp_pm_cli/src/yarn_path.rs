@@ -3,8 +3,8 @@
 //! A Yarn launcher hands each command to the release in `yarnPath` unless
 //! `ignorePath` or `YARN_IGNORE_PATH` turns that off. Yarn Classic and Yarn
 //! Berry follow different files and variables, so Vite+ does not repeat those
-//! rules. It only looks for any sign of delegation and asks the launcher with
-//! `yarn --version` when it finds one.
+//! rules. Managed commands ask the launcher for its version when delegation
+//! is possible. The version report uses the same check without running Yarn.
 
 use std::{ffi::OsString, fs};
 
@@ -24,10 +24,10 @@ pub(crate) async fn apply_effective_version(
     cwd: &AbsolutePath,
     manager: &mut PackageManager,
 ) -> Result<(), Error> {
-    if manager.client != PackageManagerType::Yarn || !manager.is_managed() {
-        return Ok(());
-    }
-    if project_may_delegate(cwd) {
+    if manager.client == PackageManagerType::Yarn
+        && manager.is_managed()
+        && project_may_delegate(cwd)
+    {
         manager.version = query_version(cwd, manager).await?;
     }
     Ok(())

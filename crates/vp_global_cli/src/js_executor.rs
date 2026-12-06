@@ -6,7 +6,9 @@
 use std::process::{ExitStatus, Output};
 
 use tokio::process::Command;
-use vp_js_runtime::{JsRuntime, JsRuntimeType, download_runtime, download_runtime_for_project};
+use vp_js_runtime::{
+    JsRuntime, JsRuntimeType, NodeProvider, download_runtime, download_runtime_for_project,
+};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -174,12 +176,10 @@ impl JsExecutor {
     pub(crate) async fn cached_runtime_for_project(project: &AbsolutePath) -> Option<JsRuntime> {
         let selected = config::resolve_project_version_source(project, false).await.ok()??;
         // Install resolves aliases such as latest and lts/* from the release index.
-        if vp_js_runtime::NodeProvider::is_version_alias(&selected.version) {
+        if NodeProvider::is_version_alias(&selected.version) {
             return None;
         }
-        let version = vp_js_runtime::NodeProvider::new()
-            .find_cached_version_offline(&selected.version)
-            .await?;
+        let version = NodeProvider::new().find_cached_version_offline(&selected.version).await?;
         Some(JsRuntime::managed(JsRuntimeType::Node, &version))
     }
 
