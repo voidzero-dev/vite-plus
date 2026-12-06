@@ -5015,6 +5015,42 @@ describe('ensureVitePlusBootstrap', () => {
   });
 
   it.each([
+    { value: '0', exempted: false },
+    { value: "'0'", exempted: false },
+    { value: 'null', exempted: false },
+    // pnpm expands these with the install environment.
+    { value: '${MIN_AGE:-1440}', exempted: true },
+    { value: '${MIN_AGE:-0}', exempted: true },
+    { value: '${MIN_AGE}', exempted: true },
+  ])(
+    'adds minimumReleaseAgeExclude for minimumReleaseAge: $value: $exempted',
+    ({ value, exempted }) => {
+      writePkgAt(tmpDir, {
+        name: 'test',
+        devDependencies: { 'vite-plus': 'catalog:' },
+        devEngines: {
+          packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
+        },
+      });
+      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
+      fs.writeFileSync(
+        workspacePath,
+        [
+          'catalog:',
+          '  vite: npm:@voidzero-dev/vite-plus-core@latest',
+          '  vitest: npm:@voidzero-dev/vite-plus-test@latest',
+          `minimumReleaseAge: ${value}`,
+          '',
+        ].join('\n'),
+      );
+
+      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.pnpm));
+
+      expect('minimumReleaseAgeExclude' in readYamlObject(workspacePath)).toBe(exempted);
+    },
+  );
+
+  it.each([
     { name: 'no exceptions', excludes: undefined },
     { name: 'existing exceptions', excludes: ['example@1.0.0', 'tsrs@7.1.0-beta.tsrs5'] },
   ])('preserves pnpm no-downgrade with $name', ({ excludes }) => {
@@ -5219,6 +5255,35 @@ describe('ensureVitePlusBootstrap', () => {
     expect(workspace.minimumReleaseAgeExclude).toContain('vite-plus');
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
   });
+
+  // Issue #3601: with the gate off, a workspace without the exemptions is
+  // current, so a second `vp migrate` must not add them back.
+  it.each([
+    { value: '0', pending: false },
+    { value: '${MIN_AGE:-1440}', pending: true },
+  ])(
+    'reports pending=$pending without the exemptions for minimumReleaseAge: $value',
+    ({ value, pending }) => {
+      writePkgAt(tmpDir, {
+        name: 'test',
+        devDependencies: { 'vite-plus': 'catalog:' },
+        devEngines: {
+          packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
+        },
+      });
+      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
+      fs.writeFileSync(workspacePath, `minimumReleaseAge: ${value}\n`);
+      const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+      ensureVitePlusBootstrap(workspaceInfo);
+
+      const workspace = readYamlObject(workspacePath);
+      delete workspace.minimumReleaseAgeExclude;
+      fs.writeFileSync(workspacePath, stringifyYaml(workspace));
+
+      checkBootstrapPass(workspaceInfo, pending);
+      expect('minimumReleaseAgeExclude' in readYamlObject(workspacePath)).toBe(pending);
+    },
+  );
 
   // Finding 4: the bun reconcile injected a direct `vite` devDependency into EVERY
   // workspace package lacking one (for oven-sh/bun#8406), dirtying unrelated
