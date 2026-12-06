@@ -38,6 +38,13 @@ prewarm-package-managers = false
 steps = [["node", "version-pnpm.cjs", "runtime"]]
 
 [[case]]
+name = "command_version_pnpm_cached_node_range"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "version-pnpm-range.cjs"]]
+
+[[case]]
 name = "command_version_pnpm_policy"
 vp = "global"
 skip-platforms = ["windows"]

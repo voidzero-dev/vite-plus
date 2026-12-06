@@ -160,8 +160,8 @@ pub(crate) async fn prefers_system_node() -> bool {
     config::load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
 }
 
-/// The Node.js that commands run, selected as `prepend_js_runtime_to_path_env`
-/// selects it, but without downloading it.
+/// The Node.js selection shown in the environment table. Package manager
+/// commands can reuse an installed version that satisfies a project range.
 enum SelectedNode {
     System { node: AbsolutePathBuf, version: String },
     Managed(VersionResolution),
@@ -201,11 +201,12 @@ impl SelectedNode {
 
     /// Like `prepend_js_runtime_to_path_env`, move a managed bin directory to the
     /// front, and keep the position of a system one.
-    fn prepend_bin_dir(&self, path: &mut ToolPathEnv) -> Option<()> {
-        let (bin_dir, dedupe_anywhere) = match self {
-            Self::PathFallback(_) => return Some(()),
-            Self::System { node, .. } => (node.parent()?.to_absolute_path_buf(), true),
-            Self::Managed(resolution) => (
+    fn prepend_bin_dir(&self, path: &mut ToolPathEnv, managed: Option<&JsRuntime>) -> Option<()> {
+        let (bin_dir, dedupe_anywhere) = match (self, managed) {
+            (_, Some(runtime)) => (runtime.get_bin_prefix(), false),
+            (Self::PathFallback(_), None) => return Some(()),
+            (Self::System { node, .. }, None) => (node.parent()?.to_absolute_path_buf(), true),
+            (Self::Managed(resolution), None) => (
                 JsRuntime::managed(JsRuntimeType::Node, &resolution.version).get_bin_prefix(),
                 false,
             ),
@@ -271,6 +272,14 @@ impl SystemFirstPackageManager {
             return JsExecutor::new(None).cached_cli_runtime().await;
         }
         let SelectedNode::Managed(resolution) = node? else { return None };
+        // The Node.js row resolves ranges against the release index. Install first
+        // reuses a matching local runtime, which can change whether pnpm starts.
+        if resolution.is_range
+            && let Some(root) = &resolution.project_root
+            && let Some(runtime) = JsExecutor::cached_runtime_for_project(root).await
+        {
+            return Some(runtime);
+        }
         Some(JsRuntime::managed(JsRuntimeType::Node, &resolution.version))
     }
 
@@ -296,7 +305,7 @@ impl SystemFirstPackageManager {
         }
         let mut path = ToolPathEnv::from_env();
         if let Some(node) = node {
-            node.prepend_bin_dir(&mut path)?;
+            node.prepend_bin_dir(&mut path, managed)?;
         }
         self.executable(path.path())
     }
