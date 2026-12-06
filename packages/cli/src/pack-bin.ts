@@ -175,7 +175,8 @@ cli
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
         // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
-        const merged = mergeConfig(packConfig, flags);
+        // Spread first, as tsdown does for config files: the merge drops non-plain objects.
+        const merged = mergeConfig({ ...packConfig }, flags);
         // Default after merging so `pack.envPrefix` from the config file is kept.
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
         // When Vite+ supplies its own tsrs, the plugin's experimental notice must
