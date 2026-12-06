@@ -39,6 +39,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  3 passed (3)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```

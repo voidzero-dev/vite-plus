@@ -13,6 +13,7 @@ async plugins factory should load vitest plugin with configureVitest hook
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```

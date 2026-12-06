@@ -15,6 +15,7 @@ $ vp test run
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -39,6 +40,7 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -66,6 +68,7 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -93,6 +96,7 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -124,6 +128,7 @@ $ vp test run ○ cache miss: 'src/value.ts' modified, executing
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```

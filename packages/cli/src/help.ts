@@ -331,6 +331,16 @@ const commandHelpDocs = {
               "Options for how tests should be sorted. Use '--help --sequence' for more info.",
           },
           {
+            label: '--seed <seed>',
+            description:
+              'Seed for the order of shuffled files and tests, and for context.random. Accepts any string. random generates a new seed (default: a new random seed on every run)',
+          },
+          {
+            label: '--replaySeed <seed>',
+            description:
+              'Runs the selected tests 1 time with this seed of context.random. Vitest prints the seed of a failed test',
+          },
+          {
             label: '--inspect [[host:]port]',
             description: 'Enable Node.js inspector (default: 127.0.0.1:9229)',
           },

@@ -27,6 +27,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -44,6 +45,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -61,6 +63,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -78,6 +81,7 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
