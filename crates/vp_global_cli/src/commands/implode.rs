@@ -1020,6 +1020,13 @@ mod tests {
         kind: ShellProfileKind::Main,
     };
 
+    const ZSH: ShellProfile = ShellProfile {
+        root: ShellProfileRoot::Zsh,
+        path: ".zshrc",
+        env_file: "env",
+        kind: ShellProfileKind::Main,
+    };
+
     fn test_absolute_path(posix: &str, windows: &str) -> AbsolutePathBuf {
         let path = if cfg!(windows) { windows } else { posix };
         AbsolutePathBuf::new(path.into()).unwrap()
@@ -1228,9 +1235,15 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_vite_plus_lines_keeps_fish_and_nushell_blocks() {
+    fn test_remove_vite_plus_lines_keeps_blocks_in_each_shell() {
         let matcher = default_source_matcher();
         for (profile, content) in [
+            (&POSIX, "function load_vp {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (&POSIX, "function load_vp\n{\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (&ZSH, "function {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (&ZSH, "if [[ -f ~/.vite-plus/env ]] {\n  . ~/.vite-plus/env\n}\n"),
+            (&ZSH, "for f (~/.vite-plus/env) {\n  . ~/.vite-plus/env\n}\n"),
+            (&ZSH, "repeat 1 {\n  . ~/.vite-plus/env\n}\n"),
             (&FISH, "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n"),
             (&FISH, "function vp_env\n  source ~/.vite-plus/env.fish\nend\n"),
             (&NUSHELL, "if true {\n  source '~/.vite-plus/env.nu'\n}\n"),
@@ -1247,13 +1260,40 @@ mod tests {
             (&POSIX, "if [ -n \"$PS1\" ]; then\n  :\nfi\n", ". \"$HOME/.vite-plus/env\"\n"),
             (&POSIX, "for f in a b; do\n  echo \"$f\"\ndone\n", ". \"$HOME/.vite-plus/env\"\n"),
             (
+                &POSIX,
+                "function load_vp {\n\
+                 \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
+                 }\n",
+                ". \"$HOME/.vite-plus/env\"\n",
+            ),
+            (
+                &POSIX,
+                "load_vp() {\n\
+                 \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
+                 }\n",
+                ". \"$HOME/.vite-plus/env\"\n",
+            ),
+            (&ZSH, "for f (~/.zsh/*.zsh) {\n  source \"$f\"\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f (~/.zsh/*.zsh(N)) source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (
+                &ZSH,
+                "if [[ -n a ]] {\n  :\n} elif [[ -n b ]] {\n  :\n} else {\n  :\n}\n",
+                ". \"$HOME/.vite-plus/env\"\n",
+            ),
+            (&ZSH, "while (( 0 )) {\n  :\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (
                 &FISH,
                 "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n",
                 "source ~/.vite-plus/env.fish\n",
             ),
             (
                 &NUSHELL,
-                "$env.config = {\n  show_banner: false\n}\n",
+                "$env.config = {\n\
+                 \x20 completions: {\n\
+                 \x20   case_sensitive: false\n\
+                 \x20 },\n\
+                 \x20 show_banner: false\n\
+                 }\n",
                 "source '~/.vite-plus/env.nu'\n",
             ),
         ] {
