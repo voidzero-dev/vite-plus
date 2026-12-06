@@ -19,6 +19,7 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
+import { camelizeFlags } from './pack-flags.ts';
 import { resolveViteConfig } from './resolve-vite-config.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
@@ -233,6 +234,7 @@ cli
 
 export async function runCLI(): Promise<void> {
   cli.parse(process.argv, { run: false });
+  camelizeFlags(cli.options);
 
   const debug: unknown = cli.options.debug;
   if (
