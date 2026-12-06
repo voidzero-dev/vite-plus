@@ -22,7 +22,7 @@ export default defineConfig({
 
 ## Workspace
 
-Set `workspace` to build every package of a monorepo with one command. A glob matches package directories; `true` auto-detects nested `package.json` files. `node_modules`, `dist`, `test`/`tests`, and `temp`/`tmp` directories are always excluded.
+Set `workspace` in the root `pack` block to build several packages of a monorepo with one `vp pack` command. A glob or an array of globs selects package directories, and `true` selects every directory below the root that has a `package.json`. By default, `vp pack` skips `node_modules`, `dist`, `test`, `tests`, `temp`, and `tmp` directories. Set `workspace.exclude` to change this list.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -34,6 +34,10 @@ export default defineConfig({
 });
 ```
 
-Every matched package builds with the root `pack` block applied to the package directory: the entry defaults to that package's `src/index.ts`, and the config name defaults from its `package.json`. Packages without an entry are skipped, so the workspace root does not need one. Use `vp pack --filter <name>` to build a single package.
+Each selected package builds with the root `pack` block. When the package has its own `vite.config.ts` with a `pack` block, that block merges over the root block, as a package `tsdown.config.ts` does in tsdown. Set `workspace.config` to `false` to use only the root block. CLI flags take precedence over both blocks.
 
-All settings come from the root `pack` block; `vp pack` does not read per-package `vite.config.ts` files in workspace mode.
+`vp pack` builds a package only when an `entry` is set or the package has a `src/index.ts` file, so the workspace root needs no entry. The `name` in each `package.json` labels the log lines, and `vp pack --filter <name>` builds one package.
+
+When you run `vp pack` in a package directory without its own `vite.config.ts`, the package uses the root `pack` block, and `vp pack` builds only that package.
+
+Workspace mode builds the packages in parallel, without dependency order or task caching. To build packages that depend on each other, give each package a `vp pack` build script and run `vp run -r build`, which follows the [dependency order](/guide/run#recursive-r).

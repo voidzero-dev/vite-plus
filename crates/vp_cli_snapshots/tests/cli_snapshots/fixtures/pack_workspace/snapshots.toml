@@ -2,13 +2,14 @@
 name = "pack_workspace_builds_each_package"
 vp = "local"
 comment = "The pack.workspace glob expands into one build per package; the entry-less root is skipped."
-# The two builds run in parallel, so their log lines interleave
+# The builds run in parallel, so their log lines interleave
 # nondeterministically; the build step is hidden from the snapshot and the
 # per-package assertions carry the coverage.
 steps = [
   { argv = ["vp", "pack"], comment = "builds every workspace package", snapshot = false },
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
   { argv = ["vpt", "stat-file", "packages/b/dist/index.mjs", "--assert", "file"], comment = "package b is built", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/c/lib/main.mjs", "--assert", "file"], comment = "package c is built with the entry and outDir from its own pack block", snapshot = false },
   { argv = ["vpt", "stat-file", "dist", "--assert", "missing"], comment = "the entry-less root is not built", snapshot = false },
 ]
 
@@ -18,6 +19,16 @@ vp = "local"
 comment = "--filter picks a single workspace package by its package name."
 steps = [
   { argv = ["vp", "pack", "--filter", "a"], comment = "builds only package a" },
+  { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
+  { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
+]
+
+[[case]]
+name = "pack_workspace_member_package"
+vp = "local"
+comment = "A member package without its own vite.config.ts reads the root pack block through traverseUp and builds only itself."
+steps = [
+  { argv = ["vp", "pack"], cwd = "packages/a", comment = "builds only package a" },
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
   { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
 ]

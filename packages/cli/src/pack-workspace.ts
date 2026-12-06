@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { glob } from 'tinyglobby';
-import type { InlineConfig, Workspace } from 'vite/pack';
+import type { InlineConfig, UserConfig, Workspace } from 'vite/pack';
+import { mergeConfig } from 'vite/pack';
 
 /**
  * Mirrors tsdown's `DEFAULT_EXCLUDE_WORKSPACE`, so `vp pack` skips the same
@@ -19,81 +20,106 @@ function toPosix(value: string): string {
   return value.replaceAll('\\', '/');
 }
 
+export interface ExpandWorkspaceOptions {
+  /** CLI flags. They take precedence over the root and package `pack` blocks. */
+  flags?: InlineConfig;
+  /**
+   * Returns the `pack` configs from the package's own `vite.config.*`, or an
+   * empty array when the package has none.
+   */
+  loadPackageConfigs?: (packageDir: string) => Promise<Array<UserConfig>>;
+}
+
+function normalizeWorkspace(option: NonNullable<InlineConfig['workspace']>): Workspace {
+  if (option === true) {
+    return {};
+  }
+  if (typeof option === 'string' || Array.isArray(option)) {
+    return { include: option };
+  }
+  return option;
+}
+
+async function findWorkspacePackages(
+  workspace: Workspace,
+  rootCwd: string,
+): Promise<Array<string>> {
+  const { include = 'auto', exclude = DEFAULT_EXCLUDE_WORKSPACE } = workspace;
+  if (include === 'auto') {
+    const files = await glob('**/package.json', {
+      ignore: exclude,
+      cwd: rootCwd,
+      expandDirectories: false,
+    });
+    return files
+      .filter((file) => file !== 'package.json')
+      .map((file) => toPosix(path.resolve(rootCwd, file, '..')));
+  }
+  const directories = await glob(include, {
+    ignore: exclude,
+    cwd: rootCwd,
+    onlyDirectories: true,
+    absolute: true,
+    expandDirectories: false,
+  });
+  return directories.map((directory) => toPosix(path.resolve(directory)));
+}
+
 /**
  * Expand the `workspace` option of a `pack` block into one config per matched
  * package.
  *
- * Upstream tsdown expands `workspace` in its internal `resolveWorkspace`, which
- * is only reachable through `resolveConfig`; tsdown's own CLI and `build()`
- * use that path. `vp pack` instead resolves each `pack` block itself with
- * `resolveUserConfig` (configuration comes from `vite.config.ts`, not
- * `tsdown.config.*`, and each config needs Vite+'s declaration-generator
- * selection), so the expansion is mirrored here:
+ * tsdown expands `workspace` in its internal `resolveWorkspace`, which only
+ * its `resolveConfig` calls, and that function reads `tsdown.config.*` files.
+ * `vp pack` reads `pack` blocks from `vite.config.*` and resolves each one with
+ * `resolveUserConfig`, so it repeats the expansion here with the same rules:
  *
- * - `true` auto-detects nested `package.json` files (excluding the root), and a
- *   string or string array is the `include` glob.
- * - Every expanded config keeps `workspace` set, like upstream, so tsdown
- *   defaults its name from each package's `package.json` and logs it as the
- *   `[name]` label.
- * - Expanded configs without an `entry` are skipped, like upstream
- *   `resolveConfig`'s `!config.workspace || config.entry` filter, so a
- *   workspace root without an entry does not fail the build. Unlike upstream,
- *   a package that resolves to the default `src/index.ts` entry is kept, so
- *   plain packages still build.
+ * - `true` finds every nested `package.json` (not the root one). A string or a
+ *   string array is the `include` glob.
+ * - For each package, the `pack` block of the package's own `vite.config.*`
+ *   merges over the root block with tsdown's `mergeConfig`, where tsdown reads
+ *   the package's `tsdown.config.*`. A package `pack` array gives one config
+ *   per element. `workspace.config: false` skips the package configs.
+ * - Each expanded config keeps `workspace` set, so tsdown takes the config
+ *   name from the package's `package.json` and logs it as the `[name]` label.
+ * - tsdown skips a package config without `entry`. `vp pack` also keeps a
+ *   package that has tsdown's default `src/index.ts` entry.
  *
- * `workspace.config` (a per-package tsdown config file) is intentionally not
- * supported: `vp pack` reads configuration from `vite.config.ts` only.
- *
- * @throws When `workspace` is set but no package matches it, mirroring
- *   upstream's error.
+ * @throws When `workspace` matches no package, with tsdown's error message.
  */
-export async function expandWorkspaceConfigs(config: InlineConfig): Promise<Array<InlineConfig>> {
-  const option = config.workspace;
-  if (!option) {
+export async function expandWorkspaceConfigs(
+  config: InlineConfig,
+  options: ExpandWorkspaceOptions = {},
+): Promise<Array<InlineConfig>> {
+  if (!config.workspace) {
     return [config];
   }
-  let workspace: Workspace;
-  if (option === true) {
-    workspace = {};
-  } else if (typeof option === 'string' || Array.isArray(option)) {
-    workspace = { include: option };
-  } else {
-    workspace = option;
+  const workspace = normalizeWorkspace(config.workspace);
+  if (typeof workspace.config === 'string') {
+    throw new Error(
+      '`pack.workspace.config` does not accept a file path in `vp pack`. Put package settings in the `pack` block of each package `vite.config.*`.',
+    );
   }
-  const { include = 'auto', exclude = DEFAULT_EXCLUDE_WORKSPACE } = workspace;
-  const rootCwd = config.cwd ?? process.cwd();
-  const directories =
-    include === 'auto'
-      ? (
-          await glob('**/package.json', {
-            ignore: exclude,
-            cwd: rootCwd,
-            expandDirectories: false,
-          })
-        )
-          .filter((file) => file !== 'package.json')
-          .map((file) => toPosix(path.resolve(rootCwd, file, '..')))
-      : (
-          await glob(include, {
-            ignore: exclude,
-            cwd: rootCwd,
-            onlyDirectories: true,
-            absolute: true,
-            expandDirectories: false,
-          })
-        ).map((directory) => toPosix(path.resolve(directory)));
+  const directories = await findWorkspacePackages(workspace, config.cwd ?? process.cwd());
   if (directories.length === 0) {
     throw new Error('No workspace packages found, please check your config');
   }
+  const { flags = {}, loadPackageConfigs } = options;
   const expanded: Array<InlineConfig> = [];
-  for (const cwd of directories) {
-    const configForPackage: InlineConfig = { ...config, cwd };
-    // Upstream drops workspace configs without an explicit `entry` before
-    // resolution. `vp pack` additionally keeps packages that resolve to the
-    // default `src/index.ts` entry, so a package with no per-package
-    // configuration still builds like `vp pack` run inside it would.
-    if (configForPackage.entry || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
-      expanded.push(configForPackage);
+  for (const directory of directories) {
+    const packageConfigs =
+      workspace.config === false || !loadPackageConfigs ? [] : await loadPackageConfigs(directory);
+    for (const packageConfig of packageConfigs.length > 0 ? packageConfigs : [{}]) {
+      const cwd = packageConfig.cwd ? path.resolve(directory, packageConfig.cwd) : directory;
+      // The package block takes precedence over the root block, and CLI flags
+      // take precedence over both, as they do outside workspace mode.
+      const merged: InlineConfig = {
+        ...mergeConfig(config, { ...packageConfig, cwd }),
+        ...flags,
+      };
+      if (merged.entry || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
+        expanded.push(merged);
+      }
     }
   }
   return expanded;

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import module from 'node:module';
+import path from 'node:path';
 
 import { cac } from 'cac';
-import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
+import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
 import {
   buildWithConfigs,
   resolveUserConfig,
@@ -11,6 +12,7 @@ import {
   mergeConfig,
 } from 'vite/pack';
 
+import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig } from './pack-config.ts';
 import {
   bundledTsrsVersion,
@@ -22,6 +24,7 @@ import {
 import { camelizeFlags } from './pack-flags.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { hasViteConfig } from './resolve-vite-config.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -155,6 +158,30 @@ cli
       const configDeps = new Set(loaded?.dependencies);
       const pack = loaded?.config.pack;
       const packConfigs = Array.isArray(pack) ? pack : [pack ?? {}];
+
+      // In workspace mode, each package reads the `pack` block of its own vite
+      // config, where tsdown reads the package's tsdown config.
+      async function loadPackageConfigs(packageDir: string): Promise<Array<UserConfig>> {
+        if (flags.config === false || !hasViteConfig(packageDir)) {
+          return [];
+        }
+        const packageConfig = await loadUserConfig({ cwd: packageDir, fields: ['pack'] });
+        packageConfig?.dependencies.forEach((dependency) => configDeps.add(dependency));
+        const packageBlock = packageConfig?.config.pack;
+        if (packageBlock === undefined) {
+          return [];
+        }
+        return Array.isArray(packageBlock) ? packageBlock : [packageBlock];
+      }
+
+      // A package without its own vite config reads the shared config of the
+      // workspace root. The `pack.workspace` globs of that config are relative
+      // to the root, so `vp pack` builds only the current package with the root
+      // block. The `-W` flag still expands from the current directory.
+      const inheritsRootConfig =
+        loaded !== undefined &&
+        path.resolve(path.dirname(loaded.path)) !== path.resolve(process.cwd());
+
       const configs: Array<ResolvedConfig> = [];
       const dtsEnvironment = createDtsGeneratorEnvironment();
       // The first config that uses tsrs with its notice, and the `typescript` path
@@ -165,7 +192,11 @@ cli
         // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
         // Spread first, as tsdown does for config files: the merge drops non-plain objects.
         const merged = mergeConfig({ ...packConfig }, flags);
-        for (const expanded of await expandWorkspaceConfigs(merged)) {
+        const expandedConfigs =
+          inheritsRootConfig && flags.workspace === undefined
+            ? [merged]
+            : await expandWorkspaceConfigs(merged, { flags, loadPackageConfigs });
+        for (const expanded of expandedConfigs) {
           // Default after merging so `pack.envPrefix` from the config file is kept.
           expanded.envPrefix ??= DEFAULT_ENV_PREFIXES;
           // When Vite+ supplies its own tsrs, the plugin's experimental notice must

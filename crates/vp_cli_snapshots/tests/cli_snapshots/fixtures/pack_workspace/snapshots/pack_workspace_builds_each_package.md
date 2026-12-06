@@ -20,6 +20,11 @@ index.mjs
 package b is built
 
 
+## `vpt stat-file packages/c/lib/main.mjs --assert file`
+
+package c is built with the entry and outDir from its own pack block
+
+
 ## `vpt stat-file dist --assert missing`
 
 the entry-less root is not built

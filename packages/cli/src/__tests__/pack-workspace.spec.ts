@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { InlineConfig } from 'vite/pack';
+import type { InlineConfig, UserConfig } from 'vite/pack';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { expandWorkspaceConfigs } from '../pack-workspace.js';
@@ -137,5 +137,69 @@ describe('expandWorkspaceConfigs', () => {
     await expect(expandWorkspaceConfigs({ cwd: root, workspace: ['packages/*'] })).rejects.toThrow(
       'No workspace packages found, please check your config',
     );
+  });
+
+  it("merges each package's own pack block over the root block", async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+      // Only the package's own pack block names this entry.
+      'packages/b/package.json': packageJson('b'),
+      'packages/b/src/main.ts': 'export const b = 1;',
+    });
+    const loadPackageConfigs = async (dir: string): Promise<Array<UserConfig>> =>
+      path.relative(root, dir) === 'packages/b' ? [{ entry: ['src/main.ts'], outDir: 'lib' }] : [];
+
+    const configs = await expandWorkspaceConfigs(
+      { cwd: root, workspace: ['packages/*'], outDir: 'dist', dts: false },
+      { loadPackageConfigs },
+    );
+
+    expect(packageNames(configs, root)).toEqual(['packages/a', 'packages/b']);
+    const [a, b] = configs.toSorted((x, y) => (x.cwd ?? '').localeCompare(y.cwd ?? ''));
+    expect(a).toMatchObject({ outDir: 'dist', dts: false });
+    expect(b).toMatchObject({ entry: ['src/main.ts'], outDir: 'lib', dts: false });
+  });
+
+  it('lets CLI flags win over the package pack block', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+    });
+    const flags: InlineConfig = { outDir: 'out' };
+
+    const configs = await expandWorkspaceConfigs(
+      { cwd: root, workspace: ['packages/*'], ...flags },
+      { flags, loadPackageConfigs: async () => [{ outDir: 'lib' }] },
+    );
+
+    expect(configs).toHaveLength(1);
+    expect(configs[0].outDir).toBe('out');
+  });
+
+  it('expands a package pack array into one config per element', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/node.ts': 'export const a = 1;',
+      'packages/a/src/browser.ts': 'export const a = 2;',
+    });
+
+    const configs = await expandWorkspaceConfigs(
+      { cwd: root, workspace: ['packages/*'] },
+      {
+        loadPackageConfigs: async () => [
+          { entry: ['src/node.ts'], platform: 'node' },
+          { entry: ['src/browser.ts'], platform: 'browser' },
+        ],
+      },
+    );
+
+    expect(configs.map((config) => config.platform)).toEqual(['node', 'browser']);
+    for (const config of configs) {
+      expect(path.relative(root, config.cwd ?? '')).toBe('packages/a');
+    }
   });
 });
