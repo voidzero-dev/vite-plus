@@ -106,9 +106,16 @@ const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
 ] as const;
 
 // pnpm reads `minimumReleaseAge` in minutes and accepts a quoted number. `0`
-// turns the gate off, so nothing needs an exemption.
+// turns the gate off and an empty value leaves it unset, so neither needs an
+// exemption. pnpm expands `${VAR:-fallback}` at install time with the install
+// environment, which the migrator cannot know (`Number` gives NaN), so such a
+// value keeps the exemptions.
 function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
-  return (typeof value === 'number' || typeof value === 'string') && Number(value) > 0;
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const minutes = Number(value);
+  return Number.isNaN(minutes) || minutes > 0;
 }
 
 // The packages field became optional in pnpm 10.5.0.
@@ -1406,7 +1413,7 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml sets a positive `minimumReleaseAge` but its
+// True when pnpm-workspace.yaml enables the `minimumReleaseAge` gate but its
 // `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
 // `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
 // otherwise-current workspace is not reported "already using Vite+" while the
