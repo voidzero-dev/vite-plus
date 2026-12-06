@@ -159,7 +159,7 @@ impl Yarn {
         self.version >= Version::new(2, 4, 0)
     }
 
-    /// Berry `unlink` and `patch-commit --save` landed in Yarn 3.0.0.
+    /// Berry `unlink`, `patch-commit --save` and range-preserving `up --recursive` landed in Yarn 3.0.0.
     pub(crate) fn supports_v3_commands(&self) -> bool {
         self.version >= Version::new(3, 0, 0)
     }
