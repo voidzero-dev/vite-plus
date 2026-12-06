@@ -85,17 +85,17 @@ The task graph and the run plan already have JSON output. For those two, the API
 
 [Vite DevTools](https://github.com/vitejs/devtools) has two Vite+ integrations. Both start `vp` processes and parse the output today. They are the first integrations that the phase 1 API must serve. The links point to commit `ed80c02`.
 
-| Package                      | Code today                                                                                                                                                                                                                                                     | Replacement                                                                               | Available |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------- |
-| `@vitejs/devtools-vite-task` | [`resolveVpExecutable()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L39) looks for `node_modules/.bin/vp` or `vp.cmd`.                                                             | Module resolution of `vite-plus/run` from the project root                                | Phase 1   |
-| `@vitejs/devtools-vite-task` | [`checkVersion()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L26) runs `vp --version` and matches a regex.                                                                         | The `version` field of `vite-plus/package.json`, or a check that `vite-plus/run` resolves | Today     |
-| `@vitejs/devtools-vite-task` | [`loadTaskGraph()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L77) runs `vp run --json` and checks the shape of the JSON.                                                          | `getTaskGraph()`                                                                          | Step 1    |
-| `@vitejs/devtools-vite-task` | [`loadRunPlan()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L106) runs `vp run --dry-run --json -vv` with a selector that it builds from the graph.                                | `planRun({ id }, { verbose: 2 })`                                                         | Step 2    |
-| `@vitejs/devtools-vite-task` | [`run-task.ts`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/rpc/run-task.ts#L24) starts `vp run` in a terminal session. On failure, it keeps the last 20 output lines.                        | `run()` with `onEvent` and `StepResult`                                                   | Step 4    |
-| `@vitejs/devtools-oxc`       | [`getVitePlusVersions()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/vite-plus.ts#L21) runs `vp -V` and parses the `Tools:` section.                                                         | `versions` from `vite-plus/versions`                                                      | Today     |
-| `@vitejs/devtools-oxc`       | [`parseOxfmtFormatOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/rpc/functions/oxfmt-run.ts#L56) matches the text of `vp fmt --check` and `vp fmt --write`.                                 | `check({ lint: false })`, with `fix: true` for write mode                                 | Step 3    |
-| `@vitejs/devtools-oxc`       | [`parseOxlintOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/oxlint.ts#L43) parses `vp lint -f json` and skips notices before the first `{`.                                           | `check({ fmt: false })`                                                                   | Step 3    |
-| `@vitejs/devtools-oxc`       | [`detectAgent()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/package-manager.ts) uses `package-manager-detector` and falls back to npm. `vp` falls back to pnpm and also reads `devEngines`. | `findWorkspace()`                                                                         | Step 1    |
+| Package                      | Code today                                                                                                                                                                                                                                                     | Replacement                                                                                 | Available |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------- |
+| `@vitejs/devtools-vite-task` | [`resolveVpExecutable()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L39) looks for `node_modules/.bin/vp` or `vp.cmd`.                                                             | Module resolution of `vite-plus/run` from the project root                                  | Phase 1   |
+| `@vitejs/devtools-vite-task` | [`checkVersion()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L26) runs `vp --version` and matches a regex.                                                                         | The `version` field of `vite-plus/package.json`, or a check that `vite-plus/run` resolves   | Today     |
+| `@vitejs/devtools-vite-task` | [`loadTaskGraph()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L77) runs `vp run --json` and checks the shape of the JSON.                                                          | `getTaskGraph()`                                                                            | Step 1    |
+| `@vitejs/devtools-vite-task` | [`loadRunPlan()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/tasks.ts#L106) runs `vp run --dry-run --json -vv` with a selector that it builds from the graph.                                | `planRun({ id }, { verbose: 2 })`                                                           | Step 2    |
+| `@vitejs/devtools-vite-task` | [`run-task.ts`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/vite-task/src/node/rpc/run-task.ts#L24) starts `vp run` in a terminal session. On failure, it keeps the last 20 output lines.                        | `run()` with `onEvent` and `StepResult`                                                     | Step 4    |
+| `@vitejs/devtools-oxc`       | [`getVitePlusVersions()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/vite-plus.ts#L21) runs `vp -V` and parses the `Tools:` section.                                                         | `versions` from `vite-plus/versions`                                                        | Today     |
+| `@vitejs/devtools-oxc`       | [`parseOxfmtFormatOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/rpc/functions/oxfmt-run.ts#L56) matches the text of `vp fmt --check` and `vp fmt --write`.                                 | `check({ lint: false })`, with `fix: true` for write mode                                   | Step 3    |
+| `@vitejs/devtools-oxc`       | [`parseOxlintOutput()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/oxlint.ts#L43) parses `vp lint -f json` and skips notices before the first `{`.                                           | `check({ fmt: false })`. Its `lint.report` is the document that this function parses today. | Step 3    |
+| `@vitejs/devtools-oxc`       | [`detectAgent()`](https://github.com/vitejs/devtools/blob/ed80c02944d369bf2d5cc43ea953355f9baadf3d/packages/oxc/src/node/utils/package-manager.ts) uses `package-manager-detector` and falls back to npm. `vp` falls back to pnpm and also reads `devEngines`. | `findWorkspace()`                                                                           | Step 1    |
 
 The integration shows five gaps in the first draft of this RFC. This RFC resolves two of them:
 
@@ -742,6 +742,8 @@ export interface CheckOptions extends ExecOptions {
 
 ```ts
 export interface CheckResult {
+  /** Format version of this document. It changes only for a breaking change. */
+  version: 1;
   /** True when no step failed. */
   ok: boolean;
   /** The exit code that `vp check` returns for the same options. */
@@ -776,15 +778,26 @@ export interface LintStepResult {
   rules: boolean;
   /** True when type check ran. It needs `lint.options.typeAware` and `lint.options.typeCheck`. */
   typeCheck: boolean;
-  files?: number;
-  errors: number;
-  warnings: number;
-  diagnostics: LintDiagnostic[];
+  /** Oxlint's `--format=json` document, unchanged. Absent when Oxlint did not run or did not finish. */
+  report?: OxlintJsonReport;
   durationMs?: number;
   output?: string;
 }
 
-/** One diagnostic, as Oxlint's `--format=json` reporter prints it. */
+/**
+ * The document that Oxlint's `--format=json` reporter prints. Vite+ passes it through
+ * without a walk or a transform, so its stability is Oxlint's. Oxlint exports no type
+ * for it, so Vite+ declares this type to match the output.
+ */
+export interface OxlintJsonReport {
+  diagnostics: LintDiagnostic[];
+  number_of_files: number;
+  number_of_rules: number | null;
+  threads_count: number;
+  start_time: number;
+}
+
+/** One diagnostic in `OxlintJsonReport`. */
 export interface LintDiagnostic {
   message: string;
   /** The rule, such as `eslint(no-debugger)`. */
@@ -805,20 +818,23 @@ export interface LintDiagnostic {
 
 - The step order and the stop rules match [docs/guide/check.md](../docs/guide/check.md). Format runs first. If it fails, lint has the status `not-run` unless `continueOnError` is on.
 - With `fix`, the CLI formats, applies lint fixes, and formats again. The `fmt` result describes the final state.
-- `diagnostics` holds lint diagnostics. Type check runs through the same Oxlint process, so its diagnostics belong in the same list. This RFC did not verify their shape in the JSON reporter.
+- `report.diagnostics` holds lint diagnostics. Type check runs through the same Oxlint process, so its diagnostics belong in the same list. This RFC did not verify their shape in the JSON reporter.
+- Oxlint can print notices on stdout before the JSON document. Vite DevTools skips them today. The implementation removes them, so `report` holds only the parsed document.
 - When no step is enabled, the promise rejects with `ERR_VP_INVALID_OPTION`. The CLI prints "No checks enabled" for that case.
 
-**Lint diagnostics.** `vp check` runs oxlint with `--format=default` today and parses the summary lines. The API runs oxlint with `--format=json` and passes the diagnostics through. The `LintDiagnostic` shape above matches the output of oxlint 1.96.0 for one test run with one error and one warning. This RFC found no upstream statement about the stability of that format. See open question 5.
+**Lint report.** `vp check` runs oxlint with `--format=default` today and parses the summary lines. The API runs oxlint with `--format=json` and passes the whole document through as `lint.report`. Vite+ does not normalize it, so the stability of the format is Oxlint's, and Vite+ promises no more than Oxlint does. `@vitejs/devtools-oxc` already reads this format. The `OxlintJsonReport` type above matches the output of oxlint 1.96.0 for one test run with one error and one warning.
+
+**One document for the API and the CLI.** `CheckResult` has a `version` field, so a future `vp check --format=json` can print the same document (principle 7). [#2608](https://github.com/voidzero-dev/vite-plus/issues/2608) and [#3333](https://github.com/voidzero-dev/vite-plus/pull/3333) request `--format` for `vp check`. In open PR #3333, `--format=json` prints Oxlint's report for the lint step only, and its docs state that the combined output is not a single machine-readable report. If `vp check --format=json` printed `CheckResult` instead, one parse would give both steps, and `lint.report` would still hold Oxlint's report unchanged. Other formats, such as `agent` and `github`, would keep the passthrough of #3333. See open question 17.
 
 **Mapping.**
 
-| Aspect         | Today                                                                                                                                                              |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| CLI            | `vp check`, with the flags in `SynthesizableSubcommand::Check` in `packages/cli/binding/src/cli/types.rs`                                                          |
-| Implementation | `execute_check` in `packages/cli/binding/src/check/mod.rs`. Parsers in `packages/cli/binding/src/check/analysis.rs`.                                               |
-| Work needed    | Split `execute_check` into a function that returns a report and a function that prints it. Add the JSON reporter path for lint. Take `cwd` and `env` as arguments. |
+| Aspect         | Today                                                                                                                                                                                                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI            | `vp check`, with the flags in `SynthesizableSubcommand::Check` in `packages/cli/binding/src/cli/types.rs`                                                                                                                                                                          |
+| Implementation | `execute_check` in `packages/cli/binding/src/check/mod.rs`. Parsers in `packages/cli/binding/src/check/analysis.rs`.                                                                                                                                                               |
+| Work needed    | Split `execute_check` into a function that returns a report and a function that prints it. Add the JSON reporter path for lint. Take `cwd` and `env` as arguments. Define `CheckResult` in Rust with `Serialize`, so the API and a future `vp check --format=json` share one type. |
 
-`check()` still starts oxfmt and oxlint as child processes. Oxlint has no JavaScript lint function to call in process. The caller no longer starts a process or parses text.
+`check()` still starts oxfmt and oxlint as child processes. Oxlint has no JavaScript lint function to call in process. The caller no longer starts a process or parses text. The tool work stays in those child processes, so `check()` itself runs in the caller's process. It loads the binding and the config there. See open question 4.
 
 **Example.** A CI script turns diagnostics into GitHub annotations.
 
@@ -830,7 +846,7 @@ const result = await check({ continueOnError: true });
 for (const file of result.fmt.unformatted) {
   console.log(`::error file=${file}::File is not formatted. Run vp check --fix.`);
 }
-for (const diagnostic of result.lint.diagnostics) {
+for (const diagnostic of result.lint.report?.diagnostics ?? []) {
   const span = diagnostic.labels[0]?.span;
   const level = diagnostic.severity === 'error' ? 'error' : 'warning';
   console.log(
@@ -846,7 +862,7 @@ process.exitCode = result.exitCode;
 import { check } from 'vite-plus/check';
 
 const result = await check({ fix: true, paths: changedFiles });
-const todo = result.lint.diagnostics.map((d) => ({
+const todo = (result.lint.report?.diagnostics ?? []).map((d) => ({
   file: d.filename,
   line: d.labels[0]?.span.line,
   rule: d.code,
@@ -1023,11 +1039,11 @@ Rejected. The guard sets a process-wide variable, so concurrent normal loads als
 
 ## Open Questions
 
-1. **Entry name for the task runner.** `vite-plus/run` follows the command and the `run` config block. `vite-plus/task` follows the product name Vite Task and avoids the `run.ts` and `run-config.ts` pair. Which one?
+1. **Entry name for the task runner.** Resolved: `vite-plus/run`. It follows the command and the `run` config block, and a reviewer preferred it. The alternative was `vite-plus/task`, after the product name Vite Task. The `run.ts` and `run-config.ts` pair stays a note in "Bundling and exports".
 2. **Default `stdio` for `run()`.** `'pipe'` follows principle 3 and Node.js `child_process`. `'inherit'` is what a script author expects from a replacement for `vp run`. Which default?
 3. **Run result format.** Does Vite Task add a versioned `run-result` document next to `task-graph` and `run-plan`? Does `vp run` also get a flag that prints it? The proposal assumes yes to the first question.
-4. **In-process execution.** `run()` and `check()` work inside the caller's process through the binding. Is that acceptable for long-lived hosts? Vite DevTools runs inside the user's dev server, and an editor extension runs inside the extension host. A panic in the binding, or the stdio change when the binding loads, then affects that host. Devtools gets this isolation from child processes today. The alternative is a worker thread or a child process that the API manages. For `run()`, a managed child process may be the safer default. A related task: move `ensure_blocking_stdio()` out of `module_init`, or run it only for `stdio: 'inherit'`.
-5. **Lint diagnostics source.** Is Oxlint's `--format=json` output stable enough to expose as `LintDiagnostic`? The alternatives are a Vite+-owned normalized type, or `diagnostics` as raw text until Oxlint ships a JavaScript API.
+4. **In-process execution.** `check()` runs in the caller's process. Oxfmt and Oxlint already run as child processes, so the tool work stays out of the host. Two items remain in the host: the binding load, and the config load. The binding load changes stdio flags and installs a panic hook in `module_init`. The config load needs the call-scoped `lazyPlugins` suppression. Is in-process execution also acceptable for `run()` in long-lived hosts? Vite DevTools runs inside the user's dev server, and an editor extension runs inside the extension host. A panic in the binding then affects that host. Devtools gets this isolation from child processes today. The alternative is a worker thread or a child process that the API manages. For `run()`, a managed child process may be the safer default. A related task: move `ensure_blocking_stdio()` out of `module_init`, or run it only for `stdio: 'inherit'`.
+5. **Lint diagnostics source.** Resolved: `lint.report` is Oxlint's `--format=json` document, unchanged. Its stability is Oxlint's, and Vite+ promises no more. A Vite+-owned normalized type would add a walk, a transform, and a second format to maintain, and it would break `@vitejs/devtools-oxc`, which reads the Oxlint format today.
 6. **`vite-plus/fmt` completeness.** Does `vite-plus/fmt` re-export `jsTextToDoc`? Oxfmt describes it as a helper for the Prettier `textToDoc()` plugin flow. Does the entry mirror upstream fully, or stay a selected subset?
 7. **Import rewrites for `oxfmt` and config-surface `oxlint`.** Are the `vp migrate` rule and the `prefer-vite-plus-imports` change part of this plan item or a separate task?
 8. **Type generation.** Hand-written TypeScript types with a validation test, or types generated from the Vite Task JSON Schemas at build time?
@@ -1036,6 +1052,7 @@ Rejected. The guard sets a process-wide variable, so concurrent normal loads als
 11. **Graduation.** What moves an API from experimental to stable? A proposal: two minor releases without a breaking change, plus a format version on every returned document.
 12. **Error codes.** Is the `ERR_VP_*` list in this RFC the right granularity? Vite Task errors arrive as message chains today, so a code needs a mapping in the binding.
 13. **Terminal output with `stdio: 'pipe'`.** Do tasks see a TTY, and do they keep colors? Vite DevTools shows a run in a terminal panel with colors. Its `ctx.terminals.startChildProcess()` takes a command. It is not known if devtools-kit can show a stream from `onEvent`. Does `run()` need a PTY option, or does the caller set `FORCE_COLOR` in `env`?
-14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output, and the Oxlint summary fields `number_of_rules` and `threads_count`. `FmtStepResult` and `LintStepResult` have none of these fields. Does `check()` add them, or does an integration that needs them keep its own tool calls?
+14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output. It also shows the Oxlint summary fields `number_of_rules` and `threads_count`, which `lint.report` now carries. `FmtStepResult` has no duration for each file. Does `check()` add it, or does an integration that needs it keep its own Oxfmt call?
 15. **Entry name of the config loader.** The requester of #3689 confirmed that a subpath and an options object work for their tool, so the API needs no root export and no positional form. `vite-plus/config` is the candidate. But `vp config` is the project setup command (hooks and agent integration), so that name breaks the rule that a subpath has the name of its command. Keep `vite-plus/config` as an exception, or choose another name?
 16. **Deferred `lazyPlugins()`.** With the proposed direction, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Both call forms keep working, because the return type stays `Array<PluginOption>`. Code that reads the elements of the returned array, for example to filter plugins or to read plugin names, sees one deferred entry, not the plugins. Is that use supported? An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
+17. **`vp check --format=json` and #3333.** Does `vp check --format=json` print `CheckResult`, as this RFC proposes, or Oxlint's report for the lint step only, as open PR #3333 does? The choice must come before #3333 merges. A later change to the meaning of `--format=json` would break the scripts that use it.
