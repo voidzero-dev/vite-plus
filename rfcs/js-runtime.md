@@ -251,6 +251,7 @@ Cache structure:
 {
   "expires_at": 1706400000,
   "etag": null,
+  "source": "https://nodejs.org/dist",
   "versions": [
     {"version": "v25.5.0", "lts": false},
     {"version": "v24.4.0", "lts": "Jod"},
@@ -262,6 +263,7 @@ Cache structure:
 - Default TTL: 1 hour (3600 seconds)
 - Cache is refreshed when expired
 - Falls back to full fetch if cache is corrupted
+- `source` records the distribution URL that served the index. A cache from another mirror, or one without `source`, is fetched again, because each mirror can publish a different set of versions.
 
 ### Platform Detection
 

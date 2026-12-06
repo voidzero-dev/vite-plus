@@ -47,6 +47,7 @@ writeFileSync(
   join(nodes, 'index_cache.json'),
   JSON.stringify({
     expires_at: Math.floor(Date.now() / 1000) + 3600,
+    source: env.VP_NODE_DIST_MIRROR,
     versions: ['26.14.0', '24.23.0', '20.20.2'].map((v) => ({ version: `v${v}`, lts: 'Fixture' })),
   }),
 );

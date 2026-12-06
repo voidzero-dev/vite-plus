@@ -69,6 +69,9 @@ struct VersionIndexCache {
     /// `ETag` from HTTP response (for conditional requests)
     #[serde(default)]
     etag: Option<Str>,
+    /// Distribution URL the index came from. Another mirror can publish other versions.
+    #[serde(default)]
+    source: Option<Str>,
     /// Cached version entries
     versions: Vec<NodeVersionEntry>,
 }
@@ -116,11 +119,18 @@ impl NodeProvider {
         cache_dir: &AbsolutePath,
     ) -> Result<Option<Str>, Error> {
         let matches = self.matching_installs(version_req, cache_dir).await?;
-        if matches.is_empty() {
-            return Ok(None);
+        match matches.as_slice() {
+            [] => Ok(None),
+            // A single match needs no LTS comparison, so it must not need the network.
+            [version] => {
+                crate::runtime::ensure_managed_node_allowed()?;
+                Ok(Some(version.to_string().into()))
+            }
+            _ => {
+                let index = self.fetch_version_index().await?;
+                Ok(Self::preferred_install(&matches, &index))
+            }
         }
-        let index = self.fetch_version_index().await?;
-        Ok(Self::preferred_install(&matches, &index))
     }
 
     /// Like `find_cached_version`, but never fetch the index to determine LTS status.
@@ -270,6 +280,7 @@ impl NodeProvider {
             let new_cache = VersionIndexCache {
                 expires_at: calculate_expires_at(response.max_age),
                 etag: cache.etag.clone(),
+                source: cache.source.clone(),
                 versions: cache.versions.clone(),
             };
             save_cache(cache_path, &new_cache).await;
@@ -284,6 +295,7 @@ impl NodeProvider {
         let new_cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source: Some(base_url),
             versions: versions.clone(),
         };
         save_cache(cache_path, &new_cache).await;
@@ -309,6 +321,7 @@ impl NodeProvider {
         let cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source: Some(base_url),
             versions: versions.clone(),
         };
         save_cache(cache_path, &cache).await;
@@ -568,10 +581,14 @@ pub fn resolve_version_from_list(
         .ok_or_else(|| Error::NoMatchingVersion { version_req: version_req.into() })
 }
 
-/// Load cache from file.
+/// Load the cache when it came from the current distribution URL.
+///
+/// A cache from another mirror, or from a release that did not record its
+/// source, is treated as missing, so its versions and `ETag` are not reused.
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
-    serde_json::from_str(&content).ok()
+    let cache: VersionIndexCache = serde_json::from_str(&content).ok()?;
+    (cache.source.as_deref() == Some(get_dist_url().as_str())).then_some(cache)
 }
 
 /// Save cache to file.
@@ -1328,6 +1345,89 @@ fedcba987654  node-v22.13.1-win-x64.zip";
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn single_installed_match_resolves_without_the_index() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |_| async {
+                let provider = NodeProvider::new();
+                let root = crate::cache::runtime_root();
+                let binary = root
+                    .join("node/22.12.0")
+                    .join(provider.binary_relative_path(Platform::current()));
+                tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+                tokio::fs::write(binary, "node").await.unwrap();
+
+                let found = provider.find_cached_version("^22", &root).await.unwrap();
+                assert_eq!(found.as_deref(), Some("22.12.0"));
+            },
+        )
+        .await;
+        index.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn version_index_cache_belongs_to_its_mirror() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let first = MockServer::start_async().await;
+        let second = MockServer::start_async().await;
+        let first_index = first
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(NODE_INDEX);
+            })
+            .await;
+        let second_index = second
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(r#"[{"version": "v20.17.0", "lts": "Iron"}]"#);
+            })
+            .await;
+        let resolve_with = |mirror: String| {
+            let vp_home = vp_home.path().as_os_str().to_owned();
+            async move {
+                vp_shared::EnvConfig::with_vars_async(
+                    [
+                        (env_vars::VP_HOME, vp_home.as_os_str()),
+                        (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&mirror)),
+                    ],
+                    |_| async { NodeProvider::new().resolve_version("*").await.unwrap() },
+                )
+                .await
+            }
+        };
+
+        assert_eq!(resolve_with(first.base_url()).await, "24.11.0");
+        // The fresh cache from the first mirror must not answer for the second one.
+        assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
+        first_index.assert_hits_async(1).await;
+        second_index.assert_hits_async(1).await;
+
+        // A cache that does not record its mirror is fetched again.
+        let cache_path = vp_home.path().join("js_runtime/node/index_cache.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("source");
+        std::fs::write(&cache_path, legacy.to_string()).unwrap();
+        assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
+        second_index.assert_hits_async(2).await;
     }
 
     #[tokio::test]
