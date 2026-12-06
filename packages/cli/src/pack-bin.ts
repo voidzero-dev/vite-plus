@@ -4,7 +4,13 @@ import path from 'node:path';
 
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
-import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
+import {
+  buildWithConfigs,
+  resolveUserConfig,
+  globalLogger,
+  enableDebug,
+  mergeConfig,
+} from 'vite/pack';
 
 import {
   bundledTsrsVersion,
@@ -167,7 +173,8 @@ cli
       let tsrsNotice: { config: ResolvedConfig; message: () => string } | undefined;
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
-        const merged = { ...packConfig, ...flags };
+        // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
+        const merged = mergeConfig(packConfig, flags);
         // Default after merging so `pack.envPrefix` from the config file is kept.
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
         // When Vite+ supplies its own tsrs, the plugin's experimental notice must
