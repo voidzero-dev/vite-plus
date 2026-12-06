@@ -1,4 +1,5 @@
 use thiserror::Error;
+use vp_shared::RedactedUrl;
 use vt_path::AbsolutePath;
 use vt_str::Str;
 
@@ -22,7 +23,7 @@ pub enum Error {
 
     /// Download failed after retries
     #[error("Failed to download from {url}: {reason}")]
-    DownloadFailed { url: Str, reason: Str },
+    DownloadFailed { url: RedactedUrl, reason: Str },
 
     /// Hash verification failed (download corrupted)
     #[error("Hash mismatch for {filename}: expected {expected}, got {actual}")]
