@@ -59,8 +59,8 @@ After creating the project, run `vp` through your package manager, for example `
 Vite+ ships with these built-in templates:
 
 - `vite:monorepo` creates a new monorepo
-- `vite:application` creates a new application
-- `vite:library` creates a new library
+- `vite:application` creates a new application with `create-vite`, which offers templates for frameworks such as React, Vue, and Svelte
+- `vite:library` creates a new TypeScript package that builds with [`vp pack`](/guide/pack). It does not set up a UI framework.
 - `vite:generator` creates a new code generator (monorepo only, see [Code Generators](#code-generators))
 
 ## Template Sources
@@ -77,6 +77,10 @@ GitLab templates must come from public repositories on `gitlab.com`.
 Run `vp create --list` to see the built-in templates and the common shorthand templates Vite+ recognizes.
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
+
+::: tip Svelte without SvelteKit
+The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
+:::
 
 ::: tip When no template fits
 If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
