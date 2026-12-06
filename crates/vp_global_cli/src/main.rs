@@ -433,7 +433,7 @@ async fn run() -> ExitCode {
     }
 
     // Handle shell completion
-    // `complete()` exits before the normal `-C` handling below runs, so apply
+    // A completion request returns before the normal `-C` handling below runs, so apply
     // the target directory here too: cwd-sensitive completers (run tasks)
     // should suggest from <dir>, where the completed command will run.
     let completion_words = completion::request_words(
@@ -449,7 +449,12 @@ async fn run() -> ExitCode {
         // Best-effort and silent: mid-typing values are often not (yet) dirs.
         completion_directory_valid = apply_chdir(&current, &dir).is_ok();
     }
-    CompleteEnv::with_factory(|| {
+    if completion_enabled && let Some(words) = &completion_words {
+        // An enabled request always ends below, so normal commands never see this rewrite.
+        completion::qualify_chdir_value(&mut args, words, &command_for_completion());
+    }
+    let completion_cwd = vt_path::current_dir().ok();
+    if CompleteEnv::with_factory(|| {
         let root = command_for_completion();
         if !completion_directory_valid {
             return root;
@@ -472,7 +477,11 @@ async fn run() -> ExitCode {
         completion::with_test_completion(root, words, cwd.as_path(), scripts.as_path())
     })
     .var("VP_COMPLETE")
-    .complete();
+    .try_complete(&args, completion_cwd.as_ref().map(|cwd| cwd.as_path()))
+    .unwrap_or_else(|error| error.exit())
+    {
+        return ExitCode::SUCCESS;
+    }
 
     // Completion requests must not trigger first-start installation or execute JavaScript.
     // Homebrew owns the executable independently of the user's npm payload. Diagnostics and
