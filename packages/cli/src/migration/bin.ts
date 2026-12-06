@@ -51,6 +51,7 @@ import type {
   NodeVersionManagerDetection,
   VitestV5MigrationPlan,
   RetainedImportDependencies,
+  ScriptRunnerDetectionOptions,
 } from './migrator.ts';
 import {
   addFrameworkShim,
@@ -458,6 +459,7 @@ function hasExplicitExistingVitePlusSetupRequest(options: MigrationOptions): boo
 function hasExistingVitePlusMigrationCandidates(
   workspaceInfo: WorkspaceInfoOptional,
   options: MigrationOptions,
+  runnerDetection?: ScriptRunnerDetectionOptions,
 ): boolean {
   const eslintProject = detectEslintProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const prettierProject = detectPrettierProject(workspaceInfo.rootDir, workspaceInfo.packages);
@@ -469,9 +471,9 @@ function hasExistingVitePlusMigrationCandidates(
     eslintProject.hasDependency ||
     prettierProject.hasDependency ||
     tsupProject.hasDependency ||
-    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
-    detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
-    detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
+    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
+    detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
+    detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectNodeVersionManagerFile(workspaceInfo.rootDir) !== undefined ||
     getFrameworkShimCandidates(workspaceInfo.rootDir, workspaceInfo.packages).length > 0
   );
@@ -1404,10 +1406,14 @@ async function main() {
     // table. Suppress it when the user passed an explicit per-action flag
     // (--hooks/--agent/--editor): that ran the action they asked for, so a
     // "Skipped ... hooks ... setup" line would contradict the action above it.
+    // Count only runner uses that `--full` changes: a use that it keeps with a
+    // warning would print the hint on every run.
     const skippedSetupCandidates =
       !fullSetup &&
       !hasExplicitExistingVitePlusSetupRequest(options) &&
-      hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options);
+      hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options, {
+        includeKeptUses: false,
+      });
 
     if (
       !didMigrate &&
