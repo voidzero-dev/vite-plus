@@ -329,7 +329,7 @@ The package list and the dependency edges between packages come from `getTaskGra
 
 ### `vite-plus/config`
 
-The entry name and the function name are provisional. See open question 15. [#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) requests this API.
+[#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) requests this API. Its requester confirmed that a subpath and an options object work for their tool. The entry name is provisional. See open question 15.
 
 ```ts
 import { loadConfigMetadata } from 'vite-plus/config';
@@ -346,7 +346,8 @@ export interface LoadConfigMetadataOptions extends CommonOptions {
   configFile?: string;
   /**
    * The argument for a config that exports a function.
-   * @default { command: 'build', mode: 'development' }, the values that `vp` uses when it reads config blocks
+   * @default { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
+   * the values that `resolveConfig()` passes when `vp` reads config blocks
    */
   configEnv?: ConfigEnv;
 }
@@ -893,7 +894,7 @@ The phase 1 requirement: suppression applies only to the config evaluation that 
 
 Proposed direction:
 
-1. `lazyPlugins()` returns a deferred, promise-like entry, not the factory result. A cached helper module then holds the entry, not a result.
+1. `lazyPlugins()` keeps its return type, `Array<PluginOption>`. It returns `[entry]`, where the entry is deferred and promise-like, not the factory result. An async factory already gives `[promise]` today. Thus `plugins: lazyPlugins(...)` and `plugins: [...lazyPlugins(...), other]` both keep working. The entry has the type `Promise<PluginOption[]>`, which `PluginOption` accepts. A cached helper module then holds the entry, not a result.
 2. Vite's `resolveConfig()` flattens `config.plugins` with `asyncFlatten()`, which awaits promise-like entries. The entry decides in its `then()` call: inside a metadata scope it gives `[]`, and outside it calls the factory.
 3. An `AsyncLocalStorage` store holds the metadata scope of one call. On Node.js 22.18.0, 24.11.0, and 26.0.0, the store that `AsyncLocalStorage.run()` sets is visible in the `then()` call of an entry that `Promise.all()` awaits. One shared entry gave `[]` to a metadata call and called the factory for a concurrent normal call.
 4. `loadConfigMetadata()` does not flatten `plugins`, so no factory runs.
@@ -1036,5 +1037,5 @@ Rejected. The guard sets a process-wide variable, so concurrent normal loads als
 12. **Error codes.** Is the `ERR_VP_*` list in this RFC the right granularity? Vite Task errors arrive as message chains today, so a code needs a mapping in the binding.
 13. **Terminal output with `stdio: 'pipe'`.** Do tasks see a TTY, and do they keep colors? Vite DevTools shows a run in a terminal panel with colors. Its `ctx.terminals.startChildProcess()` takes a command. It is not known if devtools-kit can show a stream from `onEvent`. Does `run()` need a PTY option, or does the caller set `FORCE_COLOR` in `env`?
 14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output, and the Oxlint summary fields `number_of_rules` and `threads_count`. `FmtStepResult` and `LintStepResult` have none of these fields. Does `check()` add them, or does an integration that needs them keep its own tool calls?
-15. **Entry point and name of the config loader.** #3689 asks for a root export, `loadConfigMetadataFromFile(configEnv, configFile?, configRoot?)`, next to `resolveConfigFromFile` and in the shape of Vite's `loadConfigFromFile`. Principle 1 keeps new APIs out of the root entry. `vite-plus/config` is a possible subpath. But `vp config` is the project setup command (hooks and agent integration), so that name breaks the rule that a subpath has the name of its command. Which entry, and which function signature: the options object of this RFC or the positional arguments of Vite?
-16. **Deferred `lazyPlugins()`.** With the proposed direction, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Does a supported use read the return value of `lazyPlugins()` directly, for example to filter plugins? Such a use sees a deferred entry. An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
+15. **Entry name of the config loader.** The requester of #3689 confirmed that a subpath and an options object work for their tool, so the API needs no root export and no positional form. `vite-plus/config` is the candidate. But `vp config` is the project setup command (hooks and agent integration), so that name breaks the rule that a subpath has the name of its command. Keep `vite-plus/config` as an exception, or choose another name?
+16. **Deferred `lazyPlugins()`.** With the proposed direction, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Both call forms keep working, because the return type stays `Array<PluginOption>`. Code that reads the elements of the returned array, for example to filter plugins or to read plugin names, sees one deferred entry, not the plugins. Is that use supported? An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
