@@ -6,13 +6,67 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  findInstalledPackage,
+  installedGenerators,
   parseGitStatus,
   parseTreeChanges,
+  resolveInstalledGenerator,
   restoreChanges,
   snapshotTree,
   treeChanges,
   withGitConfig,
 } from '../transition.ts';
+
+interface TestPackageJson {
+  name: string;
+  version?: string;
+  description?: string;
+  bin?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+function writePackage(dir: string, pkg: TestPackageJson) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
+}
+
+function generator(name: string): TestPackageJson {
+  return {
+    name,
+    version: '1.2.0',
+    description: `${name} generator`,
+    bin: { [name]: './bin/index.js' },
+    dependencies: { bingo: '^0.16.0' },
+  };
+}
+
+/**
+ * A workspace with generators in node_modules:
+ * - `@scope/gen` and `create-foo` (Bingo, with a bin) at the root
+ * - `lib` (no Bingo) and `nobin` (Bingo, no bin) at the root
+ * - `local-gen` (Bingo) only in packages/web
+ * - `outside-gen` (Bingo) in the parent of the root
+ */
+function createInstalledWorkspace() {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-installed-'));
+  const root = path.join(parent, 'repo');
+  writePackage(root, {
+    name: 'repo',
+    devDependencies: { '@scope/gen': '1.2.0', lib: '1.0.0', nobin: '1.0.0', missing: '1.0.0' },
+  });
+  writePackage(path.join(root, 'node_modules/@scope/gen'), generator('@scope/gen'));
+  writePackage(path.join(root, 'node_modules/create-foo'), generator('create-foo'));
+  writePackage(path.join(root, 'node_modules/lib'), { name: 'lib', version: '1.0.0' });
+  writePackage(path.join(root, 'node_modules/nobin'), {
+    name: 'nobin',
+    dependencies: { bingo: '^0.16.0' },
+  });
+  writePackage(path.join(root, 'packages/web'), { name: 'web' });
+  writePackage(path.join(root, 'packages/web/node_modules/local-gen'), generator('local-gen'));
+  writePackage(path.join(parent, 'node_modules/outside-gen'), generator('outside-gen'));
+  return { parent, root, web: path.join(root, 'packages/web') };
+}
 
 function gitIn(dir: string, args: Array<string>) {
   const result = spawnSync(
@@ -100,6 +154,64 @@ describe('withGitConfig', () => {
       GIT_CONFIG_KEY_1: 'core.hooksPath',
       GIT_CONFIG_VALUE_1: '/tmp/hooks',
     });
+  });
+});
+
+describe('installed generators', () => {
+  it('finds packages from the start directories up to the workspace root only', () => {
+    const { parent, root, web } = createInstalledWorkspace();
+    try {
+      expect(findInstalledPackage(root, [web], 'local-gen')).toBe(
+        path.join(web, 'node_modules/local-gen'),
+      );
+      expect(findInstalledPackage(root, [web], '@scope/gen')).toBe(
+        path.join(root, 'node_modules/@scope/gen'),
+      );
+      expect(findInstalledPackage(root, [root], 'local-gen')).toBeUndefined();
+      expect(findInstalledPackage(root, [root, web], 'outside-gen')).toBeUndefined();
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('lists the Bingo generators with a bin among the root dependencies', () => {
+    const { parent, root } = createInstalledWorkspace();
+    try {
+      expect(installedGenerators(root)).toEqual([
+        {
+          name: '@scope/gen',
+          description: '@scope/gen generator',
+          dir: path.join(root, 'node_modules/@scope/gen'),
+        },
+      ]);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a package name, then its create- form', () => {
+    const { parent, root, web } = createInstalledWorkspace();
+    try {
+      expect(resolveInstalledGenerator(root, [root], '@scope/gen')).toEqual({
+        name: '@scope/gen@1.2.0',
+        specifier: './node_modules/@scope/gen',
+        installed: true,
+      });
+      expect(resolveInstalledGenerator(root, [root], 'foo')).toEqual({
+        name: 'create-foo@1.2.0',
+        specifier: './node_modules/create-foo',
+        installed: true,
+      });
+      expect(resolveInstalledGenerator(root, [web, root], 'local-gen')).toMatchObject({
+        specifier: './packages/web/node_modules/local-gen',
+      });
+      expect(resolveInstalledGenerator(root, [root], 'lib')).toEqual({ notGenerator: 'lib' });
+      expect(resolveInstalledGenerator(root, [root], 'missing')).toBeUndefined();
+      expect(resolveInstalledGenerator(root, [root], '@scope:gen')).toBeUndefined();
+      expect(resolveInstalledGenerator(root, [root], '@scope/gen@1.2.0')).toBeUndefined();
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 
