@@ -6,7 +6,9 @@ import type {
   ArrayExpression,
   CallExpression,
   ImportDeclaration,
+  ImportSpecifier,
   Node,
+  Program,
   Span,
 } from '@oxc-project/types';
 import {
@@ -15,11 +17,11 @@ import {
   log as promptLog,
 } from '@voidzero-dev/vite-plus-prompts';
 
-import { addConfigProperty, walk } from '../../dotenv/config-edit.ts';
+import { addConfigProperty, parseConfig, propertyValues, walk } from '../../dotenv/config-edit.ts';
 import { supportedVarlockRange, varlockRangeWarning } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
-import { editJsonFile } from '../../utils/json.ts';
+import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { isString, parseSource, propertyName } from '../ast-utils.ts';
@@ -32,6 +34,8 @@ import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 const VITE_INTEGRATION = '@varlock/vite-integration';
 const VITE_PLUGIN_EXPORT = 'varlockVitePlugin';
 const VARLOCK = 'varlock';
+const VARLOCK_ENV = 'varlock/env';
+const VARLOCK_AUTO_LOAD = 'varlock/auto-load';
 /** The dependency fields from which the migration removes a package; a peer stays a contract. */
 const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
 
@@ -54,7 +58,12 @@ const CODE_EXTENSIONS = new Set([
 interface Edit {
   start: number;
   end: number;
+  /** The text that replaces the span; none removes it. */
+  text?: string;
 }
+
+/** The parts of package.json that decide which imports `vp migrate` rewrites. */
+type PackageManifest = DependencyBag & { name?: string };
 
 function installedPackages(pkg: DependencyBag | undefined): Set<string> {
   const names = new Set<string>();
@@ -212,8 +221,13 @@ export interface VarlockPluginRemoval {
   /** The rewritten source, or the original when nothing changed. */
   source: string;
   removed: number;
-  /** Calls that stay, because they pass options or are not plugin array items. */
+  /**
+   * Calls that stay: all of them, when one cannot go. At least 1 when the
+   * plugin stays imported for another use.
+   */
   kept: number;
+  /** The calls stay because the default export is not a Vite+ `defineConfig(...)`. */
+  withoutVitePlusConfig?: boolean;
   /**
    * The text of the options object of a removed call, such as
    * `{ ssrInjectMode: 'resolved-env' }`, which becomes `dotenv` in the config.
@@ -249,13 +263,35 @@ function movableOptions(source: string, call: CallExpression): string | undefine
 }
 
 /**
- * Remove `varlockVitePlugin()` calls without arguments from plugin arrays in a
- * Vite config, and their import when nothing else uses it. Vite+ adds the
+ * The imports of `module` in `program`, without type-only imports, which do
+ * not run the module.
+ */
+function valueImports(program: Program, module: string): Array<ImportDeclaration> {
+  return program.body.filter(
+    (statement): statement is ImportDeclaration =>
+      statement.type === 'ImportDeclaration' &&
+      statement.importKind !== 'type' &&
+      statement.source.value === module,
+  );
+}
+
+/**
+ * Remove the `varlockVitePlugin(...)` calls from the plugin list of a Vite
+ * config, and their import when nothing else uses it. Vite+ adds the
  * integration for `.env.schema` itself, and two integrations would both load
  * the schema and transform `ENV`.
  *
- * With `moveOptions`, a call whose only option is `ssrInjectMode` goes too,
- * and the result returns its options for `dotenv` in the config.
+ * The calls go only all together: when each one is an item of the `plugins`
+ * list of the one config object, and all pass the same options. A call
+ * under a condition, or one whose options differ from another, would make
+ * the options of one branch apply to all, so the calls stay. Options go with
+ * `moveOptions`, which returns them for `dotenv` in the config, and only
+ * when `ssrInjectMode` is the only one.
+ *
+ * When the import goes, and the config reads `varlock/env`, it gets
+ * `import 'varlock/auto-load'` in its place: the import of the integration
+ * loaded the schema before the config ran, and the integration that Vite+
+ * adds loads it later.
  */
 export function removeVarlockVitePlugin(
   file: string,
@@ -263,108 +299,203 @@ export function removeVarlockVitePlugin(
   { moveOptions = false }: { moveOptions?: boolean } = {},
 ): VarlockPluginRemoval {
   const { program, bindings, comments } = parseSource(file, source);
-  const edits: Array<Edit> = [];
-  let removed = 0;
-  let kept = 0;
-  let dotenvOptions: string | undefined;
-  for (const statement of program.body) {
-    if (statement.type !== 'ImportDeclaration' || statement.source.value !== VITE_INTEGRATION) {
-      continue;
-    }
-    const declaration: ImportDeclaration = statement;
+  // With more than one config object, such as the returns of two branches,
+  // a call may apply only to some of them.
+  const { objects } = parseConfig(file, source);
+  const pluginLists = new Set(
+    objects.length === 1 ? propertyValues(objects, 'plugins').map((value) => value.start) : [],
+  );
+  const specifiers: Array<{
+    declaration: ImportDeclaration;
+    specifier: ImportSpecifier;
+    index: number;
+    references: Set<number>;
+  }> = [];
+  for (const declaration of valueImports(program, VITE_INTEGRATION)) {
     declaration.specifiers.forEach((specifier, index) => {
       if (
-        specifier.type !== 'ImportSpecifier' ||
-        specifier.imported.type !== 'Identifier' ||
-        specifier.imported.name !== VITE_PLUGIN_EXPORT
+        specifier.type === 'ImportSpecifier' &&
+        specifier.imported.type === 'Identifier' &&
+        specifier.imported.name === VITE_PLUGIN_EXPORT
       ) {
-        return;
-      }
-      const references = new Set(
-        bindings.find((binding) => binding.start === specifier.local.start)?.references ?? [],
-      );
-      const removedCalls = new Set<number>();
-      const parents = new Map<Node, Node>();
-      const removable = new Map<ArrayExpression, Set<Node>>();
-      walk(program, (node, parent) => {
-        if (parent) {
-          parents.set(node, parent);
-        }
-        if (
-          node.type !== 'CallExpression' ||
-          node.callee.type !== 'Identifier' ||
-          !references.has(node.callee.start)
-        ) {
-          return;
-        }
-        if (parent?.type !== 'ArrayExpression') {
-          kept++;
-          return;
-        }
-        const options = movableOptions(source, node);
-        // Calls with different options cannot share one `dotenv` config.
-        const movable =
-          options === '' ||
-          (options !== undefined &&
-            moveOptions &&
-            (dotenvOptions === undefined || dotenvOptions === options));
-        if (!movable) {
-          kept++;
-          return;
-        }
-        if (options) {
-          dotenvOptions = options;
-        }
-        removable.set(parent, (removable.get(parent) ?? new Set()).add(node));
-        removedCalls.add(node.callee.start);
-        removed++;
-      });
-      for (const [array, calls] of removable) {
-        edits.push(...pluginRemovals(source, array, calls, parents, comments));
-      }
-      if ([...references].some((reference) => !removedCalls.has(reference))) {
-        return;
-      }
-      if (declaration.specifiers.length === 1) {
-        edits.push(wholeStatement(source, declaration));
-      } else if (declaration.specifiers.every((other) => other.type === 'ImportSpecifier')) {
-        edits.push(
-          listItemRemoval(
-            source,
-            specifier,
-            declaration.specifiers,
-            index,
-            {
-              open: source.indexOf('{', declaration.start) + 1,
-              close: source.lastIndexOf('}', declaration.source.start),
-            },
-            comments,
-          ),
-        );
+        const binding = bindings.find((other) => other.start === specifier.local.start);
+        specifiers.push({
+          declaration,
+          specifier,
+          index,
+          references: new Set(binding?.references ?? []),
+        });
       }
     });
   }
+  const references = new Set(specifiers.flatMap((entry) => [...entry.references]));
+  const parents = new Map<Node, Node>();
+  const calls: Array<{ call: CallExpression; list: ArrayExpression | undefined }> = [];
+  walk(program, (node, parent) => {
+    if (parent) {
+      parents.set(node, parent);
+    }
+    if (
+      node.type === 'CallExpression' &&
+      node.callee.type === 'Identifier' &&
+      references.has(node.callee.start)
+    ) {
+      calls.push({
+        call: node,
+        list:
+          parent?.type === 'ArrayExpression' && pluginLists.has(parent.start) ? parent : undefined,
+      });
+    }
+  });
+  const options = new Set(calls.map(({ call }) => movableOptions(source, call)));
+  const [dotenvOptions] = options;
+  const movable =
+    calls.length === references.size &&
+    calls.every(({ list }) => list !== undefined) &&
+    !options.has(undefined) &&
+    options.size <= 1 &&
+    (dotenvOptions === undefined || dotenvOptions === '' || moveOptions);
+  if (!movable) {
+    return { source, removed: 0, kept: Math.max(calls.length, 1) };
+  }
+
+  const edits: Array<Edit> = [];
+  const removable = new Map<ArrayExpression, Set<Node>>();
+  for (const { call, list } of calls) {
+    if (list !== undefined) {
+      removable.set(list, (removable.get(list) ?? new Set()).add(call));
+    }
+  }
+  for (const [list, listCalls] of removable) {
+    edits.push(...pluginRemovals(source, list, listCalls, parents, comments));
+  }
+  let autoLoad =
+    valueImports(program, VARLOCK_ENV).length > 0 &&
+    valueImports(program, VARLOCK_AUTO_LOAD).length === 0;
+  for (const { declaration, specifier, index } of specifiers) {
+    if (declaration.specifiers.length === 1) {
+      const statement = wholeStatement(source, declaration);
+      if (autoLoad) {
+        const quote = source[declaration.source.start];
+        const newline = source.slice(statement.start, statement.end).endsWith('\n') ? '\n' : '';
+        edits.push({
+          ...statement,
+          text: `import ${quote}${VARLOCK_AUTO_LOAD}${quote};${newline}`,
+        });
+        autoLoad = false;
+      } else {
+        edits.push(statement);
+      }
+    } else if (declaration.specifiers.every((other) => other.type === 'ImportSpecifier')) {
+      edits.push(
+        listItemRemoval(
+          source,
+          specifier,
+          declaration.specifiers,
+          index,
+          {
+            open: source.indexOf('{', declaration.start) + 1,
+            close: source.lastIndexOf('}', declaration.source.start),
+          },
+          comments,
+        ),
+      );
+    }
+  }
   let rewritten = source;
   for (const edit of edits.toSorted((left, right) => right.start - left.start)) {
-    rewritten = rewritten.slice(0, edit.start) + rewritten.slice(edit.end);
+    rewritten = rewritten.slice(0, edit.start) + (edit.text ?? '') + rewritten.slice(edit.end);
   }
-  return dotenvOptions === undefined
-    ? { source: rewritten, removed, kept }
-    : { source: rewritten, removed, kept, dotenvOptions };
+  return dotenvOptions === undefined || dotenvOptions === ''
+    ? { source: rewritten, removed: calls.length, kept: 0 }
+    : { source: rewritten, removed: calls.length, kept: 0, dotenvOptions };
+}
+
+/** Whether the `vp migrate` import rewrite moves imports of `module` in the package to `vite-plus`. */
+function importsVitePlus(module: string, pkg: PackageManifest | undefined): boolean {
+  const runtime = (name: string) =>
+    pkg?.dependencies?.[name] !== undefined || pkg?.peerDependencies?.[name] !== undefined;
+  switch (module) {
+    case 'vite-plus':
+      return true;
+    case 'vite': {
+      // A published Vite plugin keeps its `vite` imports.
+      const name = pkg?.name?.replace(/^@[^/]+\//, '');
+      return (
+        !runtime('vite') && !name?.startsWith('vite-plugin-') && !name?.startsWith('unplugin-')
+      );
+    }
+    case 'vitest/config':
+      return !runtime('vitest');
+    default:
+      return false;
+  }
+}
+
+/**
+ * Whether the Vite+ `defineConfig` makes the default export of the config
+ * `file`, after `vp migrate` rewrites its imports. Vite+ adds the varlock
+ * integration only to such a config.
+ */
+function exportsVitePlusConfig(
+  file: string,
+  source: string,
+  pkg: PackageManifest | undefined,
+): boolean {
+  const { program } = parseSource(file, source);
+  let exported: Node | undefined = program.body.find(
+    (statement) => statement.type === 'ExportDefaultDeclaration',
+  )?.declaration;
+  while (
+    exported?.type === 'ParenthesizedExpression' ||
+    exported?.type === 'TSAsExpression' ||
+    exported?.type === 'TSSatisfiesExpression'
+  ) {
+    exported = exported.expression;
+  }
+  if (exported?.type !== 'CallExpression' || exported.callee.type !== 'Identifier') {
+    return false;
+  }
+  const { name } = exported.callee;
+  return program.body.some(
+    (statement) =>
+      statement.type === 'ImportDeclaration' &&
+      statement.importKind !== 'type' &&
+      importsVitePlus(statement.source.value, pkg) &&
+      statement.specifiers.some(
+        (specifier) =>
+          specifier.type === 'ImportSpecifier' &&
+          specifier.importKind !== 'type' &&
+          specifier.imported.type === 'Identifier' &&
+          specifier.imported.name === 'defineConfig' &&
+          specifier.local.name === name,
+      ),
+  );
 }
 
 /**
  * Remove the varlock Vite plugin from the config `file`, and move the options
- * of a removed call to `dotenv`. The call stays when they cannot move.
+ * of the removed calls to `dotenv`. The calls stay when they cannot move, or
+ * when Vite+ would not add its integration to the config.
  */
-function migrateViteConfig(file: string, source: string): VarlockPluginRemoval {
+function migrateViteConfig(
+  file: string,
+  source: string,
+  pkg: PackageManifest | undefined,
+): VarlockPluginRemoval {
   const result = removeVarlockVitePlugin(file, source, { moveOptions: true });
+  if (result.removed === 0) {
+    return result;
+  }
+  if (!exportsVitePlusConfig(file, source, pkg)) {
+    return { source, removed: 0, kept: result.removed, withoutVitePlusConfig: true };
+  }
   if (result.dotenvOptions === undefined) {
     return result;
   }
-  // `dotenv` goes in before the call goes out, so that a config whose only
+  // `dotenv` goes in before the calls go out, so that a config whose only
   // property was `plugins` keeps its layout. A config that already sets
-  // `dotenv`, or has no single config object, keeps the call.
+  // `dotenv`, or has no single config object, keeps the calls.
   const withDotenv = addConfigProperty(file, source, 'dotenv', result.dotenvOptions);
   return withDotenv === undefined
     ? removeVarlockVitePlugin(file, source)
@@ -394,6 +525,15 @@ function findUse(
     },
   );
   return found === undefined ? undefined : displayRelative(found);
+}
+
+function packageName(packageJsonPath: string): string | undefined {
+  try {
+    const { name } = readJsonFile(packageJsonPath);
+    return typeof name === 'string' ? name : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function removeDependency(packageJsonPath: string, name: string): boolean {
@@ -438,7 +578,9 @@ function addVarlockDependency(packageJsonPath: string): boolean {
  * for `.env.schema` itself:
  *
  * - Remove `varlockVitePlugin()` from the Vite config, and move its
- *   `ssrInjectMode` option to `dotenv` when it has no other options.
+ *   `ssrInjectMode` option to `dotenv` when it has no other options
+ *   (`removeVarlockVitePlugin`). The calls stay when the config does not
+ *   export the Vite+ `defineConfig(...)`, which adds the integration.
  * - Remove `@varlock/vite-integration` when nothing else imports it.
  * - Keep `varlock`, which the project needs for the CLI, `varlock/env`, and
  *   the types, and add it when the project only had it through the
@@ -455,23 +597,29 @@ export function migrateVarlockToVitePlus(
   let dependencyChanged = false;
   for (const dir of varlockProjectDirs(rootDir, packages)) {
     const isRoot = dir === rootDir;
+    const packageJsonPath = path.join(dir, 'package.json');
+    const packageJson = readPackageJsonIfExists(packageJsonPath);
+    const manifest = packageJson && { ...packageJson, name: packageName(packageJsonPath) };
     for (const file of viteConfigFiles(dir)) {
       const source = fs.readFileSync(file, 'utf8');
-      const result = migrateViteConfig(file, source);
+      const result = migrateViteConfig(file, source, manifest);
       if (result.source !== source) {
         fs.writeFileSync(file, result.source);
         changed = true;
       }
-      if (result.kept > 0) {
+      if (result.withoutVitePlusConfig) {
         addMigrationWarning(
           report,
-          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds the varlock integration itself, so both would run. Move \`ssrInjectMode\` to \`dotenv: { ssrInjectMode }\` and remove the call, or set \`dotenv: { schema: false }\` to keep only yours.`,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only to \`export default defineConfig(...)\` from \`vite-plus\`, and this config exports something else. To switch, export the config through \`defineConfig\` and remove the call.`,
+        );
+      } else if (result.kept > 0) {
+        addMigrationWarning(
+          report,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds the varlock integration itself, so both would run. The migration moves the calls only when each one is an item of the \`plugins\` list of the config and all pass the same options, with \`ssrInjectMode\` as the only one. Move \`ssrInjectMode\` to \`dotenv: { ssrInjectMode }\` and remove the calls, or set \`dotenv: { schema: false }\` to keep only yours.`,
         );
       }
     }
 
-    const packageJsonPath = path.join(dir, 'package.json');
-    const packageJson = readPackageJsonIfExists(packageJsonPath);
     const installed = installedPackages(packageJson);
     if (installed.has(VITE_INTEGRATION)) {
       const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));

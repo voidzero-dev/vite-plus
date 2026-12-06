@@ -36,7 +36,7 @@ Controls whether the schema loads:
 
 - `'auto'`: load the schema when the project root has `.env.schema`, or when its `package.json` sets `varlock.loadPath`.
 - `true`: require a schema. The command fails when neither exists. Use this in a project that must never run without validation.
-- `false`: never load a schema, even when the file exists. Vite's own `.env` handling applies.
+- `false`: never load a schema, even when the file exists. Vite's own `.env` handling applies. Set it in a config that `defineConfig` receives, not in a `mergeConfig` around a `defineConfig` result (see [Disabling](/guide/dotenv#disabling)).
 
 The project root is the `root` option of the config, or the working directory. To keep the schema files in another directory, set [`varlock.loadPath`](https://varlock.dev/reference/cli-commands/) in `package.json`. `vp dotenv` and the build use the same setting. Vite's `envDir` option is not supported while a schema is active.
 

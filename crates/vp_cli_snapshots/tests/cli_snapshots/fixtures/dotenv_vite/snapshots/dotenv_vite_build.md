@@ -109,3 +109,70 @@ an invalid env config fails the build
 
 [varlock] config is invalid — cannot proceed with build
 ```
+
+## `vpt write-file .env 'STRIPE_SECRET_KEY=sk_test_1234567890abcdef
+'`
+
+
+## `vpt write-file src/main.ts 'import { ENV } from '\''varlock/env'\'';
+
+document.body.textContent = ENV.VITE_API_URL;
+'`
+
+
+## `vpt write-file .env.production 'VITE_API_URL=https://prod.example.com
+'`
+
+
+## `vp build`
+
+without @currentEnv, varlock does not load .env.production, so the build stops
+
+**Exit code:** 1
+
+```
+error during build:
+[Error: The build stopped: Vite mode "production" has .env.production, but varlock does not load it, because .env.schema has no @currentEnv. Vite would still read it for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load it, add `# @currentEnv=$APP_ENV` to the .env.schema header and a `@public` `APP_ENV` item to the schema, and run `APP_ENV=production vp build`. To build without varlock, set `dotenv.schema: false` in vite.config.ts.] {
+  plugin: 'vite-plus:dotenv-mode-files',
+  hook: 'config'
+}
+```
+
+## `vpt rm .env.production`
+
+
+## `vpt write-file .env 'VITE_SECRET_TOKEN=vite-secret-1234567890
+STRIPE_SECRET_KEY=sk_test_1234567890abcdef
+'`
+
+
+## `vpt write-file index.html '<'\!'doctype html>
+<html>
+  <head>
+    <meta name="token" content="%VITE_SECRET_TOKEN%" />
+  </head>
+  <body>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+'`
+
+
+## `vp build`
+
+HTML that reads a removed sensitive key fails the build
+
+**Exit code:** 1
+
+```
+Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET_TOKEN. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.
+✓ 1 modules transformed.
+✗ Build failed in <duration>
+error during build:
+Build failed with 1 error:
+
+[plugin vite:build-html] <workspace>/index.html
+Error: index.html reads %VITE_SECRET_TOKEN%, which Vite+ removed from import.meta.env (see the warning above), so the page would get the value anyway. Mark a value that is not a secret `@public` in .env.schema, or remove it from index.html.
+  errors: [Getter/Setter]
+}
+```
