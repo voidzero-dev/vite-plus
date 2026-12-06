@@ -55,6 +55,19 @@ export function memberName(node: Node | null | undefined): string | undefined {
   return propertyName(node.property);
 }
 
+/** Strip TypeScript wrappers such as `as`, `satisfies`, and `!` from an expression. */
+export function unwrapTypeExpression(node: Node): Node {
+  while (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSTypeAssertion'
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
 export function objectProperty(object: ObjectExpression, key: string): ObjectProperty | undefined {
   return object.properties.find(
     (prop): prop is ObjectProperty =>

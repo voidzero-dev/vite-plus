@@ -936,7 +936,8 @@ async fn select_core_tool(
 /// The caller supplies the tool selections eligible for inheritance.
 /// Returns an exit code to be used with std::process::exit.
 pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
-    tracing::debug!("dispatch: tool: {tool}, args: {:?}", args);
+    // Args can carry tokens or one-time passwords, so log only their count.
+    tracing::debug!(tool, arg_count = args.len(), "dispatch");
 
     // Handle vpx — standalone command, doesn't need recursion/bypass/shim-mode checks
     if tool == "vpx" {

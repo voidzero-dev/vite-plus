@@ -8456,6 +8456,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "vp_error",
  "vp_shared",
  "vt_path",

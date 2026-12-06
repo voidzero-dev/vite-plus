@@ -25,7 +25,7 @@ vp update -g
 | `-P, --prod`                | Select production dependencies.                                                  |                                                                              |
 | `-i, --interactive`         | Interactive mode.                                                                |                                                                              |
 | `--no-optional`             | Exclude optionalDependencies.                                                    |                                                                              |
-| `--no-save`                 | Request native no-save behavior.                                                 |                                                                              |
+| `--no-save`                 | Don't update dependency ranges in `package.json`.                                |                                                                              |
 | `--workspace`               | Update only dependencies available in the workspace.                             |                                                                              |
 
 ## Compatibility

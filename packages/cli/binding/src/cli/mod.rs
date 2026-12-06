@@ -448,7 +448,8 @@ fn print_toolchain_why_hint(options: Option<&CliOptions>, packages: &[String]) {
 /// * `options` - Optional CLI options with resolver functions
 /// * `args` - Optional CLI arguments. If None, uses env::args(). This allows NAPI bindings
 ///            to pass process.argv.slice(2) to avoid including node binary and script path.
-#[tracing::instrument(skip(options))]
+// Args can carry tokens or one-time passwords, so the span omits them.
+#[tracing::instrument(skip(options, args))]
 pub async fn main(
     cwd: AbsolutePathBuf,
     options: Option<CliOptions>,
