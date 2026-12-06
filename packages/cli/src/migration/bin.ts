@@ -471,7 +471,7 @@ function hasExistingVitePlusMigrationCandidates(
     eslintProject.hasDependency ||
     prettierProject.hasDependency ||
     tsupProject.hasDependency ||
-    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
+    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectNodeVersionManagerFile(workspaceInfo.rootDir) !== undefined ||

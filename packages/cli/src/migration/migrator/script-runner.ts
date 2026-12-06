@@ -971,10 +971,10 @@ export function detectScriptRunnerProject(
   packages?: ReadonlyArray<WorkspacePackage>,
   { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
-  const detectKeptUses = includeKeptUses && runner.detectKeptUses === true;
+  const countKeptUses = includeKeptUses && runner.detectKeptUses === true;
   return packageDirs(rootDir, packages).some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!detectKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!countKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -983,11 +983,11 @@ export function detectScriptRunnerProject(
     ];
     return (
       commands.some((command) =>
-        detectKeptUses
+        countKeptUses
           ? runner.commandPattern.test(command)
           : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
       ) ||
-      (detectKeptUses &&
+      (countKeptUses &&
         findRunnerUse(runner, dir, {
           retainUnverified:
             ownsRunnerAtRuntime(runner, pkg) ||
@@ -1144,8 +1144,8 @@ function shebangScanOptions(runner: ScriptRunnerMigration) {
 
 /**
  * Find a remaining use, including nested packages and build output that can resolve
- * the package's runner dependencies. Detection sets `skipGitignoredDirs`; dependency
- * retention reads Git-ignored files too, since migration leaves them unchanged.
+ * the package's runner dependencies. Git-ignored files count by default: migration
+ * leaves them unchanged, and they can still load the runner.
  */
 function findRunnerUse(
   runner: ScriptRunnerMigration,
