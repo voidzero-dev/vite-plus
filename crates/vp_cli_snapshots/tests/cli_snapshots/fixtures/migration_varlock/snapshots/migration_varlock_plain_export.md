@@ -1,0 +1,41 @@
+# migration_varlock_plain_export
+
+## `vpt write-file vite.config.ts 'import { varlockVitePlugin } from '\''@varlock/vite-integration'\'';
+
+export default {
+  plugins: [varlockVitePlugin()],
+};
+'`
+
+
+## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
+
+Vite+ adds its integration only through defineConfig, so the call stays, with a warning
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+● varlock Vite integration detected. Auto-migrating to Vite+...
+◇ Migrated . to Vite+ <version>
+• Node <version>  pnpm <version>
+• 1 config update applied
+• Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
+! Warnings:
+  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only to `export default defineConfig(...)` from `vite-plus`, and this config exports something else. To switch, export the config through `defineConfig` and remove the call.
+  - Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.
+```
+
+## `vpt print-file vite.config.ts`
+
+the plugin call stays the only integration
+
+```
+import { varlockVitePlugin } from '@varlock/vite-integration';
+import { lazyPlugins } from 'vite-plus';
+
+export default {
+  fmt: {},
+  lint: {"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"rules":{"vite-plus/prefer-vite-plus-imports":"error"},"options":{"typeAware":true,"typeCheck":true}},
+  plugins: lazyPlugins(() => [varlockVitePlugin()]),
+}
+```

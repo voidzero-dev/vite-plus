@@ -10,7 +10,7 @@ import type { ObjectProperty } from '@oxc-project/types';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
-import { isString, propertyName } from '../migration/ast-utils.ts';
+import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import {
   appendMissingJsoncArrayItems,
@@ -210,10 +210,30 @@ export function ignoresFile(patterns: ReadonlyArray<string>, file: string): bool
 }
 
 /**
+ * Whether `source` imports `defineConfig` from another module than
+ * `vite-plus`, such as `vite`, whose config type has no `fmt`.
+ */
+function importsOtherDefineConfig(file: string, source: string): boolean {
+  return parseSource(file, source).program.body.some(
+    (statement) =>
+      statement.type === 'ImportDeclaration' &&
+      statement.source.value !== 'vite-plus' &&
+      statement.specifiers.some(
+        (specifier) =>
+          specifier.type === 'ImportSpecifier' &&
+          specifier.imported.type === 'Identifier' &&
+          specifier.imported.name === 'defineConfig',
+      ),
+  );
+}
+
+/**
  * Insert `value` into the `fmt.ignorePatterns` of the Vite config in
  * `source`. A config without `fmt` gets the key. Returns the new source, the
  * unchanged source when a pattern already covers `value`, or `undefined` when
- * the config has no single `fmt` object literal to edit.
+ * the config has no single `fmt` object literal to edit, or a shape where
+ * the edit could break it: a `defineConfig` from another module than
+ * `vite-plus`, or a spread that can bring its own `fmt`.
  */
 export function addFmtIgnorePattern(
   file: string,
@@ -221,10 +241,15 @@ export function addFmtIgnorePattern(
   value: string,
 ): string | undefined {
   const { objects, comments, quote } = parseConfig(file, source);
+  if (importsOtherDefineConfig(file, source)) {
+    return undefined;
+  }
   const fmtValues = propertyValues(objects, 'fmt');
   const literal = stringLiteral(value, quote);
   if (fmtValues.length === 0) {
-    return objects.length === 1
+    // A spread can bring its own `fmt`, which would replace the new key.
+    return objects.length === 1 &&
+      objects[0].properties.every((property) => property.type !== 'SpreadElement')
       ? insertFirstProperty(source, objects[0], `fmt: { ignorePatterns: [${literal}] }`, comments)
       : undefined;
   }

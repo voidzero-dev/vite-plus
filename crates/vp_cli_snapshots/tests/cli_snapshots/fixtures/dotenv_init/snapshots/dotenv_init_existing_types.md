@@ -43,7 +43,7 @@ These items are sensitive now, so Vite+ keeps them out of client code and masks 
 Kept your env.d.ts: varlock writes the ENV types to env.varlock.d.ts.
 Added env.varlock.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
 Added env.varlock.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 Review .env.schema, then run `vp dotenv check` to validate the values.
 ```
 
@@ -137,6 +137,6 @@ It looks like you already have a .env.schema file 🎉
 This init helper is meant to help you get a new project set up.
 If you need to make changes to your schema or values, you can update your files directly.
 See more docs at https://varlock.dev/guides/schema
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
 Run `vp dotenv check` to validate the values.
 ```

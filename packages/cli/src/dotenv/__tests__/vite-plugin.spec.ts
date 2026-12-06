@@ -12,8 +12,10 @@ import {
   dotenvPlugins,
   dotenvProjectPlugins,
   isDotenvEntry,
+  keepExternalFunction,
   scanFailureMessage,
   clientEnvFilterPlugin,
+  unloadedModeFilesPlugin,
   validationGuardPlugin,
 } from '../vite-plugin.ts';
 
@@ -154,6 +156,7 @@ describe('dotenv Vite plugins', () => {
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-mode-files',
       'vite-plus:dotenv-validation',
       'vite-plus:dotenv-scan-build-output',
     ]);
@@ -178,6 +181,7 @@ describe('dotenv Vite plugins', () => {
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-mode-files',
       'vite-plus:dotenv-validation',
       'vite-plus:dotenv-scan-build-output',
     ];
@@ -225,6 +229,29 @@ describe('dotenv Vite plugins', () => {
     expect(dotenvProjectPlugins({ dotenv: { schema: false } })).toEqual([]);
   });
 
+  it('loads the schema in the root of a project when no config loaded one', async () => {
+    const app = path.join(root, 'packages/app');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, '.env.schema'), '');
+    const [entry] = dotenvProjectPlugins({ root: app });
+    const plugins = flattenPlugins(await Promise.resolve(entry));
+    expect(applied(plugins, { root: app }, buildEnv())).toContain('vite-plus:dotenv-validation');
+    expect(importTime.pluginOptions.at(-1)).toMatchObject({ rootDir: app });
+  });
+
+  it('fails when a project root has another schema than the loaded one', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    applied(await loadPlugins({ root }), { root }, buildEnv());
+    const app = path.join(root, 'packages/app');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, '.env.schema'), '');
+    const [entry] = dotenvProjectPlugins({ root: app });
+    const plugins = flattenPlugins(await Promise.resolve(entry));
+    expect(() => applied(plugins, { root: app }, buildEnv())).toThrow(
+      'Two configs in one vp process load different .env.schema files',
+    );
+  });
+
   it('keeps the integration on the detected schema root in every project', async () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     const plugins = await loadPlugins({ root });
@@ -266,6 +293,7 @@ describe('dotenv Vite plugins', () => {
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-mode-files',
       'vite-plus:dotenv-validation',
     ]);
     expect(applied(plugins, { root, dotenv: { schema: false } }, buildEnv())).toEqual([]);
@@ -541,6 +569,53 @@ describe('clientEnvFilterPlugin', () => {
     expect(warnings.at(-1)).toContain('import.meta.env: VITE_TOKEN, APP_TOKEN.');
   });
 
+  it('removes keys that only an env file that varlock does not load sets', () => {
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: { config: { VITE_API_URL: { isSensitive: false } } },
+    } as never);
+    const warnings: Array<string> = [];
+    const env = { VITE_API_URL: 'https://api', VITE_MODE_ONLY: 'm', VITE_FROM_SHELL: 's' };
+    vi.stubEnv('VITE_FROM_SHELL', 's');
+    try {
+      (plugin.configResolved as (config: unknown) => void)({
+        env,
+        mode: 'development',
+        logger: { warn: (message: string) => warnings.push(message) },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(env).toEqual({ VITE_API_URL: 'https://api', VITE_FROM_SHELL: 's' });
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        'such as .env.development without @currentEnv: VITE_MODE_ONLY. varlock does not validate them.',
+      ),
+    ]);
+  });
+
+  it('fails an HTML page that reads a removed key, before Vite fills it in', () => {
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: { config: { VITE_SECRET: { isSensitive: true } } },
+    } as never);
+    (plugin.configResolved as (config: unknown) => void)({
+      env: { VITE_SECRET: 'sk_live', VITE_MODE_ONLY: 'm' },
+      mode: 'production',
+      logger: { warn: () => {} },
+    });
+    const hook = plugin.transformIndexHtml as {
+      order: string;
+      handler: (html: string, context: { filename: string }) => string;
+    };
+    expect(hook.order).toBe('pre');
+    const context = { filename: '/app/index.html' };
+    expect(hook.handler('<title>%MODE% %VITE_API_URL%</title>', context)).toBe(
+      '<title>%MODE% %VITE_API_URL%</title>',
+    );
+    expect(() => hook.handler('<p>%VITE_SECRET% %VITE_MODE_ONLY%</p>', context)).toThrow(
+      'index.html reads %VITE_SECRET%, %VITE_MODE_ONLY%, which Vite+ removed from import.meta.env',
+    );
+  });
+
   it('stays quiet when no sensitive key reached the client env', () => {
     const plugin = clientEnvFilterPlugin({
       varlockLoadedEnv: { config: { STRIPE_SECRET_KEY: { isSensitive: true } } },
@@ -551,6 +626,84 @@ describe('clientEnvFilterPlugin', () => {
       logger: { warn: (message: string) => warnings.push(message) },
     });
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('unloadedModeFilesPlugin', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-mode-files-'));
+    fs.writeFileSync(path.join(root, '.env.schema'), '# @defaultSensitive=false\n# ---\nA=1\n');
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const runConfig = (mode: string) => {
+    const plugin = unloadedModeFilesPlugin(root);
+    const hook = plugin.config as {
+      order: string;
+      handler: (config: unknown, env: unknown) => void;
+    };
+    expect(plugin.apply).toBe('build');
+    expect(hook.order).toBe('pre');
+    hook.handler({}, { command: 'build', mode });
+  };
+
+  it('stops a build whose mode has env files that varlock does not load', () => {
+    runConfig('production');
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    fs.writeFileSync(path.join(root, '.env.production.local'), 'A=3\n');
+    expect(() => runConfig('production')).toThrow(
+      'Vite mode "production" has .env.production and .env.production.local, but varlock does not load them',
+    );
+    expect(() => runConfig('production')).toThrow('run `APP_ENV=production vp build`');
+    runConfig('staging');
+  });
+
+  it('lets @currentEnv select the files', () => {
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    fs.writeFileSync(path.join(root, '.env.schema'), '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=\n');
+    expect(() => runConfig('production')).not.toThrow();
+  });
+});
+
+/** A plugin like the main one of the varlock integration, which adds external ids. */
+const fakeIntegration = (): Plugin => ({
+  name: 'inject-varlock-config',
+  config: () => ({ build: { rollupOptions: { external: ['cloudflare:workers'] } } }),
+});
+
+const runPluginConfig = (plugin: Plugin, config: UserConfig) =>
+  (plugin.config as (config: UserConfig, env: ConfigEnv) => Promise<UserConfig>).call({}, config, {
+    command: 'build',
+    mode: 'production',
+  });
+
+describe('keepExternalFunction', () => {
+  it('keeps a function external a function that also excludes the integration ids', async () => {
+    const user = vi.fn<(id: string) => boolean>((id) => id === 'vue');
+    const result = await runPluginConfig(keepExternalFunction(fakeIntegration()), {
+      build: { rolldownOptions: { external: user } },
+    });
+    const external = result.build?.rollupOptions?.external as (id: string) => boolean;
+    expect(typeof external).toBe('function');
+    expect(external('cloudflare:workers')).toBe(true);
+    expect(external('vue')).toBe(true);
+    expect(external('react')).toBe(false);
+    const merged = mergeConfig({ build: { rolldownOptions: { external: user } } }, result);
+    expect(merged.build?.rolldownOptions?.external).toBe(external);
+  });
+
+  it('leaves other external options to the merge', async () => {
+    for (const external of [undefined, 'vue', ['vue']]) {
+      const result = await runPluginConfig(keepExternalFunction(fakeIntegration()), {
+        build: { rolldownOptions: { external } },
+      });
+      expect(result.build?.rollupOptions?.external).toEqual(['cloudflare:workers']);
+    }
   });
 });
 
