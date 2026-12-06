@@ -3,6 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use thiserror::Error;
+use vp_shared::RedactedUrl;
 use vt_path::{AbsolutePath, AbsolutePathBuf, relative::FromPathError};
 use vt_str::Str;
 
@@ -53,7 +54,7 @@ pub enum Error {
     PackageManagerVersionInvalid { name: Str, version: Str, package_json_path: AbsolutePathBuf },
 
     #[error("Package manager {name}@{version} not found on {url}")]
-    PackageManagerVersionNotFound { name: Str, version: Str, url: Str },
+    PackageManagerVersionNotFound { name: Str, version: Str, url: RedactedUrl },
 
     #[error(
         "No usable {0} was found on PATH. Install it, or install the global `vp` CLI so Vite+ can manage it."
@@ -166,7 +167,7 @@ pub struct PackageManagerIntegrityUnavailable {
     pub name: Str,
     pub version: Str,
     pub package: Str,
-    pub url: Str,
+    pub url: RedactedUrl,
     pub hint: Str,
 }
 

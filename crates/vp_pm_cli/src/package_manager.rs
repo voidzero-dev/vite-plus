@@ -1469,7 +1469,7 @@ async fn fetch_dist_tag_version(
         name: package_manager_type.to_string().into(),
         version: tag.into(),
         // SAFETY: every package manager has at least one dist-tag package.
-        url: vp_shared::redact_url_credentials(urls.last().unwrap()),
+        url: vp_shared::RedactedUrl::new(urls.last().unwrap()),
     })
 }
 
@@ -1689,7 +1689,7 @@ async fn resolve_latest_satisfying_version(
         Error::PackageManagerVersionNotFound {
             name: package_name.clone().into(),
             version: version_req.into(),
-            url: vp_shared::redact_url_credentials(&npm_config.package_metadata_url(&package_name)),
+            url: vp_shared::RedactedUrl::new(&npm_config.package_metadata_url(&package_name)),
         }
     })
 }
@@ -1988,7 +1988,7 @@ async fn download_package_manager_inner(
             Error::PackageManagerVersionNotFound {
                 name: package_manager_type.to_string().into(),
                 version: version.clone(),
-                url: vp_shared::redact_url_credentials(&tgz_url),
+                url: vp_shared::RedactedUrl::new(&tgz_url),
             }
         } else if expected_hash.is_some() {
             name_hashed_artifact(err, package_manager_type, &version)
@@ -2172,7 +2172,7 @@ async fn download_native_package_manager(
             Error::PackageManagerVersionNotFound {
                 name: package_name.clone(),
                 version: version.clone(),
-                url: vp_shared::redact_url_credentials(&platform_tgz_url),
+                url: vp_shared::RedactedUrl::new(&platform_tgz_url),
             }
         } else {
             err
@@ -2352,13 +2352,13 @@ async fn fetch_registry_integrity(
             }
             tracing::debug!(
                 "{} omits dist.integrity, read the package document",
-                vp_shared::redact_url_credentials(&version_url)
+                vp_shared::RedactedUrl::new(&version_url)
             );
         }
         Err(err) if is_not_found(&err) => {
             tracing::debug!(
                 "{} not found, read the package document",
-                vp_shared::redact_url_credentials(&version_url)
+                vp_shared::RedactedUrl::new(&version_url)
             );
         }
         Err(err) => return Err(err),
@@ -2370,7 +2370,7 @@ async fn fetch_registry_integrity(
             name: package_manager_type.to_string().into(),
             version: version.clone(),
             package: package_name.into(),
-            url: vp_shared::redact_url_credentials(&package_url),
+            url: vp_shared::RedactedUrl::new(&package_url),
             hint: hint.into(),
         }))
     };
@@ -2383,7 +2383,7 @@ async fn fetch_registry_integrity(
         return Err(Error::PackageManagerVersionNotFound {
             name: package_manager_type.to_string().into(),
             version: version.clone(),
-            url: vp_shared::redact_url_credentials(&package_url),
+            url: vp_shared::RedactedUrl::new(&package_url),
         });
     };
     metadata.dist.integrity().ok_or_else(unavailable)
@@ -4775,7 +4775,7 @@ mod tests {
         };
         assert_eq!(name, "yarn");
         assert_eq!(version, "10000000000.0.0");
-        assert!(url.ends_with("/@yarnpkg/cli-dist"), "{url}");
+        assert!(url.to_string().ends_with("/@yarnpkg/cli-dist"), "{url}");
     }
 
     #[tokio::test]
@@ -5090,8 +5090,9 @@ mod tests {
                     };
                     assert_eq!(unavailable.package, package.as_str(), "{case}");
                     assert_eq!(unavailable.hint, hint, "{case}");
-                    assert!(unavailable.url.contains("***@"), "{case}: {}", unavailable.url);
-                    assert!(!unavailable.url.contains("secret"), "{case}: {}", unavailable.url);
+                    let url = unavailable.url.to_string();
+                    assert!(url.contains("***@"), "{case}: {url}");
+                    assert!(!url.contains("secret"), "{case}: {url}");
                     tarball.assert_hits(0);
                 }
             }
