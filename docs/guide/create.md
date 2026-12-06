@@ -103,7 +103,7 @@ If no suitable template is available through `vp create`, use your framework or 
 - `--list` prints the available built-in and popular templates
 - `--hooks` enables pre-commit hook setup (dispatcher + `.vite-hooks` + `staged` config)
 - `--no-hooks` skips hook setup
-- `--transition` re-applies a local Bingo generator to an existing project. See [Re-apply a generator](#re-apply-a-generator).
+- `--transition` re-applies a Bingo generator from the workspace or from `node_modules` to an existing project. See [Re-apply a generator](#re-apply-a-generator).
 - `--allow-dirty` lets `--transition` run with uncommitted changes
 
 ::: info
@@ -313,7 +313,18 @@ vp create component --transition --directory packages/button
 
 # Run a generator by its path instead of its create.templates name
 vp create ./tools/component --transition
+
+# Re-apply a generator that the project installs from npm
+vp create @your-org/generator --transition
 ```
+
+`vp create` looks up the template name in this order:
+
+1. An entry in `create.templates`.
+2. A workspace package.
+3. A package in `node_modules`, found from the target package and the current directory up to the workspace root. `vp create` tries the name as given, then its `create-` form.
+
+An installed generator runs at the version in the lockfile. To roll out a new template version, update the dependency, then re-apply the generator.
 
 `vp create` selects the package to update:
 
@@ -330,13 +341,13 @@ The repository must have no uncommitted changes. `vp create` then:
 
 The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. Review the result with `git status` and `git diff`, and undo it with `git stash --include-untracked`. When the generator changes nothing, `vp create` reports that the package has no changes.
 
-Without a template name, interactive mode shows a picker over the local Bingo generators in `create.templates`. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
+Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the root `package.json` depends on. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
 
 #### Update an older generator
 
 Generators scaffolded before `--transition` existed fail with `Unknown option '--mode'`. To update one, scaffold a new generator with `vp create vite:generator`, then copy its `bin/index.ts` into the old generator. Move the files that a project changes after creation, such as source files, from `produce()` to `setup()`, and add a `prepare()` that infers the options from the existing files.
 
-A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript.
+A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript. `vp create` stops with an error when an installed generator has a TypeScript `bin`.
 
 ## Organization Templates
 

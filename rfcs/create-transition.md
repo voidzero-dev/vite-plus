@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft. The first implementation ([PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704)) covers local Bingo generators, by `create.templates` name or by path. See [Delivery Plan](#delivery-plan).
+Draft. The first implementation ([PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704)) covers local Bingo generators, by `create.templates` name or by path, and generators installed from npm, by package name. See [Delivery Plan](#delivery-plan).
 
 ## Summary
 
@@ -65,24 +65,32 @@ Without `--directory`, the target is the package that contains cwd. At the root 
 
 ### Template Resolution
 
-`create.templates` in `vite.config.ts` records which generators a repository uses, so transition resolves templates from it:
+`create.templates` in `vite.config.ts` records the local generators of a repository. A generator installed from npm needs no entry, because the dependency already records it. Transition looks up a name in this order:
 
-- `vp create base --transition` runs the entry named `base`.
+1. The `create.templates` entry with that name.
+2. A workspace package with that name.
+3. A package in `node_modules`, found from the target package and from cwd up to the workspace root. Transition tries the name as given, then the `create-` form that `vp create <name>` uses for npm templates.
+
+An installed generator runs at the version in the lockfile. A version in the name (`vp create @acme/base@1.2.0 --transition`) fails with a hint to install that version first.
+
+Other forms:
+
 - `vp create ./tools/base --transition` runs the generator at that path, relative to cwd, without an entry.
-- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators. Non-interactive mode fails and lists those names.
+- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators and the Bingo generators that the root `package.json` depends on. Non-interactive mode fails and lists those names.
+- An org template name (`@acme:base`) fails with a hint to pass the npm package that the entry runs. An org entry can be hidden inside a monorepo (`monorepo: true`) or bundled in the manifest tarball, so mapping it to an installed package needs its own design.
 - Transition reads `create.templates` in standalone projects as well as monorepos.
 - `create.defaultTemplate` does not apply, because it names the template for new packages.
 
-The entry must resolve to a local package (a workspace package or a `./path`) that depends on `bingo`. Other template types fail before anything runs:
+The generator must be a package that depends on `bingo`. Other template types fail before anything runs:
 
 ```
 ■ Template "app" does not support --transition
-● --transition re-applies a local Bingo generator, such as one from vp create vite:generator.
+● --transition re-applies a Bingo generator from the workspace, such as one from vp create vite:generator, or from an installed npm package.
 ● To move an existing project onto Vite+, run vp migrate.
 No files changed
 ```
 
-An installed generator can run through its install path, for example `template: './node_modules/@acme/base'`, with the version pinned by the lockfile, but only with a JavaScript `bin`. Node.js does not strip TypeScript types under `node_modules`, so the starter's `bin/index.ts` fails there with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. Step 2 of the delivery plan covers published generators.
+An installed generator needs a JavaScript `bin`. Node.js does not strip TypeScript types under `node_modules`, so the starter's `bin/index.ts` fails there with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. Transition checks the real path of the `bin` and stops before the run, with a hint to publish a JavaScript `bin`.
 
 ### Why a Flag
 
@@ -139,8 +147,14 @@ No files changed
 No files changed
 
 ■ A template name is required with --transition in non-interactive mode
-● Generators in create.templates that support --transition: base, component
+● Generators that support --transition: base, component
 ● You can also pass a path: vp create ./tools/my-generator --transition
+No files changed
+
+■ Found no generator named @acme/base
+● Generators that support --transition: base, component
+● To run a generator from npm, install it first: vp add -D @acme/base
+● Or pass its path: vp create ./path/to/generator --transition
 No files changed
 
 ■ Choose the package to update with --directory
@@ -209,12 +223,13 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 
 - **Infer the mode like Bingo.** A `.git` directory says nothing about intent, and the inferred transition overwrote a root `package.json` in testing.
 - **A restore-based `--dry-run`.** Running the generator and restoring afterward writes files, and gitignored output cannot be restored. A real dry run needs Bingo's `produceTemplate`, which computes the creation in memory. That needs generator cooperation, so it moves to a later step.
-- **Run npm generators through `vp dlx`.** It works for setup, but transition benefits from a lockfile-pinned generator version. Installed generators with a JavaScript `bin` already work through `./node_modules/<name>`.
+- **Run npm generators through `vp dlx`.** It works for setup, but a transition should apply the template version that the project pins. Transition runs the installed package, so the lockfile decides the version, and a template upgrade is a dependency update.
+- **Require a `create.templates` entry for installed generators.** The dependency in `package.json` already records which generator a project uses, so an entry repeats it.
 
 ## Delivery Plan
 
-1. Explicit mode, starter transition support, and `vp create --transition` for local generators (this RFC's first implementation).
-2. npm package names in `create.templates`, resolved to the installed package or run through `vp dlx`, with a compiled `bin` for published generators. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today.
+1. Explicit mode, starter transition support, and `vp create --transition` for local generators and for generators installed from npm (this RFC's first implementation).
+2. npm package names in `create.templates` entries: through `vp dlx` for setup, and through the installed package for transition. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today. Org template names (`@acme:base`) for transition belong to the same step.
 3. Re-run `rewriteMonorepoProject` for monorepo package targets, gated by a test that a second transition reports no changes.
 4. `--dry-run` through `produceTemplate` for generators that opt in.
 5. A shared generator runner. Each generator copies about 140 lines of argument and mode handling from the starter's `bin/index.ts`, and declares each option twice: in the `parseArgs` table and in the zod schema. An option that the table omits fails with `Unknown option`. A helper such as `runGenerator(template)` from `vite-plus` can derive the command-line options from the schema and pass Bingo's refinements and config files, which the starter's transition path does not pass today. Generators then get fixes through a `vite-plus` update instead of a copy. The helper adds a public API, so its name and location need a decision.

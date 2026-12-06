@@ -22,9 +22,9 @@ import {
 } from '../utils/prompts.ts';
 import { accent, formatDuration, log, muted } from '../utils/terminal.ts';
 import { detectWorkspace, isBingoTemplate } from '../utils/workspace.ts';
-import { discoverTemplate, getDegitSource } from './discovery.ts';
+import { discoverTemplate, expandCreateShorthand, getDegitSource } from './discovery.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
-import { CreateConfigSchemaError, isRelativePath } from './org-manifest.ts';
+import { CreateConfigSchemaError, isRelativePath, parseOrgScopedSpec } from './org-manifest.ts';
 import { getConfiguredCreate } from './org-resolve.ts';
 import { TemplateType } from './templates/types.ts';
 import { detectLauncherPackageManager } from './utils.ts';
@@ -58,6 +58,8 @@ const RESERVED_TEMPLATE_ARGS = ['--mode', '--directory'];
 // Keep each git invocation under the Windows command-line length limit.
 const PATHS_PER_GIT_COMMAND = 100;
 const GUIDE_URL = 'https://viteplus.dev/guide/create#re-apply-a-generator';
+const GENERATOR_HINT =
+  'A generator is a package that depends on bingo and has a bin entry, such as one from vp create vite:generator.';
 
 function fail(message: string, details: Array<string> = [], closing = 'No files changed'): never {
   promptLog.error(message);
@@ -261,7 +263,7 @@ function formatChanges(changes: Array<TreeChange>) {
 
 function unsupportedTemplate(name: string): never {
   fail(`Template "${name}" does not support --transition`, [
-    '--transition re-applies a local Bingo generator, such as one from vp create vite:generator.',
+    '--transition re-applies a Bingo generator from the workspace, such as one from vp create vite:generator, or from an installed npm package.',
     `To move an existing project onto Vite+, run ${accent('vp migrate')}.`,
   ]);
 }
@@ -287,12 +289,131 @@ function localBingoGeneratorDir(workspace: WorkspaceInfoOptional, specifier: str
   }
 }
 
-function generatorNames(generators: Array<CreateTemplateEntry>) {
-  return generators.length > 0
-    ? `Generators in create.templates that support --transition: ${generators
-        .map((entry) => entry.name)
-        .join(', ')}`
-    : 'create.templates in vite.config.ts lists no local Bingo generators.';
+interface PackageManifest {
+  name?: string;
+  version?: string;
+  description?: string;
+  bin?: unknown;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+function readPackageManifest(dir: string): PackageManifest | undefined {
+  try {
+    return readJsonFile(path.join(dir, 'package.json'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A generator that `vp create --transition` can run by name. */
+interface GeneratorChoice {
+  name: string;
+  description?: string;
+  /** The package directory of an installed generator. */
+  dir?: string;
+}
+
+interface ResolvedGenerator {
+  /** The name to show, with the version of an installed package. */
+  name: string;
+  /** A `create.templates` value: a workspace package name or a root-relative path. */
+  specifier: string;
+  installed?: boolean;
+}
+
+// An npm package name without a version, such as `create-foo` or `@scope/foo`.
+const PACKAGE_NAME_PATTERN = /^(?:@[^\s/:@]+\/)?[^\s/:@]+$/;
+// The same name with a version or tag, such as `@scope/foo@1.2.0`.
+const VERSIONED_PACKAGE_PATTERN = /^((?:@[^\s/:@]+\/)?[^\s/:@]+)@\S+$/;
+
+/** Find `node_modules/<name>` in each start directory and its parents, up to the workspace root. */
+export function findInstalledPackage(
+  rootDir: string,
+  startDirs: Array<string>,
+  name: string,
+): string | undefined {
+  for (const startDir of startDirs) {
+    let dir = startDir;
+    while (isInside(rootDir, dir)) {
+      const packageDir = path.join(dir, 'node_modules', name);
+      if (fs.existsSync(path.join(packageDir, 'package.json'))) {
+        return packageDir;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+  return undefined;
+}
+
+/** The Bingo generators with a bin among the dependencies of the root package.json. */
+export function installedGenerators(rootDir: string): Array<GeneratorChoice> {
+  const root = readPackageManifest(rootDir);
+  const names = new Set([
+    ...Object.keys(root?.dependencies ?? {}),
+    ...Object.keys(root?.devDependencies ?? {}),
+  ]);
+  const generators: Array<GeneratorChoice> = [];
+  for (const name of names) {
+    const dir = findInstalledPackage(rootDir, [rootDir], name);
+    const pkg = dir ? readPackageManifest(dir) : undefined;
+    if (pkg && isBingoTemplate(pkg) && pkg.bin) {
+      generators.push({ name, description: pkg.description, dir });
+    }
+  }
+  return generators.toSorted((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Resolve an npm package name to an installed Bingo generator. Tries the name
+ * as given, then its `create-` form, as `vp create <name>` does.
+ */
+export function resolveInstalledGenerator(
+  rootDir: string,
+  startDirs: Array<string>,
+  name: string,
+): ResolvedGenerator | { notGenerator: string } | undefined {
+  if (!PACKAGE_NAME_PATTERN.test(name)) {
+    return undefined;
+  }
+  let notGenerator: string | undefined;
+  for (const candidate of new Set([name, expandCreateShorthand(name)])) {
+    const dir = findInstalledPackage(rootDir, startDirs, candidate);
+    const pkg = dir ? readPackageManifest(dir) : undefined;
+    if (!dir || !pkg) {
+      continue;
+    }
+    if (!isBingoTemplate(pkg)) {
+      notGenerator ??= candidate;
+      continue;
+    }
+    return {
+      name: pkg.version ? `${candidate}@${pkg.version}` : candidate,
+      specifier: `./${relativeLabel(rootDir, dir)}`,
+      installed: true,
+    };
+  }
+  return notGenerator ? { notGenerator } : undefined;
+}
+
+function generatorNames(registered: Array<CreateTemplateEntry>, installed: Array<GeneratorChoice>) {
+  const names = [...registered.map((entry) => entry.name), ...installed.map((pkg) => pkg.name)];
+  return names.length > 0
+    ? `Generators that support --transition: ${names.join(', ')}`
+    : 'Found no Bingo generator in create.templates or in the dependencies of the root package.json.';
+}
+
+/** True when the real path of a file is inside a node_modules directory. */
+function isInNodeModules(file: string) {
+  try {
+    return fs.realpathSync(file).split(path.sep).includes('node_modules');
+  } catch {
+    return false;
+  }
 }
 
 // Use the project's package manager to run the generator and install.
@@ -356,12 +477,15 @@ function relativeLabel(rootDir: string, dir: string) {
   return toPosixPath(path.relative(rootDir, dir)) || '.';
 }
 
-/** Pick the generator: a `create.templates` name, a path to a generator, or a prompt. */
+/**
+ * Pick the generator: a `create.templates` name, a workspace package, an
+ * installed npm package, a path to a generator, or a prompt.
+ */
 async function resolveGenerator(
   workspace: WorkspaceInfoOptional,
   options: TransitionOptions,
   cwd: string,
-): Promise<{ name: string; specifier: string }> {
+): Promise<ResolvedGenerator> {
   let templates: Array<CreateTemplateEntry> = [];
   try {
     templates = (await getConfiguredCreate(workspace.rootDir, { throwOnReadError: true }))
@@ -372,30 +496,41 @@ async function resolveGenerator(
     }
     fail(`Could not read create.templates from vite.config.ts (${errorMessage(error)})`);
   }
-  const generators = templates.filter(
+  const registered = templates.filter(
     (entry) => localBingoGeneratorDir(workspace, entry.template) !== undefined,
+  );
+  // Skip installed packages that a create.templates entry already names or points to.
+  const registeredDirs = new Set(
+    registered.map((entry) => localBingoGeneratorDir(workspace, entry.template)),
+  );
+  const installed = installedGenerators(workspace.rootDir).filter(
+    (pkg) => !templates.some((entry) => entry.name === pkg.name) && !registeredDirs.has(pkg.dir),
   );
 
   let name = options.templateName;
   if (!name) {
-    if (!options.interactive || generators.length === 0) {
+    const choices = [
+      ...registered.map((entry) => ({
+        value: entry.name,
+        label: entry.name,
+        hint: entry.description,
+      })),
+      ...installed.map((pkg) => ({ value: pkg.name, label: pkg.name, hint: pkg.description })),
+    ];
+    if (!options.interactive || choices.length === 0) {
       fail(
-        generators.length === 0
-          ? 'No generator in create.templates supports --transition'
+        choices.length === 0
+          ? 'Found no generator for --transition'
           : 'A template name is required with --transition in non-interactive mode',
         [
-          generatorNames(generators),
+          generatorNames(registered, installed),
           `You can also pass a path: ${accent('vp create ./tools/my-generator --transition')}`,
         ],
       );
     }
     const selected = await select({
       message: 'Which generator do you want to re-apply?',
-      options: generators.map((entry) => ({
-        value: entry.name,
-        label: entry.name,
-        hint: entry.description,
-      })),
+      options: choices,
     });
     if (isCancel(selected)) {
       cancelAndExit();
@@ -413,9 +548,7 @@ async function resolveGenerator(
     }
     const specifier = `./${relativeLabel(workspace.rootDir, dir)}`;
     if (!localBingoGeneratorDir(workspace, specifier)) {
-      fail(`${name} is not a Bingo generator`, [
-        'A generator is a package that depends on bingo and has a bin entry, such as one from vp create vite:generator.',
-      ]);
+      fail(`${name} is not a Bingo generator`, [GENERATOR_HINT]);
     }
     return { name, specifier };
   }
@@ -425,19 +558,52 @@ async function resolveGenerator(
   if (specifier.startsWith('vite:') || getDegitSource(specifier) !== null) {
     unsupportedTemplate(name);
   }
-  if (!entry) {
-    fail(`Template "${name}" is not registered in create.templates`, [
-      generatorNames(generators),
-      `Register it in vite.config.ts, for example: ${accent(
-        `create: { templates: [{ name: '${name}', template: './path/to/generator' }] }`,
+  if (entry) {
+    if (!localBingoGeneratorDir(workspace, specifier)) {
+      unsupportedTemplate(name);
+    }
+    return { name, specifier };
+  }
+  if (localBingoGeneratorDir(workspace, name)) {
+    return { name, specifier: name };
+  }
+  if (workspace.packages.some((pkg) => pkg.name === name)) {
+    fail(`${name} is not a Bingo generator`, [GENERATOR_HINT]);
+  }
+
+  if (parseOrgScopedSpec(name)) {
+    fail(`--transition does not resolve org template ${name}`, [
+      `Pass the npm package that the template runs, if it is installed: ${accent(
+        'vp create @scope/generator --transition',
       )}`,
-      `Or pass its path: ${accent('vp create ./path/to/generator --transition')}`,
     ]);
   }
-  if (!localBingoGeneratorDir(workspace, specifier)) {
-    unsupportedTemplate(name);
+  const versioned = VERSIONED_PACKAGE_PATTERN.exec(name);
+  if (versioned) {
+    fail(`--transition runs the installed version of ${versioned[1]}`, [
+      `Install that version with ${accent(`vp add -D ${name}`)}, then run ${accent(
+        `vp create ${versioned[1]} --transition`,
+      )}`,
+    ]);
   }
-  return { name, specifier };
+  // Look in the node_modules of the target and of the current directory.
+  const startDirs = options.directory ? [path.resolve(cwd, options.directory), cwd] : [cwd];
+  const resolved = resolveInstalledGenerator(workspace.rootDir, startDirs, name);
+  if (resolved && 'notGenerator' in resolved) {
+    fail(`${resolved.notGenerator} is not a Bingo generator`, [GENERATOR_HINT]);
+  }
+  if (resolved) {
+    return resolved;
+  }
+  return fail(`Found no generator named ${name}`, [
+    generatorNames(registered, installed),
+    PACKAGE_NAME_PATTERN.test(name)
+      ? `To run a generator from npm, install it first: ${accent(`vp add -D ${name}`)}`
+      : `Register it in vite.config.ts, for example: ${accent(
+          `create: { templates: [{ name: '${name}', template: './path/to/generator' }] }`,
+        )}`,
+    `Or pass its path: ${accent('vp create ./path/to/generator --transition')}`,
+  ]);
 }
 
 /** Pick the project to update: `--directory`, the package around the current directory, or a prompt. */
@@ -574,9 +740,19 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   if (templateInfo.type !== TemplateType.bingo) {
     unsupportedTemplate(generator.name);
   }
+  const binPath = templateInfo.args[0];
+  if (/\.[cm]?ts$/.test(binPath) && isInNodeModules(binPath)) {
+    fail(`${generator.name} has a TypeScript bin in node_modules`, [
+      'Node.js does not strip types from files under node_modules, so it cannot run this bin.',
+      'Publish the generator with a JavaScript bin, for example one built with vp pack.',
+    ]);
+  }
 
   const name = accent(generator.name);
-  const source = generator.specifier === generator.name ? '' : ` (${generator.specifier})`;
+  const source =
+    generator.installed || generator.specifier === generator.name
+      ? ''
+      : ` (${generator.specifier})`;
   promptLog.step(`Re-applying ${name}${source} to ${accent(targetLabel)}`);
   promptLog.info(`Running: ${muted(`${templateInfo.command} ${templateInfo.args.join(' ')}`)}`);
   const before = await snapshotTree(gitRoot);
