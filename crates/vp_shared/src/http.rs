@@ -120,18 +120,31 @@ pub fn download_timeout() -> Duration {
     }
 }
 
-/// Replace the username and password in `url` with `***`, so logs and errors
-/// do not expose credentials from a configured mirror or registry URL.
-#[must_use]
-pub fn redact_url_credentials(url: &str) -> Str {
-    match reqwest::Url::parse(url) {
-        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-            // These only fail for URLs without a host, which cannot carry credentials.
-            let _ = parsed.set_username("***");
-            let _ = parsed.set_password(None);
-            parsed.as_str().into()
+/// A URL whose username and password were replaced with `***`.
+///
+/// Error fields that show a mirror or registry URL take this type, so they
+/// cannot hold a URL that skipped [`RedactedUrl::new`].
+#[derive(Debug)]
+pub struct RedactedUrl(Str);
+
+impl RedactedUrl {
+    #[must_use]
+    pub fn new(url: &str) -> Self {
+        match reqwest::Url::parse(url) {
+            Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+                // These only fail for URLs without a host, which cannot carry credentials.
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(None);
+                Self(parsed.as_str().into())
+            }
+            _ => Self(url.into()),
         }
-        _ => url.into(),
+    }
+}
+
+impl std::fmt::Display for RedactedUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -343,15 +356,15 @@ mod tests {
     #[test]
     fn redacts_url_credentials() {
         assert_eq!(
-            redact_url_credentials("https://user:secret@mirror.example/node/index.json"),
+            RedactedUrl::new("https://user:secret@mirror.example/node/index.json").to_string(),
             "https://***@mirror.example/node/index.json"
         );
         assert_eq!(
-            redact_url_credentials("https://token@mirror.example/node"),
+            RedactedUrl::new("https://token@mirror.example/node").to_string(),
             "https://***@mirror.example/node"
         );
         assert_eq!(
-            redact_url_credentials("https://mirror.example/node"),
+            RedactedUrl::new("https://mirror.example/node").to_string(),
             "https://mirror.example/node"
         );
     }
