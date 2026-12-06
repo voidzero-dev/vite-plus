@@ -736,7 +736,9 @@ fn has_unsupported_direct_return(content: &str) -> bool {
 /// Whether the nearest enclosing function of `return_node` is a `defineConfig`
 /// callback. Mirrors the function boundary and wrapper rules of
 /// `merge-json-config-return`.
-pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(return_node: &Node<'_, D>) -> bool {
+pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
+    return_node: &Node<'_, D>,
+) -> bool {
     return_node
         .ancestors()
         .find(|node| {
