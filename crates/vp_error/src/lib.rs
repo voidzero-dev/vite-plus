@@ -146,6 +146,8 @@ impl Error {
             Self::PackageManagerHashMismatch(_)
                 | Self::PackageManagerIntegrityUnavailable(_)
                 | Self::HashMismatch { .. }
+                | Self::InvalidHashFormat(_)
+                | Self::UnsupportedHashAlgorithm(_)
         )
     }
 }
