@@ -15,25 +15,12 @@ pub const INSTALL_RECEIPT: &str = "node_modules/.vp-install-complete";
 // This can never match a frozen install's 32-byte SHA-256 digest.
 const UNLOCKED_INSTALL_RECEIPT: &[u8] = b"unlocked";
 
-/// Publish only complete files, including when an archive read or disk write fails.
-pub(crate) fn write_atomic(
-    target: &AbsolutePath,
-    mut content: impl std::io::Read,
-) -> std::io::Result<()> {
-    let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "File has no parent")
-    })?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    std::io::copy(&mut content, &mut temporary)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(target).map_err(|error| error.error)?;
-    Ok(())
-}
-
 async fn write(target: AbsolutePathBuf, content: Vec<u8>) -> Result<(), Error> {
-    tokio::task::spawn_blocking(move || write_atomic(&target, content.as_slice())).await.map_err(
-        |error| Error::Setup(format!("Failed to write installation lockfile: {error}").into()),
-    )??;
+    tokio::task::spawn_blocking(move || vp_shared::write_atomic(&target, content.as_slice()))
+        .await
+        .map_err(|error| {
+            Error::Setup(format!("Failed to write installation lockfile: {error}").into())
+        })??;
     Ok(())
 }
 
@@ -275,35 +262,6 @@ mod tests {
             },
         )
         .await;
-    }
-
-    #[test]
-    fn failed_writes_preserve_the_previous_file_and_allow_retry() {
-        struct FailedRead;
-        impl std::io::Read for FailedRead {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("interrupted archive"))
-            }
-        }
-
-        for previous in [None, Some(b"previous lock".as_slice())] {
-            let temp = tempfile::tempdir().unwrap();
-            let directory = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-            let target = directory.join(INSTALL_LOCKFILE);
-            if let Some(content) = previous {
-                std::fs::write(&target, content).unwrap();
-            }
-            let partial = Cursor::new(b"partial lock").chain(FailedRead);
-            assert!(write_atomic(&target, partial).is_err());
-            assert_eq!(std::fs::read(&target).ok().as_deref(), previous);
-            // The incomplete temporary file is discarded, never published as the companion.
-            assert_eq!(
-                std::fs::read_dir(&directory).unwrap().count(),
-                usize::from(previous.is_some())
-            );
-            write_atomic(&target, b"complete lock".as_slice()).unwrap();
-            assert_eq!(std::fs::read(target).unwrap(), b"complete lock");
-        }
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ disallowed-methods = [
   { path = "str::replacen", reason = "To avoid memory allocation, use `cow_utils::CowUtils::cow_replacen` instead." },
   { path = "std::env::current_dir", reason = "To get an `AbsolutePathBuf`, Use `vt_path::current_dir` instead." },
   { path = "std::process::ExitStatus::code", reason = "Returns None for signal-terminated processes on Unix. Use `vp_shared::exit_code_from_status` instead." },
+  { path = "tempfile::NamedTempFile::persist", reason = "To replace a file atomically, use `vp_shared::write_atomic`, which also syncs the data before the rename." },
   { path = "std::io::IsTerminal::is_terminal", reason = "Use `vt_powershell::is_stdin_terminal` for stdin, or `vp_shared::is_stdout_terminal` / `vp_shared::is_stderr_terminal`, which memoize the lookup." },
 ]
 

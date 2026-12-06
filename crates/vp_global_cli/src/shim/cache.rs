@@ -5,7 +5,6 @@
 
 use std::{
     collections::HashMap,
-    io::Write,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -82,11 +81,7 @@ impl ResolveCache {
         let Some(parent) = cache_path.parent() else { return };
         std::fs::create_dir_all(parent).ok();
         let Ok(content) = serde_json::to_vec(self) else { return };
-        // Replace the file by rename so a concurrent shim never reads a partial cache.
-        let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else { return };
-        if temp.write_all(&content).is_ok() {
-            temp.persist(cache_path).ok();
-        }
+        vp_shared::write_atomic(cache_path, content.as_slice()).ok();
     }
 
     /// Get a cache entry if valid.

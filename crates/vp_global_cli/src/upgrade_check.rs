@@ -7,7 +7,6 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -97,11 +96,7 @@ fn persist_cache(
 ) -> std::io::Result<()> {
     let cache_path = cache_dir.join(CACHE_FILE_NAME);
     let data = serde_json::to_vec(cache).map_err(std::io::Error::other)?;
-    let mut temp = tempfile::NamedTempFile::new_in(cache_dir.as_path())?;
-    temp.write_all(&data)?;
-    temp.as_file().sync_all()?;
-    temp.persist(cache_path.as_path()).map_err(|error| error.error)?;
-    Ok(())
+    vp_shared::write_atomic(&cache_path, data.as_slice())
 }
 
 fn try_acquire_lock(
