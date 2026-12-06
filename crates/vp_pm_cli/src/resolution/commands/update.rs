@@ -56,7 +56,7 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun < "1.4"))]
     pub(crate) no_optional: bool,
 
-    /// Update lockfile only, don't modify package.json
+    /// Don't update dependency ranges in package.json
     #[arg(long, conflicts_with = "global")]
     pub(crate) no_save: bool,
 

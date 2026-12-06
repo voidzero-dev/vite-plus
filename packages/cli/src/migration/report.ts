@@ -1,3 +1,5 @@
+import type { EsbuildMinifierOption } from './compat/esbuild-minify.ts';
+
 /**
  * A single toolchain dependency version change captured before the
  * existing-Vite+ reconcile mutates the manifest. `from` is the pre-migration
@@ -19,6 +21,9 @@ export interface MigrationReport {
   tsdownImportCount: number;
   wrappedPluginConfigCount: number;
   migratedTaskCacheConfigCount: number;
+  switchedEsbuildMinifierConfigCount: number;
+  switchedEsbuildMinifiers: Array<EsbuildMinifierOption>;
+  addedEsbuildDependency: boolean;
   rewrittenImportFileCount: number;
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
@@ -49,6 +54,9 @@ export function createMigrationReport(): MigrationReport {
     tsdownImportCount: 0,
     wrappedPluginConfigCount: 0,
     migratedTaskCacheConfigCount: 0,
+    switchedEsbuildMinifierConfigCount: 0,
+    switchedEsbuildMinifiers: [],
+    addedEsbuildDependency: false,
     rewrittenImportFileCount: 0,
     preservedUpstreamVitestImportFileCount: 0,
     rewrittenImportErrors: [],
