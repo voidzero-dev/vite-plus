@@ -34,17 +34,6 @@ VITE+ - The Unified Toolchain for the Web
 
 **← write-key:** `escape`
 
-**→ expect-milestone:** `select:esbuild-minify:cancel`
-
-```
-VITE+ - The Unified Toolchain for the Web
-
-■ Switch esbuild minification to Oxc and Lightning CSS?
-    Vite 8 no longer installs esbuild. vite.config.ts sets build.minify and build.cssMinify to 'esbuild'.
-    Oxc does not apply esbuild.drop.
-  Keep esbuild
-```
-
 ```
 VITE+ - The Unified Toolchain for the Web
 

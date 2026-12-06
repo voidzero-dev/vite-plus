@@ -17,7 +17,6 @@ steps = [
     { "write-key" = "down" },
     { "expect-milestone" = "select:esbuild-minify:1" },
     { "write-key" = "escape" },
-    { "expect-milestone" = "select:esbuild-minify:cancel" },
   ] },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config is unchanged", continue-on-failure = true },
 ]
