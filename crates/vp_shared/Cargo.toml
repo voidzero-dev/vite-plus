@@ -12,7 +12,7 @@ rust-version.workspace = true
 # `scoped`/`scoped_async`). Downstream crates enable this through
 # `[dev-dependencies]` so the helpers exist for their test builds but stay out
 # of release binaries.
-test-utils = ["dep:temp-env", "dep:tempfile"]
+test-utils = ["dep:temp-env"]
 
 [dependencies]
 directories = { workspace = true }
@@ -25,7 +25,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 supports-color = "3"
 temp-env = { workspace = true, optional = true, features = ["async_closure"] }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
@@ -45,7 +45,6 @@ webpki-root-certs = { workspace = true }
 [dev-dependencies]
 indicatif = { workspace = true, features = ["in_memory"] }
 serial_test = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # Enables the `test-utils` feature for this crate's own tests and doctests
 # (a package's dev-dependencies are active when it is the tested target).
