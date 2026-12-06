@@ -140,6 +140,18 @@ describe('registerLocalTemplate', () => {
     expect(create.templates).toEqual([ENTRY_B, ENTRY_A]);
   });
 
+  it('registers a generator in a CommonJS vite.config.cjs', async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, 'vite.config.cjs'),
+      "const { defineConfig } = require('vite-plus');\n\nmodule.exports = defineConfig({});\n",
+    );
+
+    await registerLocalTemplate(workspaceRoot, ENTRY_A, true);
+
+    const create = await readCreate();
+    expect(create.templates).toEqual([ENTRY_A]);
+  });
+
   it('does not clobber a pre-existing .vite-plus-create-register.json in the workspace', async () => {
     // The temp file used for the merge must not collide with a user file of a
     // fixed name in the workspace root.
