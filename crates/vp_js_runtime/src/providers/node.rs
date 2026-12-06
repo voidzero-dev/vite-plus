@@ -115,12 +115,41 @@ impl NodeProvider {
         version_req: &str,
         cache_dir: &AbsolutePath,
     ) -> Result<Option<Str>, Error> {
+        let matches = self.matching_installs(version_req, cache_dir).await?;
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let index = self.fetch_version_index().await?;
+        Ok(Self::preferred_install(&matches, &index))
+    }
+
+    /// Like `find_cached_version`, but never fetch the index to determine LTS status.
+    /// A single matching install wins regardless of its LTS status.
+    pub async fn find_cached_version_offline(&self, version_req: &str) -> Option<Str> {
+        crate::runtime::ensure_managed_node_allowed().ok()?;
+        let cache_dir = crate::cache::runtime_root();
+        let matches = self.matching_installs(version_req, &cache_dir).await.ok()?;
+        match matches.as_slice() {
+            [] => None,
+            [version] => Some(version.to_string().into()),
+            _ => {
+                let cache = load_cache(&cache_dir.join("node/index_cache.json")).await?;
+                Self::preferred_install(&matches, &cache.versions)
+            }
+        }
+    }
+
+    async fn matching_installs(
+        &self,
+        version_req: &str,
+        cache_dir: &AbsolutePath,
+    ) -> Result<Vec<Version>, Error> {
         let node_cache = cache_dir.join("node");
 
         // List directories in cache
         let mut entries = match tokio::fs::read_dir(&node_cache).await {
             Ok(entries) => entries,
-            Err(_) => return Ok(None), // Cache dir doesn't exist
+            Err(_) => return Ok(Vec::new()), // Cache dir doesn't exist
         };
 
         let range = Range::parse(version_req)?;
@@ -141,30 +170,24 @@ impl NodeProvider {
             }
         }
 
-        if matching_versions.is_empty() {
-            return Ok(None);
-        }
+        Ok(matching_versions)
+    }
 
-        // Fetch version index to check LTS status
-        let version_index = self.fetch_version_index().await?;
-
-        // Build a set of LTS versions for fast lookup
-        let lts_versions: std::collections::HashSet<String> = version_index
+    fn preferred_install(
+        matching_versions: &[Version],
+        version_index: &[NodeVersionEntry],
+    ) -> Option<Str> {
+        let lts_versions: std::collections::HashSet<&str> = version_index
             .iter()
-            .filter(|e| e.is_lts())
-            .map(|e| e.version.strip_prefix('v').unwrap_or(&e.version).to_string())
+            .filter(|entry| entry.is_lts())
+            .map(|entry| entry.version.strip_prefix('v').unwrap_or(&entry.version))
             .collect();
 
-        // Prefer LTS: find highest LTS cached version first
-        let lts_max =
-            matching_versions.iter().filter(|v| lts_versions.contains(&v.to_string())).max();
-
-        if let Some(version) = lts_max {
-            return Ok(Some(version.to_string().into()));
-        }
-
-        // Fallback to highest non-LTS
-        Ok(matching_versions.into_iter().max().map(|v| v.to_string().into()))
+        // LTS status takes precedence over the version number.
+        matching_versions
+            .iter()
+            .max_by_key(|&version| (lts_versions.contains(version.to_string().as_str()), version))
+            .map(|version| version.to_string().into())
     }
 
     /// Get the archive format for a platform
@@ -1277,6 +1300,34 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         // Invalid versions should return false
         assert!(!NodeProvider::is_exact_version("invalid"));
         assert!(!NodeProvider::is_exact_version(""));
+    }
+
+    #[tokio::test]
+    async fn offline_lookup_uses_only_installed_versions_and_local_lts_metadata() {
+        with_mock_index(|provider| async move {
+            let dir = crate::cache::runtime_root().join("node");
+            let binary = provider.binary_relative_path(Platform::current());
+            for version in ["24.11.0", "25.1.0"] {
+                let path = dir.join(version).join(&binary);
+                tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+                tokio::fs::write(path, "node").await.unwrap();
+            }
+            assert_eq!(provider.find_cached_version_offline("22.x").await, None);
+            assert_eq!(
+                provider.find_cached_version_offline("25.x").await.as_deref(),
+                Some("25.1.0")
+            );
+            // Without the index, we cannot tell which matching version is LTS.
+            assert_eq!(provider.find_cached_version_offline(">=24").await, None);
+            assert!(!dir.join("index_cache.json").as_path().exists());
+
+            provider.fetch_version_index().await.unwrap();
+            assert_eq!(
+                provider.find_cached_version_offline(">=24").await.as_deref(),
+                Some("24.11.0")
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

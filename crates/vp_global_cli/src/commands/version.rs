@@ -10,11 +10,25 @@ use std::{
 };
 
 use serde::Deserialize;
-use vp_pm_cli::{ShimMode, get_package_manager_type_and_version, load_config};
-use vt_path::AbsolutePathBuf;
-use vt_workspace::find_workspace_root;
+use vp_js_runtime::{JsRuntime, JsRuntimeType};
+use vp_pm_cli::{PackageManagerSource, PackageManagerType, get_package_manager_type_and_version};
+use vp_shared::{PrependOptions, ToolPathEnv};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
+use vt_workspace::{WorkspaceRoot, find_workspace_root};
 
-use crate::{commands::env::config::resolve_version, error::Error, help};
+use crate::{
+    commands::{
+        SystemFirstPackageManager,
+        env::{
+            config::{self, ShimMode, VersionResolution, resolve_version},
+            node_version,
+        },
+    },
+    error::Error,
+    help,
+    js_executor::JsExecutor,
+    shim::dispatch,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,24 +158,162 @@ fn format_version(version: Option<String>) -> String {
 }
 
 pub(crate) async fn prefers_system_node() -> bool {
-    load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+    config::load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
 }
 
-async fn get_node_version_info(cwd: &vt_path::AbsolutePath) -> Option<(String, String)> {
-    // Resolving a managed version can fetch the Node.js index even without installing Node.
-    if crate::homebrew::owns_current_exe() && prefers_system_node().await {
-        let (_, version) = crate::commands::env::system_node(cwd).await?;
-        return Some((version, "system".into()));
+/// The Node.js selection shown in the environment table. Package manager
+/// commands can reuse an installed version that satisfies a project range.
+enum SelectedNode {
+    System { node: AbsolutePathBuf, version: String },
+    Managed(VersionResolution),
+    PathFallback(String),
+}
+
+impl SelectedNode {
+    async fn select(cwd: &AbsolutePath, config: Option<&config::Config>) -> Option<Self> {
+        let forbidden = vp_shared::EnvConfig::get().env_forbidden;
+        if forbidden || config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+        {
+            if let Some(node) = dispatch::find_system_tool("node")
+                && let Some(version) = node_version(&node, cwd).await
+            {
+                return Some(Self::System { node, version });
+            }
+            // Resolving a managed version can fetch the Node.js index even without installing Node.
+            if forbidden || crate::homebrew::owns_current_exe() {
+                return None;
+            }
+        }
+        match resolve_version(cwd).await {
+            Ok(resolution) => Some(Self::Managed(resolution)),
+            Err(_) => detect_system_node_version().map(Self::PathFallback),
+        }
     }
 
-    // Try the full managed resolution chain
-    if let Ok(resolution) = resolve_version(cwd).await {
-        return Some((resolution.version, resolution.source));
+    fn display_version(&self) -> String {
+        match self {
+            Self::System { version, .. } | Self::PathFallback(version) => format!("v{version}"),
+            Self::Managed(resolution) => match resolution.source.as_str() {
+                "lts" | "default" | "system" => format!("v{}", resolution.version),
+                source => format!("v{} ({source})", resolution.version),
+            },
+        }
     }
 
-    // Fallback: detect system Node version (with VP_BYPASS to avoid hitting the shim)
-    let version = detect_system_node_version()?;
-    Some((version, "system".to_string()))
+    /// Like `prepend_js_runtime_to_path_env`, move a managed bin directory to the
+    /// front, and keep the position of a system one.
+    fn prepend_bin_dir(&self, path: &mut ToolPathEnv, managed: Option<&JsRuntime>) -> Option<()> {
+        let (bin_dir, dedupe_anywhere) = match (self, managed) {
+            (_, Some(runtime)) => (runtime.get_bin_prefix(), false),
+            (Self::PathFallback(_), None) => return Some(()),
+            (Self::System { node, .. }, None) => (node.parent()?.to_absolute_path_buf(), true),
+            (Self::Managed(resolution), None) => (
+                JsRuntime::managed(JsRuntimeType::Node, &resolution.version).get_bin_prefix(),
+                false,
+            ),
+        };
+        path.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere }).ok()
+    }
+}
+
+async fn get_package_manager_info(
+    cwd: &AbsolutePath,
+    config: Option<&config::Config>,
+    node: Option<&SelectedNode>,
+) -> Option<String> {
+    let (root, _) = find_workspace_root(cwd).ok()?;
+    let (kind, declared, _, source) = get_package_manager_type_and_version(&root, None).ok()?;
+    if let Some(manager) = config.and_then(|config| SystemFirstPackageManager::new(kind, config))
+        && let Some(info) = manager.version_info(cwd, &root, source, node).await
+    {
+        return Some(info);
+    }
+
+    // Only exact versions get a prefix. Keep ranges such as 11.x as declared.
+    let prefix = if js_semver::Version::parse(&declared).is_ok() { "v" } else { "" };
+    Some(format!("{kind} {prefix}{declared}"))
+}
+
+impl SystemFirstPackageManager {
+    async fn version_info(
+        &self,
+        cwd: &AbsolutePath,
+        root: &WorkspaceRoot,
+        source: PackageManagerSource,
+        node: Option<&SelectedNode>,
+    ) -> Option<String> {
+        // npm can come from Node.js itself. An external pnpm may require a specific Node.js.
+        let managed = self.managed_runtime_for_version(cwd, node).await;
+        let executable = self.executable_for_version(node, managed.as_ref())?;
+        let node_version = match node {
+            Some(SelectedNode::System { version, .. }) => Some(version.as_str()),
+            _ => managed.as_ref().map(JsRuntime::version),
+        };
+        let version = vp_pm_cli::system_version_for_project(
+            self.kind,
+            &executable,
+            cwd,
+            root,
+            source,
+            node_version,
+        )?;
+        Some(format!("{} v{version}", self.kind))
+    }
+
+    async fn managed_runtime_for_version(
+        &self,
+        cwd: &AbsolutePath,
+        node: Option<&SelectedNode>,
+    ) -> Option<JsRuntime> {
+        let needs_runtime = match self.kind {
+            PackageManagerType::Pnpm => true,
+            PackageManagerType::Npm => self.outside_vite_plus.is_none(),
+            PackageManagerType::Yarn | PackageManagerType::Bun => false,
+        };
+        if !needs_runtime || matches!(node, Some(SelectedNode::System { .. })) {
+            return None;
+        }
+        if !super::uses_project_runtime(cwd) {
+            return JsExecutor::new(None).cached_cli_runtime().await;
+        }
+        let SelectedNode::Managed(resolution) = node? else { return None };
+        // The Node.js row resolves ranges against the release index. Install first
+        // reuses a matching local runtime, which can change whether pnpm starts.
+        if resolution.is_range
+            && let Some(root) = &resolution.project_root
+            && let Some(runtime) = JsExecutor::cached_runtime_for_project(root).await
+        {
+            return Some(runtime);
+        }
+        Some(JsRuntime::managed(JsRuntimeType::Node, &resolution.version))
+    }
+
+    fn executable_for_version(
+        &self,
+        node: Option<&SelectedNode>,
+        managed: Option<&JsRuntime>,
+    ) -> Option<AbsolutePathBuf> {
+        if let Some(executable) = &self.outside_vite_plus {
+            return Some(executable.clone());
+        }
+        if self.kind == PackageManagerType::Npm
+            && !matches!(node, Some(SelectedNode::System { .. }))
+        {
+            // Install obtains the selected runtime before looking up npm. Searching
+            // the rest of PATH on a cold cache could pick a parent's managed npm.
+            let runtime = managed?;
+            if !runtime.get_binary_path().as_path().is_file() {
+                return None;
+            }
+            let path = std::env::join_paths([runtime.get_bin_prefix().as_path()]).ok()?;
+            return dispatch::find_system_tool_on_path(&self.kind.to_string(), &path);
+        }
+        let mut path = ToolPathEnv::from_env();
+        if let Some(node) = node {
+            node.prepend_bin_dir(&mut path, managed)?;
+        }
+        dispatch::find_system_tool_on_path(&self.kind.to_string(), path.path())
+    }
 }
 
 fn detect_system_node_version() -> Option<String> {
@@ -170,15 +322,7 @@ fn detect_system_node_version() -> Option<String> {
         .env(vp_shared::env_vars::VP_BYPASS, "1")
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version = String::from_utf8(output.stdout).ok()?;
-    let version = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    if version.is_empty() {
-        return None;
-    }
-    Some(version.to_string())
+    super::env::parse_node_version(&output)
 }
 
 /// Execute the `--version` command.
@@ -207,29 +351,14 @@ pub async fn execute(cwd: AbsolutePathBuf) -> Result<ExitStatus, Error> {
     print_stdout("\n");
 
     // Environment info
-    let package_manager_info = find_workspace_root(&cwd)
-        .ok()
-        .and_then(|(root, _)| {
-            get_package_manager_type_and_version(&root, None)
-                .ok()
-                // a devEngines range (e.g. "^11.0.0") has no meaningful "v" prefix
-                .map(|(pm, v, _, _)| {
-                    if v.starts_with(|c: char| c.is_ascii_digit()) {
-                        format!("{pm} v{v}")
-                    } else {
-                        format!("{pm} {v}")
-                    }
-                })
-        })
+    let config = config::load_config().await.ok();
+    let node = SelectedNode::select(&cwd, config.as_ref()).await;
+    let package_manager_info = get_package_manager_info(&cwd, config.as_ref(), node.as_ref())
+        .await
         .unwrap_or(NOT_FOUND.to_string());
 
-    let node_info = get_node_version_info(&cwd)
-        .await
-        .map(|(v, s)| match s.as_str() {
-            "lts" | "default" | "system" => format!("v{v}"),
-            _ => format!("v{v} ({s})"),
-        })
-        .unwrap_or(NOT_FOUND.to_string());
+    let node_info =
+        node.as_ref().map(SelectedNode::display_version).unwrap_or(NOT_FOUND.to_string());
 
     let env_rows = [("Package manager", package_manager_info), ("Node.js", node_info)];
 
@@ -259,7 +388,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_version_keeps_managed_resolution_in_system_first_mode() {
+    async fn system_first_without_system_node_keeps_managed_resolution() {
         use vp_pm_cli::{Config, ShimMode, save_config};
         use vp_shared::{EnvConfig, env_vars};
 
@@ -273,8 +402,8 @@ mod tests {
             |env| async move {
                 let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };
                 save_config(&config).await.unwrap();
-                let (version, _) = super::get_node_version_info(&env.dirs.data).await.unwrap();
-                assert_eq!(version, "24.0.0");
+                let node = super::SelectedNode::select(&env.dirs.data, Some(&config)).await;
+                assert_eq!(node.unwrap().display_version(), "v24.0.0 (VP_NODE_VERSION)");
             },
         )
         .await;

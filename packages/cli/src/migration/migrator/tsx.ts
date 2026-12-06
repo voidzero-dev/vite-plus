@@ -15,7 +15,11 @@ import { errorCode } from '../../utils/error.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { SCRIPT_EXTENSIONS, WATCH_OPTIONS_WITH_VALUE } from '../../vpx-script.ts';
-import type { ScriptRunnerCommandRewrite, ScriptRunnerMigration } from '../migrator.ts';
+import type {
+  ScriptRunnerCommandRewrite,
+  ScriptRunnerDetectionOptions,
+  ScriptRunnerMigration,
+} from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
@@ -161,8 +165,9 @@ export function rewriteTsxCommand(command: string, cwd?: string): TsxCommandRewr
 export function detectTsxProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  options?: ScriptRunnerDetectionOptions,
 ): boolean {
-  return detectScriptRunnerProject(TSX_RUNNER, rootDir, packages);
+  return detectScriptRunnerProject(TSX_RUNNER, rootDir, packages, options);
 }
 
 export function migrateTsxToVpx(

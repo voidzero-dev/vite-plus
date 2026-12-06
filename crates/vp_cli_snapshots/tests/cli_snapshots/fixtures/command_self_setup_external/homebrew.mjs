@@ -743,6 +743,22 @@ try {
   const version = await run(publicVp, ['--version'], withoutNode);
   assert.match(version.stdout, /vp v\d+\./);
   assert.match(version.stdout, /Node\.js\s+Not found/);
+
+  // A parent command can leave a managed runtime first on PATH.
+  const managedBin = path.join(withoutNode.VP_HOME, 'js_runtime/node', runtimeNode, 'bin');
+  fs.mkdirSync(managedBin, { recursive: true });
+  fs.writeFileSync(
+    path.join(managedBin, 'node'),
+    `#!/bin/sh\n: > "$VP_HOME/node-ran"\necho v${runtimeNode}\n`,
+    { mode: 0o755 },
+  );
+  const forbidden = await run(publicVp, ['--version'], {
+    ...withoutNode,
+    VP_ENV_FORBIDDEN: '1',
+    PATH: [managedBin, withoutNode.PATH].join(path.delimiter),
+  });
+  assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'node-ran')));
+  assert.match(forbidden.stdout, /Node\.js\s+Not found/);
   assert.deepEqual(requests, []);
   assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'cli-packages')));
 

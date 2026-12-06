@@ -1,0 +1,13 @@
+[[case]]
+name = "command_logs_omit_args_global"
+vp = "global"
+comment = "Debug logs from package manager runs, shims, and delegation keep argument values out while commands still receive them."
+skip-platforms = ["windows"]
+steps = [["node", "verify.mjs", "global"]]
+
+[[case]]
+name = "command_logs_omit_args_local"
+vp = "local"
+comment = "The local CLI's main span keeps argument values out while the command still receives them."
+skip-platforms = ["windows"]
+steps = [["node", "verify.mjs", "local"]]
