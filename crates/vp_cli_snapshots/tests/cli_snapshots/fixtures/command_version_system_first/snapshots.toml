@@ -22,3 +22,10 @@ steps = [
   { argv = ["node", "version-environment.cjs", "pinned"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "pnpm switches to the version that packageManager pins, so that pin is reported." },
   { argv = ["vp", "install"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${VP_HOME}/bin${PATH_SEPARATOR}${PATH}"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Commands run that system pnpm." },
 ]
+
+[[case]]
+name = "command_version_env_forbidden"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "With managed mode saved, VP_ENV_FORBIDDEN=1 allows only a system Node.js first on PATH when reporting the version."
+steps = [["node", "version-forbidden.cjs"]]

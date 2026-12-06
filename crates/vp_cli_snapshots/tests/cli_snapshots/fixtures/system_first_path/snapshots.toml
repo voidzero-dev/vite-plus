@@ -20,6 +20,13 @@ prewarm-package-managers = false
 steps = [["node", "verify.mjs", "system-npm"]]
 
 [[case]]
+name = "managed_npm_matches_install_in_subdirectory"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "managed-npm-subdir"]]
+
+[[case]]
 name = "other_managed_npm_keeps_selected_node_first"
 vp = "global"
 skip-platforms = ["windows"]

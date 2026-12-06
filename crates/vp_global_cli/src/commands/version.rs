@@ -10,7 +10,8 @@ use std::{
 };
 
 use serde::Deserialize;
-use vp_pm_cli::get_package_manager_type_and_version;
+use vp_js_runtime::{JsRuntime, JsRuntimeType};
+use vp_pm_cli::{PackageManagerType, get_package_manager_type_and_version};
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::find_workspace_root;
@@ -25,6 +26,7 @@ use crate::{
     },
     error::Error,
     help,
+    js_executor::JsExecutor,
 };
 
 #[derive(Debug, Deserialize)]
@@ -168,21 +170,21 @@ enum SelectedNode {
 
 impl SelectedNode {
     async fn select(cwd: &AbsolutePath, config: Option<&config::Config>) -> Option<Self> {
-        if config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst) {
+        let forbidden = vp_shared::EnvConfig::get().env_forbidden;
+        if forbidden || config.is_some_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
+        {
             if let Some(node) = crate::shim::dispatch::find_system_tool("node")
                 && let Some(version) = node_version(&node, cwd).await
             {
                 return Some(Self::System { node, version });
             }
             // Resolving a managed version can fetch the Node.js index even without installing Node.
-            if crate::homebrew::owns_current_exe() {
+            if forbidden || crate::homebrew::owns_current_exe() {
                 return None;
             }
         }
         match resolve_version(cwd).await {
             Ok(resolution) => Some(Self::Managed(resolution)),
-            // A bare PATH probe can run a managed binary rejected by find_system_tool.
-            Err(_) if vp_shared::EnvConfig::get().env_forbidden => None,
             Err(_) => detect_system_node_version().map(Self::PathFallback),
         }
     }
@@ -204,11 +206,7 @@ impl SelectedNode {
             Self::PathFallback(_) => return Some(()),
             Self::System { node, .. } => (node.parent()?.to_absolute_path_buf(), true),
             Self::Managed(resolution) => (
-                vp_js_runtime::JsRuntime::managed(
-                    vp_js_runtime::JsRuntimeType::Node,
-                    &resolution.version,
-                )
-                .get_bin_prefix(),
+                JsRuntime::managed(JsRuntimeType::Node, &resolution.version).get_bin_prefix(),
                 false,
             ),
         };
@@ -216,7 +214,7 @@ impl SelectedNode {
     }
 }
 
-fn get_package_manager_info(
+async fn get_package_manager_info(
     cwd: &AbsolutePath,
     config: Option<&config::Config>,
     node: Option<&SelectedNode>,
@@ -226,7 +224,7 @@ fn get_package_manager_info(
         get_package_manager_type_and_version(&root, None).ok()?;
     if let Some(system_first) =
         config.and_then(|config| SystemFirstPackageManager::new(package_manager, config))
-        && let Some(executable) = system_first.executable_for_version(node)
+        && let Some(executable) = system_first.executable_for_version(cwd, node).await
         && let Some(version) =
             vp_pm_cli::system_version_for_project(package_manager, &executable, cwd, &root, source)
     {
@@ -241,7 +239,31 @@ fn get_package_manager_info(
 }
 
 impl SystemFirstPackageManager {
-    fn executable_for_version(&self, node: Option<&SelectedNode>) -> Option<AbsolutePathBuf> {
+    async fn executable_for_version(
+        &self,
+        cwd: &AbsolutePath,
+        node: Option<&SelectedNode>,
+    ) -> Option<AbsolutePathBuf> {
+        if let Some(executable) = &self.outside_vite_plus {
+            return Some(executable.clone());
+        }
+        if self.kind() == PackageManagerType::Npm
+            && !matches!(node, Some(SelectedNode::System { .. }))
+        {
+            // Install obtains the selected runtime before looking up npm. Searching
+            // the rest of PATH on a cold cache could pick a parent's managed npm.
+            let runtime = if super::uses_project_runtime(cwd) {
+                let SelectedNode::Managed(resolution) = node? else { return None };
+                JsRuntime::managed(JsRuntimeType::Node, &resolution.version)
+            } else {
+                JsExecutor::new(None).cached_cli_runtime().await?
+            };
+            if !runtime.get_binary_path().as_path().is_file() {
+                return None;
+            }
+            let path = std::env::join_paths([runtime.get_bin_prefix().as_path()]).ok()?;
+            return self.executable(&path);
+        }
         let mut path = ToolPathEnv::from_env();
         if let Some(node) = node {
             node.prepend_bin_dir(&mut path)?;
@@ -296,6 +318,7 @@ pub async fn execute(cwd: AbsolutePathBuf) -> Result<ExitStatus, Error> {
     let config = config::load_config().await.ok();
     let node = SelectedNode::select(&cwd, config.as_ref()).await;
     let package_manager_info = get_package_manager_info(&cwd, config.as_ref(), node.as_ref())
+        .await
         .unwrap_or(NOT_FOUND.to_string());
 
     let node_info =

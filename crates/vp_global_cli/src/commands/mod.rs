@@ -154,6 +154,12 @@ impl SystemFirstPackageManager {
     }
 }
 
+/// Package manager commands use the CLI runtime outside a package directory,
+/// even when a parent directory declares a project runtime.
+fn uses_project_runtime(cwd: &AbsolutePath) -> bool {
+    cwd.join("package.json").as_path().exists()
+}
+
 /// Select the configured JS runtime and prepend its bin directory to PATH.
 /// This should be called before executing any package manager command.
 ///
@@ -181,9 +187,7 @@ pub async fn prepend_js_runtime_to_path_env(project_path: &AbsolutePath) -> Resu
         (bin_dir.to_absolute_path_buf(), true)
     } else {
         // The else branch selects a managed runtime: a system-first system Node is handled above.
-        // Use project runtime if package.json exists, otherwise use CLI runtime
-        let package_json_path = project_path.join("package.json");
-        let runtime = if package_json_path.as_path().exists() {
+        let runtime = if uses_project_runtime(project_path) {
             executor.ensure_project_runtime(project_path).await?
         } else {
             executor.ensure_cli_runtime().await?

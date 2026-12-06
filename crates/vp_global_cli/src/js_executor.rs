@@ -164,6 +164,16 @@ impl JsExecutor {
             .ok_or(Error::JsScriptsDirNotFound)
     }
 
+    /// Identify the CLI's installed runtime without fetching Node.js or its index.
+    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+        let cli_dir = self.get_cli_package_dir().ok()?;
+        let selected = config::resolve_project_version_source(&cli_dir, false).await.ok()??;
+        let version = vp_js_runtime::NodeProvider::new()
+            .find_cached_version_offline(&selected.version)
+            .await?;
+        Some(JsRuntime::managed(JsRuntimeType::Node, &version))
+    }
+
     /// Ensure the CLI runtime is downloaded and cached.
     ///
     /// Uses the CLI's package.json `devEngines.runtime` configuration
