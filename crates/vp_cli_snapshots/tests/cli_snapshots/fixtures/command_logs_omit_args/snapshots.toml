@@ -1,0 +1,6 @@
+[[case]]
+name = "command_logs_omit_args"
+vp = ["local", "global"]
+comment = "Debug logs keep argument values out while commands still receive them."
+skip-platforms = ["windows"]
+steps = [["node", "verify.mjs"]]
