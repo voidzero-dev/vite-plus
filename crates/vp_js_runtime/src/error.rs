@@ -45,6 +45,19 @@ pub enum Error {
     #[error("PGP signature verification failed for {file}: {reason}")]
     SignatureVerificationFailed { file: Str, reason: Str },
 
+    /// Neither the clearsigned SHASUMS file nor the plain SHASUMS file with
+    /// its detached signature could be downloaded. `failures` holds one
+    /// indented `<file>: <cause>` line for each failed download.
+    #[error(
+        "Could not download a signed checksum file for Node.js v{version}:{failures}\n\
+         Allow these files in your proxy or firewall rules, or set {mirror} to a trusted mirror.\n\
+         {skip}=1 skips signature verification and disables the authenticity check.\n\
+         See https://viteplus.dev/guide/env#node-js-signature-verification",
+        mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR,
+        skip = vp_shared::env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY
+    )]
+    SignedShasumsUnavailable { version: Str, failures: Str },
+
     /// Failed to parse version index
     #[error("Failed to parse version index: {reason}")]
     VersionIndexParseFailed { reason: Str },

@@ -332,6 +332,8 @@ For firewall rules, see [Network Hosts](/guide/global-cli#network-hosts).
 
 When installing Node.js from the official `nodejs.org` distribution, Vite+ downloads the PGP-signed `SHASUMS256.txt.asc` and verifies it against the bundled Node.js release keys before trusting any checksum. This protects against a tampered `SHASUMS256.txt` paired with a matching malicious archive. The SHA-256 checksum of the downloaded archive is always verified afterward.
 
+If the `SHASUMS256.txt.asc` download fails, for example because a proxy blocks it, Vite+ downloads `SHASUMS256.txt` and its detached signature `SHASUMS256.txt.sig` from the same release directory and verifies them with the same keys. If neither signed file downloads, the install stops and lists each failed file with its HTTP status or network error. Allow these files in your proxy rules, or set `VP_NODE_DIST_MIRROR` to a trusted mirror. An invalid signature stops the install at once: Vite+ does not try the other file and does not fall back to checksum-only verification.
+
 Custom mirrors (`VP_NODE_DIST_MIRROR`) that publish only the plain `SHASUMS256.txt` fall back to checksum-only verification. A mirror that does publish a `.asc` still has its signature verified, and an invalid signature is a hard error.
 
 If a future keyring or certificate issue blocks downloads, set `VP_NODE_SKIP_SIGNATURE_VERIFY` to temporarily bypass PGP verification. The SHA-256 checksum is still verified, and Vite+ prints a warning when the signature check is skipped:
