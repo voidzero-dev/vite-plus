@@ -667,6 +667,7 @@ impl JsRuntimeProvider for NodeProvider {
         #[cfg(not(target_env = "musl"))]
         let signature = Some(ShasumsSignature {
             url: vt_str::format!("{base_url}/v{version}/SHASUMS256.txt.asc"),
+            detached_url: vt_str::format!("{base_url}/v{version}/SHASUMS256.txt.sig"),
             // Require the signature based on the resolved host: official
             // nodejs.org always ships it (including when VP_NODE_DIST_MIRROR
             // points back at nodejs.org). A custom mirror (e.g. an internal
@@ -816,6 +817,10 @@ mod tests {
                 assert_eq!(url, "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt");
                 let signature = signature.as_ref().expect("official builds are signature-verified");
                 assert_eq!(signature.url, "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt.asc");
+                assert_eq!(
+                    signature.detached_url,
+                    "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt.sig"
+                );
                 assert!(signature.required, "official builds must require signature verification");
             } else {
                 panic!("Expected ShasumsFile verification");
