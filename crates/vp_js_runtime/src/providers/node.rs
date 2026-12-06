@@ -62,7 +62,7 @@ pub enum LtsInfo {
 }
 
 /// Cached version index with expiration
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 struct VersionIndexCache {
     /// Unix timestamp when cache expires
     expires_at: u64,
@@ -279,12 +279,10 @@ impl NodeProvider {
             tracing::debug!("Server returned 304 Not Modified, refreshing cache TTL");
             let new_cache = VersionIndexCache {
                 expires_at: calculate_expires_at(response.max_age),
-                etag: cache.etag.clone(),
-                source: cache.source.clone(),
-                versions: cache.versions.clone(),
+                ..cache.clone()
             };
             save_cache(cache_path, &new_cache).await;
-            return Ok(cache.versions.clone());
+            return Ok(new_cache.versions);
         }
 
         // Got new data
@@ -1415,19 +1413,25 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         };
 
         assert_eq!(resolve_with(first.base_url()).await, "24.11.0");
-        // The fresh cache from the first mirror must not answer for the second one.
         assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
         first_index.assert_hits_async(1).await;
         second_index.assert_hits_async(1).await;
+    }
 
-        // A cache that does not record its mirror is fetched again.
-        let cache_path = vp_home.path().join("js_runtime/node/index_cache.json");
-        let mut legacy: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
-        legacy.as_object_mut().unwrap().remove("source");
-        std::fs::write(&cache_path, legacy.to_string()).unwrap();
-        assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
-        second_index.assert_hits_async(2).await;
+    #[tokio::test]
+    async fn version_index_cache_without_source_is_refetched() {
+        with_mock_index(|provider| async move {
+            let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+            tokio::fs::create_dir_all(cache_path.parent().unwrap()).await.unwrap();
+            let legacy = serde_json::json!({
+                "expires_at": u64::MAX,
+                "versions": [{ "version": "v20.17.0", "lts": "Iron" }],
+            });
+            tokio::fs::write(&cache_path, legacy.to_string()).await.unwrap();
+
+            assert_eq!(provider.resolve_version("*").await.unwrap(), "24.11.0");
+        })
+        .await;
     }
 
     #[tokio::test]
