@@ -42,8 +42,8 @@ use vp_shared::{exit_code_from_status, output};
 
 pub use crate::cli::try_parse_args_from;
 use crate::cli::{
-    RenderOptions, command_for_completion, raw_subcommand, run_command, run_command_with_options,
-    try_parse_args_from_with_options,
+    RenderOptions, command_for_completion, command_for_completion_without_tasks, raw_subcommand,
+    run_command, run_command_with_options, try_parse_args_from_with_options,
 };
 
 /// Parse a leading `-C <dir>` / `-C=<dir>` / `-C<dir>` at the start of the
@@ -455,10 +455,10 @@ async fn run() -> ExitCode {
     }
     let completion_cwd = vt_path::current_dir().ok();
     if CompleteEnv::with_factory(|| {
-        let root = command_for_completion();
         if !completion_directory_valid {
-            return root;
+            return command_for_completion_without_tasks();
         }
+        let root = command_for_completion();
         let Some(words) = &completion_words else {
             return root;
         };
