@@ -37,10 +37,26 @@ use crate::{
     error::Error,
 };
 
+/// Run `path --version` and return the version without a `v` prefix.
+pub(crate) async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
+    let output =
+        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
+}
+
 /// Probe the executable in the directory where it will run. External version
 /// managers can select a different Node.js for each working directory.
 pub(crate) async fn system_node(cwd: &AbsolutePath) -> Option<(AbsolutePathBuf, String)> {
     let node = crate::shim::dispatch::find_tool_outside_vite_plus("node")?;
+    let version = node_version(&node, cwd).await?;
+    Some((node, version))
+}
+
+/// Run `node --version` in `cwd` and return the version without a `v` prefix.
+pub(crate) async fn node_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Option<String> {
     let output = tokio::process::Command::new(node.as_path())
         .current_dir(cwd.as_path())
         .arg("--version")
@@ -48,9 +64,13 @@ pub(crate) async fn system_node(cwd: &AbsolutePath) -> Option<(AbsolutePathBuf, 
         .output()
         .await
         .ok()?;
+    parse_node_version(&output)
+}
+
+pub(super) fn parse_node_version(output: &std::process::Output) -> Option<String> {
     let version = std::str::from_utf8(&output.stdout).ok()?.trim();
     let version = version.strip_prefix('v').unwrap_or(version);
-    (output.status.success() && !version.is_empty()).then(|| (node, version.to_owned()))
+    (output.status.success() && !version.is_empty()).then(|| version.to_owned())
 }
 
 fn management_component(scope: EnvScope) -> String {
