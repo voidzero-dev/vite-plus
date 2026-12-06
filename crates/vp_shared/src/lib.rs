@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_types)]
 
 mod args;
+mod atomic_file;
 mod dirs;
 mod documentation;
 mod env_config;
@@ -26,6 +27,7 @@ mod tls;
 mod tracing;
 
 pub use args::restore_leading_arg_separator;
+pub use atomic_file::{replace_file, replace_file_durably};
 pub use dirs::{
     SHIM_POINTER_EXTENSION, SHIM_POINTER_HEADER, VP_BINARY_NAME, VpDirEnvError, VpDirs,
     VpDirsLayout, is_windows_trampoline, shim_pointer_file_name, validate_vp_dir_env,
@@ -34,8 +36,8 @@ pub use documentation::documentation_url;
 pub use env_config::{EnvConfig, ManagerPreference};
 pub use error::format_error_chain;
 pub use http::{
-    HttpClientError, download_timeout, redact_url_credentials, request_timeout,
-    set_user_agent_version, shared_http_client, shared_http_client_without_redirects,
+    HttpClientError, RedactedUrl, download_timeout, request_timeout, set_user_agent_version,
+    shared_http_client, shared_http_client_without_redirects,
 };
 #[cfg(unix)]
 pub use interactivity::is_background_job;

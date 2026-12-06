@@ -83,7 +83,7 @@ pub async fn extract_platform_package(
                 && relative == Path::new(lockfile::INSTALL_LOCKFILE)
                 && entry.header().entry_type().is_file()
             {
-                lockfile::write_atomic(
+                vp_shared::replace_file_durably(
                     &bin_dir_clone.join(lockfile::INSTALL_LOCKFILE),
                     &mut entry,
                 )?;
