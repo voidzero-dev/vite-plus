@@ -9,6 +9,7 @@ import {
   itemsSensitiveByDefault,
   markItemsPublic,
   modeMismatchWarning,
+  hasExamplePlaceholder,
   removeExamplePlaceholder,
   RUNTIME_ENV_KEYS,
   servesClientApp,
@@ -151,6 +152,22 @@ DB_PASSWORD=
 EXAMPLE_ITEM="real value"
 `;
     expect(removeExamplePlaceholder(schema)).toBe(schema);
+  });
+});
+
+describe('hasExamplePlaceholder', () => {
+  it('finds the unchanged item that varlock init writes', () => {
+    expect(hasExamplePlaceholder(INIT_SCHEMA_FROM_EXAMPLE)).toBe(true);
+    expect(hasExamplePlaceholder(removeExamplePlaceholder(INIT_SCHEMA_FROM_EXAMPLE))).toBe(false);
+  });
+
+  it('ignores an item that the user changed', () => {
+    expect(
+      hasExamplePlaceholder(`# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
+# @required @sensitive
+EXAMPLE_ITEM="real value"
+`),
+    ).toBe(false);
   });
 });
 

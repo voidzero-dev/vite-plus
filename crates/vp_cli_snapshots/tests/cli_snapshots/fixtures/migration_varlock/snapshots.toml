@@ -37,3 +37,30 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "--full migrates the varlock setup", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "varlockVitePlugin() is gone", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_varlock_conditional"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig(({ mode }) => ({\n  plugins:\n    mode === 'production'\n      ? [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })]\n      : [varlockVitePlugin()],\n}));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "moving resolved-env to dotenv would apply it to every mode, so both calls stay, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the calls stay under their condition", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_plain_export"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\n\nexport default {\n  plugins: [varlockVitePlugin()],\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Vite+ adds its integration only through defineConfig, so the call stays, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_auto_load"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { ENV } from 'varlock/env';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n  server: { port: ENV.PORT },\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config reads ENV, so varlock/auto-load takes the place of the integration import", continue-on-failure = true },
+]
