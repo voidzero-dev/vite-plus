@@ -514,14 +514,9 @@ fn pnpm_policy_override(root: &WorkspaceRoot) -> Option<OnFail> {
         return Some(policy);
     }
 
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Settings {
-        pm_on_fail: Option<Str>,
-    }
+    // Reuses the parse from workspace member lookup when there was one.
     let WorkspaceFile::PnpmWorkspaceYaml(file) = &root.workspace_file else { return None };
-    let settings = serde_norway::from_slice::<Settings>(file.content()).ok()?;
-    OnFail::parse(settings.pm_on_fail.as_deref()?)
+    OnFail::parse(file.pm_on_fail().ok()??)
 }
 
 fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
@@ -2687,6 +2682,55 @@ mod tests {
                 )
             });
             assert_eq!(reported, expected, "{manifest}, {workspace}");
+        }
+    }
+
+    #[test]
+    fn pnpm_version_reporting_reads_workspace_policy_from_member_package() {
+        const LAUNCHER: Option<Version> = Some(Version::new(11, 29, 0));
+        const PROJECT: Option<Version> = None;
+
+        let project = create_temp_dir();
+        let root_dir = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let member = root_dir.join("packages/app");
+        fs::create_dir_all(&member).unwrap();
+        create_package_json(&member, r#"{"name":"app"}"#);
+        create_package_json(
+            &root_dir,
+            r#"{"devEngines":{"packageManager":{"name":"pnpm","version":"11.22.0","onFail":"warn"}}}"#,
+        );
+        let dir = root_dir.join("node_modules/pnpm");
+        fs::create_dir_all(&dir).unwrap();
+        create_package_json(&dir, r#"{"name":"pnpm","version":"11.29.0"}"#);
+        let executable = dir.join("pnpm");
+        fs::write(&executable, "").unwrap();
+
+        for (workspace, env_policy, expected) in [
+            ("", None, LAUNCHER),
+            ("pmOnFail: error", None, PROJECT),
+            ("pmOnFail: ignore", Some("error"), PROJECT),
+            ("pmOnFail: error", Some("ignore"), LAUNCHER),
+        ] {
+            create_pnpm_workspace_yaml(
+                &root_dir,
+                &format!("packages:\n  - packages/*\n{workspace}\n"),
+            );
+            let (root, cwd) = find_workspace_root(&member).unwrap();
+            assert_eq!(&*root.path, &*root_dir, "{workspace}");
+            assert_eq!(cwd.as_str(), "packages/app", "{workspace}");
+            let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
+            let env = [("PNPM_CONFIG_PM_ON_FAIL", env_policy), ("pnpm_config_pm_on_fail", None)];
+            let reported = EnvConfig::with_vars(env, |_| {
+                system_version_for_project(
+                    client,
+                    &executable,
+                    &member,
+                    &root,
+                    source,
+                    Some("24.23.0"),
+                )
+            });
+            assert_eq!(reported, expected, "{workspace}, PNPM_CONFIG_PM_ON_FAIL={env_policy:?}");
         }
     }
 
