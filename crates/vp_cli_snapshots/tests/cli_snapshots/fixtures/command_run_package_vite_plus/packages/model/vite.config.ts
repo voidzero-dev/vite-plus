@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+
 import { BuildEnvironment, defineConfig, isRunnableDevEnvironment } from 'vite-plus';
 
 // These Vite classes come from this package's vite-plus instance. A command that
@@ -14,6 +16,7 @@ export default defineConfig({
         if (this.environment.mode === 'build') {
           const build = this.environment instanceof BuildEnvironment;
           console.log(`Build uses this package's Vite: ${build}`);
+          writeFileSync('node-major.txt', `node ${process.versions.node.split('.')[0]}`);
         }
       },
     },

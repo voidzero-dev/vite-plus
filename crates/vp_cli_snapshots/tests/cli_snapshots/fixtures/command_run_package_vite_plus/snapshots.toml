@@ -7,7 +7,7 @@ The workspace root keeps TypeScript 6 while the model package declares TypeScrip
 so pnpm installs a separate vite-plus instance for the package. `vp run` from the root
 runs the package's built-ins with that instance: its Vite matches the one the package's
 config imports, and `vp pack` loads its compiler for tsgo declarations. Each built-in
-keeps its cache config, so its second run replays.
+keeps its cache config, so its second run replays, also in another checkout path.
 """
 steps = [
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
@@ -21,6 +21,11 @@ steps = [
   ["vp", "run", "--cache", "--filter", "model", "pack"],
   ["vp", "run", "--cache", "--filter", "model", "pack"],
   ["vpt", "print-file", "packages/model/dist/index.d.mts"],
+  { argv = ["node", "copy-checkout.mjs", "sources"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], cwd = "checkout-2", snapshot = false },
+  { argv = ["node", "copy-checkout.mjs", "cache"], snapshot = false },
+  { argv = ["vp", "run", "--cache", "--filter", "model", "build"], cwd = "checkout-2", comment = "the cache key names no checkout path: the package's own vp runs the build" },
+  { argv = ["vp", "run", "--cache", "build:model"], cwd = "checkout-2", comment = "the root's script names the package's CLI entry relative to the root" },
 ]
 
 [[case]]
@@ -29,12 +34,43 @@ vp = ["local", "global"]
 local-registry = true
 comment = """
 The root declares no vite-plus, so its tasks find no `node_modules/.bin/vp`, and the `vp`
-on PATH is the CLI that runs the case. A root script `vp -C packages/model build` still
-builds with the package's instance: the global CLI resolves that instance itself, and the
-local CLI's package bin belongs to another installation, so the package's CLI runs instead.
+on PATH is the CLI that runs the case. A root script `vp -C packages/model build` or
+`cd packages/model && vp build` still builds with the package's instance. The global CLI
+resolves that instance itself and selects the package's Node.js 24 over the root's 22.
+The local CLI's package bin belongs to another installation, so the package's CLI runs
+instead, with the Node.js that runs `vp run`.
 """
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"typescript":"6.0.3"}'], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vpt", "write-file", ".node-version", "22.23.4"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/model/.node-version", "24.22.1"], snapshot = false },
   ["vp", "run", "build:model"],
+  ["vpt", "print-file", "packages/model/node-major.txt"],
+  { argv = ["vp", "run", "build:model:cd"], comment = "`cd` keeps the root's PATH" },
+  ["vpt", "print-file", "packages/model/node-major.txt"],
+]
+
+[[case]]
+name = "command_run_package_vite_plus_external_launcher"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+comment = """
+A standalone `vp` outside VP_HOME, as a CI job downloads it, installs a managed copy on
+first start and runs that copy on later starts. With the standalone `vp` first on PATH,
+a root script `vp -C packages/model build` still runs the global CLI, which selects the
+package's Node.js 24 over the root's 22.
+"""
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"typescript":"6.0.3"}'], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vpt", "write-file", ".node-version", "22.23.4"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/model/.node-version", "24.22.1"], snapshot = false },
+  { argv = ["node", "external-launcher.mjs", "copy"], snapshot = false },
+  { argv = ["./launcher/vp", "--help"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_SKIP_DEPS_INSTALL", "1"], ["VP_VERSION", "launcher-test"], ["VP_SELF_SETUP_NO_MODIFY_PATH", "1"], ["VP_NODE_MANAGER", "yes"]], comment = "First start installs the managed copy", snapshot = false },
+  { argv = ["node", "external-launcher.mjs", "link"], snapshot = false },
+  ["vpt", "stat-file", "home/launcher-test/bin/.vp-setup-complete", "--assert", "file"],
+  { argv = ["./launcher/vp", "run", "build:model"], envs = [["VP_HOME", "${workspace}/home"], ["VP_SKIP_DEPS_INSTALL", "1"], ["VP_VERSION", "launcher-test"], ["PATH", "${workspace}/launcher${PATH_SEPARATOR}${PATH}"]] },
+  ["vpt", "print-file", "packages/model/node-major.txt"],
 ]

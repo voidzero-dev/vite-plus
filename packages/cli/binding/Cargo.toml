@@ -18,6 +18,7 @@ clap = { workspace = true, features = ["derive"] }
 cow-utils = { workspace = true }
 rustc-hash = { workspace = true }
 same-file = { workspace = true }
+pathdiff = { workspace = true }
 napi = { workspace = true }
 napi-derive = { workspace = true }
 petgraph = { workspace = true }
@@ -48,6 +49,7 @@ oxc-node = { workspace = true, optional = true }
 napi-build = { workspace = true }
 
 [dev-dependencies]
+dunce = { workspace = true }
 flate2 = { workspace = true }
 httpmock = { workspace = true }
 pretty_assertions = { workspace = true }

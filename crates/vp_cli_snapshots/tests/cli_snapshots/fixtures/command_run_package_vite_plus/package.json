@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:model": "vp -C packages/model build"
+    "build:model": "vp -C packages/model build",
+    "build:model:cd": "cd packages/model && vp build"
   },
   "devDependencies": {
     "typescript": "6.0.3",

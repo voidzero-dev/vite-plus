@@ -39,7 +39,7 @@ pub(crate) async fn complete_from_existing_install() -> Option<ExitCode> {
     if real_installed == binary || !real_installed.parent()?.join(SELF_SETUP_MARKER).is_file() {
         return None;
     }
-    execute_installed(&installed, false).ok().flatten()
+    execute_installed(&binary, &installed, false).ok().flatten()
 }
 
 pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
@@ -116,17 +116,19 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
         print_shell_result(shell);
         return Ok(Some(ExitCode::SUCCESS));
     }
-    execute_installed(&installed_binary, true)
+    execute_installed(&binary, &installed_binary, true)
 }
 
 fn reuse_installed(current: &Path, installed: &AbsolutePath) -> Result<Option<ExitCode>, Error> {
     if installed.as_path() == current {
         return Ok(None);
     }
-    execute_installed(installed, false)
+    execute_installed(current, installed, false)
 }
 
+/// Run the command in the installation at `binary`, which `launcher` set up.
 fn execute_installed(
+    launcher: &Path,
     binary: &AbsolutePath,
     just_installed: bool,
 ) -> Result<Option<ExitCode>, Error> {
@@ -141,9 +143,7 @@ fn execute_installed(
     {
         return Ok(Some(ExitCode::SUCCESS));
     }
-    // Re-enter through the marked installation, inheriting cwd, environment and stdio.
-    let mut command = std::process::Command::new(binary.as_path());
-    command.args(args);
+    let mut command = installed_command(launcher, binary, args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -161,6 +161,19 @@ fn execute_installed(
         let status = command.status()?;
         Ok(Some(ExitCode::from(vp_shared::exit_code_from_status(status) as u8)))
     }
+}
+
+/// Re-enter through the marked installation at `binary`, inheriting cwd, environment
+/// and stdio. `launcher` stays on the user's `PATH`, so `VP_CLI_LAUNCHER` lets a
+/// `vp run` task recognize it as this global CLI.
+fn installed_command(
+    launcher: &Path,
+    binary: &AbsolutePath,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(binary.as_path());
+    command.args(args).env(env_vars::VP_CLI_LAUNCHER, launcher);
+    command
 }
 
 pub(crate) fn has_bundled_package(binary: &Path) -> bool {
@@ -725,4 +738,27 @@ async fn remove_previous_install(previous: Option<&AbsolutePath>) -> Result<(), 
     }
     output::warn("The previous Vite+ installation is still present.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{OsStr, OsString};
+
+    use super::*;
+
+    #[test]
+    fn the_installed_binary_names_its_launcher() {
+        let launcher = Path::new("/ci/tools/vp");
+        let binary =
+            AbsolutePathBuf::new(std::env::temp_dir().join("vp-home/1.0.0/bin/vp")).unwrap();
+        let command = installed_command(launcher, &binary, [OsString::from("run"), "build".into()]);
+        assert_eq!(command.get_program(), binary.as_path());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["run", "build"]);
+        let launcher_env =
+            command.get_envs().find(|(name, _)| *name == OsStr::new(env_vars::VP_CLI_LAUNCHER));
+        assert_eq!(
+            launcher_env,
+            Some((OsStr::new(env_vars::VP_CLI_LAUNCHER), Some(launcher.as_os_str())))
+        );
+    }
 }

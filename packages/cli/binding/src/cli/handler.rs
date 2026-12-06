@@ -113,20 +113,14 @@ impl CommandHandler for VitePlusCommandHandler {
                 }) {
                     return Ok(HandledCommand::Verbatim);
                 }
-                // A package with its own `vite-plus` runs every built-in in that
-                // installation's CLI, started with this Node.js like the built-ins
-                // resolved here.
+                // A package with its own `vite-plus` runs every built-in in a child
+                // `vp` of that installation, which resolves the built-in's tools.
+                // Check is a composite command (fmt + lint), so it always runs in a
+                // child `vp`.
                 let package_cli = self.resolver.package_cli(&command.cwd);
-                if let Some(package_cli) = package_cli.as_ref().filter(|cli| !cli.is_running()) {
-                    let cache_config = cache_config_for(&subcmd);
-                    return Ok(HandledCommand::Synthesized(
-                        package_cli
-                            .resolve(&command.args, cache_config, &command.envs)
-                            .into_synthetic_plan_request(),
-                    ));
-                }
-                if matches!(subcmd, SynthesizableSubcommand::Check { .. }) {
-                    // Check is a composite command (fmt + lint), so it runs in a child `vp`.
+                if matches!(subcmd, SynthesizableSubcommand::Check { .. })
+                    || package_cli.as_ref().is_some_and(|cli| !cli.is_running())
+                {
                     return Ok(child_vp(command, package_cli, cache_config_for(&subcmd)));
                 }
                 let resolved = self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
@@ -147,6 +141,7 @@ impl CommandHandler for VitePlusCommandHandler {
 /// Run the task command in a child `vp` with `cache_config`. The `vp` on `PATH`
 /// runs it unless it would start another installation than `package_cli`, the one
 /// that the command's target directory resolves; then that installation's CLI runs it.
+/// Through the `vp` on `PATH`, the global CLI also selects the target's Node.js.
 fn child_vp(
     command: &ScriptCommand,
     package_cli: Option<PackageCli>,
@@ -154,7 +149,7 @@ fn child_vp(
 ) -> HandledCommand {
     HandledCommand::Synthesized(match package_cli {
         Some(package_cli) if !path_vp_runs(command, &package_cli) => package_cli
-            .resolve(&command.args, cache_config, &command.envs)
+            .resolve(&command.args, cache_config, &command.envs, &command.cwd)
             .into_synthetic_plan_request(),
         _ => command.to_synthetic_plan_request(cache_config),
     })
@@ -185,10 +180,17 @@ fn path_vp_runs(command: &ScriptCommand, package_cli: &PackageCli) -> bool {
 }
 
 /// Whether `bin` is the global `vp` CLI: the one that started this `vp run`, as
-/// `VP_CLI_BIN` names it, or a shim in the Vite+ bin directory.
+/// `VP_CLI_BIN` names it, the external binary that ran that one after first-start
+/// setup, as `VP_CLI_LAUNCHER` names it, or a shim in the Vite+ bin directory.
 fn is_global_cli(command: &ScriptCommand, bin: &Path) -> bool {
-    let started_by = command.envs.get(EnvName::from_ref(OsStr::new(env_vars::VP_CLI_BIN)));
-    started_by.is_some_and(|cli| same_file::is_same_file(bin, cli.as_ref()).unwrap_or(false))
+    let started = |name: &str| {
+        command
+            .envs
+            .get(EnvName::from_ref(OsStr::new(name)))
+            .is_some_and(|cli| same_file::is_same_file(bin, cli.as_ref()).unwrap_or(false))
+    };
+    started(env_vars::VP_CLI_BIN)
+        || started(env_vars::VP_CLI_LAUNCHER)
         || bin.starts_with(vp_shared::EnvConfig::get().dirs.bin.as_path())
 }
 
@@ -365,10 +367,19 @@ mod tests {
         }
 
         /// The task after the global CLI at `cli` started `vp run`.
-        fn started_by(mut self, cli: &AbsolutePath) -> Self {
+        fn started_by(self, cli: &AbsolutePath) -> Self {
+            self.with_env(env_vars::VP_CLI_BIN, cli)
+        }
+
+        /// The task after the external `vp` at `launcher` ran the global CLI that it set up.
+        fn launched_by(self, launcher: &AbsolutePath) -> Self {
+            self.with_env(env_vars::VP_CLI_LAUNCHER, launcher)
+        }
+
+        fn with_env(mut self, name: &str, path: &AbsolutePath) -> Self {
             Arc::make_mut(&mut self.envs).insert(
-                EnvName::new(Arc::from(OsStr::new(env_vars::VP_CLI_BIN))),
-                Arc::from(cli.as_path().as_os_str()),
+                EnvName::new(Arc::from(OsStr::new(name))),
+                Arc::from(path.as_path().as_os_str()),
             );
             self
         }
@@ -426,7 +437,8 @@ mod tests {
     }
 
     /// Assert that `plan` runs `vp <args>` with the CLI entry of the package at
-    /// `package_dir`, started with `runtime`, in the task's environment.
+    /// `package_dir`, started with `runtime`, in the task's environment. The entry
+    /// is relative to the task's directory, so the cache key holds no checkout path.
     fn assert_runs_cli(
         plan: &SyntheticPlanRequest,
         task: &Task,
@@ -437,8 +449,10 @@ mod tests {
         let command = format!("`vp {}`", args.join(" "));
         assert_eq!(&plan.program, runtime, "{command}");
         let (entry, vp_args) = plan.args.split_first().unwrap();
+        assert!(Path::new(entry.as_str()).is_relative(), "{command}: {entry}");
         let expected_entry = package_dir.join("dist").join("bin.js");
-        assert!(same_file::is_same_file(entry.as_str(), expected_entry).unwrap(), "{command}");
+        let entry = task.cwd.as_path().join(entry.as_str());
+        assert!(same_file::is_same_file(entry, expected_entry).unwrap(), "{command}");
         assert_eq!(vp_args.iter().map(Str::as_str).collect::<Vec<_>>(), args, "{command}");
         assert_eq!(*plan.envs, *task.envs, "{command}");
     }
@@ -465,7 +479,7 @@ mod tests {
         assert_runs_path_vp(&task.plan(&mut handler, &["check"]).await, &task, &["check"]);
 
         let package_dir = install_vite_plus(&app);
-        for args in [
+        let builtins = [
             &["build"][..],
             &["build", "--mode", "staging"],
             &["test", "run"],
@@ -476,7 +490,9 @@ mod tests {
             &["dev"],
             &["preview"],
             &["doc"],
-        ] {
+        ];
+        // `cd packages/app && vp <cmd>` in a root script keeps the root's `PATH`.
+        for args in builtins {
             let plan = task.plan(&mut handler, args).await;
             assert_runs_cli(&plan, &task, &runtime, &package_dir, args);
             assert_eq!(
@@ -485,6 +501,19 @@ mod tests {
                 "`vp {}`",
                 args.join(" ")
             );
+        }
+
+        // The package's own task finds its `vp` first on `PATH`, and the global CLI
+        // selects the package's installation and Node.js after `cd`.
+        let in_package = Task::new(&app, &[&package_bin(&app), &package_bin(&root)]);
+        let global_bin = add_vp(root.join("global-bin"));
+        let global = Task::new(&app, &[&global_bin]).started_by(&global_bin.join(VP_FILE));
+        for task in [&in_package, &global] {
+            for args in builtins {
+                let plan = task.plan(&mut handler, args).await;
+                assert_runs_path_vp(&plan, task, args);
+                assert_eq!(plan.cache_config, cache_config_for(&parse(args)));
+            }
         }
     }
 
@@ -520,6 +549,13 @@ mod tests {
             let global = Task::new(&root, &[&bin_dir]).started_by(&bin_dir.join(VP_FILE));
             assert_runs_path_vp(&global.plan(&mut handler, &args).await, &global, &args);
         }
+        // An external `vp` on `PATH` runs the installation it set up, which started
+        // this `vp run`.
+        let (launcher_dir, installed_dir) = (add_vp(root.join("ci")), add_vp(root.join("home")));
+        let launched = Task::new(&root, &[&launcher_dir])
+            .started_by(&installed_dir.join(VP_FILE))
+            .launched_by(&launcher_dir.join(VP_FILE));
+        assert_runs_path_vp(&launched.plan(&mut handler, &args).await, &launched, &args);
         let vp_home = root.join("vp-home");
         let (plan, shim) =
             EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.as_path())], |config| {

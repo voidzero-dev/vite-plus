@@ -4,7 +4,7 @@ The workspace root keeps TypeScript 6 while the model package declares TypeScrip
 so pnpm installs a separate vite-plus instance for the package. `vp run` from the root
 runs the package's built-ins with that instance: its Vite matches the one the package's
 config imports, and `vp pack` loads its compiler for tsgo declarations. Each built-in
-keeps its cache config, so its second run replays.
+keeps its cache config, so its second run replays, also in another checkout path.
 
 ## `vp install --ignore-scripts`
 
@@ -162,4 +162,53 @@ export declare function greet(name: string): {
   message: string;
   length: number;
 };
+```
+
+## `node copy-checkout.mjs sources`
+
+
+## `cd checkout-2 && vp install --ignore-scripts`
+
+
+## `node copy-checkout.mjs cache`
+
+
+## `cd checkout-2 && vp run --cache --filter model build`
+
+the cache key names no checkout path: the package's own vp runs the build
+
+```
+~/packages/model$ vp build ◉ cache hit, replaying
+Build uses this package's Vite: true
+transforming...
+✓ 5 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                <size> kB │ gzip: <size> kB
+dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `cd checkout-2 && vp run --cache build:model`
+
+the root's script names the package's CLI entry relative to the root
+
+```
+$ vp -C packages/model build ◉ cache hit, replaying
+Build uses this package's Vite: true
+transforming...
+✓ 5 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                <size> kB │ gzip: <size> kB
+dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
 ```
