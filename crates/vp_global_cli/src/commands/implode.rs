@@ -133,7 +133,7 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     };
 
     // Clean shell profiles with the stored content. Do not read them again.
-    clean_affected_profiles(&affected_profiles, &source_matcher);
+    clean_affected_profiles(&affected_profiles);
 
     // Honor the installer's PATH opt-out during isolated installation and removal tests.
     #[cfg(windows)]
@@ -363,15 +363,15 @@ struct AffectedProfile {
 enum AffectedProfileKind {
     // Remove a snippet file during uninstall.
     Snippet,
+    // Write the cleaned content of a main profile.
     Main {
-        /// File content read during detection (reused for cleaning).
-        content: Str,
-        profile: &'static ShellProfile,
+        /// The content without the Vite+ lines, built during detection.
+        cleaned: Str,
     },
 }
 
-/// Find shell profiles that contain Vite+ source lines. Store their content so
-/// cleanup does not read the files again.
+/// Find shell profiles that contain Vite+ source lines. Store the cleaned
+/// content so cleanup does not read or scan the files again.
 fn collect_affected_profiles(
     user_home: &AbsolutePathBuf,
     source_matcher: &VitePlusSourceMatcher,
@@ -382,22 +382,27 @@ fn collect_affected_profiles(
         let path = resolve_profile_path(profile, user_home);
         let name = abbreviate_home_path(&path, user_home);
 
-        // Read directly — if the file doesn't exist, read_to_string returns Err
-        // which .ok().filter() handles gracefully (no redundant exists() check).
-        if let Some(content) = std::fs::read_to_string(&path)
-            .ok()
-            .filter(|c| !source_matcher.source_lines(profile, c).is_empty())
-        {
-            if matches!(profile.kind, ShellProfileKind::Snippet) {
-                affected.push(AffectedProfile { name, path, kind: AffectedProfileKind::Snippet });
-                continue;
+        // Read directly: a missing file gives an error, so no exists() check.
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let kind = match profile.kind {
+            ShellProfileKind::Snippet => {
+                if source_matcher.source_lines(profile, &content).is_empty() {
+                    continue;
+                }
+                AffectedProfileKind::Snippet
             }
-            affected.push(AffectedProfile {
-                name,
-                path,
-                kind: AffectedProfileKind::Main { content: Str::from(content), profile },
-            });
-        }
+            ShellProfileKind::Main => {
+                let cleaned = remove_vite_plus_lines(&content, source_matcher, profile);
+                // Cleanup returns the content unchanged when no line goes.
+                if cleaned == content.as_str() {
+                    continue;
+                }
+                AffectedProfileKind::Main { cleaned }
+            }
+        };
+        affected.push(AffectedProfile { name, path, kind });
     }
     affected
 }
@@ -474,15 +479,11 @@ fn confirm_implode(
     Ok(true)
 }
 
-/// Clean all affected shell profiles using cached content (no re-read).
-fn clean_affected_profiles(
-    affected_profiles: &[AffectedProfile],
-    source_matcher: &VitePlusSourceMatcher,
-) {
+/// Clean all affected shell profiles with the content built during detection.
+fn clean_affected_profiles(affected_profiles: &[AffectedProfile]) {
     for profile in affected_profiles {
         match &profile.kind {
-            AffectedProfileKind::Main { content, profile: shell_profile } => {
-                let cleaned = remove_vite_plus_lines(content, source_matcher, shell_profile);
+            AffectedProfileKind::Main { cleaned } => {
                 match std::fs::write(&profile.path, cleaned.as_bytes()) {
                     Ok(()) => output::success(&vt_str::format!("Cleaned {}", profile.name)),
                     Err(e) => {
@@ -908,9 +909,9 @@ fn spawn_deferred_shim_delete(paths: &DeferredShimPaths) -> std::io::Result<std:
 /// Finds the shell-profile lines that source *this* install's env files, so
 /// that the lines of a second Vite+ install stay.
 ///
-/// It reads profiles with the shell-word matcher of `vp env doctor` and
-/// first-use setup (`ShellProfile::env_source_lines`), so removal takes the
-/// spellings that they accept. It takes only lines that hold no other command,
+/// `ShellProfile::env_source_lines` reads profiles with the shell-word matcher
+/// of `vp env doctor` and first-use setup (`ShellProfile::sources_env`), so
+/// removal takes the spellings that they accept. It takes only lines that hold no other command,
 /// so a removal never drops other commands or breaks a multi-line command.
 struct VitePlusSourceMatcher {
     env_dir: AbsolutePathBuf,
@@ -1048,6 +1049,19 @@ mod tests {
         let user_home = default_user_home();
         let home_dir = user_home.join(".vite-plus");
         VitePlusSourceMatcher::new(&home_dir, &user_home)
+    }
+
+    /// Check that a removal takes the source line that `%` marks in `template`
+    /// and keeps the other lines.
+    fn assert_removes_marked_line(profile: &ShellProfile, template: &str) {
+        let line = match profile.env_file {
+            "env.fish" => "source ~/.vite-plus/env.fish\n",
+            "env.nu" => "source '~/.vite-plus/env.nu'\n",
+            _ => ". \"$HOME/.vite-plus/env\"\n",
+        };
+        let content = template.replace('%', line);
+        let result = remove_vite_plus_lines(&content, &default_source_matcher(), profile);
+        assert_eq!(&*result, template.replace('%', ""), "kept: {content:?}");
     }
 
     #[test]
@@ -1259,52 +1273,14 @@ mod tests {
     /// Interactive checks often hold other settings next to the source line.
     #[test]
     fn test_remove_vite_plus_lines_in_a_branch_with_other_commands() {
-        let matcher = default_source_matcher();
-        for (profile, content, expected) in [
-            (
-                &POSIX,
-                "if [[ $- == *i* ]]; then\n\
-                 \x20 export EDITOR=vim\n\
-                 \x20 . \"$HOME/.vite-plus/env\"\n\
-                 fi\n",
-                "if [[ $- == *i* ]]; then\n  export EDITOR=vim\nfi\n",
-            ),
-            (
-                &POSIX,
-                "case $- in\n\
-                 \x20 *i*)\n\
-                 \x20   . \"$HOME/.vite-plus/env\"\n\
-                 \x20   ;;\n\
-                 esac\n",
-                "case $- in\n  *i*)\n    ;;\nesac\n",
-            ),
-            (
-                &ZSH,
-                "if [[ -o interactive ]]; then\n\
-                 \x20 . \"$HOME/.vite-plus/env\"\n\
-                 \x20 export EDITOR=vim\n\
-                 fi\n",
-                "if [[ -o interactive ]]; then\n  export EDITOR=vim\nfi\n",
-            ),
-            (
-                &ZSH,
-                "if [[ -o interactive ]] {\n\
-                 \x20 export EDITOR=vim\n\
-                 \x20 . \"$HOME/.vite-plus/env\"\n\
-                 }\n",
-                "if [[ -o interactive ]] {\n  export EDITOR=vim\n}\n",
-            ),
-            (
-                &FISH,
-                "if status is-interactive\n\
-                 \x20 set -gx EDITOR vim\n\
-                 \x20 source \"$HOME/.vite-plus/env.fish\"\n\
-                 end\n",
-                "if status is-interactive\n  set -gx EDITOR vim\nend\n",
-            ),
+        for (profile, template) in [
+            (&POSIX, "if [[ $- == *i* ]]; then\n  export EDITOR=vim\n%fi\n"),
+            (&POSIX, "case $- in\n  *i*)\n%    ;;\nesac\n"),
+            (&ZSH, "if [[ -o interactive ]]; then\n%  export EDITOR=vim\nfi\n"),
+            (&ZSH, "if [[ -o interactive ]] {\n  export EDITOR=vim\n%}\n"),
+            (&FISH, "if status is-interactive\n  set -gx EDITOR vim\n%end\n"),
         ] {
-            let result = remove_vite_plus_lines(content, &matcher, profile);
-            assert_eq!(&*result, expected);
+            assert_removes_marked_line(profile, template);
         }
     }
 
@@ -1312,23 +1288,18 @@ mod tests {
     /// of a branch goes.
     #[test]
     fn test_remove_vite_plus_lines_leaves_an_empty_branch_in_zsh_and_fish() {
-        const ZSH_SOURCE: &str = "  . \"$HOME/.vite-plus/env\"\n";
-        const FISH_SOURCE: &str = "  source ~/.vite-plus/env.fish\n";
-        let matcher = default_source_matcher();
-        for (profile, source, block) in [
-            (&ZSH, ZSH_SOURCE, "if [[ -o interactive ]]; then\n%fi\n"),
-            (&ZSH, ZSH_SOURCE, "if [[ -o login ]]; then\n  :\nelse\n%fi\n"),
-            (&ZSH, ZSH_SOURCE, "while read -r line; do\n%done\n"),
-            (&ZSH, ZSH_SOURCE, "function {\n%}\n"),
-            (&ZSH, ZSH_SOURCE, "if [[ -f ~/.vite-plus/env ]] {\n%}\n"),
-            (&ZSH, ZSH_SOURCE, "for f (~/.vite-plus/env) {\n%}\n"),
-            (&ZSH, ZSH_SOURCE, "repeat 1 {\n%}\n"),
-            (&FISH, FISH_SOURCE, "if test -f ~/.vite-plus/env.fish\n%end\n"),
-            (&FISH, FISH_SOURCE, "function vp_env\n%end\n"),
+        for (profile, template) in [
+            (&ZSH, "if [[ -o interactive ]]; then\n%fi\n"),
+            (&ZSH, "if [[ -o login ]]; then\n  :\nelse\n%fi\n"),
+            (&ZSH, "while read -r line; do\n%done\n"),
+            (&ZSH, "function {\n%}\n"),
+            (&ZSH, "if [[ -f ~/.vite-plus/env ]] {\n%}\n"),
+            (&ZSH, "for f (~/.vite-plus/env) {\n%}\n"),
+            (&ZSH, "repeat 1 {\n%}\n"),
+            (&FISH, "if test -f ~/.vite-plus/env.fish\n%end\n"),
+            (&FISH, "function vp_env\n%end\n"),
         ] {
-            let content = block.replace('%', source);
-            let result = remove_vite_plus_lines(&content, &matcher, profile);
-            assert_eq!(&*result, block.replace('%', ""), "kept: {content:?}");
+            assert_removes_marked_line(profile, template);
         }
     }
 
@@ -1336,85 +1307,54 @@ mod tests {
     /// runs, so an import in a block must go once the env file is gone.
     #[test]
     fn test_remove_vite_plus_lines_removes_nushell_imports_in_blocks() {
-        let matcher = default_source_matcher();
-        for (content, expected) in [
-            (
-                "if ('~/.vite-plus/env.nu' | path exists) {\n\
-                 \x20 source '~/.vite-plus/env.nu'\n\
-                 }\n\
-                 print 'profile loaded'\n",
-                "if ('~/.vite-plus/env.nu' | path exists) {\n}\nprint 'profile loaded'\n",
-            ),
-            (
-                "export-env {\n\
-                 \x20 $env.A = 1\n\
-                 \x20 source '~/.vite-plus/env.nu'\n\
-                 \x20 $env.B = 2\n\
-                 }\n",
-                "export-env {\n  $env.A = 1\n  $env.B = 2\n}\n",
-            ),
+        for template in [
+            "if ('~/.vite-plus/env.nu' | path exists) {\n%}\nprint 'profile loaded'\n",
+            "export-env {\n  $env.A = 1\n%  $env.B = 2\n}\n",
         ] {
-            let result = remove_vite_plus_lines(content, &matcher, &NUSHELL);
-            assert_eq!(&*result, expected);
+            assert_removes_marked_line(&NUSHELL, template);
         }
     }
 
     #[test]
     fn test_remove_vite_plus_lines_after_a_closed_block() {
-        let matcher = default_source_matcher();
-        for (profile, block, line) in [
-            (&POSIX, "if [ -n \"$PS1\" ]; then\n  :\nfi\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (&POSIX, "for f in a b; do\n  echo \"$f\"\ndone\n", ". \"$HOME/.vite-plus/env\"\n"),
+        for (profile, template) in [
+            (&POSIX, "if [ -n \"$PS1\" ]; then\n  :\nfi\n%"),
+            (&POSIX, "for f in a b; do\n  echo \"$f\"\ndone\n%"),
             (
                 &POSIX,
                 "function load_vp {\n\
                  \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
-                 }\n",
-                ". \"$HOME/.vite-plus/env\"\n",
+                 }\n%",
             ),
             (
                 &POSIX,
                 "load_vp() {\n\
                  \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
-                 }\n",
-                ". \"$HOME/.vite-plus/env\"\n",
+                 }\n%",
             ),
-            (&ZSH, "for f (~/.zsh/*.zsh) {\n  source \"$f\"\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (&ZSH, "for f (~/.zsh/*.zsh(N)) source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (
-                &ZSH,
-                "if [[ -n a ]] {\n  :\n} elif [[ -n b ]] {\n  :\n} else {\n  :\n}\n",
-                ". \"$HOME/.vite-plus/env\"\n",
-            ),
-            (&ZSH, "while (( 0 )) {\n  :\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f (~/.zsh/*.zsh) {\n  source \"$f\"\n}\n%"),
+            (&ZSH, "for f (~/.zsh/*.zsh(N)) source \"$f\"\n%"),
+            (&ZSH, "if [[ -n a ]] {\n  :\n} elif [[ -n b ]] {\n  :\n} else {\n  :\n}\n%"),
+            (&ZSH, "while (( 0 )) {\n  :\n}\n%"),
             // Short conditionals end with their command.
-            (&ZSH, "if [[ -r ~/.fzf.zsh ]] source ~/.fzf.zsh\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (
-                &ZSH,
-                "if (( $+commands[fzf] )) eval \"$(fzf --zsh)\"\n",
-                ". \"$HOME/.vite-plus/env\"\n",
-            ),
-            (&ZSH, "if [[ $(uname) == Darwin ]]; then\n  :\nfi\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "if [[ -r ~/.fzf.zsh ]] source ~/.fzf.zsh\n%"),
+            (&ZSH, "if (( $+commands[fzf] )) eval \"$(fzf --zsh)\"\n%"),
+            (&ZSH, "if [[ $(uname) == Darwin ]]; then\n  :\nfi\n%"),
             // The body of `case` and of a `for` loop can start on the next line.
             (
                 &ZSH,
                 "case $OSTYPE {\n\
                  \x20 darwin*) export OS=mac ;;\n\
                  \x20 linux*) export OS=linux ;;\n\
-                 }\n",
-                ". \"$HOME/.vite-plus/env\"\n",
+                 }\n%",
             ),
-            (&ZSH, "for f (~/.zsh/*.zsh)\n{\n  source \"$f\"\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (&ZSH, "for f (~/.zsh/*.zsh); source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f (~/.zsh/*.zsh)\n{\n  source \"$f\"\n}\n%"),
+            (&ZSH, "for f (~/.zsh/*.zsh); source \"$f\"\n%"),
             // A short Zsh loop after `in` ends with its command.
-            (&ZSH, "for f in ~/.zsh/*.zsh(N); source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (&ZSH, "for f in ~/.zsh/*.zsh(N)\n  source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (&ZSH, "for f in a b; do\n  echo \"$f\"\ndone\n", ". \"$HOME/.vite-plus/env\"\n"),
-            (
-                &FISH,
-                "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n",
-                "source ~/.vite-plus/env.fish\n",
-            ),
+            (&ZSH, "for f in ~/.zsh/*.zsh(N); source \"$f\"\n%"),
+            (&ZSH, "for f in ~/.zsh/*.zsh(N)\n  source \"$f\"\n%"),
+            (&ZSH, "for f in a b; do\n  echo \"$f\"\ndone\n%"),
+            (&FISH, "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n%"),
             (
                 &NUSHELL,
                 "$env.config = {\n\
@@ -1422,13 +1362,10 @@ mod tests {
                  \x20   case_sensitive: false\n\
                  \x20 },\n\
                  \x20 show_banner: false\n\
-                 }\n",
-                "source '~/.vite-plus/env.nu'\n",
+                 }\n%",
             ),
         ] {
-            let content = vt_str::format!("{block}{line}");
-            let result = remove_vite_plus_lines(&content, &matcher, profile);
-            assert_eq!(&*result, block, "kept: {line:?}");
+            assert_removes_marked_line(profile, template);
         }
     }
 
@@ -1445,9 +1382,11 @@ mod tests {
         let profiles = vec![AffectedProfile {
             name: Str::from(".zshrc"),
             path: profile_path.clone(),
-            kind: AffectedProfileKind::Main { content: Str::from(original), profile: &POSIX },
+            kind: AffectedProfileKind::Main {
+                cleaned: remove_vite_plus_lines(original, &matcher, &POSIX),
+            },
         }];
-        clean_affected_profiles(&profiles, &matcher);
+        clean_affected_profiles(&profiles);
 
         let result = std::fs::read_to_string(&profile_path).unwrap();
         assert_eq!(result, "# my config\nexport FOO=bar\n");

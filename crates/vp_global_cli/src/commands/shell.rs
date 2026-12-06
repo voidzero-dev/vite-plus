@@ -240,19 +240,19 @@ impl ShellProfile {
         home: &Path,
     ) -> Vec<usize> {
         let env_file = env_dir.join(self.env_file).display().to_string();
-        let home = home.display().to_string();
         let shell = self.shell();
         let syntax = self.block_syntax();
-        let variables = FxHashMap::from_iter([("HOME".to_owned(), vec![home.clone()])]);
+        // The scan state at the start of a line, where only `HOME` has a value.
+        let start = ProfileScan::new(shell, &home.display().to_string());
         // Whether an earlier line continues its command on this line.
         let mut continued = false;
         // The blocks that earlier lines opened and did not close.
         let mut blocks = BlockStack::default();
         // The branches with a command that stays after the removal.
         let mut kept_branches = FxHashSet::default();
-        // The source lines in a branch, which go only if the branch keeps a command.
-        let mut branch_lines = Vec::new();
-        let mut indexes = Vec::new();
+        // The removable lines. A line with a branch goes only if the branch
+        // keeps a command.
+        let mut candidates = Vec::new();
         for (index, line) in content.lines().enumerate() {
             let tokens = split_shell_words(&vt_str::format!("{line}\n"), shell);
             // A blank or comment line keeps a pending `&&`, `||` or `|`.
@@ -261,32 +261,26 @@ impl ShellProfile {
             }
             let continues = !matches!(tokens.last(), Some(ShellToken::Operator('\n')));
             let in_block = blocks.len() > 0;
-            let scan = scan_profile_line(&tokens, syntax, &mut blocks, &env_file, &variables);
+            let scan = scan_profile_line(&tokens, syntax, &mut blocks, &env_file, &start.variables);
             let removable = !continued
                 && !continues
                 && scan.only_env_file
-                && profile_sources_env(line, shell, &env_file, &home);
+                && start.clone().sources(tokens, &env_file);
+            continued = continues;
             if !removable {
                 kept_branches.extend(scan.branches.iter().map(|open| open.branch));
             } else if !in_block {
-                indexes.push(index);
+                candidates.push((index, None));
             } else if let Some(open) = scan.branches.first() {
-                if syntax.allows_empty(open.block) {
-                    indexes.push(index);
-                } else {
-                    branch_lines.push((index, open.branch));
-                }
+                let needs_command = !syntax.allows_empty(open.block);
+                candidates.push((index, needs_command.then_some(open.branch)));
             }
-            continued = continues;
         }
-        indexes.extend(
-            branch_lines
-                .into_iter()
-                .filter(|(_, branch)| kept_branches.contains(branch))
-                .map(|(index, _)| index),
-        );
-        indexes.sort_unstable();
-        indexes
+        candidates
+            .into_iter()
+            .filter(|(_, branch)| branch.is_none_or(|branch| kept_branches.contains(&branch)))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// The block syntax of the shell that reads this profile.
@@ -330,12 +324,7 @@ pub enum ShellProfileKind {
 /// lines that only mention the path, such as `# . "$HOME/.config/vite-plus/env"` or
 /// `echo ". $HOME/.config/vite-plus/env"`, do not count.
 fn profile_sources_env(content: &str, shell: Shell, env_file: &str, home: &str) -> bool {
-    let mut scan = ProfileScan {
-        shell,
-        variables: FxHashMap::from_iter([("HOME".to_owned(), vec![home.to_owned()])]),
-        blocks: 0,
-    };
-    scan.sources(split_shell_words(content, shell), env_file)
+    ProfileScan::new(shell, home).sources(split_shell_words(content, shell), env_file)
 }
 
 /// The block syntax of the shell that reads a profile.
@@ -440,6 +429,18 @@ impl BlockStack {
     fn command_branch(&self) -> Option<OpenBlock> {
         self.open.last().copied().filter(|open| !open.block.is_head())
     }
+
+    /// Close the short Zsh bodies at the top, which end with their command.
+    /// Return false when one of them is among the `floor` blocks that earlier
+    /// lines opened.
+    fn close_short_bodies(&mut self, floor: usize) -> bool {
+        let mut own = true;
+        while self.top() == Some(Block::Short) {
+            own &= self.len() > floor;
+            self.pop();
+        }
+        own
+    }
 }
 
 /// The part of a Zsh `for NAME…` loop head that the scan is in.
@@ -462,6 +463,22 @@ enum BlockWord {
     Body(Block),
     /// `else` or `elif`, which start another branch of an open block.
     Inside,
+}
+
+/// The words of one command, apart from block words and command prefixes.
+#[derive(Default)]
+struct CommandWords {
+    has_words: bool,
+    /// Whether one of the words is the env file.
+    names_env_file: bool,
+}
+
+impl CommandWords {
+    /// End the command. Return whether it names the env file or has no words.
+    fn finish(&mut self) -> bool {
+        let words = std::mem::take(self);
+        words.names_env_file || !words.has_words
+    }
 }
 
 /// What a scan of one profile line finds.
@@ -488,10 +505,7 @@ fn scan_profile_line(
     let mut branches = Vec::new();
     let mut command_start = true;
     let mut previous = "";
-    // Whether the current command has words other than block words and
-    // command prefixes, and whether one of these words is `env_file`.
-    let mut has_words = false;
-    let mut names_env_file = false;
+    let mut command = CommandWords::default();
     // The words after POSIX `function` name the function, up to its `{`.
     let mut function_head = false;
     let mut zsh_for = None;
@@ -549,18 +563,12 @@ fn scan_profile_line(
                     ')' => condition_end = parens.pop() == Some(true) && parens.is_empty(),
                     _ => {}
                 }
-                only_env_file &= names_env_file || !has_words;
+                only_env_file &= command.finish();
                 command_start = true;
                 previous = "";
-                has_words = false;
-                names_env_file = false;
                 function_head = false;
-                // A short Zsh body ends with its command.
                 if matches!(operator, ';' | '\n') {
-                    while blocks.top() == Some(Block::Short) {
-                        only_env_file &= blocks.len() > floor;
-                        blocks.pop();
-                    }
+                    only_env_file &= blocks.close_short_bodies(floor);
                 }
                 continue;
             }
@@ -572,7 +580,7 @@ fn scan_profile_line(
                     zsh_for = Some(ZshFor::InList(0));
                 }
                 command_start = false;
-                has_words = true;
+                command.has_words = true;
                 previous = text;
                 continue;
             }
@@ -593,11 +601,9 @@ fn scan_profile_line(
                 "do" | "then" => Block::Keyword,
                 _ => Block::Short,
             };
-            only_env_file &= blocks.len() > floor && (names_env_file || !has_words);
+            only_env_file &= command.finish() && blocks.len() > floor;
             blocks.start_branch(body);
             command_start = true;
-            has_words = false;
-            names_env_file = false;
             if body != Block::Short {
                 previous = text;
                 continue;
@@ -632,11 +638,7 @@ fn scan_profile_line(
                 }
             }
             Some(BlockWord::Close) => {
-                while blocks.top() == Some(Block::Short) {
-                    only_env_file &= blocks.len() > floor;
-                    blocks.pop();
-                }
-                only_env_file &= blocks.len() > floor;
+                only_env_file &= blocks.close_short_bodies(floor) && blocks.len() > floor;
                 blocks.pop();
                 // `}` ends a condition group, as in `if { … } command`.
                 condition_end = blocks.top() == Some(Block::Head);
@@ -661,9 +663,7 @@ fn scan_profile_line(
             }
             None if command_start && COMMAND_PREFIXES.contains(&text) => {}
             None => {
-                if let Some(open) = blocks.command_branch()
-                    && branches.last().is_none_or(|last| last.branch != open.branch)
-                {
+                if let Some(open) = blocks.command_branch() {
                     branches.push(open);
                 }
                 if command_start && text == "[[" {
@@ -673,17 +673,14 @@ fn scan_profile_line(
                     condition_end = true;
                 }
                 command_start = false;
-                has_words = true;
-                names_env_file |=
-                    word.expand(variables).iter().any(|value| same_path(value, env_file));
+                command.has_words = true;
+                command.names_env_file = command.names_env_file
+                    || word.expand(variables).iter().any(|value| same_path(value, env_file));
             }
         }
         previous = text;
     }
-    LineScan {
-        only_env_file: only_env_file && (names_env_file || !has_words) && blocks.len() == floor,
-        branches,
-    }
+    LineScan { only_env_file: only_env_file && command.finish() && blocks.len() == floor, branches }
 }
 
 /// The block word that `text` is in `syntax`, after the word `previous` in
@@ -742,6 +739,7 @@ const COMMAND_PREFIXES: &[&str] = &[
 ];
 
 /// The state of a profile scan.
+#[derive(Clone)]
 struct ProfileScan {
     shell: Shell,
     /// The values that each variable can hold at the current command.
@@ -752,6 +750,12 @@ struct ProfileScan {
 }
 
 impl ProfileScan {
+    /// A scan at the start of a profile, where only `HOME` has a value.
+    fn new(shell: Shell, home: &str) -> Self {
+        let variables = FxHashMap::from_iter([("HOME".to_owned(), vec![home.to_owned()])]);
+        Self { shell, variables, blocks: 0 }
+    }
+
     /// Whether a command in `tokens` sources `env_file`.
     fn sources(&mut self, tokens: Vec<ShellToken>, env_file: &str) -> bool {
         let mut command_start = true;
