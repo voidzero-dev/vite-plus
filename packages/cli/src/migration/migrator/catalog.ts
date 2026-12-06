@@ -105,11 +105,10 @@ const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
   ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
 ] as const;
 
-// pnpm reads `minimumReleaseAge` in minutes and accepts a quoted number. `0`
-// turns the gate off and an empty value leaves it unset, so neither needs an
-// exemption. pnpm expands `${VAR:-fallback}` at install time with the install
-// environment, which the migrator cannot know (`Number` gives NaN), so such a
-// value keeps the exemptions.
+// `0` (also quoted) turns pnpm's gate off and an empty value leaves it unset,
+// so neither needs an exemption. pnpm expands `${VAR:-fallback}` with the
+// install environment, which the migrator cannot know, so a value that is not
+// a number keeps the exemptions.
 function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
   if (value === undefined || value === null) {
     return false;
