@@ -226,8 +226,9 @@ impl ShellProfile {
     /// such as `if`, `then` and `fi` can be on the line when the block opens and
     /// closes on it. These lines do not qualify:
     /// - a line in a block that an earlier line opens, because the line can be
-    ///   the only command in the block. Blocks include `function name {` bodies,
-    ///   Zsh brace bodies such as `for f (…) {`, and Nushell records;
+    ///   the only command in the block, as in `function name {` or Zsh
+    ///   `for f (…) {`. A Nushell line in a block still qualifies, because
+    ///   Nushell reads a `source` file when it parses the profile;
     /// - a line that continues a command from an earlier line or onto the next
     ///   line, also across blank and comment lines after `&&`, `||` or `|`;
     /// - a command that reads a variable from an earlier line, such as `. "$vp_env"`.
@@ -254,7 +255,9 @@ impl ShellProfile {
                 continue;
             }
             let continues = !matches!(tokens.last(), Some(ShellToken::Operator('\n')));
-            let in_block = !blocks.is_empty();
+            // Nushell reads a `source` file when it parses the profile, before a
+            // guard can run, and it accepts an empty block.
+            let in_block = syntax != BlockSyntax::Nushell && !blocks.is_empty();
             let only_env_file =
                 scan_profile_line(&tokens, syntax, &mut blocks, &env_file, &variables);
             if !in_block
@@ -323,7 +326,8 @@ fn profile_sources_env(content: &str, shell: Shell, env_file: &str, home: &str) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockSyntax {
     Posix,
-    /// POSIX blocks, plus brace bodies such as `if [[ … ]] {` and `for f (…) {`.
+    /// POSIX blocks, plus brace bodies such as `if [[ … ]] {` and short bodies
+    /// such as `for f (…) command`.
     Zsh,
     Fish,
     Nushell,
@@ -332,14 +336,27 @@ enum BlockSyntax {
 /// A block that a profile line opened and did not close.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Block {
-    /// `if`, `while`, `until`, `for` or `select` before its `then`, `do` or Zsh `{`.
+    /// `if`, `while`, `until`, `for` or `select` before its `then`, `do` or Zsh body.
     Head,
+    /// `case WORD` before its `in` or Zsh `{`.
+    CaseHead,
+    /// A Zsh `for NAME (WORD…)` loop before its body, which can start after `;`
+    /// or a newline.
+    LoopHead,
     /// A block that `fi`, `done`, `esac` or Fish `end` closes.
     Keyword,
     /// A block that `}` closes.
     Brace,
-    /// The body of a short Zsh loop, `for f (…) command`, which ends with the command.
-    ShortLoop,
+    /// A short Zsh body, as in `for f (…) command` or `if [[ … ]] command`,
+    /// which ends with its command.
+    Short,
+}
+
+impl Block {
+    /// Whether the block waits for its body.
+    const fn is_head(self) -> bool {
+        matches!(self, Self::Head | Self::CaseHead | Self::LoopHead)
+    }
 }
 
 /// The part of a Zsh `for NAME… (WORD…)` loop head that the scan is in.
@@ -348,8 +365,6 @@ enum ZshFor {
     Names,
     /// The words in the parentheses, at this depth of parentheses.
     List(usize),
-    /// After the parentheses, where `{`, `do` or a short body starts.
-    Body,
 }
 
 /// How a word changes the open blocks.
@@ -358,7 +373,7 @@ enum BlockWord {
     Open(Block),
     /// Close the innermost block.
     Close,
-    /// Start the body of the innermost `Head` block, which becomes this kind of block.
+    /// Start the body of the innermost head block, which becomes this kind of block.
     Body(Block),
     /// `else` or `elif`, which belong in an open block.
     Inside,
@@ -375,13 +390,12 @@ fn scan_profile_line(
     env_file: &str,
     variables: &FxHashMap<String, Vec<String>>,
 ) -> bool {
+    let zsh = syntax == BlockSyntax::Zsh;
     // The blocks that earlier lines opened.
     let floor = blocks.len();
     let mut only_env_file = true;
     let mut command_start = true;
     let mut previous = "";
-    // Whether the last token is `)`, as in Zsh `if (( … )) {`.
-    let mut after_paren = false;
     // Whether the current command has words other than block words and
     // command prefixes, and whether one of these words is `env_file`.
     let mut has_words = false;
@@ -389,36 +403,56 @@ fn scan_profile_line(
     // The words after POSIX `function` name the function, up to its `{`.
     let mut function_head = false;
     let mut zsh_for = None;
+    // The open parentheses. An entry is true for parentheses that start a
+    // command, as in `( … )` and `(( … ))`, and false for `$( … )`.
+    let mut parens = Vec::new();
+    // Whether a `[[ … ]]` test is open.
+    let mut test_open = false;
+    // Whether the last token completes a Zsh condition: `]]`, `))`, `)` or `}`.
+    let mut condition_end = false;
     for token in tokens {
+        let after_condition = std::mem::take(&mut condition_end);
         let word = match token {
             ShellToken::Word(word) => word,
             ShellToken::Operator(operator) => {
-                if let Some(state) = zsh_for {
-                    zsh_for = match (state, operator) {
-                        (ZshFor::Names, '(') => Some(ZshFor::List(1)),
-                        (ZshFor::List(1), ')') => Some(ZshFor::Body),
-                        (ZshFor::List(depth), ')') => Some(ZshFor::List(depth - 1)),
-                        (ZshFor::List(depth), '(') => Some(ZshFor::List(depth + 1)),
-                        (ZshFor::List(depth), _) => Some(ZshFor::List(depth)),
-                        _ => None,
-                    };
-                    if zsh_for.is_some() {
+                match (zsh_for, operator) {
+                    (Some(ZshFor::Names), '(') => {
+                        zsh_for = Some(ZshFor::List(1));
                         only_env_file = false;
-                        command_start = true;
-                        after_paren = *operator == ')';
                         continue;
                     }
+                    (Some(ZshFor::List(1)), ')') => {
+                        zsh_for = None;
+                        if let Some(top) = blocks.last_mut() {
+                            *top = Block::LoopHead;
+                        }
+                        continue;
+                    }
+                    (Some(ZshFor::List(depth)), _) => {
+                        zsh_for = Some(ZshFor::List(match operator {
+                            '(' => depth + 1,
+                            ')' => depth - 1,
+                            _ => depth,
+                        }));
+                        continue;
+                    }
+                    (Some(ZshFor::Names), _) => zsh_for = None,
+                    (None, _) => {}
+                }
+                match operator {
+                    '(' => parens.push(command_start),
+                    ')' => condition_end = parens.pop() == Some(true) && parens.is_empty(),
+                    _ => {}
                 }
                 only_env_file &= names_env_file || !has_words;
                 command_start = true;
                 previous = "";
-                after_paren = *operator == ')';
                 has_words = false;
                 names_env_file = false;
                 function_head = false;
-                // A short Zsh loop ends with its command.
+                // A short Zsh body ends with its command.
                 if matches!(operator, ';' | '\n') {
-                    while blocks.last() == Some(&Block::ShortLoop) {
+                    while blocks.last() == Some(&Block::Short) {
                         only_env_file &= blocks.len() > floor;
                         blocks.pop();
                     }
@@ -427,7 +461,6 @@ fn scan_profile_line(
             }
         };
         let text = word.plain_text().unwrap_or_default();
-        let paren = std::mem::take(&mut after_paren);
         match zsh_for {
             Some(ZshFor::Names) => {
                 // `for NAME in WORD…` is the POSIX loop.
@@ -440,15 +473,33 @@ fn scan_profile_line(
                 continue;
             }
             Some(ZshFor::List(_)) => continue,
-            Some(ZshFor::Body) => {
-                zsh_for = None;
-                if !matches!(text, "{" | "do") {
-                    if let Some(top) = blocks.last_mut() {
-                        *top = Block::ShortLoop;
-                    }
-                }
-            }
             None => {}
+        }
+        // In Zsh, the next word after a `for f (…)` head or a complete condition
+        // starts the body: `{`, `do`, `then`, or the command of a short body.
+        let starts_body = zsh
+            && match blocks.last() {
+                Some(Block::LoopHead) => true,
+                Some(Block::Head) => after_condition,
+                _ => false,
+            };
+        if starts_body {
+            let body = match text {
+                "{" => Block::Brace,
+                "do" | "then" => Block::Keyword,
+                _ => Block::Short,
+            };
+            only_env_file &= blocks.len() > floor && (names_env_file || !has_words);
+            if let Some(top) = blocks.last_mut() {
+                *top = body;
+            }
+            command_start = true;
+            has_words = false;
+            names_env_file = false;
+            if body != Block::Short {
+                previous = text;
+                continue;
+            }
         }
         if function_head && text != "{" {
             previous = text;
@@ -464,24 +515,26 @@ fn scan_profile_line(
             previous = text;
             continue;
         }
-        match block_word(syntax, text, command_start, previous, paren, blocks.last().copied()) {
+        match block_word(syntax, text, command_start, previous, blocks.last().copied()) {
             Some(BlockWord::Open(block)) => {
                 blocks.push(block);
-                if syntax == BlockSyntax::Zsh && text == "for" {
+                if zsh && text == "for" {
                     zsh_for = Some(ZshFor::Names);
                 }
             }
             Some(BlockWord::Close) => {
-                while blocks.last() == Some(&Block::ShortLoop) {
+                while blocks.last() == Some(&Block::Short) {
                     only_env_file &= blocks.len() > floor;
                     blocks.pop();
                 }
                 only_env_file &= blocks.len() > floor;
                 blocks.pop();
+                // `}` ends a condition group, as in `if { … } command`.
+                condition_end = blocks.last() == Some(&Block::Head);
             }
             Some(BlockWord::Body(block)) => {
                 only_env_file &= blocks.len() > floor;
-                if let Some(top @ Block::Head) = blocks.last_mut() {
+                if let Some(top) = blocks.last_mut().filter(|top| top.is_head()) {
                     *top = block;
                 }
                 command_start |= block == Block::Brace;
@@ -489,6 +542,12 @@ fn scan_profile_line(
             Some(BlockWord::Inside) => only_env_file &= blocks.len() > floor,
             None if command_start && COMMAND_PREFIXES.contains(&text) => {}
             None => {
+                if command_start && text == "[[" {
+                    test_open = true;
+                } else if test_open && text == "]]" {
+                    test_open = false;
+                    condition_end = true;
+                }
                 command_start = false;
                 has_words = true;
                 names_env_file |=
@@ -507,7 +566,6 @@ fn block_word(
     text: &str,
     command_start: bool,
     previous: &str,
-    after_paren: bool,
     top: Option<Block>,
 ) -> Option<BlockWord> {
     let zsh = syntax == BlockSyntax::Zsh;
@@ -525,19 +583,17 @@ fn block_word(
         (BlockSyntax::Fish, "end") => Some(BlockWord::Close),
         (BlockSyntax::Fish, "else" | "case") => Some(BlockWord::Inside),
         (BlockSyntax::Fish, _) => None,
+        // `case WORD in`, or Zsh `case WORD {`. Both can start on the next line.
+        (_, "in") if top == Some(Block::CaseHead) => Some(BlockWord::Body(Block::Keyword)),
+        (_, "{") if zsh && top == Some(Block::CaseHead) => Some(BlockWord::Body(Block::Brace)),
         // Zsh reads a lone `}` in any position as the end of a brace block.
         (_, "}") if zsh || command_start => Some(BlockWord::Close),
-        // Zsh starts a body with `{` after a condition, as in `if [[ … ]] {`,
-        // `while (( … )) {` and `for f (…) {`.
-        (_, "{") if zsh && top == Some(Block::Head) && (!command_start || after_paren) => {
-            Some(BlockWord::Body(Block::Brace))
-        }
-        // A Zsh `{` can also start the body of `repeat 2 {` or `case $x {`.
-        // Count it as a block, so that the next lines stay.
+        // A Zsh `{` can also start the body of `repeat 2 {`. Count it as a
+        // block, so that the next lines stay.
         (_, "{") if zsh || command_start => Some(BlockWord::Open(Block::Brace)),
         _ if !command_start => None,
         (_, "if" | "while" | "until" | "for" | "select") => Some(BlockWord::Open(Block::Head)),
-        (_, "case") => Some(BlockWord::Open(Block::Keyword)),
+        (_, "case") => Some(BlockWord::Open(Block::CaseHead)),
         (_, "then" | "do") => Some(BlockWord::Body(Block::Keyword)),
         // Zsh `} elif [[ … ]] {` starts a new condition after a brace body.
         (_, "elif") if zsh && previous == "}" => Some(BlockWord::Open(Block::Head)),

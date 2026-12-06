@@ -1246,10 +1246,36 @@ mod tests {
             (&ZSH, "repeat 1 {\n  . ~/.vite-plus/env\n}\n"),
             (&FISH, "if test -f ~/.vite-plus/env.fish\n  source ~/.vite-plus/env.fish\nend\n"),
             (&FISH, "function vp_env\n  source ~/.vite-plus/env.fish\nend\n"),
-            (&NUSHELL, "if true {\n  source '~/.vite-plus/env.nu'\n}\n"),
         ] {
             let result = remove_vite_plus_lines(content, &matcher, profile);
             assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    /// Nushell reads a `source` file when it parses the profile, before a guard
+    /// runs, so an import in a block must go once the env file is gone.
+    #[test]
+    fn test_remove_vite_plus_lines_removes_nushell_imports_in_blocks() {
+        let matcher = default_source_matcher();
+        for (content, expected) in [
+            (
+                "if ('~/.vite-plus/env.nu' | path exists) {\n\
+                 \x20 source '~/.vite-plus/env.nu'\n\
+                 }\n\
+                 print 'profile loaded'\n",
+                "if ('~/.vite-plus/env.nu' | path exists) {\n}\nprint 'profile loaded'\n",
+            ),
+            (
+                "export-env {\n\
+                 \x20 $env.A = 1\n\
+                 \x20 source '~/.vite-plus/env.nu'\n\
+                 \x20 $env.B = 2\n\
+                 }\n",
+                "export-env {\n  $env.A = 1\n  $env.B = 2\n}\n",
+            ),
+        ] {
+            let result = remove_vite_plus_lines(content, &matcher, &NUSHELL);
+            assert_eq!(&*result, expected);
         }
     }
 
@@ -1281,6 +1307,25 @@ mod tests {
                 ". \"$HOME/.vite-plus/env\"\n",
             ),
             (&ZSH, "while (( 0 )) {\n  :\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
+            // Short conditionals end with their command.
+            (&ZSH, "if [[ -r ~/.fzf.zsh ]] source ~/.fzf.zsh\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (
+                &ZSH,
+                "if (( $+commands[fzf] )) eval \"$(fzf --zsh)\"\n",
+                ". \"$HOME/.vite-plus/env\"\n",
+            ),
+            (&ZSH, "if [[ $(uname) == Darwin ]]; then\n  :\nfi\n", ". \"$HOME/.vite-plus/env\"\n"),
+            // The body of `case` and of a `for` loop can start on the next line.
+            (
+                &ZSH,
+                "case $OSTYPE {\n\
+                 \x20 darwin*) export OS=mac ;;\n\
+                 \x20 linux*) export OS=linux ;;\n\
+                 }\n",
+                ". \"$HOME/.vite-plus/env\"\n",
+            ),
+            (&ZSH, "for f (~/.zsh/*.zsh)\n{\n  source \"$f\"\n}\n", ". \"$HOME/.vite-plus/env\"\n"),
+            (&ZSH, "for f (~/.zsh/*.zsh); source \"$f\"\n", ". \"$HOME/.vite-plus/env\"\n"),
             (
                 &FISH,
                 "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n",
