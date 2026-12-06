@@ -6,7 +6,9 @@
 use std::process::{ExitStatus, Output};
 
 use tokio::process::Command;
-use vp_js_runtime::{JsRuntime, JsRuntimeType, download_runtime, download_runtime_for_project};
+use vp_js_runtime::{
+    JsRuntime, JsRuntimeType, NodeProvider, download_runtime, download_runtime_for_project,
+};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -162,6 +164,23 @@ impl JsExecutor {
             .parent()
             .map(vt_path::AbsolutePath::to_absolute_path_buf)
             .ok_or(Error::JsScriptsDirNotFound)
+    }
+
+    /// Identify the CLI's installed runtime without fetching Node.js or its index.
+    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+        let cli_dir = self.get_cli_package_dir().ok()?;
+        Self::cached_runtime_for_project(&cli_dir).await
+    }
+
+    /// Find the installed match that `download_runtime_for_project` would reuse.
+    pub(crate) async fn cached_runtime_for_project(project: &AbsolutePath) -> Option<JsRuntime> {
+        let selected = config::resolve_project_version_source(project, false).await.ok()??;
+        // Install resolves aliases such as latest and lts/* from the release index.
+        if NodeProvider::is_version_alias(&selected.version) {
+            return None;
+        }
+        let version = NodeProvider::new().find_cached_version_offline(&selected.version).await?;
+        Some(JsRuntime::managed(JsRuntimeType::Node, &version))
     }
 
     /// Ensure the CLI runtime is downloaded and cached.
@@ -369,7 +388,12 @@ impl JsExecutor {
             }
         };
 
-        tracing::debug!("Delegating to CLI via JS entry point: {:?} {:?}", entry_point, args);
+        // Args can carry tokens or one-time passwords, so log only their count.
+        tracing::debug!(
+            entry_point = %entry_point.as_path().display(),
+            arg_count = args.len(),
+            "Delegating to CLI via JS entry point",
+        );
 
         let mut cmd = Self::create_js_command(node_binary, bin_prefix)?;
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());

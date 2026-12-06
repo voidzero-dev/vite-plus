@@ -22,7 +22,7 @@ On a project that already depends on `vite-plus`, `vp migrate` performs an upgra
 - `--full` checks an existing Renovate config for the `group:vitePlus` preset. See [Dependency Bots](./upgrade-project.md#dependency-bots).
 - `--hooks`, `--agent`, and `--editor` opt into a single setup action without `--full`.
 
-When a default upgrade skips setup actions that would apply, it prints a hint to run `vp migrate --full`. Fresh (non Vite+) projects always run the full migration.
+When a default upgrade skips setup actions that would apply, it prints a hint to run `vp migrate --full`. Runner uses that `--full` keeps with a warning, such as a ts-node command that type-checks or a `require('ts-node').register()` call, do not trigger the hint. Fresh (non Vite+) projects always run the full migration.
 
 ## Oxlint JSON Inheritance
 
@@ -92,7 +92,7 @@ The selected TypeScript version does not support tsgo. Install `typescript@7.1.0
 Make the same changes as the migration:
 
 1. In the pack config, replace `dts.tsgo: true` with `dts.generator: 'tsgo'`.
-2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `@voidzero-dev/vite-plus-core`. Usually it belongs to the workspace root. With pnpm, a package that declares its own `vite-plus` and `typescript` loads its own compiler.
+2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `@voidzero-dev/vite-plus-core`. Usually it belongs to the workspace root. With pnpm, a package that declares its own `vite-plus` and `typescript` loads its own compiler, also when `vp run` starts its `vp pack`.
 3. If nothing needs the classic TypeScript API, upgrade `typescript` in that package to 7.1 or later and keep `generator: 'tsgo'`.
 4. If code that imports `typescript`, a tool such as `knip` or TypeDoc, or a library peer range needs TypeScript 6 or older, keep that version and change `generator: 'tsgo'` to `generator: 'tsc'`.
 5. Remove `@typescript/native-preview` when no script runs `tsgo` and no code imports the package.
@@ -295,6 +295,19 @@ The migration also skips a package that declares `oxlint` or `@oxlint/plugins` i
 
 The cleanup retains a development dependency on `@oxlint/plugins` when source, package import aliases, or built plugins still reference it. This includes ignored output in directories such as `dist`, `build`, and `out`.
 
+### esbuild Minification
+
+Vite 8 no longer installs esbuild, so `build.minify: 'esbuild'` and `build.cssMinify: 'esbuild'` fail the build after the upgrade. Migration finds these values in `vite.config.*`, at the top level and under `environments.<name>.build`, and asks what to do:
+
+- **Switch** (the default, and the only choice with `--no-interactive`): migration sets each value to `true`. Vite 8 then minifies JavaScript with Oxc and CSS with Lightning CSS.
+- **Keep esbuild**: migration adds `esbuild` to `devDependencies` and leaves the config unchanged.
+
+The built-in minifiers do not read the esbuild minify settings in the `esbuild` option. Oxc ignores settings such as `esbuild.drop` and `esbuild.pure`, and Lightning CSS ignores `esbuild.charset` and `esbuild.legalComments`. When the switch changes the minifier of a build that uses them, migration names each one in a warning. This covers a project that imports the switched config from another package, a config where another environment keeps esbuild, and settings that a plugin adds only while esbuild minifies. The warning names the switched values to set again if you keep esbuild. Port the JavaScript settings to `build.rolldownOptions.output.minify`, check the CSS output, or keep esbuild. `esbuild.supported` stops esbuild from emitting the syntax that it disables. Oxc lowers syntax for `build.target` instead, so set the target in place of that setting. esbuild adds `esbuild.banner` and `esbuild.footer` to each chunk after it minifies the chunk, so set `build.rolldownOptions.output.postBanner` and `postFooter` in their place. After the switch, Vite applies `esbuild.define` only to TypeScript and JSX modules, so set the top-level `define` option in its place. A setting counts when the config or a plugin supplies it, also when its value matches a Vite default such as `legalComments: 'none'`.
+
+Migration does not edit a project that declares `esbuild` in its own `package.json` or in the workspace root, because its build still works. If such a project imports a config that migration switched, it still gets the settings warning. Migration edits only literal values that it can read without running the config. It makes these edits after the steps that can stop the migration, such as an inline tsup config, so a re-run still finds the values. It resolves each Vite config before and after the switch and compares the minifier of each environment. It switches the values in every workspace package before it resolves any config again, because one config can import another.
+
+After the switch, migration resolves each config as `vp build` does, in production mode. When the resolved config still selects esbuild through another value, such as a ternary on `mode`, a helper that returns the build options, or `build` options that an environment inherits, migration warns and leaves the value for you to change. Migration reads the value that each environment uses, so a top-level value that every environment overrides gets no warning. The warning names `build.minify`, or an environment path such as `environments.client.build.minify` when only that environment selects esbuild. When a script in `package.json` runs `vite build --ssr`, migration also resolves the config as that build does, in a separate process, and checks the SSR environment that the build creates.
+
 ### What Is Never Rewritten
 
 - `declare module 'vitest'` and `declare module '@vitest/browser*'`: module augmentation must retain the upstream module identity.
@@ -332,6 +345,8 @@ For commands launched through `bunx`, migration preserves `bunx` and its `--bun`
 | `dotenv -e .env.test -- bunx --bun oxlint --type-aware` | `dotenv -e .env.test -- bunx --bun vp lint --type-aware` |
 
 Unrelated `bunx` commands and other package-executor forms remain unchanged.
+
+When migration looks for tsx, oxnode, and ts-node uses to migrate, and when it rewrites their shebangs, it skips directories that `.gitignore` excludes, such as a vendored `bower_components`. It still reads them before it removes a runner's devDependency, because ignored files such as build output can load the runner.
 
 ### tsx to `vpx`
 

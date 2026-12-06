@@ -909,8 +909,9 @@ fn spawn_deferred_shim_delete(paths: &DeferredShimPaths) -> std::io::Result<std:
 ///
 /// The recognized spellings must mirror what the writers emit:
 /// `install.sh`/`install.ps1` (shell PATH setup) and `render_env_content` in
-/// `env/setup.rs`. `env/doctor.rs::check_profile_files` derives the same
-/// variants for its profile scan; keep them in sync.
+/// `env/setup.rs`. Detection (`commands::shell::profile_sources_env`) accepts
+/// any spelling, but removal only takes lines that start with the sourcing
+/// command, so it never deletes other commands on the same line.
 struct VitePlusSourceMatcher {
     /// Env-dir spellings with forward-slash separators: the absolute path,
     /// plus `$HOME`- and `~`-relative forms when the dir is under `$HOME`.

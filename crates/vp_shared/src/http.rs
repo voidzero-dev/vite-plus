@@ -120,6 +120,21 @@ pub fn download_timeout() -> Duration {
     }
 }
 
+/// Replace the username and password in `url` with `***`, so logs and errors
+/// do not expose credentials from a configured mirror or registry URL.
+#[must_use]
+pub fn redact_url_credentials(url: &str) -> Str {
+    match reqwest::Url::parse(url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            // These only fail for URLs without a host, which cannot carry credentials.
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+            parsed.as_str().into()
+        }
+        _ => url.into(),
+    }
+}
+
 /// Vite+ version reported in the `User-Agent` header.
 static USER_AGENT_VERSION: OnceLock<&'static str> = OnceLock::new();
 
@@ -324,6 +339,22 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[test]
+    fn redacts_url_credentials() {
+        assert_eq!(
+            redact_url_credentials("https://user:secret@mirror.example/node/index.json"),
+            "https://***@mirror.example/node/index.json"
+        );
+        assert_eq!(
+            redact_url_credentials("https://token@mirror.example/node"),
+            "https://***@mirror.example/node"
+        );
+        assert_eq!(
+            redact_url_credentials("https://mirror.example/node"),
+            "https://mirror.example/node"
+        );
+    }
 
     /// Valid PEM, invalid DER: `from_pem_bundle` accepts it, `build` rejects
     /// it. Portable way into the build-failure branch, unlike an empty trust

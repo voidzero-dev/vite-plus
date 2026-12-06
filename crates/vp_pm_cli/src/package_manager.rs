@@ -463,40 +463,133 @@ impl PackageManagerBuilder {
     }
 }
 
-/// Reads npm's version from the `package.json` of the npm package that `npm` resolves into.
-///
-/// `npm --version` prints this field, but it starts Node.js and loads npm first. That cost is a
-/// large share of short commands such as `vp run`. Only npm reads its manifest:
-///
-/// - In an npm project without a pinned version, `vp` uses the npm on PATH and must ask for
-///   its version. For pnpm, yarn, and bun, `vp` resolves the version itself; they run
-///   `--version` only in system-first mode.
-/// - pnpm and yarn can switch to the version that the project selects (`packageManager`,
-///   `yarnPath`) before they answer, so their manifest on disk can disagree with `--version`.
-///   npm does not switch.
-///
-/// The PATH entry is normally a symlink into the package (`bin/npm` ->
-/// `lib/node_modules/npm/bin/npm-cli.js`). Returns `None` when the nearest `package.json`
-/// within four parents is not npm's, for example for a version-manager shim, Corepack, or
-/// Windows `npm.cmd`; the caller then runs `npm --version`.
+/// Read npm's version without starting Node.js for short commands such as `vp run`.
+/// npm does not switch versions on startup, so its manifest agrees with `npm --version`.
+/// Launchers such as Corepack may have no npm manifest. The caller then runs `npm --version`.
 pub fn npm_version_from_package_json(npm: &AbsolutePath) -> Option<Version> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        #[serde(default)]
-        name: Str,
-        #[serde(default)]
-        version: Str,
+    version_from_package_json(PackageManagerType::Npm, npm, None)
+}
+
+/// Only report a launcher's version when it identifies the manager that runs.
+/// Otherwise keep the project declaration without executing project code.
+pub fn system_version_for_project(
+    client: PackageManagerType,
+    executable: &AbsolutePath,
+    cwd: &AbsolutePath,
+    root: &WorkspaceRoot,
+    source: PackageManagerSource,
+    node_version: Option<&str>,
+) -> Option<Version> {
+    use PackageManagerSource::{DevEnginesPackageManager, PackageManagerField};
+    use PackageManagerType::{Pnpm, Yarn};
+
+    let version = version_from_package_json(client, executable, node_version)?;
+    match (client, source) {
+        (Yarn, PackageManagerField) => None,
+        (Yarn, _) if crate::yarn_path::project_may_delegate(cwd) => None,
+        (Pnpm, PackageManagerField) => {
+            let keep_launcher = version.major >= 11
+                && matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn));
+            keep_launcher.then_some(version)
+        }
+        (Pnpm, DevEnginesPackageManager)
+            if version.major >= 11 && pnpm_prefers_project_version(root, &version) =>
+        {
+            None
+        }
+        _ => Some(version),
+    }
+}
+
+/// pnpm applies environment settings after workspace settings. Only valid
+/// values override the project's policy.
+fn pnpm_policy_override(root: &WorkspaceRoot) -> Option<OnFail> {
+    if let Some(policy) = env::vars_os()
+        .filter_map(|(key, value)| match key.to_str()? {
+            "PNPM_CONFIG_PM_ON_FAIL" | "pnpm_config_pm_on_fail" => OnFail::parse(value.to_str()?),
+            _ => None,
+        })
+        .last()
+    {
+        return Some(policy);
     }
 
-    let executable = fs::canonicalize(npm.as_path()).ok()?;
-    let manifest = executable
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Settings {
+        pm_on_fail: Option<Str>,
+    }
+    let WorkspaceFile::PnpmWorkspaceYaml(file) = &root.workspace_file else { return None };
+    let settings = serde_norway::from_slice::<Settings>(file.content()).ok()?;
+    OnFail::parse(settings.pm_on_fail.as_deref()?)
+}
+
+fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
+    let Some(field) = read_dev_engines_package_manager(root) else { return false };
+    let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
+    let Some(required) = &entry.version else { return false };
+    let Ok(range) = js_semver::Range::parse(required) else { return false };
+    // pnpm defaults a single declaration to download and uses positional defaults for arrays.
+    let project_policy = match &field {
+        vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
+        vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
+    };
+    match pnpm_policy_override(root).unwrap_or(project_policy) {
+        // Even a matching launcher may switch to a different version locked within the range.
+        OnFail::Download => true,
+        // A rejected launcher fails the version probe, so vp falls back to the project selection.
+        OnFail::Error => {
+            !js_semver::Version::parse(&launcher.to_string()).is_ok_and(|v| range.satisfies(&v))
+        }
+        OnFail::Ignore | OnFail::Warn => false,
+    }
+}
+
+/// Read the nearest manifest within four parents of the resolved executable.
+/// A shim's manifest can belong to a different package, such as Corepack.
+fn version_from_package_json(
+    client: PackageManagerType,
+    executable: &AbsolutePath,
+    node_version: Option<&str>,
+) -> Option<Version> {
+    #[derive(Deserialize)]
+    struct Engines {
+        node: Option<Str>,
+    }
+
+    #[derive(Deserialize)]
+    struct Manifest {
+        name: Str,
+        version: Str,
+        engines: Option<Engines>,
+    }
+
+    let executable = fs::canonicalize(executable.as_path()).ok()?;
+    let contents = executable
         .ancestors()
         .skip(1)
         .take(4)
         .find_map(|dir| fs::read(dir.join("package.json")).ok())?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
-    if manifest.name != "npm" {
+    let manifest: Manifest = serde_json::from_slice(&contents).ok()?;
+    let manager = match manifest.name.as_str() {
+        "@pnpm/exe" => PackageManagerType::Pnpm,
+        "@yarnpkg/cli-dist" => PackageManagerType::Yarn,
+        name => PackageManagerType::from_name(name)?,
+    };
+    if manager != client {
         return None;
+    }
+    // The JS launcher must start before it can apply the project's policy.
+    // @pnpm/exe bundles Node.js and pnpm 12+ uses a platform binary.
+    if manifest.name == "pnpm"
+        && !client.uses_platform_binary(&manifest.version)
+        && let Some(required) = manifest.engines.and_then(|engines| engines.node)
+    {
+        let node = js_semver::Version::parse(node_version?).ok()?;
+        let range = js_semver::Range::parse(&required).ok()?;
+        if !range.satisfies(&node) {
+            return None;
+        }
     }
     Version::parse(&manifest.version).ok()
 }
@@ -1376,7 +1469,7 @@ async fn fetch_dist_tag_version(
         name: package_manager_type.to_string().into(),
         version: tag.into(),
         // SAFETY: every package manager has at least one dist-tag package.
-        url: urls.last().unwrap().clone(),
+        url: vp_shared::redact_url_credentials(urls.last().unwrap()),
     })
 }
 
@@ -1596,7 +1689,7 @@ async fn resolve_latest_satisfying_version(
         Error::PackageManagerVersionNotFound {
             name: package_name.clone().into(),
             version: version_req.into(),
-            url: npm_config.package_metadata_url(&package_name).into(),
+            url: vp_shared::redact_url_credentials(&npm_config.package_metadata_url(&package_name)),
         }
     })
 }
@@ -1895,7 +1988,7 @@ async fn download_package_manager_inner(
             Error::PackageManagerVersionNotFound {
                 name: package_manager_type.to_string().into(),
                 version: version.clone(),
-                url: tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&tgz_url),
             }
         } else if expected_hash.is_some() {
             name_hashed_artifact(err, package_manager_type, &version)
@@ -2079,7 +2172,7 @@ async fn download_native_package_manager(
             Error::PackageManagerVersionNotFound {
                 name: package_name.clone(),
                 version: version.clone(),
-                url: platform_tgz_url.into(),
+                url: vp_shared::redact_url_credentials(&platform_tgz_url),
             }
         } else {
             err
@@ -2257,10 +2350,16 @@ async fn fetch_registry_integrity(
             if let Some(integrity) = metadata.dist.integrity() {
                 return Ok(integrity);
             }
-            tracing::debug!("{version_url} omits dist.integrity, read the package document");
+            tracing::debug!(
+                "{} omits dist.integrity, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) if is_not_found(&err) => {
-            tracing::debug!("{version_url} not found, read the package document");
+            tracing::debug!(
+                "{} not found, read the package document",
+                vp_shared::redact_url_credentials(&version_url)
+            );
         }
         Err(err) => return Err(err),
     }
@@ -2271,7 +2370,7 @@ async fn fetch_registry_integrity(
             name: package_manager_type.to_string().into(),
             version: version.clone(),
             package: package_name.into(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
             hint: hint.into(),
         }))
     };
@@ -2284,7 +2383,7 @@ async fn fetch_registry_integrity(
         return Err(Error::PackageManagerVersionNotFound {
             name: package_manager_type.to_string().into(),
             version: version.clone(),
-            url: package_url.clone(),
+            url: vp_shared::redact_url_credentials(&package_url),
         });
     };
     metadata.dist.integrity().ok_or_else(unavailable)
@@ -2510,6 +2609,118 @@ mod tests {
         let shim = shim_dir.join("npm");
         fs::write(&shim, "#!/bin/sh\n").unwrap();
         assert_eq!(npm_version_from_package_json(&shim), None);
+    }
+
+    #[test]
+    fn only_js_pnpm_requires_a_compatible_node() {
+        let project = create_temp_dir();
+        let dir = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let executable = dir.join("pnpm");
+        fs::write(&executable, "").unwrap();
+        for (name, version, node, compatible) in [
+            ("pnpm", "11.29.0", Some("22.13.0"), true),
+            ("pnpm", "11.29.0", Some("22.12.0"), false),
+            ("pnpm", "11.29.0", Some("invalid"), false),
+            ("pnpm", "11.29.0", None, false),
+            ("@pnpm/exe", "11.29.0", Some("20.20.2"), true),
+            ("pnpm", "12.0.0", None, true),
+        ] {
+            let manifest = serde_json::json!({
+                "name": name, "version": version, "engines": { "node": ">=22.13" }
+            });
+            create_package_json(&dir, &manifest.to_string());
+            assert_eq!(
+                version_from_package_json(PackageManagerType::Pnpm, &executable, node),
+                compatible.then(|| Version::parse(version).unwrap()),
+                "{manifest}, node {node:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pnpm_version_reporting_respects_dev_engines_and_workspace_policy() {
+        const LAUNCHER: Option<Version> = Some(Version::new(11, 29, 0));
+        const PROJECT: Option<Version> = None;
+
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let dir = cwd.join("node_modules/pnpm");
+        fs::create_dir_all(&dir).unwrap();
+        create_package_json(&dir, r#"{"name":"pnpm","version":"11.29.0"}"#);
+        let executable = dir.join("pnpm");
+        fs::write(&executable, "").unwrap();
+
+        let clear_policy =
+            [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)];
+        for (requirement, policy, workspace, expected) in [
+            ("11.22.0", None, "", PROJECT),
+            ("11.22.0", Some("ignore"), "", LAUNCHER),
+            ("11.22.0", Some("error"), "", PROJECT),
+            ("11.29.0", Some("error"), "", LAUNCHER),
+            ("^11.0.0", Some("error"), "", LAUNCHER),
+            ("^12.0.0", Some("error"), "", PROJECT),
+            ("11.22.0", Some("error"), "pmOnFail: warn", LAUNCHER),
+            ("11.22.0", Some("ignore"), "pmOnFail: error", PROJECT),
+            ("^11.0.0", Some("download"), "pmOnFail: error", LAUNCHER),
+            ("11.22.0", Some("download"), "pmOnFail: ignore", LAUNCHER),
+            ("11.22.0", Some("warn"), "pmOnFail: download", PROJECT),
+            ("^11.0.0", Some("download"), "", PROJECT),
+            ("^12.0.0", Some("download"), "", PROJECT),
+        ] {
+            let manifest = serde_json::json!({
+                "devEngines": {"packageManager": {
+                    "name": "pnpm", "version": requirement, "onFail": policy
+                }}
+            });
+            create_package_json(&cwd, &manifest.to_string());
+            create_pnpm_workspace_yaml(&cwd, &format!("packages: []\n{workspace}\n"));
+            let (root, _) = find_workspace_root(&cwd).unwrap();
+            let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
+            let reported = EnvConfig::with_vars(clear_policy, |_| {
+                system_version_for_project(
+                    client,
+                    &executable,
+                    &cwd,
+                    &root,
+                    source,
+                    Some("24.23.0"),
+                )
+            });
+            assert_eq!(reported, expected, "{manifest}, {workspace}");
+        }
+    }
+
+    #[test]
+    fn package_manager_versions_are_read_from_their_own_packages() {
+        for (client, package, bin) in [
+            (PackageManagerType::Pnpm, "pnpm", "bin/pnpm.cjs"),
+            (PackageManagerType::Pnpm, "@pnpm/exe", "pnpm"),
+            (PackageManagerType::Yarn, "yarn", "bin/yarn.js"),
+            (PackageManagerType::Yarn, "@yarnpkg/cli-dist", "bin/yarn.js"),
+            (PackageManagerType::Bun, "bun", "bin/bun.exe"),
+        ] {
+            let dir = create_temp_dir();
+            let root = AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
+            let package_dir = root.join("node_modules").join(package);
+            let executable = package_dir.join(bin);
+            fs::create_dir_all(executable.as_path().parent().unwrap()).unwrap();
+            fs::write(&executable, "").unwrap();
+            create_package_json(
+                &package_dir,
+                &format!(r#"{{"name":"{package}","version":"9.15.9"}}"#),
+            );
+            assert_eq!(
+                version_from_package_json(client, &executable, None),
+                Some(Version::new(9, 15, 9)),
+                "{package}"
+            );
+            let other = if client == PackageManagerType::Yarn {
+                PackageManagerType::Pnpm
+            } else {
+                PackageManagerType::Yarn
+            };
+            assert_eq!(version_from_package_json(other, &executable, None), None, "{package}");
+        }
     }
 
     #[cfg(unix)]
@@ -4568,6 +4779,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_not_found_error_redacts_registry_credentials() {
+        use httpmock::prelude::*;
+
+        let temp_dir = create_temp_dir();
+        let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(
+            &temp_dir_path,
+            r#"{"name": "test-package", "packageManager": "yarn@10000000000.0.0"}"#,
+        );
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({"versions": {}}));
+        });
+        let registry = format!("http://user:secret@{}", server.address());
+        let vp_home = create_temp_dir();
+
+        let result = EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async { PackageManager::builder(&temp_dir_path).build().await },
+        )
+        .await;
+
+        let Err(error @ Error::PackageManagerVersionNotFound { .. }) = result else {
+            panic!("Expected PackageManagerVersionNotFound error, got {result:?}");
+        };
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[tokio::test]
     async fn test_detect_package_manager_with_invalid_semver() {
         let temp_dir = create_temp_dir();
         let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
@@ -4803,10 +5049,12 @@ mod tests {
             );
             let tarball = mount_tarball(&server, &package, version, tgz);
             let vp_home = create_temp_dir();
+            // Credentials in the registry URL must not appear in errors.
+            let registry = format!("http://user:secret@{}", server.address());
             let result = EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async { download_package_manager(kind, version, None).await },
             )
@@ -4842,6 +5090,8 @@ mod tests {
                     };
                     assert_eq!(unavailable.package, package.as_str(), "{case}");
                     assert_eq!(unavailable.hint, hint, "{case}");
+                    assert!(unavailable.url.contains("***@"), "{case}: {}", unavailable.url);
+                    assert!(!unavailable.url.contains("secret"), "{case}: {}", unavailable.url);
                     tarball.assert_hits(0);
                 }
             }
