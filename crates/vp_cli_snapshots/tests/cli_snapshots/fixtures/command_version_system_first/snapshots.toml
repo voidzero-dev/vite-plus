@@ -29,3 +29,17 @@ vp = "global"
 skip-platforms = ["windows"]
 comment = "With managed mode saved, VP_ENV_FORBIDDEN=1 allows only a system Node.js first on PATH when reporting the version."
 steps = [["node", "version-forbidden.cjs"]]
+
+[[case]]
+name = "command_version_pnpm_runtime"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "version-pnpm.cjs", "runtime"]]
+
+[[case]]
+name = "command_version_pnpm_policy"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "version-pnpm.cjs", "policy"]]

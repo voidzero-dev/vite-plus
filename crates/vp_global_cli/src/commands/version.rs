@@ -224,11 +224,26 @@ async fn get_package_manager_info(
         get_package_manager_type_and_version(&root, None).ok()?;
     if let Some(system_first) =
         config.and_then(|config| SystemFirstPackageManager::new(package_manager, config))
-        && let Some(executable) = system_first.executable_for_version(cwd, node).await
-        && let Some(version) =
-            vp_pm_cli::system_version_for_project(package_manager, &executable, cwd, &root, source)
     {
-        return Some(format!("{package_manager} v{version}"));
+        // npm can come from the runtime itself. A system pnpm can also depend
+        // on this runtime, even when its launcher lives outside Vite+.
+        let managed = system_first.managed_runtime_for_version(cwd, node).await;
+        let node_version = match node {
+            Some(SelectedNode::System { version, .. }) => Some(version.as_str()),
+            _ => managed.as_ref().map(JsRuntime::version),
+        };
+        if let Some(executable) = system_first.executable_for_version(node, managed.as_ref())
+            && let Some(version) = vp_pm_cli::system_version_for_project(
+                package_manager,
+                &executable,
+                cwd,
+                &root,
+                source,
+                node_version,
+            )
+        {
+            return Some(format!("{package_manager} v{version}"));
+        }
     }
     // A devEngines range such as 11.x is not an exact version.
     if js_semver::Version::parse(&version).is_ok() {
@@ -239,10 +254,30 @@ async fn get_package_manager_info(
 }
 
 impl SystemFirstPackageManager {
-    async fn executable_for_version(
+    async fn managed_runtime_for_version(
         &self,
         cwd: &AbsolutePath,
         node: Option<&SelectedNode>,
+    ) -> Option<JsRuntime> {
+        let needs_runtime = match self.kind() {
+            PackageManagerType::Pnpm => true,
+            PackageManagerType::Npm => self.outside_vite_plus.is_none(),
+            PackageManagerType::Yarn | PackageManagerType::Bun => false,
+        };
+        if !needs_runtime || matches!(node, Some(SelectedNode::System { .. })) {
+            return None;
+        }
+        if !super::uses_project_runtime(cwd) {
+            return JsExecutor::new(None).cached_cli_runtime().await;
+        }
+        let SelectedNode::Managed(resolution) = node? else { return None };
+        Some(JsRuntime::managed(JsRuntimeType::Node, &resolution.version))
+    }
+
+    fn executable_for_version(
+        &self,
+        node: Option<&SelectedNode>,
+        managed: Option<&JsRuntime>,
     ) -> Option<AbsolutePathBuf> {
         if let Some(executable) = &self.outside_vite_plus {
             return Some(executable.clone());
@@ -252,12 +287,7 @@ impl SystemFirstPackageManager {
         {
             // Install obtains the selected runtime before looking up npm. Searching
             // the rest of PATH on a cold cache could pick a parent's managed npm.
-            let runtime = if super::uses_project_runtime(cwd) {
-                let SelectedNode::Managed(resolution) = node? else { return None };
-                JsRuntime::managed(JsRuntimeType::Node, &resolution.version)
-            } else {
-                JsExecutor::new(None).cached_cli_runtime().await?
-            };
+            let runtime = managed?;
             if !runtime.get_binary_path().as_path().is_file() {
                 return None;
             }
