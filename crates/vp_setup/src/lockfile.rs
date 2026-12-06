@@ -16,11 +16,13 @@ pub const INSTALL_RECEIPT: &str = "node_modules/.vp-install-complete";
 const UNLOCKED_INSTALL_RECEIPT: &[u8] = b"unlocked";
 
 async fn write(target: AbsolutePathBuf, content: Vec<u8>) -> Result<(), Error> {
-    tokio::task::spawn_blocking(move || vp_shared::write_atomic(&target, content.as_slice()))
-        .await
-        .map_err(|error| {
-            Error::Setup(format!("Failed to write installation lockfile: {error}").into())
-        })??;
+    tokio::task::spawn_blocking(move || {
+        vp_shared::replace_file_durably(&target, content.as_slice())
+    })
+    .await
+    .map_err(|error| {
+        Error::Setup(format!("Failed to write installation lockfile: {error}").into())
+    })??;
     Ok(())
 }
 

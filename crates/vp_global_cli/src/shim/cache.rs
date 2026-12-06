@@ -81,7 +81,7 @@ impl ResolveCache {
         let Some(parent) = cache_path.parent() else { return };
         std::fs::create_dir_all(parent).ok();
         let Ok(content) = serde_json::to_vec(self) else { return };
-        vp_shared::write_atomic(cache_path, content.as_slice()).ok();
+        vp_shared::replace_file(cache_path, content.as_slice()).ok();
     }
 
     /// Get a cache entry if valid.

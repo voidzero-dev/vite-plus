@@ -136,7 +136,7 @@ impl SetupState {
         let parent = self.path.parent().ok_or(Error::CliBinaryNotFound)?;
         tokio::fs::create_dir_all(parent).await?;
         let receipt = Receipt { source: self.source, binary };
-        vp_shared::write_atomic(&self.path, serde_json::to_vec(&receipt)?.as_slice())?;
+        vp_shared::replace_file_durably(&self.path, serde_json::to_vec(&receipt)?.as_slice())?;
         Ok(())
     }
 }

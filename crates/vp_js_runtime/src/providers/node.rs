@@ -583,7 +583,7 @@ async fn save_cache(cache_path: &AbsolutePathBuf, cache: &VersionIndexCache) {
 
     // Write cache file (ignore errors)
     if let Ok(cache_json) = serde_json::to_vec(cache) {
-        vp_shared::write_atomic(cache_path, cache_json.as_slice()).ok();
+        vp_shared::replace_file(cache_path, cache_json.as_slice()).ok();
     }
 }
 

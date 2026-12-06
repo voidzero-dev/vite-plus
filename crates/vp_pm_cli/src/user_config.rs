@@ -184,7 +184,7 @@ pub async fn save_config(config: &Config) -> Result<(), Error> {
     tokio::fs::create_dir_all(parent).await?;
 
     let content = serde_json::to_string_pretty(config)?;
-    vp_shared::write_atomic(&config_path, content.as_bytes())?;
+    vp_shared::replace_file_durably(&config_path, content.as_bytes())?;
     Ok(())
 }
 
