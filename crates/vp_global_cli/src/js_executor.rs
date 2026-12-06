@@ -369,7 +369,12 @@ impl JsExecutor {
             }
         };
 
-        tracing::debug!("Delegating to CLI via JS entry point: {:?} {:?}", entry_point, args);
+        // Args can carry tokens or one-time passwords, so log only their count.
+        tracing::debug!(
+            entry_point = %entry_point.as_path().display(),
+            arg_count = args.len(),
+            "Delegating to CLI via JS entry point",
+        );
 
         let mut cmd = Self::create_js_command(node_binary, bin_prefix)?;
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
