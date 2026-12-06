@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -10,10 +10,8 @@ const napiMainSpan = /main\{cwd=/;
 const tracingLine = /^\d{4}-\d{2}-\d{2}T\S+Z\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s/;
 const env = { ...process.env, VP_LOG: 'debug', NO_COLOR: '1' };
 
-writeFileSync(`${secret}.js`, 'const unused = 1;\n');
-
-function run(description, argv, { logMarker, forwarded }) {
-  const result = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env });
+function run(description, argv, { cwd, logMarker, forwarded }) {
+  const result = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8', env });
   assert.equal(result.error, undefined, `${description}: ${result.error}`);
   const output = stripVTControlCharacters(`${result.stdout}${result.stderr}`);
   const lines = output.split(/\r?\n/);
@@ -33,17 +31,35 @@ function run(description, argv, { logMarker, forwarded }) {
 
 const npmArgv = (line) => line.includes('verbose argv') && line.includes(`"--otp" "${secret}"`);
 
-run(
-  'vp pm publish',
-  ['vp', 'pm', 'publish', '--dry-run', '--otp', secret, '--', '--loglevel', 'verbose'],
-  { logMarker: /vp_command::spawn: spawn .*arg_count=\d+/, forwarded: npmArgv },
-);
-run(
-  'npm shim',
-  [vitePlusNpmShim, 'publish', '--dry-run', '--otp', secret, '--loglevel', 'verbose'],
-  { logMarker: /dispatch tool="npm" arg_count=\d+/, forwarded: npmArgv },
-);
-run('vp lint', ['vp', 'lint', `${secret}.js`], {
-  logMarker: napiMainSpan,
-  forwarded: (line) => line.includes(`${secret}.js:1:7`),
-});
+if (process.argv[2] === 'global') {
+  run(
+    'vp pm publish',
+    ['vp', 'pm', 'publish', '--dry-run', '--otp', secret, '--', '--loglevel', 'verbose'],
+    { logMarker: /vp_command::spawn: spawn .*arg_count=\d+/, forwarded: npmArgv },
+  );
+  run(
+    'npm shim',
+    [vitePlusNpmShim, 'publish', '--dry-run', '--otp', secret, '--loglevel', 'verbose'],
+    { logMarker: /dispatch tool="npm" arg_count=\d+/, forwarded: npmArgv },
+  );
+  // A stub local CLI checks delegation without requiring a JavaScript build.
+  const stub = join('delegation', 'node_modules', 'vite-plus');
+  mkdirSync(join(stub, 'dist'), { recursive: true });
+  writeFileSync(join('delegation', 'package.json'), '{ "name": "delegation" }\n');
+  writeFileSync(join(stub, 'package.json'), '{ "name": "vite-plus", "version": "0.0.0" }\n');
+  writeFileSync(
+    join(stub, 'dist', 'bin.js'),
+    "console.log(`stub received: ${process.argv.slice(2).join(' ')}`);\n",
+  );
+  run('vp lint delegation', ['vp', 'lint', secret], {
+    cwd: 'delegation',
+    logMarker: /Delegating to CLI via JS entry point .*arg_count=\d+/,
+    forwarded: (line) => line === `stub received: lint ${secret}`,
+  });
+} else {
+  writeFileSync(`${secret}.js`, 'const unused = 1;\n');
+  run('vp lint', ['vp', 'lint', `${secret}.js`], {
+    logMarker: napiMainSpan,
+    forwarded: (line) => line.includes(`${secret}.js:1:7`),
+  });
+}
