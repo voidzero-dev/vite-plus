@@ -66,4 +66,4 @@ jobs:
         shell: bash
         run: git remote remove origin
 
-      - uses: oxc-project/security-action@a8d382d3e5d0fccc813776e461cb0c3fb9d51a0d # v1.0.10
+      - uses: oxc-project/security-action@5ae2aff283973db4e723407dc7ffeb8b48d69afe # v1.0.12
