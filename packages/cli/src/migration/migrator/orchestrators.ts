@@ -232,7 +232,7 @@ export function rewriteStandaloneProject(
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
           peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+            pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
           ),
         };
       } else {

@@ -72,7 +72,6 @@ import {
   pinnedPackageManagerVersion,
   pnpmOverrideKey,
   readPackageJsonIfExists,
-  vitePeerDependencyRuleRequired,
 } from './shared.ts';
 
 // Transitive packages with postinstall scripts that vite-plus's deps drag in
@@ -461,7 +460,7 @@ export function rewritePnpmWorkspaceYaml(
       }
     }
     // Drop lingering managed `vitest` and stale `vite` entries.
-    const peerRuleKeys = pnpmPeerDependencyRuleKeys(usesVitest, pnpmVersion);
+    const peerRuleKeys = pnpmPeerDependencyRuleKeys(pnpmVersion);
     const stalePeerRuleKeys = peerRuleKeys.stale;
     allowAny.items = allowAny.items.filter(
       (n) => !(isScalar(n) && typeof n.value === 'string' && stalePeerRuleKeys.includes(n.value)),
@@ -1319,7 +1318,7 @@ export function rewriteRootWorkspacePackageJson(
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
           peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(workspaceUsesVitest, pnpmVersion),
+            pnpmPeerDependencyRuleKeys(pnpmVersion),
           ),
         };
       } else {
@@ -1470,8 +1469,8 @@ export function readPnpmWorkspacePeerDependencyRules(
 }
 
 // Whether the root pnpm config (the package.json `pnpm` field or
-// pnpm-workspace.yaml) holds a managed `vite`/`vitest` peer rule.
-function hasManagedPeerDependencyRule(projectPath: string, key: string): boolean {
+// pnpm-workspace.yaml) holds a peer rule for `key` that migration removes.
+function hasStalePeerDependencyRule(projectPath: string, key: string): boolean {
   if (peerDependencyRulesHaveStaleEntry(readPnpmWorkspacePeerDependencyRules(projectPath), [key])) {
     return true;
   }
@@ -1481,10 +1480,9 @@ function hasManagedPeerDependencyRule(projectPath: string, key: string): boolean
   return peerDependencyRulesHaveStaleEntry(isObjectValue(rules) ? rules : undefined, [key]);
 }
 
-// Capture the managed peer rules before a migration step. Call the returned
-// function after the step: it records each rule's removal in the report, so
-// the migrate summary names it (see `vitePeerDependencyRuleRequired` and
-// `vitestPeerDependencyRuleRequired`).
+// Capture the stale `vite` and `vitest` peer rules before a migration step.
+// Call the returned function after the step: it records each rule's removal in
+// the report, so the migrate summary names it (see `pnpmPeerDependencyRuleKeys`).
 export function trackPeerDependencyRuleRemoval(
   projectPath: string,
   packageManager: PackageManager,
@@ -1494,29 +1492,20 @@ export function trackPeerDependencyRuleRemoval(
   if (!report || packageManager !== PackageManager.pnpm) {
     return () => {};
   }
-  // A rule is only tracked when this migration may remove it: the `vite` rule
-  // once the core alias satisfies `vite` peer ranges on this pnpm version, and
-  // the `vitest` rule whenever `vitest` is a managed override (its removal is
-  // keyed on the real bundled spec, see `pnpmPeerDependencyRuleKeys`).
-  const candidates = new Set<string>();
-  if (!vitePeerDependencyRuleRequired(VITE_PLUS_OVERRIDE_PACKAGES.vite, pnpmVersion)) {
-    candidates.add('vite');
-  }
-  if (VITEST_IS_MANAGED_OVERRIDE) {
-    candidates.add('vitest');
-  }
-  const tracked = [...candidates].filter((key) => hasManagedPeerDependencyRule(projectPath, key));
+  const tracked = pnpmPeerDependencyRuleKeys(pnpmVersion).stale.filter((key) =>
+    hasStalePeerDependencyRule(projectPath, key),
+  );
   if (tracked.length === 0) {
     return () => {};
   }
   return () => {
     for (const key of tracked) {
-      if (hasManagedPeerDependencyRule(projectPath, key)) {
+      if (hasStalePeerDependencyRule(projectPath, key)) {
         continue;
       }
       if (key === 'vite') {
         report.vitePeerDependencyRuleRemoved = true;
-      } else {
+      } else if (key === 'vitest') {
         report.vitestPeerDependencyRuleRemoved = true;
       }
     }

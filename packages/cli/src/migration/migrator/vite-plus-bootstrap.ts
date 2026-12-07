@@ -792,7 +792,7 @@ export function detectVitePlusBootstrapPending(
           ) ||
           !pnpmPeerDependencyRulesSatisfyVitePlus(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+            pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
           )
         );
       }
@@ -807,7 +807,7 @@ export function detectVitePlusBootstrapPending(
         ) ||
         !pnpmPeerDependencyRulesSatisfyVitePlus(
           pkg.pnpm?.peerDependencyRules,
-          pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+          pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
         )
       );
     }
@@ -823,7 +823,7 @@ export function detectVitePlusBootstrapPending(
       ) ||
       !pnpmPeerDependencyRulesSatisfyVitePlus(
         readPnpmWorkspacePeerDependencyRules(projectPath),
-        pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+        pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
       ) ||
       pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
     );
@@ -1128,7 +1128,7 @@ export function ensureVitePlusBootstrap(
       packageJsonChanged =
         ensurePnpmPeerDependencyRules(
           pkg,
-          pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+          pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
         ) || packageJsonChanged;
       if (pnpmMajorVersion !== undefined && pkg.pnpm) {
         const beforePnpm = JSON.stringify(pkg.pnpm);
@@ -1222,7 +1222,7 @@ export function ensureVitePlusBootstrap(
         ) ||
         !pnpmPeerDependencyRulesSatisfyVitePlus(
           readPnpmWorkspacePeerDependencyRules(projectPath),
-          pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+          pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
         )
       ) {
         rewritePnpmWorkspaceYaml(

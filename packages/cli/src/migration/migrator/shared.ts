@@ -283,29 +283,6 @@ export function vitePeerDependencyRuleRequired(
   );
 }
 
-/**
- * Whether pnpm still needs the managed `vitest` peer rule
- * (`allowAny: [vitest]`, `allowedVersions: { vitest: '*' }`) for the given
- * managed vitest spec.
- *
- * The wrapper era resolved `vitest` to `npm:@voidzero-dev/vite-plus-test@…`,
- * whose version was not a real Vitest version, so `vitest` peer ranges were
- * checked against it and failed — the rule was needed to silence that noise
- * (see PR #1222). Since the wrapper was deleted (PR #1588) the managed spec is
- * the real bundled Vitest version (`VITEST_VERSION`), so package managers check
- * `vitest` peer ranges against a genuine version and the rule would only hide
- * real incompatibilities — the same reasoning that drops the `vite` rule for an
- * aligned core (see `vitePeerDependencyRuleRequired` and the "Out of scope"
- * note in rfcs/core-version-alignment.md). Every other spec still needs the
- * rule: a wrapper alias, a dist-tag (`latest`), a `file:` or URL spec whose
- * version is unknown, or a prerelease/build version that fails ranges such as
- * `^5.0.0`.
- */
-export function vitestPeerDependencyRuleRequired(vitestSpec: string | undefined): boolean {
-  const version = vitestSpec ? tryParse(vitestSpec) : null;
-  return !version || (version.prerelease?.length ?? 0) > 0 || (version.build?.length ?? 0) > 0;
-}
-
 // Fallback specs used when normalizing a stale wrapper alias. Real user
 // ranges (e.g. `vitest: ^3.0.0`) are preserved — only the wrapper alias is
 // rewritten. For `vitest`, we substitute the vitest version vite-plus

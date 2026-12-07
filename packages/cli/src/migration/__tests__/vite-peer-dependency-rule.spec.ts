@@ -28,7 +28,6 @@ const {
   ensureVitePlusBootstrap,
   rewriteStandaloneProject,
   vitePeerDependencyRuleRequired,
-  vitestPeerDependencyRuleRequired,
 } = await import('../migrator.ts');
 
 const STABLE_CORE = 'npm:@voidzero-dev/vite-plus-core@8.3.5000';
@@ -128,26 +127,6 @@ describe('vitePeerDependencyRuleRequired with a pnpm version', () => {
   });
 });
 
-describe('vitestPeerDependencyRuleRequired', () => {
-  // The managed `vitest` spec is the real bundled Vitest version, so `vitest`
-  // peer ranges are checked against a genuine version and the rule would only
-  // hide real incompatibilities. Every other spec — the deleted
-  // `@voidzero-dev/vite-plus-test` wrapper alias, a dist-tag, a `file:` spec,
-  // or a prerelease/build that fails ranges such as `^5.0.0` — still needs it.
-  it.each([
-    [VITEST_VERSION, false],
-    ['5.2.0', false],
-    ['5.2.0-beta.1', true],
-    ['5.1.1+build.1', true],
-    ['npm:@voidzero-dev/vite-plus-test@latest', true],
-    ['latest', true],
-    ['file:../vite-plus-test.tgz', true],
-    [undefined, true],
-  ])('%s requires the rule: %s', (spec, required) => {
-    expect(vitestPeerDependencyRuleRequired(spec)).toBe(required);
-  });
-});
-
 function writeVitePlusVitestProject(projectPath: string, peerDependencyRules: Array<string>) {
   fs.writeFileSync(
     path.join(projectPath, 'package.json'),
@@ -156,6 +135,9 @@ function writeVitePlusVitestProject(projectPath: string, peerDependencyRules: Ar
       devDependencies: {
         'vite-plus': 'catalog:',
         '@vitest/coverage-v8': 'catalog:',
+        // pnpm before 11.18.0 needs a direct `vite` next to `vitest`
+        // (see `ensurePnpmVitestVitePeer`).
+        vite: 'catalog:',
         vitest: 'catalog:',
       },
       devEngines: {
@@ -180,98 +162,94 @@ function writeVitePlusVitestProject(projectPath: string, peerDependencyRules: Ar
   );
 }
 
+// The managed `vitest` is the real package at the bundled version, so pnpm
+// checks `vitest` peer ranges against a real version. Migration never writes a
+// `vitest` peer rule and removes the one the wrapper era left behind.
 describe('pnpm vitest peer rule', () => {
   let tmpDir: string;
   const savedViteOverride = VITE_PLUS_OVERRIDE_PACKAGES.vite;
-  const savedVitestOverride = VITE_PLUS_OVERRIDE_PACKAGES.vitest;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-vitest-peer-rule-'));
+    VITE_PLUS_OVERRIDE_PACKAGES.vite = STABLE_CORE;
   });
 
   afterEach(() => {
     VITE_PLUS_OVERRIDE_PACKAGES.vite = savedViteOverride;
-    VITE_PLUS_OVERRIDE_PACKAGES.vitest = savedVitestOverride;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  describe('with a stable core version', () => {
-    beforeEach(() => {
-      VITE_PLUS_OVERRIDE_PACKAGES.vite = STABLE_CORE;
-    });
+  it('removes the vitest rule from a Vitest-using workspace and reports it', () => {
+    writeVitePlusVitestProject(tmpDir, [
+      'peerDependencyRules:',
+      '  allowAny:',
+      '    - vitest',
+      '  allowedVersions:',
+      "    vitest: '*'",
+    ]);
+    const report = createMigrationReport();
 
-    it('removes the vitest rule from a Vitest-using workspace and reports it', () => {
-      writeVitePlusVitestProject(tmpDir, [
-        'peerDependencyRules:',
-        '  allowAny:',
-        '    - vitest',
-        '  allowedVersions:',
-        "    vitest: '*'",
-      ]);
-      const report = createMigrationReport();
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(true);
+    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
 
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(true);
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
-
-      expect(readWorkspaceRules(tmpDir)).toBeUndefined();
-      expect(report.vitestPeerDependencyRuleRemoved).toBe(true);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-      expect(ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir)).changed).toBe(false);
-    });
-
-    it('does not write a vitest rule for a Vitest-using workspace without one', () => {
-      writeVitePlusVitestProject(tmpDir, []);
-      const report = createMigrationReport();
-
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
-
-      expect(readWorkspaceRules(tmpDir)).toBeUndefined();
-      expect(report.vitestPeerDependencyRuleRemoved).toBe(false);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-      expect(ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir)).changed).toBe(false);
-    });
-
-    it('keeps a user vitest range while removing the managed entries', () => {
-      writeVitePlusVitestProject(tmpDir, [
-        'peerDependencyRules:',
-        '  allowAny:',
-        '    - vitest',
-        '  allowedVersions:',
-        "    vitest: '4 || 5'",
-      ]);
-      const report = createMigrationReport();
-
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
-
-      expect(readWorkspaceRules(tmpDir)).toEqual({ allowedVersions: { vitest: '4 || 5' } });
-      expect(report.vitestPeerDependencyRuleRemoved).toBe(true);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-    });
+    expect(readWorkspaceRules(tmpDir)).toBeUndefined();
+    expect(report.vitestPeerDependencyRuleRemoved).toBe(true);
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+    expect(ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir)).changed).toBe(false);
   });
 
-  describe('with a non-stable managed vitest spec', () => {
-    beforeEach(() => {
-      VITE_PLUS_OVERRIDE_PACKAGES.vite = STABLE_CORE;
-      // A prerelease pin fails ranges such as `^5.0.0`, so the rule is still
-      // required — the vitest counterpart of the preview-core vite behavior.
-      VITE_PLUS_OVERRIDE_PACKAGES.vitest = '5.2.0-beta.1';
+  it('does not write a vitest rule for a Vitest-using workspace without one', () => {
+    writeVitePlusVitestProject(tmpDir, []);
+    const report = createMigrationReport();
+
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
+
+    expect(readWorkspaceRules(tmpDir)).toBeUndefined();
+    expect(report.vitestPeerDependencyRuleRemoved).toBe(false);
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+    expect(ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir)).changed).toBe(false);
+  });
+
+  it('keeps a user vitest range while removing the managed entries', () => {
+    writeVitePlusVitestProject(tmpDir, [
+      'peerDependencyRules:',
+      '  allowAny:',
+      '    - vitest',
+      '  allowedVersions:',
+      "    vitest: '4 || 5'",
+    ]);
+    const report = createMigrationReport();
+
+    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
+
+    expect(readWorkspaceRules(tmpDir)).toEqual({ allowedVersions: { vitest: '4 || 5' } });
+    expect(report.vitestPeerDependencyRuleRemoved).toBe(true);
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
+  });
+
+  it('removes only the vitest rule while a preview core still needs the vite rule', () => {
+    VITE_PLUS_OVERRIDE_PACKAGES.vite = PREVIEW_CORE;
+    writeVitePlusVitestProject(tmpDir, [
+      'peerDependencyRules:',
+      '  allowAny:',
+      '    - vite',
+      '    - vitest',
+      '  allowedVersions:',
+      "    vite: '*'",
+      "    vitest: '*'",
+    ]);
+    const report = createMigrationReport();
+
+    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
+
+    expect(readWorkspaceRules(tmpDir)).toEqual({
+      allowAny: ['vite'],
+      allowedVersions: { vite: '*' },
     });
-
-    it('keeps writing the vitest rule', () => {
-      writeVitePlusVitestProject(tmpDir, []);
-      const report = createMigrationReport();
-
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(true);
-      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
-
-      expect(readWorkspaceRules(tmpDir)).toEqual({
-        allowAny: ['vitest'],
-        allowedVersions: { vitest: '*' },
-      });
-      expect(report.vitestPeerDependencyRuleRemoved).toBe(false);
-      expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
-    });
+    expect(report.vitePeerDependencyRuleRemoved).toBe(false);
+    expect(report.vitestPeerDependencyRuleRemoved).toBe(true);
+    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
   });
 });
 
