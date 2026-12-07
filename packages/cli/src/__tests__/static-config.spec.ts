@@ -9,7 +9,7 @@ import { loadUserConfig } from '../load-user-config.ts';
 const { viteImported } = vi.hoisted(() => ({ viteImported: vi.fn<() => void>() }));
 vi.mock('vite', () => {
   viteImported();
-  return { loadConfigFromFile: () => ({ config: { lint: { rules: {} } } }) };
+  return { loadConfigFromFile: () => ({ config: { lint: { rules: {} } }, dependencies: [] }) };
 });
 vi.mock('vitest/config', () => {
   throw new Error('Static config reads must not import Vitest');
@@ -40,16 +40,25 @@ it('reads several fields from the selected file without importing Vite', async (
   } as const;
   expect(await loadUserConfig(options)).toStrictEqual({
     path: file,
+    dependencies: [file],
     config: { lint: null, check: {} },
   });
   writeFileSync(file, 'export default { fmt: { semi: false } }');
   expect(await loadUserConfig(options)).toStrictEqual({
     path: file,
+    dependencies: [file],
     config: { fmt: { semi: false } },
   });
   expect(await loadUserConfig({ configFile: file, fields: [] })).toStrictEqual({
     path: file,
+    dependencies: [file],
     config: {},
+  });
+  writeFileSync(file, "export default { pack: { entry: ['index.ts'] } }");
+  expect(await loadUserConfig({ configFile: file, fields: ['pack'] })).toStrictEqual({
+    path: file,
+    dependencies: [file],
+    config: { pack: { entry: ['index.ts'] } },
   });
   expect(viteImported).not.toHaveBeenCalled();
 });

@@ -21,10 +21,13 @@ steps = [
 ]
 
 [[case]]
-name = "pack_preserves_config_hooks"
+name = "pack_reads_declared_options"
 vp = "local"
 env = { NODE_ENV = "development" }
 steps = [
-  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "Build with plugin-supplied pack options and configuration metadata available in configResolved." },
+  { argv = ["vpt", "cp", "pack.mjs", "vite.config.mjs"], snapshot = false },
+  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "Use the declared pack plugin without running Vite config hooks." },
   ["vpt", "print-file", "dist/index.mjs"],
+  { argv = ["vp", "pack", "--logLevel", "silent", "--out-dir", "dist-vite", "--from-vite"], comment = "Explicitly reuse the Vite transform alongside the pack plugin." },
+  ["vpt", "print-file", "dist-vite/index.mjs"],
 ]

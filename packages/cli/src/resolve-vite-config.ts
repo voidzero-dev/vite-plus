@@ -1,6 +1,3 @@
-import path from 'node:path';
-
-import { findMonorepoRoot } from '../binding/index.js';
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import { configNodeEnv } from './utils/config-node-env.ts';
 import { findViteConfig, findViteConfigUp } from './utils/vite-config-lookup.ts';
@@ -11,31 +8,10 @@ export function hasViteConfig(dir: string): boolean {
   return findViteConfig(dir) !== undefined;
 }
 
-export interface ResolveViteConfigOptions {
-  traverseUp?: boolean;
-}
-
-/**
- * Resolve vite.config.ts and return the config object.
- */
-export async function resolveViteConfig(cwd: string, options?: ResolveViteConfigOptions) {
+/** Resolve the full config for consumers of Vite plugin hooks. */
+export async function resolveViteConfig(cwd: string) {
   const { resolveConfig } = await import('./index.js');
-
-  // Full resolution keeps Vite hooks and dependency tracking for consumers
-  // such as pack. Skip factories explicitly wrapped in lazyPlugins.
-  return withConfigMetadataResolution(async () => {
-    if (options?.traverseUp && !hasViteConfig(cwd)) {
-      const workspaceRoot = findMonorepoRoot(cwd);
-      if (workspaceRoot) {
-        const configFile = findViteConfigUp(path.dirname(cwd), workspaceRoot);
-        if (configFile) {
-          return resolveConfig({ root: cwd, configFile }, 'build');
-        }
-      }
-    }
-
-    return resolveConfig({ root: cwd }, 'build');
-  });
+  return withConfigMetadataResolution(() => resolveConfig({ root: cwd }, 'build'));
 }
 
 /** Read only the fields used by the Rust check command, before plugin hooks. */

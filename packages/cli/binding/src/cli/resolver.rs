@@ -424,7 +424,10 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
                 exclude_glob("!node_modules/.vite/vitest/**/results.json", InputBase::Package),
             ]),
         ),
-        SynthesizableSubcommand::Pack { .. } => enabled(None, Some(build_pack_cache_inputs())),
+        SynthesizableSubcommand::Pack { .. } => enabled(
+            Some(&["NODE_ENV", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
+            Some(build_pack_cache_inputs()),
+        ),
         SynthesizableSubcommand::Dev { .. } | SynthesizableSubcommand::Preview { .. } => {
             UserCacheConfig::disabled()
         }
@@ -494,6 +497,7 @@ pub(super) mod tests {
         for command in [
             SynthesizableSubcommand::Lint { args: vec![] },
             SynthesizableSubcommand::Fmt { args: vec![] },
+            SynthesizableSubcommand::Pack { args: vec![] },
         ] {
             let UserCacheConfig::Config(config) = cache_config_for(&command) else {
                 panic!("expected a cached tool");

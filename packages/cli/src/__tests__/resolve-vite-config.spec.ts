@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { normalizePath } from 'vite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resolvePackConfig } from '../pack-config.ts';
 import { findViteConfigUp, resolveViteConfig } from '../resolve-vite-config.ts';
 
 let tempDir: string;
@@ -138,30 +139,6 @@ describe('resolveViteConfig', () => {
     },
   );
 
-  it.each(['unset', 'relative', 'absolute'] as const)(
-    'uses the package root when traverseUp finds a config with root %s',
-    async (kind) => {
-      fs.writeFileSync(path.join(tempDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
-      fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"fixture"}');
-      const root = {
-        unset: undefined,
-        relative: 'app',
-        absolute: path.join(tempDir, 'app'),
-      }[kind];
-      const configFile = writeConfig(tempDir, root);
-      const packageDir = path.join(tempDir, 'packages', 'lib');
-      fs.mkdirSync(packageDir, { recursive: true });
-      fs.writeFileSync(path.join(packageDir, 'package.json'), '{"name":"lib"}');
-
-      const config = await resolveViteConfig(packageDir, { traverseUp: true });
-
-      expect(config.configFile).toBe(normalizePath(configFile));
-      expect(config).toHaveProperty('seenRoot', packageDir);
-      expect(realPath(config.root)).toBe(realPath(packageDir));
-      expect(config.inlineConfig.root).toBe(packageDir);
-    },
-  );
-
   it('resolves without a config file', async () => {
     const config = await resolveViteConfig(tempDir);
 
@@ -169,5 +146,42 @@ describe('resolveViteConfig', () => {
     expect(config.lint).toBeUndefined();
     expect(realPath(config.root)).toBe(realPath(tempDir));
     expect(config.inlineConfig.root).toBe(tempDir);
+  });
+});
+
+describe('resolvePackConfig', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('loads the nearest workspace config and keeps pack paths relative to the package', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    fs.writeFileSync(path.join(tempDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"fixture"}');
+    const packageDir = path.join(tempDir, 'packages', 'lib');
+    fs.mkdirSync(packageDir, { recursive: true });
+    fs.writeFileSync(path.join(packageDir, 'package.json'), '{"name":"lib"}');
+    const configFile = path.join(tempDir, 'vite.config.mjs');
+    fs.writeFileSync(
+      configFile,
+      `export default async () => ({
+      root: 'app',
+      plugins: [{ name: 'unused', config() { throw new Error('unexpected hook') } }],
+      pack: { entry: ['src/index.ts'], outDir: process.env.NODE_ENV },
+    })`,
+    );
+    expect(await resolvePackConfig(packageDir)).toStrictEqual({
+      path: configFile,
+      dependencies: [configFile],
+      config: { pack: { entry: ['src/index.ts'], outDir: 'production' } },
+    });
+
+    const local = path.join(packageDir, 'vite.config.mjs');
+    fs.writeFileSync(local, 'export default { pack: [{ dts: false }] }');
+    expect(await resolvePackConfig(packageDir)).toStrictEqual({
+      path: local,
+      dependencies: [local],
+      config: { pack: [{ dts: false }] },
+    });
   });
 });
