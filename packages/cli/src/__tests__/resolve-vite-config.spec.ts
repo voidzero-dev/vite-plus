@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,17 +7,22 @@ import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolvePackConfig } from '../pack-config.ts';
-import { findViteConfigUp, resolveRunConfig, resolveViteConfig } from '../resolve-vite-config.ts';
+import {
+  findViteConfigUp,
+  resolveConfigFields,
+  resolveViteConfig,
+} from '../resolve-vite-config.ts';
 import { parseJsonObject } from '../utils/json-value.ts';
 
 let tempDir: string;
 
 beforeEach(() => {
   // Resolve symlinks (macOS /var -> /private/var) to match path.resolve behavior
-  tempDir = fs.realpathSync(mkdtempSync(path.join(tmpdir(), 'vite-config-test-')));
+  tempDir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'vite-config-test-')));
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   // Vite removes its bundled config asynchronously. Allow transient Windows
   // file locks to clear; persistent cleanup errors still fail the test.
   await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -150,11 +154,7 @@ describe('resolveViteConfig', () => {
   });
 });
 
-describe('resolveRunConfig', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
+describe('run config fallback', () => {
   it('reads only the tasks declared by the package config function', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     const file = path.join(tempDir, 'vite.config.mjs');
@@ -167,7 +167,7 @@ describe('resolveRunConfig', () => {
       })`,
     );
 
-    expect(parseJsonObject(await resolveRunConfig(null, tempDir))).toStrictEqual({
+    expect(parseJsonObject(await resolveConfigFields('run', tempDir))).toStrictEqual({
       configFile: file,
       run: { tasks: { probe: { command: 'echo build development production' } } },
     });
@@ -181,15 +181,11 @@ describe('resolveRunConfig', () => {
     );
     const child = path.join(tempDir, 'child');
     fs.mkdirSync(child);
-    expect(parseJsonObject(await resolveRunConfig(null, child))).toStrictEqual({});
+    expect(parseJsonObject(await resolveConfigFields('run', child))).toStrictEqual({});
   });
 });
 
 describe('resolvePackConfig', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it('loads the nearest workspace config and keeps pack paths relative to the package', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     fs.writeFileSync(path.join(tempDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
