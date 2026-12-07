@@ -11,9 +11,7 @@
  * provides high-performance code formatting capabilities.
  */
 
-import { dirname, join } from 'node:path';
-
-import { CONFIG_METADATA_ENV, DEFAULT_ENVS, resolve } from './utils/constants.ts';
+import { CONFIG_METADATA_ENV, DEFAULT_ENVS, resolveOxcBin } from './utils/constants.ts';
 
 /**
  * Resolves the oxfmt binary path and environment variables.
@@ -29,13 +27,7 @@ export async function fmt(): Promise<{
   binPath: string;
   envs: Record<string, string>;
 }> {
-  // Resolve the oxfmt package path first, then navigate to the bin file.
-  // The bin/oxfmt subpath is not exported in package.json exports, so we
-  // resolve the main entry point and derive the bin path from it.
-  // resolve('oxfmt') returns .../oxfmt/dist/index.js, so we need to go up
-  // two directories (past 'dist') to reach the package root.
-  const oxfmtMainPath = resolve('oxfmt');
-  const binPath = join(dirname(dirname(oxfmtMainPath)), 'bin', 'oxfmt');
+  const binPath = resolveOxcBin('oxfmt');
 
   return {
     binPath,

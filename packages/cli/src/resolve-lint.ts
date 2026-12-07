@@ -13,7 +13,12 @@
 
 import { dirname, join } from 'node:path';
 
-import { CONFIG_METADATA_ENV, DEFAULT_ENVS, resolve, resolveBundled } from './utils/constants.ts';
+import {
+  CONFIG_METADATA_ENV,
+  DEFAULT_ENVS,
+  resolveBundled,
+  resolveOxcBin,
+} from './utils/constants.ts';
 import { resolveLintBackendExecutable } from './utils/lint-backend-path.ts';
 
 export { resolveWindowsLintBackendExecutable } from './utils/lint-backend-path.ts';
@@ -32,14 +37,7 @@ export async function lint(): Promise<{
   binPath: string;
   envs: Record<string, string>;
 }> {
-  // Resolve the oxlint package path first, then navigate to the bin file.
-  // The bin/oxlint subpath is not exported in package.json exports, so we
-  // resolve the main entry point and derive the bin path from it.
-  // resolve('oxlint') returns .../oxlint/dist/index.js, so we need to go up
-  // two directories (past 'dist') to reach the package root.
-  const oxlintMainPath = resolve('oxlint');
-  const oxlintPackageRoot = dirname(dirname(oxlintMainPath));
-  const binPath = join(oxlintPackageRoot, 'bin', 'oxlint');
+  const binPath = resolveOxcBin('oxlint');
   const tsrsLintPath = resolveLintBackendExecutable(
     join(dirname(resolveBundled('tsrs/package.json')), 'bin', 'tsrs-lint'),
     import.meta.url,
