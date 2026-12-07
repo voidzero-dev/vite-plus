@@ -60,6 +60,33 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
 }
 
 /**
+ * Oxfmt exits 0 after a partial conversion and lists the Prettier settings it
+ * skipped under "Please review:" on stderr. The `printWidth` note is left out:
+ * it reports a default that Oxfmt kept, not a setting it dropped.
+ */
+function extractReviewNotes(output: Buffer): string | undefined {
+  const lines = output.toString().replaceAll('\r\n', '\n').split('\n');
+  const start = lines.findIndex((line) => line.trim() === 'Please review:');
+  if (start === -1) {
+    return undefined;
+  }
+  const notes: Array<string> = [];
+  for (const line of lines.slice(start + 1)) {
+    // The list ends at the first line not indented under it. A JS Prettier
+    // config that Oxfmt evaluated can print its own output after the list.
+    if (!/^\s+\S/.test(line)) {
+      break;
+    }
+    if (!line.includes('"printWidth" is not set')) {
+      notes.push(`  ${line.trimEnd()}`);
+    }
+  }
+  return notes.length > 0
+    ? ['Oxfmt did not migrate some Prettier settings:', ...notes].join('\n')
+    : undefined;
+}
+
+/**
  * Run `vp fmt --migrate=prettier` step with graceful error handling.
  * Unsupported config formats are skipped; other errors still fail migration.
  */
@@ -68,7 +95,7 @@ async function runPrettierMigrateStep(
   spinner: ReturnType<typeof getSpinner>,
   failMessage: string,
   manualHint: string,
-): Promise<'migrated' | 'skipped' | 'failed'> {
+): Promise<{ status: 'migrated' | 'skipped' | 'failed'; reviewNotes?: string }> {
   try {
     const result = await runCommandSilently({
       ...getVpCommand(['fmt', '--migrate=prettier']),
@@ -90,16 +117,16 @@ async function runPrettierMigrateStep(
         promptLog.info(
           'Keeping Prettier. Convert its config to JSON or JS and run `vp migrate --full` to migrate it later.',
         );
-        return 'skipped';
+        return { status: 'skipped' };
       }
       promptLog.info(manualHint);
-      return 'failed';
+      return { status: 'failed' };
     }
-    return 'migrated';
+    return { status: 'migrated', reviewNotes: extractReviewNotes(result.stderr) };
   } catch {
     spinner.stop(failMessage);
     promptLog.info(manualHint);
-    return 'failed';
+    return { status: 'failed' };
   }
 }
 
@@ -160,13 +187,16 @@ export async function migratePrettierToOxfmt(
         'Prettier migration failed',
         'You can run `vp fmt --migrate=prettier` manually later',
       );
-      if (result !== 'migrated') {
+      if (result.status !== 'migrated') {
         if (viteConfigPath && originalViteConfig !== undefined) {
           fs.writeFileSync(viteConfigPath, originalViteConfig);
         }
-        return result;
+        return result.status;
       }
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
+      if (result.reviewNotes) {
+        warnMigration(result.reviewNotes, options?.report);
+      }
     } finally {
       if (tempPrettierConfig) {
         try {

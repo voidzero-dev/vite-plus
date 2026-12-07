@@ -131,6 +131,67 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
+  it('reports the Prettier settings Oxfmt could not migrate', async () => {
+    fs.writeFileSync(
+      path.join(projectPath, '.prettierrc.json'),
+      '{"plugins":["prettier-plugin-organize-imports"],"semi":false}',
+    );
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.from("Added 'fmt' to 'vite.config.ts'.\n"),
+      stderr: Buffer.from(
+        [
+          '',
+          'Please review:',
+          '  - plugins: "prettier-plugin-organize-imports" is not supported, skipping...',
+          '  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)',
+          '  - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,',
+          '    port it to `oxfmt.config.ts` manually if needed',
+          'Shared formatting preset loaded',
+          '',
+        ].join('\n'),
+      ),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(report.warnings).toEqual([
+      [
+        'Oxfmt did not migrate some Prettier settings:',
+        '    - plugins: "prettier-plugin-organize-imports" is not supported, skipping...',
+        '    - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,',
+        '      port it to `oxfmt.config.ts` manually if needed',
+      ].join('\n'),
+    ]);
+  });
+
+  it('adds no warning when Oxfmt only notes the printWidth default', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(
+        '\nPlease review:\n  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)\n',
+      ),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(report.warnings).toEqual([]);
+  });
+
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
   // first `vp migrate` injects `fmt: {}` even when Prettier stays.
   it.each([
