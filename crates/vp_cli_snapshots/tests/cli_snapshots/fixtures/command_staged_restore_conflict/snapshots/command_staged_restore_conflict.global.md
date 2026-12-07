@@ -37,7 +37,6 @@ c
 ✔ node reformat.cjs
 ✖ Failed to restore unstaged changes!
 ✔ Done reverting to original state!
-Original state was restored from the backup stash.
 ```
 
 ## `vpt print-file linked/file.txt`
