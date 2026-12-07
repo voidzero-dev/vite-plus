@@ -628,9 +628,6 @@ importers:
       terser:
         specifier: ^5.16.0
         version: 5.51.4
-      tsrs:
-        specifier: 'catalog:'
-        version: 7.1.0-rc.1
       tsx:
         specifier: ^4.8.1
         version: 4.23.15

@@ -33,6 +33,7 @@
   ],
   "type": "module",
   "sideEffects": [
+    "./dist/pack.js",
     "./dist/register.js"
   ],
   "main": "./dist/index.js",
