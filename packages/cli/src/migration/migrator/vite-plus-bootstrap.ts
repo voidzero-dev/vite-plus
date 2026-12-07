@@ -213,7 +213,7 @@ function pnpmPeerDependencyRulesSatisfyVitePlus(
     | undefined,
   { managed, stale }: PnpmPeerDependencyRuleKeys,
 ): boolean {
-  // A lingering managed `vitest` rule or a stale `vite` rule is NOT satisfied.
+  // A stale `vite` or `vitest` rule is NOT satisfied.
   if (peerDependencyRulesHaveStaleEntry(peerDependencyRules, stale)) {
     return false;
   }

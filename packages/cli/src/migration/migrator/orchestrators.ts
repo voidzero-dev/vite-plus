@@ -219,7 +219,7 @@ export function rewriteStandaloneProject(
         // overrides into the new pnpm config.
         dropRemovePackageOverrideKeys(pkg.pnpm?.overrides);
         // Common case: drop a lingering managed `vitest` override before
-        // re-merging. `mergeManagedPnpmPeerDependencyRules` drops its peer rule.
+        // re-merging.
         if (!usesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }

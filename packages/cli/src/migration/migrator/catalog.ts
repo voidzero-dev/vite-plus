@@ -459,7 +459,7 @@ export function rewritePnpmWorkspaceYaml(
         allowAny.add(scalarString(allowAnyNode));
       }
     }
-    // Drop lingering managed `vitest` and stale `vite` entries.
+    // Drop the stale `vite` and `vitest` entries.
     const peerRuleKeys = pnpmPeerDependencyRuleKeys(pnpmVersion);
     const stalePeerRuleKeys = peerRuleKeys.stale;
     allowAny.items = allowAny.items.filter(
@@ -484,7 +484,7 @@ export function rewritePnpmWorkspaceYaml(
       allowedVersions = new YAMLMap<Scalar<string>, Scalar<string>>();
     }
     for (const key of stalePeerRuleKeys) {
-      if (isManagedAllowedVersion(key, allowedVersions.get(key))) {
+      if (isManagedAllowedVersion(allowedVersions.get(key))) {
         allowedVersions.delete(key);
       }
     }
@@ -1309,7 +1309,6 @@ export function rewriteRootWorkspacePackageJson(
         // overrides into the new pnpm config.
         dropRemovePackageOverrideKeys(pkg.pnpm?.overrides);
         // Common case: drop a lingering managed `vitest` override before merging.
-        // `mergeManagedPnpmPeerDependencyRules` drops its peer rule.
         if (!workspaceUsesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }
@@ -1468,16 +1467,22 @@ export function readPnpmWorkspacePeerDependencyRules(
   return doc?.peerDependencyRules;
 }
 
-// Whether the root pnpm config (the package.json `pnpm` field or
-// pnpm-workspace.yaml) holds a peer rule for `key` that migration removes.
-function hasStalePeerDependencyRule(projectPath: string, key: string): boolean {
-  if (peerDependencyRulesHaveStaleEntry(readPnpmWorkspacePeerDependencyRules(projectPath), [key])) {
-    return true;
-  }
+// The `keys` whose stale peer rule the root pnpm config (the package.json
+// `pnpm` field or pnpm-workspace.yaml) holds. Reads each file once.
+function stalePeerDependencyRuleKeysPresent(
+  projectPath: string,
+  keys: ReadonlyArray<string>,
+): Array<string> {
+  const workspaceRules = readPnpmWorkspacePeerDependencyRules(projectPath);
   const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
   const pnpm = pkg && 'pnpm' in pkg && isJsonObject(pkg.pnpm) ? pkg.pnpm : undefined;
   const rules = pnpm?.peerDependencyRules;
-  return peerDependencyRulesHaveStaleEntry(isObjectValue(rules) ? rules : undefined, [key]);
+  const packageJsonRules = isObjectValue(rules) ? rules : undefined;
+  return keys.filter(
+    (key) =>
+      peerDependencyRulesHaveStaleEntry(workspaceRules, [key]) ||
+      peerDependencyRulesHaveStaleEntry(packageJsonRules, [key]),
+  );
 }
 
 // Capture the stale `vite` and `vitest` peer rules before a migration step.
@@ -1492,15 +1497,17 @@ export function trackPeerDependencyRuleRemoval(
   if (!report || packageManager !== PackageManager.pnpm) {
     return () => {};
   }
-  const tracked = pnpmPeerDependencyRuleKeys(pnpmVersion).stale.filter((key) =>
-    hasStalePeerDependencyRule(projectPath, key),
+  const tracked = stalePeerDependencyRuleKeysPresent(
+    projectPath,
+    pnpmPeerDependencyRuleKeys(pnpmVersion).stale,
   );
   if (tracked.length === 0) {
     return () => {};
   }
   return () => {
+    const remaining = stalePeerDependencyRuleKeysPresent(projectPath, tracked);
     for (const key of tracked) {
-      if (hasStalePeerDependencyRule(projectPath, key)) {
+      if (remaining.includes(key)) {
         continue;
       }
       if (key === 'vite') {

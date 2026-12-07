@@ -68,12 +68,26 @@ function readPackageJsonRules(projectPath: string): PeerDependencyRules | undefi
   return pkg.pnpm?.peerDependencyRules;
 }
 
-function writeVitePlusProject(projectPath: string, peerDependencyRules: Array<string>) {
+function writeVitePlusProject(
+  projectPath: string,
+  peerDependencyRules: Array<string>,
+  { vitest = false } = {},
+) {
+  const devDependencies = vitest
+    ? {
+        'vite-plus': 'catalog:',
+        '@vitest/coverage-v8': 'catalog:',
+        // pnpm before 11.18.0 needs a direct `vite` next to `vitest`
+        // (see `ensurePnpmVitestVitePeer`).
+        vite: 'catalog:',
+        vitest: 'catalog:',
+      }
+    : { 'vite-plus': 'catalog:' };
   fs.writeFileSync(
     path.join(projectPath, 'package.json'),
     JSON.stringify({
       name: 'test',
-      devDependencies: { 'vite-plus': 'catalog:' },
+      devDependencies,
       devEngines: {
         packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
       },
@@ -85,8 +99,15 @@ function writeVitePlusProject(projectPath: string, peerDependencyRules: Array<st
       'catalog:',
       `  vite: ${VITE_PLUS_OVERRIDE_PACKAGES.vite}`,
       '  vite-plus: latest',
+      ...(vitest
+        ? [
+            `  vitest: ${VITE_PLUS_OVERRIDE_PACKAGES.vitest}`,
+            `  '@vitest/coverage-v8': ${VITEST_VERSION}`,
+          ]
+        : []),
       'overrides:',
       "  vite@*: 'catalog:'",
+      ...(vitest ? ["  vitest@*: 'catalog:'"] : []),
       ...peerDependencyRules,
       '',
     ].join('\n'),
@@ -127,41 +148,6 @@ describe('vitePeerDependencyRuleRequired with a pnpm version', () => {
   });
 });
 
-function writeVitePlusVitestProject(projectPath: string, peerDependencyRules: Array<string>) {
-  fs.writeFileSync(
-    path.join(projectPath, 'package.json'),
-    JSON.stringify({
-      name: 'test',
-      devDependencies: {
-        'vite-plus': 'catalog:',
-        '@vitest/coverage-v8': 'catalog:',
-        // pnpm before 11.18.0 needs a direct `vite` next to `vitest`
-        // (see `ensurePnpmVitestVitePeer`).
-        vite: 'catalog:',
-        vitest: 'catalog:',
-      },
-      devEngines: {
-        packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
-      },
-    }),
-  );
-  fs.writeFileSync(
-    path.join(projectPath, 'pnpm-workspace.yaml'),
-    [
-      'catalog:',
-      `  vite: ${VITE_PLUS_OVERRIDE_PACKAGES.vite}`,
-      `  vitest: ${VITE_PLUS_OVERRIDE_PACKAGES.vitest}`,
-      '  vite-plus: latest',
-      `  '@vitest/coverage-v8': ${VITEST_VERSION}`,
-      'overrides:',
-      "  vite@*: 'catalog:'",
-      "  vitest@*: 'catalog:'",
-      ...peerDependencyRules,
-      '',
-    ].join('\n'),
-  );
-}
-
 // The managed `vitest` is the real package at the bundled version, so the
 // `vitest` peer rule has no purpose. Migration never writes it and removes the
 // one the wrapper era left behind.
@@ -180,13 +166,17 @@ describe('pnpm vitest peer rule', () => {
   });
 
   it('removes the vitest rule from a Vitest-using workspace and reports it', () => {
-    writeVitePlusVitestProject(tmpDir, [
-      'peerDependencyRules:',
-      '  allowAny:',
-      '    - vitest',
-      '  allowedVersions:',
-      "    vitest: '*'",
-    ]);
+    writeVitePlusProject(
+      tmpDir,
+      [
+        'peerDependencyRules:',
+        '  allowAny:',
+        '    - vitest',
+        '  allowedVersions:',
+        "    vitest: '*'",
+      ],
+      { vitest: true },
+    );
     const report = createMigrationReport();
 
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(true);
@@ -199,7 +189,7 @@ describe('pnpm vitest peer rule', () => {
   });
 
   it('does not write a vitest rule for a Vitest-using workspace without one', () => {
-    writeVitePlusVitestProject(tmpDir, []);
+    writeVitePlusProject(tmpDir, [], { vitest: true });
     const report = createMigrationReport();
 
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
@@ -212,13 +202,17 @@ describe('pnpm vitest peer rule', () => {
   });
 
   it('keeps a user vitest range while removing the managed entries', () => {
-    writeVitePlusVitestProject(tmpDir, [
-      'peerDependencyRules:',
-      '  allowAny:',
-      '    - vitest',
-      '  allowedVersions:',
-      "    vitest: '4 || 5'",
-    ]);
+    writeVitePlusProject(
+      tmpDir,
+      [
+        'peerDependencyRules:',
+        '  allowAny:',
+        '    - vitest',
+        '  allowedVersions:',
+        "    vitest: '4 || 5'",
+      ],
+      { vitest: true },
+    );
     const report = createMigrationReport();
 
     ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);
@@ -230,15 +224,19 @@ describe('pnpm vitest peer rule', () => {
 
   it('removes only the vitest rule while a preview core still needs the vite rule', () => {
     VITE_PLUS_OVERRIDE_PACKAGES.vite = PREVIEW_CORE;
-    writeVitePlusVitestProject(tmpDir, [
-      'peerDependencyRules:',
-      '  allowAny:',
-      '    - vite',
-      '    - vitest',
-      '  allowedVersions:',
-      "    vite: '*'",
-      "    vitest: '*'",
-    ]);
+    writeVitePlusProject(
+      tmpDir,
+      [
+        'peerDependencyRules:',
+        '  allowAny:',
+        '    - vite',
+        '    - vitest',
+        '  allowedVersions:',
+        "    vite: '*'",
+        "    vitest: '*'",
+      ],
+      { vitest: true },
+    );
     const report = createMigrationReport();
 
     ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir), report);

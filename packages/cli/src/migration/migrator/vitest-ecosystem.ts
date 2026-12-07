@@ -614,8 +614,8 @@ export function pnpmPeerDependencyRuleKeys(
     VITE_PLUS_OVERRIDE_PACKAGES.vite,
     pnpmVersion,
   );
-  const managed = Object.keys(managedOverridePackages(false)).filter(
-    (key) => viteRuleRequired || key !== 'vite',
+  const managed = Object.keys(VITE_PLUS_OVERRIDE_PACKAGES).filter(
+    (key) => key !== 'vitest' && (viteRuleRequired || key !== 'vite'),
   );
   const stale: Array<string> = [];
   if (VITEST_IS_MANAGED_OVERRIDE) {
@@ -627,11 +627,10 @@ export function pnpmPeerDependencyRuleKeys(
   return { managed, stale };
 }
 
-// Whether migration wrote this `allowedVersions` value. It only ever wrote `'*'`
-// for `vite` and `vitest`, so another range is the user's own constraint and
-// stays.
-export function isManagedAllowedVersion(key: string, value: unknown): boolean {
-  return (key !== 'vite' && key !== 'vitest') || value === '*';
+// Whether migration wrote this `allowedVersions` value for a stale key. It only
+// ever wrote `'*'`, so another range is the user's own constraint and stays.
+export function isManagedAllowedVersion(value: unknown): boolean {
+  return value === '*';
 }
 
 // Whether pnpm peerDependencyRules hold a stale `allowAny` or `allowedVersions`
@@ -647,7 +646,7 @@ export function peerDependencyRulesHaveStaleEntry(
       rules.allowAny.some((key: unknown) => typeof key === 'string' && staleKeys.includes(key))) ||
     (isPlainRecord(rules?.allowedVersions) &&
       Object.entries(rules.allowedVersions).some(
-        ([key, value]) => staleKeys.includes(key) && isManagedAllowedVersion(key, value),
+        ([key, value]) => staleKeys.includes(key) && isManagedAllowedVersion(value),
       ))
   );
 }
@@ -670,7 +669,7 @@ export function mergeManagedPnpmPeerDependencyRules(
   const allowedVersions = {
     ...Object.fromEntries(
       Object.entries(rules?.allowedVersions ?? {}).filter(
-        ([key, value]) => !(stale.includes(key) && isManagedAllowedVersion(key, value)),
+        ([key, value]) => !(stale.includes(key) && isManagedAllowedVersion(value)),
       ),
     ),
     ...Object.fromEntries(managed.map((key) => [key, '*'])),
