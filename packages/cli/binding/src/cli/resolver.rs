@@ -1,11 +1,21 @@
-use std::{env, ffi::OsStr, iter, sync::Arc};
+use std::{
+    env,
+    ffi::OsStr,
+    iter,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use vp_static_config::FieldValue;
-use vt::config::user::{
-    AutoTracking, EnabledCacheConfig, GlobWithBase, InputBase, UserCacheConfig, UserInputEntry,
+use vt::{
+    ScriptCommand,
+    config::user::{
+        AutoTracking, EnabledCacheConfig, GlobWithBase, InputBase, UserCacheConfig, UserInputEntry,
+    },
+    plan_request::SyntheticPlanRequest,
 };
 use vt_casefold::EnvName;
-use vt_path::AbsolutePath;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
 use super::{
@@ -59,6 +69,33 @@ impl SubcommandResolver {
     ) -> anyhow::Result<ResolvedUniversalViteConfig> {
         let resolve_fn = &self.cli_options()?.resolve_universal_vite_config;
         resolve_vite_config_fields(&self.workspace_path, fields, resolve_fn).await
+    }
+
+    /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
+    /// no installation with a CLI entry, or when this process has no CLI options to
+    /// compare with. See [`PackageCli`].
+    pub(super) fn package_cli(&self, dir: &AbsolutePath) -> Option<PackageCli> {
+        let cli_options = self.cli_options.as_ref()?;
+        let package_dir = vp_shared::resolve_local_vite_plus_package_dir(dir)?;
+        // pnpm hard-links package files into every instance, so compare the
+        // directories. If the comparison fails, keep using this installation.
+        let running =
+            same_file::is_same_file(package_dir.as_path(), &cli_options.vite_plus_package_path)
+                .unwrap_or(true);
+        let package_dir = if running {
+            AbsolutePathBuf::new(PathBuf::from(&cli_options.vite_plus_package_path))?
+        } else {
+            tracing::debug!("{dir:?} resolves another vite-plus installation at {package_dir:?}");
+            package_dir
+        };
+        let entry = vp_shared::vite_plus_cli_entry(&package_dir)?;
+        Some(PackageCli {
+            node: Arc::clone(&cli_options.node_exec_path),
+            entry: Str::from(entry.as_path().to_str()?),
+            package_dir,
+            workspace_path: Arc::clone(&self.workspace_path),
+            running,
+        })
     }
 
     /// Resolve a synthesizable subcommand to a concrete program, args, cache config, and envs.
@@ -226,6 +263,80 @@ impl SubcommandResolver {
     }
 }
 
+/// The `vp` CLI of the `vite-plus` installation that a package resolves.
+///
+/// pnpm installs one `vite-plus` for each set of peer versions, so a package
+/// that declares another `typescript` than the workspace root resolves its own
+/// copy, with its own Vite, Vitest, and compiler. A built-in resolved here would
+/// start this installation's tools while the package's config imports the
+/// package's copies: plugins would see two Vite instances, and `vp pack` would
+/// load the root's compiler. A task's built-in therefore runs in the package's
+/// `vp`, as it does when run directly in the package or through `pnpm run`.
+///
+/// A task command that runs in a child `vp` names this CLI when the `vp` on
+/// `PATH` would start another installation, even when this one runs this
+/// process: the task's `PATH` starts with its package's `node_modules/.bin`, and
+/// that package may have its own copy while the command targets another directory.
+pub(super) struct PackageCli {
+    node: Arc<OsStr>,
+    entry: Str,
+    package_dir: AbsolutePathBuf,
+    workspace_path: Arc<AbsolutePath>,
+    running: bool,
+}
+
+impl PackageCli {
+    /// Whether this is the installation that runs this process.
+    pub(super) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Whether `package_dir` is this installation, through any links.
+    pub(super) fn is_installed_at(&self, package_dir: &Path) -> bool {
+        same_file::is_same_file(package_dir, &self.package_dir).unwrap_or(false)
+    }
+
+    /// Run the task's `vp` command through this CLI, keeping the built-in's cache
+    /// config.
+    pub(super) fn plan(
+        &self,
+        command: &ScriptCommand,
+        cache_config: UserCacheConfig,
+    ) -> SyntheticPlanRequest {
+        ResolvedSubcommand {
+            program: Arc::clone(&self.node),
+            args: iter::once(self.entry_from(&command.cwd))
+                .chain(command.args.iter().cloned())
+                .collect(),
+            cache_config,
+            envs: Arc::clone(&command.envs),
+        }
+        .into_synthetic_plan_request()
+    }
+
+    /// The CLI entry as Node.js started in `cwd` loads it. Vite Task keys the cache
+    /// by the command line, so an entry inside the workspace is relative to `cwd`,
+    /// and a cache entry stays valid in another checkout of the workspace.
+    fn entry_from(&self, cwd: &AbsolutePath) -> Str {
+        let entry = Path::new(self.entry.as_str());
+        let workspace = self.workspace_path.as_path();
+        // A `cd ../..` leaves `..` in `cwd`, which the OS resolves through links, so
+        // count the steps up from the directory that Node.js starts in.
+        if let Ok(in_workspace) = entry.strip_prefix(workspace)
+            && let (Ok(real_workspace), Ok(real_cwd)) =
+                (dunce::canonicalize(workspace), dunce::canonicalize(cwd.as_path()))
+            && real_cwd.starts_with(&real_workspace)
+            && let Some(relative) =
+                pathdiff::diff_paths(real_workspace.join(in_workspace), &real_cwd)
+            && same_file::is_same_file(cwd.as_path().join(&relative), entry).unwrap_or(false)
+            && let Some(relative) = relative.to_str()
+        {
+            return Str::from(relative);
+        }
+        self.entry.clone()
+    }
+}
+
 /// Resolve `fields` of the Vite config in `dir`. Static extraction answers when
 /// it accounts for every field, and `resolve_fn` loads the config through Vite
 /// otherwise or when `VP_SKIP_STATIC_CONFIG=1`. Fields not listed may be absent
@@ -331,9 +442,11 @@ fn build_pack_cache_inputs() -> Vec<UserInputEntry> {
 }
 
 /// Cache input entries for the check command.
-/// The vp check subprocess is a full vp CLI process (not resolved to a binary like
-/// build/lint/fmt), so it accesses additional directories that must be excluded:
-/// - `.vite/task-cache`: task runner state files that change after each run
+/// Check always runs in a child `vp` process instead of a resolved tool binary, so it
+/// excludes the task runner's state in `node_modules/.vite/task-cache`, which changes
+/// after each run. Built-ins that run in a package's own `vp` (see [`PackageCli`])
+/// keep their own inputs; the `command_run_package_vite_plus` CLI snapshot checks
+/// that their cached runs replay.
 fn check_cache_inputs() -> Vec<UserInputEntry> {
     vec![
         UserInputEntry::Auto(AutoTracking { auto: true }),
@@ -364,8 +477,8 @@ fn merge_resolved_envs_with_version(
 }
 
 #[cfg(test)]
-mod tests {
-    use vt_path::AbsolutePathBuf;
+pub(super) mod tests {
+    use std::fs;
 
     use super::*;
     use crate::cli::types::{BoxedResolverFn, ResolveCommandResult};
@@ -523,5 +636,125 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Install a `vite-plus` package with a CLI entry under `dir/node_modules`.
+    pub(in crate::cli) fn install_vite_plus(dir: &AbsolutePath) -> AbsolutePathBuf {
+        let package_dir = dir.join("node_modules").join("vite-plus");
+        fs::create_dir_all(package_dir.join("dist")).unwrap();
+        fs::write(package_dir.join("package.json"), r#"{"name":"vite-plus"}"#).unwrap();
+        fs::write(package_dir.join("dist").join("bin.js"), "").unwrap();
+        package_dir
+    }
+
+    /// The Node.js runtime of the resolvers that [`resolver_at`] creates.
+    pub(in crate::cli) const RUNTIME: &str = "node";
+
+    /// A resolver for `workspace`, running from the `vite-plus` at `running`.
+    fn resolver_at(workspace: &AbsolutePath, running: &AbsolutePath) -> SubcommandResolver {
+        let mut options = cli_options(Arc::from(OsStr::new(RUNTIME)));
+        options.vite_plus_package_path = running.as_path().to_str().unwrap().to_owned();
+        SubcommandResolver::new(workspace.to_absolute_path_buf().into()).with_cli_options(options)
+    }
+
+    /// A resolver running from the `vite-plus` installed at the root of a new temp dir.
+    pub(in crate::cli) fn resolver_in_workspace()
+    -> (tempfile::TempDir, AbsolutePathBuf, SubcommandResolver) {
+        let temp = tempfile::tempdir().unwrap();
+        // Node.js resolution follows links, as on macOS from `/var` to `/private/var`.
+        let root = AbsolutePathBuf::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
+        let resolver = resolver_at(&root, &install_vite_plus(&root));
+        (temp, root, resolver)
+    }
+
+    /// Assert that `package_cli` starts the entry of the package at `package_dir`.
+    fn assert_starts(package_cli: &PackageCli, package_dir: &AbsolutePath) {
+        assert_eq!(package_cli.node.as_ref(), OsStr::new(RUNTIME));
+        let entry = package_dir.join("dist").join("bin.js");
+        assert!(same_file::is_same_file(package_cli.entry.as_str(), entry).unwrap());
+    }
+
+    #[test]
+    fn package_cli_names_the_installation_a_directory_resolves() {
+        let (_temp, root, resolver) = resolver_in_workspace();
+        let running = root.join("node_modules").join("vite-plus");
+        let app = root.join("packages").join("app");
+        fs::create_dir_all(app.as_path()).unwrap();
+
+        // The package resolves the running installation from the root.
+        for dir in [&root, &app] {
+            let package_cli = resolver.package_cli(dir).expect("the root has vite-plus");
+            assert!(package_cli.is_running());
+            assert_starts(&package_cli, &running);
+        }
+
+        // pnpm installs another instance for the package and hard-links its files to
+        // the running instance's, so only the directories tell them apart.
+        let package_dir = install_vite_plus(&app);
+        fs::remove_file(package_dir.join("package.json")).unwrap();
+        fs::hard_link(running.join("package.json"), package_dir.join("package.json")).unwrap();
+        let package_cli = resolver.package_cli(&app).expect("the package has its own vite-plus");
+        assert!(!package_cli.is_running());
+        assert_starts(&package_cli, &package_dir);
+        assert!(resolver.package_cli(&root).expect("the root has vite-plus").is_running());
+
+        // Without a built entry, the built-in keeps running here.
+        fs::remove_file(package_dir.join("dist").join("bin.js")).unwrap();
+        assert!(resolver.package_cli(&app).is_none());
+
+        // Without CLI options, as for the Rust-only CLI, nothing is compared.
+        assert!(SubcommandResolver::new(root.clone().into()).package_cli(&root).is_none());
+
+        // A directory outside every installation resolves none.
+        let outside = tempfile::tempdir().unwrap();
+        let outside = AbsolutePathBuf::new(outside.path().to_path_buf()).unwrap();
+        assert!(resolver.package_cli(&outside).is_none());
+    }
+
+    #[test]
+    fn package_cli_starts_an_entry_in_the_workspace_by_a_relative_path() {
+        let (_temp, root, resolver) = resolver_in_workspace();
+        let app = root.join("packages").join("app");
+        fs::create_dir_all(app.as_path()).unwrap();
+        let package_cli = resolver.package_cli(&app).expect("the root has vite-plus");
+        let entry_from = |cwd: &AbsolutePath| package_cli.entry_from(cwd).as_str().to_owned();
+        let entry = Path::new("node_modules").join("vite-plus").join("dist").join("bin.js");
+        assert_eq!(Path::new(&entry_from(&root)), entry);
+        assert_eq!(Path::new(&entry_from(&app)), Path::new("..").join("..").join(&entry));
+        // Vite Task keeps `..` in the directory of a `cd ../..`.
+        assert_eq!(Path::new(&entry_from(&app.join("..").join(".."))), entry);
+        // `..` leaves a linked directory through its target.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(app.as_path(), root.join("app-link")).unwrap();
+            let in_packages = root.join("app-link").join("..");
+            assert_eq!(Path::new(&entry_from(&in_packages)), Path::new("..").join(&entry));
+        }
+
+        // A relative path that leaves the workspace would name the checkout's location.
+        let outside = tempfile::tempdir().unwrap();
+        let outside = AbsolutePathBuf::new(dunce::canonicalize(outside.path()).unwrap()).unwrap();
+        assert_eq!(Path::new(&entry_from(&outside)), root.join(&entry).as_path());
+        let in_app = resolver_at(&app, &root.join("node_modules").join("vite-plus"));
+        let package_cli = in_app.package_cli(&app).expect("the root has vite-plus");
+        assert_eq!(Path::new(package_cli.entry_from(&app).as_str()), root.join(&entry).as_path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_cli_follows_links_to_the_running_installation() {
+        let (_temp, root, resolver) = resolver_in_workspace();
+        let app = root.join("packages").join("app");
+        fs::create_dir_all(app.join("node_modules").as_path()).unwrap();
+        // pnpm links each dependency into the package's `node_modules`.
+        std::os::unix::fs::symlink(
+            root.join("node_modules").join("vite-plus"),
+            app.join("node_modules").join("vite-plus"),
+        )
+        .unwrap();
+
+        let package_cli = resolver.package_cli(&app).expect("the link resolves vite-plus");
+        assert!(package_cli.is_running());
+        assert_starts(&package_cli, &root.join("node_modules").join("vite-plus"));
     }
 }

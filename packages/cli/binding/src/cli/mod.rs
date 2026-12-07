@@ -298,6 +298,7 @@ fn vp_untracked_env_vars() -> Vec<Str> {
         env_vars::VP_ACTIVE_NODE,
         env_vars::VP_EMIT_MILESTONES,
         env_vars::VP_CLI_BIN,
+        env_vars::VP_CLI_LAUNCHER,
         env_vars::VP_GLOBAL_VERSION,
         env_vars::VP_USER_AGENT,
         env_vars::VP_DOWNLOAD_TIMEOUT,

@@ -203,6 +203,26 @@ function local(require) { return require('vitest/runners'); }`;
     });
   });
 
+  it('merges edits on the same span in registration order', () => {
+    const editor = new SourceEditor('test.ts', 'const value = 1;');
+    editor.edit(6, 11, 'renamed');
+    editor.edit(6, 11, 'renamed');
+    editor.edit(0, 0, '// a\n');
+    editor.edit(0, 0, '// b\n');
+    expect(editor.finish()).toEqual({
+      content: '// a\n// b\nconst renamed = 1;',
+      findings: [],
+    });
+
+    const conflicting = new SourceEditor('test.ts', 'const value = 1;');
+    conflicting.edit(6, 11, 'renamed');
+    conflicting.edit(6, 11, 'other');
+    expect(conflicting.finish()).toEqual({
+      content: 'const value = 1;',
+      findings: [expect.objectContaining({ code: 'overlapping-edits' })],
+    });
+  });
+
   it('returns the whole original file when edits overlap', () => {
     const editor = new SourceEditor('test.ts', 'const value = 1;');
     editor.edit(6, 11, 'renamed');
