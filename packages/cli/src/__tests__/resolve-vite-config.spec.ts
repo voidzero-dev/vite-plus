@@ -8,7 +8,8 @@ import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolvePackConfig } from '../pack-config.ts';
-import { findViteConfigUp, resolveViteConfig } from '../resolve-vite-config.ts';
+import { findViteConfigUp, resolveRunConfig, resolveViteConfig } from '../resolve-vite-config.ts';
+import { parseJsonObject } from '../utils/json-value.ts';
 
 let tempDir: string;
 
@@ -146,6 +147,41 @@ describe('resolveViteConfig', () => {
     expect(config.lint).toBeUndefined();
     expect(realPath(config.root)).toBe(realPath(tempDir));
     expect(config.inlineConfig.root).toBe(tempDir);
+  });
+});
+
+describe('resolveRunConfig', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reads only the tasks declared by the package config function', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const file = path.join(tempDir, 'vite.config.mjs');
+    fs.writeFileSync(
+      file,
+      `export default async ({ command, mode }) => ({
+        run: { tasks: { probe: { command: ['echo', command, mode, process.env.NODE_ENV].join(' ') } } },
+        plugins: [{ name: 'unexpected', config() { throw new Error('unexpected hook') } }],
+        get lint() { throw new Error('unexpected lint settings') },
+      })`,
+    );
+
+    expect(parseJsonObject(await resolveRunConfig(null, tempDir))).toStrictEqual({
+      configFile: file,
+      run: { tasks: { probe: { command: 'echo build development production' } } },
+    });
+  });
+
+  it('does not inherit tasks from a parent config when the package has no config', async () => {
+    vi.stubEnv('NODE_ENV', undefined);
+    fs.writeFileSync(
+      path.join(tempDir, 'vite.config.mjs'),
+      'export default { run: { tasks: {} } }',
+    );
+    const child = path.join(tempDir, 'child');
+    fs.mkdirSync(child);
+    expect(parseJsonObject(await resolveRunConfig(null, child))).toStrictEqual({});
   });
 });
 

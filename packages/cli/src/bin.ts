@@ -190,8 +190,8 @@ if (maybePrintCommandHelp(args)) {
         return config;
       },
       resolveUniversalViteConfig: async (err, cwd) => {
-        const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
-        const config = await resolveUniversalViteConfig(err, cwd);
+        const { resolveRunConfig } = await import('./resolve-vite-config.js');
+        const config = await resolveRunConfig(err, cwd);
         // Rust spawns tasks only after this promise settles.
         restoreBlockingStdin();
         return config;

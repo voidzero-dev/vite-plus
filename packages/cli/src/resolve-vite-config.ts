@@ -14,34 +14,25 @@ export async function resolveViteConfig(cwd: string) {
   return withConfigMetadataResolution(() => resolveConfig({ root: cwd }, 'build'));
 }
 
-/** Read only the fields used by the Rust check command, before plugin hooks. */
-export async function resolveCheckConfig(err: null | Error, cwd: string) {
+/** JavaScript fallback when the Rust CLI cannot read the requested settings directly. */
+async function resolveConfigFields(
+  err: null | Error,
+  cwd: string,
+  fields: Array<'check' | 'lint' | 'fmt' | 'run'>,
+) {
   if (err) {
     throw err;
   }
   process.env.NODE_ENV = configNodeEnv();
   const { loadUserConfig } = await import('./load-user-config.ts');
-  const result = await loadUserConfig({ cwd, fields: ['check', 'lint', 'fmt'] });
+  const result = await loadUserConfig({ cwd, fields });
   return JSON.stringify({ configFile: result?.path, ...result?.config });
 }
 
-export async function resolveUniversalViteConfig(err: null | Error, viteConfigCwd: string) {
-  if (err) {
-    throw err;
-  }
-  try {
-    const config = await resolveViteConfig(viteConfigCwd);
+export function resolveCheckConfig(err: null | Error, cwd: string) {
+  return resolveConfigFields(err, cwd, ['check', 'lint', 'fmt']);
+}
 
-    return JSON.stringify({
-      configFile: config.configFile,
-      lint: config.lint,
-      fmt: config.fmt,
-      check: config.check,
-      run: config.run,
-      staged: config.staged,
-    });
-  } catch (error) {
-    console.error('[Vite+] resolve universal vite config error:', error);
-    throw error;
-  }
+export function resolveRunConfig(err: null | Error, cwd: string) {
+  return resolveConfigFields(err, cwd, ['run']);
 }
