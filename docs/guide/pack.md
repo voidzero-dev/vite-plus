@@ -123,3 +123,20 @@ See the official [tsdown executable docs](https://tsdown.dev/options/exe#executa
 ## CSS Bundling
 
 `vp pack` can transform and bundle CSS (including CSS Modules and [Lightning CSS](https://lightningcss.dev/) optimizations) for your entry points. This support is bundled into Vite+, so you do not need to install `@tsdown/css` or `lightningcss` separately, it works out of the box.
+
+## Asset Imports
+
+`vp pack` does not handle Vite's asset import queries such as `?raw` and `?url`, so an import like `./icon.svg?raw` fails to build. CSS `?inline` imports work through the bundled CSS support.
+
+To import a file as a string, add [`unplugin-raw`](https://github.com/unplugin/unplugin-raw) to [`pack.plugins`](#plugins):
+
+```ts [vite.config.ts]
+import Raw from 'unplugin-raw/rolldown';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [Raw()],
+  },
+});
+```
