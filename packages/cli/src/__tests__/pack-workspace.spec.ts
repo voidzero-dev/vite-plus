@@ -233,14 +233,14 @@ describe('expandWorkspaceConfigs', () => {
     expect(configs[0].outDir).toBe('out');
   });
 
-  it('merges CLI flags once into the root and package blocks', async () => {
+  it('merges nested CLI flags into the root and package blocks', async () => {
     const root = createProject({
       'package.json': packageJson('root'),
       'packages/a/package.json': packageJson('a'),
       'packages/a/src/index.ts': 'export const a = 1;',
     });
-    // `vp pack --env.FROM_CLI=cli --format esm --format cjs`
-    const flags: InlineConfig = { env: { FROM_CLI: 'cli' }, format: ['esm', 'cjs'] };
+    // `vp pack --env.FROM_CLI=cli`
+    const flags: InlineConfig = { env: { FROM_CLI: 'cli' } };
 
     const configs = await expandWorkspaceConfigs(
       { cwd: root, workspace: ['packages/*'], env: { FROM_ROOT: 'root' } },
@@ -254,8 +254,6 @@ describe('expandWorkspaceConfigs', () => {
       FROM_PACKAGE: 'package',
       FROM_CLI: 'cli',
     });
-    // `mergeConfig` joins arrays, so each value appears once only if the flags merge once.
-    expect(configs[0].format).toEqual(['esm', 'cjs']);
   });
 
   it('expands a package pack array into one config per element', async () => {

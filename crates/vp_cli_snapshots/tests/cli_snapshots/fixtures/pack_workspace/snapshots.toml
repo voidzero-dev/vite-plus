@@ -39,11 +39,15 @@ steps = [
 [[case]]
 name = "pack_workspace_format_flag"
 vp = "local"
-comment = "--format selects formats and keeps their entries from a package pack block."
+comment = "--format selects formats and keeps their settings from a package pack block. CLI flags take precedence over those settings."
 steps = [
   { argv = ["vp", "pack", "--format", "esm"], comment = "builds every workspace package as esm", snapshot = false },
   { argv = ["vpt", "stat-file", "packages/a/dist/index.mjs", "--assert", "file"], comment = "package a is built", snapshot = false },
   { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
   { argv = ["vp", "pack", "--filter", "d", "--format", "esm"], comment = "builds only package d as esm" },
   { argv = ["vp", "pack", "--format", "esm"], cwd = "packages/d", comment = "builds package d as esm from its own directory" },
+  { argv = ["vp", "pack", "src/cli.ts", "--filter", "d", "--format", "esm"], comment = "the file on the command line takes precedence over the esm entry of package d" },
+  { argv = ["vpt", "print-file", "packages/d/dist/cli.mjs"], comment = "the output has the export of src/cli.ts" },
+  { argv = ["vp", "pack", "src/cli.ts", "--format", "esm", "--out-dir", "staging"], cwd = "packages/d", comment = "--out-dir takes precedence over the outDir of the esm format" },
+  { argv = ["vpt", "stat-file", "packages/d/staging/cli.mjs", "--assert", "file"], comment = "the output is in the --out-dir directory", snapshot = false },
 ]

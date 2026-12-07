@@ -72,6 +72,39 @@ describe('mergeFlags', () => {
     });
   });
 
+  it('lets flags take precedence over the settings of a selected format', () => {
+    const config: InlineConfig = {
+      format: {
+        esm: { entry: ['src/main.ts'], outDir: 'dist/esm', env: { FROM_FORMAT: 'format' } },
+      },
+    };
+    // `vp pack src/cli.ts --format esm --out-dir staging --env.FROM_CLI=cli`
+    const flags: InlineConfig = {
+      entry: ['src/cli.ts'],
+      format: 'esm',
+      outDir: 'staging',
+      env: { FROM_CLI: 'cli' },
+    };
+    expect(mergeFlags(config, flags).format).toEqual({
+      esm: {
+        entry: ['src/cli.ts'],
+        outDir: 'staging',
+        env: { FROM_FORMAT: 'format', FROM_CLI: 'cli' },
+      },
+    });
+  });
+
+  it('lets flags take precedence over the settings of every format without --format', () => {
+    const config: InlineConfig = {
+      format: { esm: { outDir: 'dist/esm' }, cjs: { outDir: 'dist/cjs' } },
+    };
+    // `vp pack --out-dir staging`
+    expect(mergeFlags(config, { outDir: 'staging' })).toEqual({
+      outDir: 'staging',
+      format: { esm: { outDir: 'staging' }, cjs: { outDir: 'staging' } },
+    });
+  });
+
   it('replaces a format string or array', () => {
     expect(mergeFlags({ format: ['esm', 'cjs'] }, { format: 'iife' })).toEqual({ format: 'iife' });
   });

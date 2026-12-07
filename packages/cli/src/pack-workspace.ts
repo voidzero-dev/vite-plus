@@ -139,8 +139,8 @@ export async function expandWorkspaceConfigs(
       const cwd = packageConfig.cwd ? path.resolve(directory, packageConfig.cwd) : directory;
       // The package block takes precedence over the root block, and CLI flags
       // take precedence over both, as they do outside workspace mode. Start from
-      // the block without the flags: `mergeConfig` joins arrays, so a second
-      // merge of the flags repeats each value of an array flag.
+      // the blocks without the flags: `mergeFlags` reads the `format` object of
+      // the blocks, which a merged `--format` value replaces.
       const merged = mergeFlags(mergeConfig({ ...config }, { ...packageConfig, cwd }), flags);
       if (hasEntry(merged) || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
         expanded.push(merged);
