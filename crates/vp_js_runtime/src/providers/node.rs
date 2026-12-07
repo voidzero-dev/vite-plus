@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use js_semver::{Range, Version};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
@@ -69,9 +70,10 @@ struct VersionIndexCache {
     /// `ETag` from HTTP response (for conditional requests)
     #[serde(default)]
     etag: Option<Str>,
-    /// Distribution URL the index came from. Another mirror can publish other versions.
+    /// Fingerprint of the distribution URL the index came from, because another
+    /// mirror can publish other versions. See [`source_fingerprint`].
     #[serde(default)]
-    source: Option<Str>,
+    source_fingerprint: Option<Str>,
     /// Cached version entries
     versions: Vec<NodeVersionEntry>,
 }
@@ -293,7 +295,7 @@ impl NodeProvider {
         let new_cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
-            source: Some(base_url),
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &new_cache).await;
@@ -319,7 +321,7 @@ impl NodeProvider {
         let cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
-            source: Some(base_url),
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &cache).await;
@@ -586,7 +588,16 @@ pub fn resolve_version_from_list(
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
     let cache: VersionIndexCache = serde_json::from_str(&content).ok()?;
-    (cache.source.as_deref() == Some(get_dist_url().as_str())).then_some(cache)
+    let current = source_fingerprint(&get_dist_url());
+    (cache.source_fingerprint.as_deref() == Some(current.as_str())).then_some(cache)
+}
+
+/// An irreversible fingerprint of a distribution URL for the index cache.
+///
+/// A private mirror URL can carry credentials or an access token, so the cache
+/// stores this hash instead of the URL.
+fn source_fingerprint(url: &str) -> Str {
+    vt_str::format!("sha256.{}", hex::encode(Sha256::digest(url.as_bytes())))
 }
 
 /// Save cache to file.
@@ -1406,7 +1417,14 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                         (env_vars::VP_HOME, vp_home.as_os_str()),
                         (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&mirror)),
                     ],
-                    |_| async { NodeProvider::new().resolve_version("*").await.unwrap() },
+                    |_| async {
+                        let resolved = NodeProvider::new().resolve_version("*").await.unwrap();
+                        let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+                        let cache = tokio::fs::read_to_string(cache_path).await.unwrap();
+                        // A private mirror URL can carry credentials, so only its hash is stored.
+                        assert!(!cache.contains(&mirror), "{cache}");
+                        resolved
+                    },
                 )
                 .await
             }

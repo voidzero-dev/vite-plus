@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { delimiter, join, resolve } = require('node:path');
 const { readVersions, runVp, writeExecutable } = require('./helpers.cjs');
@@ -47,7 +48,7 @@ writeFileSync(
   join(nodes, 'index_cache.json'),
   JSON.stringify({
     expires_at: Math.floor(Date.now() / 1000) + 3600,
-    source: env.VP_NODE_DIST_MIRROR,
+    source_fingerprint: `sha256.${createHash('sha256').update(env.VP_NODE_DIST_MIRROR).digest('hex')}`,
     versions: ['26.14.0', '24.23.0', '20.20.2'].map((v) => ({ version: `v${v}`, lts: 'Fixture' })),
   }),
 );

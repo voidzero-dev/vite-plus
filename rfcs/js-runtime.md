@@ -251,7 +251,7 @@ Cache structure:
 {
   "expires_at": 1706400000,
   "etag": null,
-  "source": "https://nodejs.org/dist",
+  "source_fingerprint": "sha256.93357b432f3b010b9e30b7a2533eb52a59314c96240585b6cafe8d386482bc90",
   "versions": [
     {"version": "v25.5.0", "lts": false},
     {"version": "v24.4.0", "lts": "Jod"},
@@ -263,7 +263,7 @@ Cache structure:
 - Default TTL: 1 hour (3600 seconds)
 - Cache is refreshed when expired
 - Falls back to full fetch if cache is corrupted
-- `source` records the distribution URL that served the index. A cache from another mirror, or one without `source`, is fetched again, because each mirror can publish a different set of versions.
+- `source_fingerprint` records a SHA-256 hash of the distribution URL that served the index. The URL itself is not stored, because a private mirror URL can carry credentials or an access token. A cache from another mirror, or one without `source_fingerprint`, is fetched again, because each mirror can publish a different set of versions.
 
 ### Platform Detection
 
