@@ -745,6 +745,11 @@ function showMigrationSummary(options: {
       `${styleText('gray', '•')} Removed \`vite\` from pnpm peerDependencyRules: the core version now matches the bundled Vite`,
     );
   }
+  if (report.vitestPeerDependencyRuleRemoved) {
+    log(
+      `${styleText('gray', '•')} Removed \`vitest\` from pnpm peerDependencyRules: the managed \`vitest\` is pinned to the real bundled Vitest version`,
+    );
+  }
   if (suggestFullMigration) {
     log(FULL_MIGRATION_HINT);
   }
