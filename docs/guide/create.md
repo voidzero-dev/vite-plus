@@ -178,7 +178,7 @@ This requires a monorepo workspace. If you don't have one yet, create it first w
 The scaffolded generator package contains:
 
 - `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/) and a `produce()` function that returns the files to generate
-- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCLI`
+- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCli`
 
 If the monorepo has a parent directory matching `generators` or `tools`, the new package is placed there by default.
 
