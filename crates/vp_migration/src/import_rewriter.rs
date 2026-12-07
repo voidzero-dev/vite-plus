@@ -2237,11 +2237,7 @@ pub fn find_retained_vitest_packages(
         return Ok(owners);
     }
 
-    // An installed library's own test files cannot justify dependencies in the
-    // project being migrated, even when it has no .gitignore.
-    let sources = file_walker::find_ts_files_filtered(root, |entry| {
-        entry.depth() == 0 || entry.file_name() != "node_modules"
-    })?;
+    let sources = file_walker::find_ts_files(root)?;
     for path in sources.files {
         if import_rule.is_enabled_for(root, &path) {
             continue;
@@ -2841,6 +2837,27 @@ mod tests {
         assert_eq!(
             find_retained_vitest_packages(&root, &config).unwrap(),
             BTreeMap::from([(root, BTreeSet::from(["vitest"]))])
+        );
+    }
+
+    #[test]
+    fn rewrite_leaves_installed_packages_without_gitignore() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        write_pack_fixture(root, "src/app.test.ts", "import { test } from 'vitest';\n");
+        write_pack_fixture(root, "node_modules/some-lib/package.json", r#"{"name":"some-lib"}"#);
+        write_pack_fixture(
+            root,
+            "node_modules/some-lib/index.js",
+            "import { test } from 'vitest';\n",
+        );
+
+        let result = rewrite_imports_in_directory(root).unwrap();
+
+        assert_eq!(result.modified_files, vec![root.join("src/app.test.ts")]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("node_modules/some-lib/index.js")).unwrap(),
+            "import { test } from 'vitest';\n",
         );
     }
 
