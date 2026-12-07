@@ -149,7 +149,6 @@ vp run: cache hit, <duration> saved.
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ Emit types with TypeScript Go
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
@@ -165,7 +164,6 @@ warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ Emit types with TypeScript Go
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB

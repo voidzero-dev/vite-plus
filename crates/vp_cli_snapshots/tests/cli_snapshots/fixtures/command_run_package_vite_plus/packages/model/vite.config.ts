@@ -24,5 +24,10 @@ export default defineConfig({
   pack: {
     entry: ['src/index.ts'],
     dts: { generator: 'tsgo' },
+    // A cached task's stdout and stderr reach Vite Task through separate pipes, so
+    // this warning on stderr can land between any two lines of stdout. Dropping it
+    // keeps the output in one stream; "Emit types with TypeScript Go" still shows
+    // that this package's TypeScript ran.
+    suppressWarnings: 'TypeScript Go is experimental',
   },
 });

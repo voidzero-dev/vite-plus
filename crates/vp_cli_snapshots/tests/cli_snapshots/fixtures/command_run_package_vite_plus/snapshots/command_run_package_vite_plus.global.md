@@ -167,7 +167,6 @@ VITE+ - The Unified Toolchain for the Web
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ Emit types with TypeScript Go
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
@@ -185,7 +184,6 @@ VITE+ - The Unified Toolchain for the Web
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-warn: TypeScript Go is experimental. Some options will be unavailable.
 ℹ Emit types with TypeScript Go
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
