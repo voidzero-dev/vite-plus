@@ -263,7 +263,7 @@ Cache structure:
 - Default TTL: 1 hour (3600 seconds)
 - Cache is refreshed when expired
 - Falls back to full fetch if cache is corrupted
-- `source_fingerprint` records a SHA-256 hash of the distribution URL that served the index. The URL itself is not stored, because a private mirror URL can carry credentials or an access token. A cache from another mirror, or one without `source_fingerprint`, is fetched again, because each mirror can publish a different set of versions.
+- `source_fingerprint` records a SHA-256 hash of the distribution URL that served the index. The URL itself is not stored, because a private mirror URL can carry credentials or an access token. A cache from another mirror, or one without `source_fingerprint`, is fetched again, because each mirror can publish a different set of versions. If that fetch fails, the cached list is still used, so installed runtimes keep resolving offline.
 
 ### Platform Detection
 

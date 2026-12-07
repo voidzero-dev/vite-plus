@@ -231,33 +231,41 @@ impl NodeProvider {
             return self.fetch_and_cache(&cache_path).await;
         };
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        // Another mirror can publish other versions, so only this mirror's cache
+        // may answer while fresh or revalidate with its `ETag`.
+        if cache.from_current_mirror() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
 
-        // If cache is still fresh, use it
-        if now < cache.expires_at {
-            tracing::debug!("Using cached version index (expires in {}s)", cache.expires_at - now);
-            return Ok(cache.versions);
-        }
+            // If cache is still fresh, use it
+            if now < cache.expires_at {
+                tracing::debug!(
+                    "Using cached version index (expires in {}s)",
+                    cache.expires_at - now
+                );
+                return Ok(cache.versions);
+            }
 
-        // Cache expired - try conditional request with ETag if available
-        if let Some(ref etag) = cache.etag {
-            tracing::debug!("Cache expired, trying conditional request with ETag");
-            match self.fetch_with_etag(etag, &cache, &cache_path).await {
-                Ok(versions) => return Ok(versions),
-                Err(e) => {
-                    // Network error with ETag request - return cached version
-                    tracing::warn!("Conditional request failed: {e}, using expired cache");
-                    return Ok(cache.versions);
+            // Cache expired - try conditional request with ETag if available
+            if let Some(ref etag) = cache.etag {
+                tracing::debug!("Cache expired, trying conditional request with ETag");
+                match self.fetch_with_etag(etag, &cache, &cache_path).await {
+                    Ok(versions) => return Ok(versions),
+                    Err(e) => {
+                        // Network error with ETag request - return cached version
+                        tracing::warn!("Conditional request failed: {e}, using expired cache");
+                        return Ok(cache.versions);
+                    }
                 }
             }
         }
 
-        // No ETag - try full fetch, fallback to cache
-        tracing::debug!("Cache expired, no ETag available for conditional request");
+        // Full fetch. When the mirror cannot answer, any cached list still resolves
+        // installed runtimes, which beats failing.
+        tracing::debug!("Fetching the version index without a usable cache entry");
         match self.fetch_and_cache(&cache_path).await {
             Ok(versions) => Ok(versions),
             Err(e) => {
-                tracing::warn!("Failed to fetch version index: {e}, using expired cache");
+                tracing::warn!("Failed to fetch version index: {e}, using the cached index");
                 Ok(cache.versions)
             }
         }
@@ -581,15 +589,18 @@ pub fn resolve_version_from_list(
         .ok_or_else(|| Error::NoMatchingVersion { version_req: version_req.into() })
 }
 
-/// Load the cache when it came from the current distribution URL.
-///
-/// A cache from another mirror, or from a release that did not record its
-/// source, is treated as missing, so its versions and `ETag` are not reused.
+/// Load cache from file.
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
-    let cache: VersionIndexCache = serde_json::from_str(&content).ok()?;
-    let current = source_fingerprint(&get_dist_url());
-    (cache.source_fingerprint.as_deref() == Some(current.as_str())).then_some(cache)
+    serde_json::from_str(&content).ok()
+}
+
+impl VersionIndexCache {
+    /// Whether the current distribution URL served this index. A cache from a
+    /// release that did not record its source counts as another mirror's.
+    fn from_current_mirror(&self) -> bool {
+        self.source_fingerprint.as_deref() == Some(source_fingerprint(&get_dist_url()).as_str())
+    }
 }
 
 /// An irreversible fingerprint of a distribution URL for the index cache.
@@ -1434,6 +1445,18 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
         first_index.assert_hits_async(1).await;
         second_index.assert_hits_async(1).await;
+
+        // An unreachable mirror falls back to the index another mirror cached.
+        let unreachable = MockServer::start_async().await;
+        let unreachable_index = unreachable
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        assert_eq!(resolve_with(unreachable.base_url()).await, "20.17.0");
+        // The client retries a failing mirror, so only require that it was tried.
+        assert!(unreachable_index.hits_async().await > 0);
     }
 
     #[tokio::test]
