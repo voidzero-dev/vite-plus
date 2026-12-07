@@ -98,7 +98,7 @@ export function isForceOverrideMode(): boolean {
 const require = createRequire(import.meta.url);
 
 // Oxc loads config through the Vite+ API. Always use the CLI's own dependencies.
-export function resolveOxcBin(tool: 'oxlint' | 'oxfmt') {
+export function resolveOxcBin(tool: 'oxlint' | 'oxfmt'): string {
   const manifest = require.resolve(`${tool}/package.json`);
   return join(dirname(manifest), 'bin', tool);
 }
@@ -108,7 +108,7 @@ export function resolveOxcBin(tool: 'oxlint' | 'oxfmt') {
  * `vp test` should run the same Vitest instance as the `vite-plus/test` shims
  * so that the runner and the imported `vi` and `expect` share internal state.
  */
-export function resolveBundled(path: string) {
+export function resolveBundled(path: string): string {
   return require.resolve(path, {
     paths: [import.meta.dirname, process.cwd()],
   });
