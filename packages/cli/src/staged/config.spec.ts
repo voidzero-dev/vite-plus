@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
 import { resolveStagedConfig } from './config.ts';
 
@@ -23,10 +23,13 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
-  vi.clearAllMocks();
   vi.mocked(getEnv).mockReset();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
+
+function writeLiteralRules(): void {
+  writeFileSync(path.join(dir, 'vite.config.ts'), "export default { staged: { '*': 'vp fmt' } };");
+}
 
 it('reads literal rules in declaration order', async () => {
   writeFileSync(
@@ -42,7 +45,7 @@ it('reads literal rules in declaration order', async () => {
 
 it('honors the static config opt-out for literal rules', async () => {
   vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
-  writeFileSync(path.join(dir, 'vite.config.ts'), "export default { staged: { '*': 'vp fmt' } };");
+  writeLiteralRules();
   expect(await resolveStagedConfig(dir)).toEqual({ '*': 'vp fmt' });
 });
 
@@ -64,10 +67,7 @@ it.each([
   async ({ local, task, expected }) => {
     vi.stubEnv('NODE_ENV', local);
     vi.mocked(getEnv).mockReturnValue(task);
-    writeFileSync(
-      path.join(dir, 'vite.config.ts'),
-      "export default { staged: { '*': 'vp fmt' } };",
-    );
+    writeLiteralRules();
     await resolveStagedConfig(dir);
     expect(process.env.NODE_ENV).toBe(expected);
     expect(vi.mocked(getEnv).mock.calls).toEqual(local === undefined ? [['NODE_ENV']] : []);
@@ -75,7 +75,7 @@ it.each([
 );
 
 it('does not inherit staged rules from a parent directory', async () => {
-  writeFileSync(path.join(dir, 'vite.config.ts'), "export default { staged: { '*': 'vp fmt' } };");
+  writeLiteralRules();
   const child = path.join(dir, 'child');
   mkdirSync(child);
   expect(await resolveStagedConfig(child)).toBeUndefined();
@@ -89,7 +89,8 @@ it('keeps a top-level task function from an async config', async () => {
      });`,
   );
   const task = await resolveStagedConfig(dir);
-  expect(typeof task === 'function' && (await task(['a.ts']))).toBe('development development a.ts');
+  assert(typeof task === 'function');
+  expect(await task(['a.ts'])).toBe('development development a.ts');
 });
 
 it.each([undefined, '1'])(
@@ -104,8 +105,10 @@ it.each([undefined, '1'])(
      });`,
     );
     const rules = await resolveStagedConfig(dir);
-    const task = typeof rules === 'object' && rules?.['*.ts'];
-    expect(typeof task === 'function' && (await task(['a.ts']))).toBe('vp fmt a.ts');
+    assert(typeof rules === 'object');
+    const task = rules['*.ts'];
+    assert(typeof task === 'function');
+    expect(await task(['a.ts'])).toBe('vp fmt a.ts');
   },
 );
 
