@@ -161,22 +161,22 @@ alias({ contextOptions: { reducedMotion: 'bogus' } });
     );
   });
 
-  it('checks config metadata inputs and selected fields through the public entry', () => {
+  it('checks loadUserConfig inputs and selected fields through the public entry', () => {
     expect(
       typeDiagnostics(`
-import { loadConfigMetadata } from 'vite-plus/config';
-const selected = await loadConfigMetadata({ fields: ['fmt', 'lint'] });
+import { loadUserConfig } from 'vite-plus/config';
+const selected = await loadUserConfig({ fields: ['fmt', 'lint'] });
 const semi: boolean | undefined = selected?.config.fmt?.semi;
 // @ts-expect-error The formatter option is a boolean.
 const invalidSemi: string | undefined = selected?.config.fmt?.semi;
 // @ts-expect-error Only known config fields can be selected.
-await loadConfigMetadata({ fields: ['unknownField'] });
+await loadUserConfig({ fields: ['unknownField'] });
 // @ts-expect-error Vite only accepts "build" or "serve".
-await loadConfigMetadata({ configEnv: { command: 'invalid', mode: 'test' } });
+await loadUserConfig({ configEnv: { command: 'invalid', mode: 'test' } });
 selected?.config.lint?.rules;
 // @ts-expect-error The run field was not requested.
 selected?.config.run;
-const full = await loadConfigMetadata();
+const full = await loadUserConfig();
 full?.config.run?.tasks;
 `),
     ).toEqual([]);

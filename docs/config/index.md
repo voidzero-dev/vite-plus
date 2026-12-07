@@ -49,14 +49,14 @@ vp reads the values without executing the config, so `defaultPackage` also works
 
 ## Read config from a tool
 
-Use `loadConfigMetadata` from `vite-plus/config` to read the values a project exports. For example, a tool can request only the formatter and linter settings.
+Use `loadUserConfig` from `vite-plus/config` to read the values a project exports. For example, a tool can request only the formatter and linter settings.
 
 ```ts
-import { loadConfigMetadata } from 'vite-plus/config';
+import { loadUserConfig } from 'vite-plus/config';
 
-const result = await loadConfigMetadata({ fields: ['fmt', 'lint'] });
-if (result) {
-  console.log(result.path, result.config.fmt, result.config.lint);
+const loaded = await loadUserConfig({ fields: ['fmt', 'lint'] });
+if (loaded) {
+  console.log(loaded.path, loaded.config.fmt, loaded.config.lint);
 }
 ```
 

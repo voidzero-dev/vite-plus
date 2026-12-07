@@ -8,7 +8,7 @@ import { rawConfigScope } from './raw-config-scope.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
-export interface LoadConfigMetadataOptions<K extends keyof UserConfig = keyof UserConfig> {
+export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserConfig> {
   /** Directory for config discovery and relative paths. Defaults to process.cwd(). */
   cwd?: string;
   /** Read this file instead of searching cwd. A missing explicit file is an error. */
@@ -19,7 +19,7 @@ export interface LoadConfigMetadataOptions<K extends keyof UserConfig = keyof Us
   fields?: ReadonlyArray<K>;
 }
 
-export interface ConfigMetadata<K extends keyof UserConfig = keyof UserConfig> {
+export interface LoadUserConfigResult<K extends keyof UserConfig = keyof UserConfig> {
   /** Absolute path of the selected file. */
   path: string;
   config: Pick<UserConfig, K>;
@@ -38,7 +38,7 @@ function observePluginPromises(value: unknown): void {
   }
 }
 
-function selectFields(config: UserConfig, fields: LoadConfigMetadataOptions['fields']): UserConfig {
+function selectFields(config: UserConfig, fields: LoadUserConfigOptions['fields']): UserConfig {
   if (!fields) {
     return config;
   }
@@ -56,12 +56,12 @@ function selectFields(config: UserConfig, fields: LoadConfigMetadataOptions['fie
  * Read the config as declared, without Vite plugin hooks or path normalization.
  * A dynamic file still runs its imports, top-level code and config function.
  */
-export function loadConfigMetadata<K extends keyof UserConfig = keyof UserConfig>(
-  options?: LoadConfigMetadataOptions<K>,
-): Promise<ConfigMetadata<K> | undefined>;
-export async function loadConfigMetadata(
-  options: LoadConfigMetadataOptions = {},
-): Promise<ConfigMetadata | undefined> {
+export function loadUserConfig<K extends keyof UserConfig = keyof UserConfig>(
+  options?: LoadUserConfigOptions<K>,
+): Promise<LoadUserConfigResult<K> | undefined>;
+export async function loadUserConfig(
+  options: LoadUserConfigOptions = {},
+): Promise<LoadUserConfigResult | undefined> {
   const { configFile, configEnv, fields } = options;
   const cwd = path.resolve(options.cwd ?? '.');
   const file = configFile === undefined ? findViteConfig(cwd) : path.resolve(cwd, configFile);

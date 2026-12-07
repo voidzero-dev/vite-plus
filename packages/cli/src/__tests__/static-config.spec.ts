@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { loadConfigMetadata } from '../load-config-metadata.ts';
+import { loadUserConfig } from '../load-user-config.ts';
 
 const { viteImported } = vi.hoisted(() => ({ viteImported: vi.fn<() => void>() }));
 vi.mock('vite', () => {
@@ -38,16 +38,16 @@ it('reads several fields from the selected file without importing Vite', async (
     configFile: 'vite.config.ts',
     fields: ['fmt', 'lint', 'check'],
   } as const;
-  expect(await loadConfigMetadata(options)).toStrictEqual({
+  expect(await loadUserConfig(options)).toStrictEqual({
     path: file,
     config: { lint: null, check: {} },
   });
   writeFileSync(file, 'export default { fmt: { semi: false } }');
-  expect(await loadConfigMetadata(options)).toStrictEqual({
+  expect(await loadUserConfig(options)).toStrictEqual({
     path: file,
     config: { fmt: { semi: false } },
   });
-  expect(await loadConfigMetadata({ configFile: file, fields: [] })).toStrictEqual({
+  expect(await loadUserConfig({ configFile: file, fields: [] })).toStrictEqual({
     path: file,
     config: {},
   });
@@ -57,7 +57,7 @@ it('reads several fields from the selected file without importing Vite', async (
 it('uses runtime evaluation when static reads are disabled', async () => {
   vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
   writeFileSync(path.join(dir, 'vite.config.ts'), 'export default { lint: {} }');
-  expect((await loadConfigMetadata({ cwd: dir, fields: ['lint'] }))?.config).toEqual({
+  expect((await loadUserConfig({ cwd: dir, fields: ['lint'] }))?.config).toEqual({
     lint: { rules: {} },
   });
 });

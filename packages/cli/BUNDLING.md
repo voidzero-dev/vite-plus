@@ -55,7 +55,7 @@ Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). Th
 - Code splitting creates shared chunks for code used by multiple entries
 - DTS (`.d.ts`) files are generated for all entries
 
-Keep `vite-plus/config` independent of the main entry. `loadConfigMetadata` can read
+Keep `vite-plus/config` independent of the main entry. `loadUserConfig` can read
 selected literal fields without importing Vite or Vitest. It imports Vite's
 `loadConfigFromFile` on demand for dynamic configs and full reads. The entry
 uses the default export condition so tools can resolve the project's copy with

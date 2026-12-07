@@ -44,8 +44,8 @@ export async function resolveCheckConfig(err: null | Error, cwd: string) {
     throw err;
   }
   process.env.NODE_ENV = configNodeEnv();
-  const { loadConfigMetadata } = await import('./load-config-metadata.ts');
-  const result = await loadConfigMetadata({ cwd, fields: ['check', 'lint', 'fmt'] });
+  const { loadUserConfig } = await import('./load-user-config.ts');
+  const result = await loadUserConfig({ cwd, fields: ['check', 'lint', 'fmt'] });
   return JSON.stringify({ configFile: result?.path, ...result?.config });
 }
 
