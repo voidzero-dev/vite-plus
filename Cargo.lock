@@ -571,10 +571,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f64b19efc02f0dd6cac1d462e20a1098f425f09cb13624efbb1b7d63f061735"
 dependencies = [
  "bon",
- "cached",
+ "cached 0.59.0",
  "getrandom 0.4.3",
  "indenter",
  "insta",
+ "peg",
+ "thiserror 2.0.21",
+ "tracing",
+ "utf8-chars",
+ "uuid",
+]
+
+[[package]]
+name = "brush-parser"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2e186b26e0873145bf13e6b922ee3a87851ab73bc00388989fe8982b1de86e6"
+dependencies = [
+ "bon",
+ "cached 2.0.2",
+ "getrandom 0.4.3",
+ "indenter",
  "peg",
  "thiserror 2.0.21",
  "tracing",
@@ -667,10 +684,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53b6f5d101f0f6322c8646a45b7c581a673e476329040d97565815c2461dd0c4"
 dependencies = [
  "ahash",
- "cached_proc_macro",
- "cached_proc_macro_types",
+ "cached_proc_macro 0.27.0",
+ "cached_proc_macro_types 0.1.1",
  "hashbrown 0.16.1",
  "once_cell",
+ "parking_lot 0.12.5",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
+name = "cached"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0df7748fe2f601e376916ab19e7bfc2c74461b8abe3bce2ce20036ad8de38f"
+dependencies = [
+ "ahash",
+ "cached_proc_macro 2.0.0",
+ "cached_proc_macro_types 1.0.0",
+ "hashbrown 0.16.1",
  "parking_lot 0.12.5",
  "thiserror 2.0.21",
  "web-time",
@@ -689,10 +721,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cached_proc_macro"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e734c52502e6cf54dce2ba07108906b04b8fe57f4f5e3ef7d58267b4abf060"
+dependencies = [
+ "darling 0.20.11",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "cached_proc_macro_types"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ade8366b8bd5ba243f0a58f036cc0ca8a2f069cff1a2351ef1cac6b083e16fc0"
+
+[[package]]
+name = "cached_proc_macro_types"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26cf465651fa6ad902a2d327ba60c3a6bc61c6a2f4ad70d091cf20dfda0074ef"
 
 [[package]]
 name = "camellia"
@@ -8582,7 +8632,7 @@ dependencies = [
  "ast-grep-config",
  "ast-grep-core",
  "ast-grep-language",
- "brush-parser",
+ "brush-parser 0.5.0",
  "fast-glob",
  "ignore",
  "js-semver",
@@ -9063,7 +9113,7 @@ name = "vt_shell"
 version = "0.0.0"
 source = "git+https://github.com/voidzero-dev/vite-task.git?rev=69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9#69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9"
 dependencies = [
- "brush-parser",
+ "brush-parser 0.4.0",
  "serde",
  "shell-escape",
  "vt_casefold",
