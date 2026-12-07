@@ -199,6 +199,8 @@ tasks: {
 
 Vite Task cannot track environment variable reads, and it cannot always tell which tracked paths are stable inputs, generated outputs, or tool-managed cache paths that should not become inputs or outputs.
 
+When tracking cannot record everything a task did, Vite Task does not cache that run, and the "Not cached" summary line says why. For example, on Windows a task that runs or spawns a 32-bit (or other cross-architecture) program, such as a 32-bit `gpg.exe` used for Git commit signing, runs that program untracked, and the summary names the program and its architecture.
+
 Use [Override Inputs And Outputs](#override-inputs-and-outputs) when file system tracking includes files that should not affect the cache, misses files that should, or restores the wrong outputs.
 
 Use [`cache.env`](/config/run#cache-env) when a command needs an environment variable and the value should affect the cache, or [`cache.untrackedEnv`](/config/run#cache-untrackedenv) when the value should not affect the cache.
