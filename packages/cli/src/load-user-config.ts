@@ -89,7 +89,7 @@ export async function loadUserConfig(
       throw new Error('Config path must point to a file.');
     }
     const { loadConfigFromFile } = await import('vite');
-    const loaded = await rawConfigScope.run(true, () =>
+    const loaded = await rawConfigScope.run('metadata', () =>
       loadConfigFromFile(
         configEnv ?? { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
         file,

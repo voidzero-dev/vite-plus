@@ -8,6 +8,7 @@
 Apply both eager and lazy pack transforms without the top-level Vite transform.
 
 ```
+Creating the pack transform
 ℹ Build start
 ```
 
@@ -25,8 +26,9 @@ export { app, fromLazyPack };
 Apply the top-level Vite transform alongside both pack transforms.
 
 ```
-Creating the Vite transform
+Creating the pack transform
 ℹ Using Vite config: <workspace>/vite.config.mjs
+Creating the Vite transform
 ℹ Build start
 ```
 

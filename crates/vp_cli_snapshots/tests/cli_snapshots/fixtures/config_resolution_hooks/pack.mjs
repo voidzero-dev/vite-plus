@@ -12,14 +12,17 @@ export default {
           return code.replace('fixture', 'packed');
         },
       },
-      ...lazyPlugins(() => [
-        {
-          name: 'lazy-pack-transform',
-          transform(code) {
-            return code + '\nexport const fromLazyPack = true;';
+      ...lazyPlugins(() => {
+        console.log('Creating the pack transform');
+        return [
+          {
+            name: 'lazy-pack-transform',
+            transform(code) {
+              return code + '\nexport const fromLazyPack = true;';
+            },
           },
-        },
-      ]),
+        ];
+      }),
     ],
   },
   plugins: [

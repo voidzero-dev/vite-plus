@@ -20,6 +20,7 @@ import {
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
 import { camelizeFlags } from './pack-flags.ts';
+import { rawConfigScope } from './raw-config-scope.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -176,7 +177,11 @@ cli
           const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
           merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
         }
-        const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
+        // --from-vite reads the file again for top-level plugins and aliases.
+        // Defer factories so tsdown only initializes the plugins it consumes.
+        const resolvedConfig = await rawConfigScope.run('pack', () =>
+          resolveUserConfig(merged, flags, configDeps),
+        );
         for (const config of resolvedConfig) {
           config.configDeps.forEach((dep) => configDeps.add(dep));
           // tsdown has resolved declaration enablement, including inference from package.json.
