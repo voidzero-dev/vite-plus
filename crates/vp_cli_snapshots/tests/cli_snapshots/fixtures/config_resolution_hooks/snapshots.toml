@@ -26,8 +26,8 @@ vp = "local"
 env = { NODE_ENV = "development" }
 steps = [
   { argv = ["vpt", "cp", "pack.mjs", "vite.config.mjs"], snapshot = false },
-  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "Use the declared pack plugin without running Vite config hooks." },
+  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "Apply both eager and lazy pack transforms without the top-level Vite transform." },
   ["vpt", "print-file", "dist/index.mjs"],
-  { argv = ["vp", "pack", "--logLevel", "silent", "--out-dir", "dist-vite", "--from-vite"], comment = "Explicitly reuse the Vite transform alongside the pack plugin." },
+  { argv = ["vp", "pack", "--logLevel", "silent", "--out-dir", "dist-vite", "--from-vite"], comment = "Apply the top-level Vite transform alongside both pack transforms." },
   ["vpt", "print-file", "dist-vite/index.mjs"],
 ]

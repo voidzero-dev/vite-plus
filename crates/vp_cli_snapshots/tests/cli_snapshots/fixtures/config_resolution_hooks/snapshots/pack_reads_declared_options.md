@@ -5,7 +5,7 @@
 
 ## `vp pack --logLevel silent`
 
-Use the declared pack plugin without running Vite config hooks.
+Apply both eager and lazy pack transforms without the top-level Vite transform.
 
 ```
 ℹ Build start
@@ -16,12 +16,13 @@ Use the declared pack plugin without running Vite config hooks.
 ```
 // app/index.js
 const app = "packed";
-export { app };
+const fromLazyPack = true;
+export { app, fromLazyPack };
 ```
 
 ## `vp pack --logLevel silent --out-dir dist-vite --from-vite`
 
-Explicitly reuse the Vite transform alongside the pack plugin.
+Apply the top-level Vite transform alongside both pack transforms.
 
 ```
 Creating the Vite transform
@@ -35,5 +36,6 @@ Creating the Vite transform
 // app/index.js
 const app = "packed";
 const fromVite = true;
-export { app, fromVite };
+const fromLazyPack = true;
+export { app, fromLazyPack, fromVite };
 ```
