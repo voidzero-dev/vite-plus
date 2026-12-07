@@ -129,6 +129,8 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 /// - Global gitignore configuration
 /// - `.git/info/exclude` files
 /// - Hidden files and directories are skipped
+/// - `node_modules` directories below `root` are skipped, because installed
+///   packages are not project sources even when `.gitignore` omits them
 ///
 /// # Arguments
 ///
@@ -151,17 +153,11 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 /// }
 /// ```
 pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
-    find_ts_files_filtered(root, |_| true)
-}
-
-pub(crate) fn find_ts_files_filtered(
-    root: &Path,
-    include: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
-) -> Result<WalkResult, Error> {
     let mut files = Vec::new();
 
     let walker = WalkBuilder::new(root)
-        .filter_entry(include)
+        // The root itself may be named node_modules, for example a package being tested in place.
+        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != "node_modules")
         .hidden(true) // Skip hidden files/dirs
         .git_ignore(true) // Respect .gitignore
         .git_global(true) // Respect global gitignore
@@ -319,6 +315,20 @@ mod tests {
         // Should only find app.ts, not node_modules or dist files
         assert_eq!(result.files.len(), 1);
         assert!(result.files[0].ends_with("app.ts"));
+    }
+
+    #[test]
+    fn skips_node_modules_without_gitignore() {
+        let temp = tempdir().unwrap();
+        let root = temp.path().join("node_modules/project");
+        fs::create_dir_all(root.join("node_modules/lib")).unwrap();
+        fs::write(root.join("app.ts"), "").unwrap();
+        fs::write(root.join("node_modules/lib/index.ts"), "").unwrap();
+
+        let result = find_ts_files(&root).unwrap();
+
+        // The root is walked even though its name is node_modules.
+        assert_eq!(result.files, vec![root.join("app.ts")]);
     }
 
     #[test]
