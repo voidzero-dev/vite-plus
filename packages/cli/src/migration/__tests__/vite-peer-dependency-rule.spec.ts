@@ -162,9 +162,9 @@ function writeVitePlusVitestProject(projectPath: string, peerDependencyRules: Ar
   );
 }
 
-// The managed `vitest` is the real package at the bundled version, so pnpm
-// checks `vitest` peer ranges against a real version. Migration never writes a
-// `vitest` peer rule and removes the one the wrapper era left behind.
+// The managed `vitest` is the real package at the bundled version, so the
+// `vitest` peer rule has no purpose. Migration never writes it and removes the
+// one the wrapper era left behind.
 describe('pnpm vitest peer rule', () => {
   let tmpDir: string;
   const savedViteOverride = VITE_PLUS_OVERRIDE_PACKAGES.vite;

@@ -463,11 +463,12 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 
   Migration removes only the plain `vite` and `vitest` keys, so both forms stay.
 
-**Vitest peer rule.** The managed `vitest` is the real `vitest` package at the bundled version, so pnpm checks `vitest` peer ranges against a real Vitest version.
+**Vitest peer rule.** The `vitest` peer rule accepted the version of the removed `@voidzero-dev/vite-plus-test` wrapper. The managed `vitest` is now the real `vitest` package at the bundled version, so the rule has no purpose.
 
-- Migration does not add `vitest` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`, also when the workspace uses Vitest directly. The rule accepted the version of the removed `@voidzero-dev/vite-plus-test` wrapper. With the real version, the rule only hides real incompatibilities.
+- Migration does not add `vitest` to `peerDependencyRules.allowAny` or `peerDependencyRules.allowedVersions`, also when the workspace uses Vitest directly.
 - Migration removes `vitest` from `allowAny` and removes `allowedVersions.vitest` when its value is `'*'`, also when you wrote the entry. Another `allowedVersions.vitest` range, such as `'4 || 5'`, stays. The migrate summary names the removed rule.
-- After migration, a package whose `vitest` peer range excludes the bundled Vitest produces a peer warning. Update the package, or widen the peer range of that package only, in the same forms as for `vite` above (for example `'vitest-plugin-foo>vitest:peer': '*'`).
+- A workspace that uses Vitest directly keeps the `vitest@*` override. pnpm [applies overrides to peer dependencies](https://pnpm.io/settings/dependency-resolution#overriding-peer-dependencies), so it replaces a declared `vitest` peer range, such as `^4.0.0`, with the bundled version. pnpm then accepts the bundled Vitest without a warning, also for a package that does not support it. A clean install does not prove compatibility: check the `vitest` peer range in the `package.json` of each Vitest plugin.
+- In a workspace without that override, a package whose `vitest` peer range excludes the bundled Vitest produces a peer warning. Update the package, or widen the peer range of that package only, in the same forms as for `vite` above (for example `'vitest-plugin-foo>vitest:peer': '*'`).
 
 **Other rules.**
 

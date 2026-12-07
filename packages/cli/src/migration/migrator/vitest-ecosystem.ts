@@ -599,9 +599,9 @@ export interface PnpmPeerDependencyRuleKeys {
 // its core alias satisfies `vite` peer ranges on this pnpm version (see
 // `vitePeerDependencyRuleRequired`). The stale keys are:
 // - `vitest`, a lingering rule from the `@voidzero-dev/vite-plus-test` wrapper.
-//   The managed `vitest` is the real package at the bundled version, so pnpm
-//   checks `vitest` peer ranges against a real version and the rule only hides
-//   real incompatibilities.
+//   The managed `vitest` is the real package at the bundled version. Where the
+//   `vitest@*` override exists, pnpm also applies it to `vitest` peer ranges, so
+//   the rule has no effect. Elsewhere it only hides real incompatibilities.
 // - `vite`, when the rule is not required. Then it only hides real
 //   incompatibilities.
 // Migration cannot tell whether an earlier migration or the user wrote a stale
