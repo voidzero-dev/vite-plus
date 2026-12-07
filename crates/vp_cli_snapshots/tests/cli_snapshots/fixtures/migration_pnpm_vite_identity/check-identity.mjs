@@ -27,6 +27,10 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
   } else if (directory === 'packages/app') {
     assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
+  } else if (manifest.devDependencies.vite) {
+    // #3742: a root `vite` alias to core is a valid direct consumer. It must
+    // resolve the same core instance as Vite+, not a peer-suffixed variant.
+    assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {
     assert.equal(manifest.devDependencies.vite, undefined, `${directory} needs no direct Vite`);
   }

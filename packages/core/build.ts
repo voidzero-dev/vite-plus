@@ -490,10 +490,15 @@ async function bundleTsdown() {
   //
   // The declaration plugin imports `yuku` and `yuku/utils`. Keep them external
   // so Yuku can resolve its native binding for the user's platform.
+  //
+  // `tsrs` is a core `dependency` (it used to be an optional peer). The plugin
+  // loads it at runtime through the resolved module URL, so it must stay
+  // external instead of being bundled.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
+    'tsrs',
     'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
@@ -751,10 +756,10 @@ async function mergePackageJson() {
     );
 
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
-  // dts plugin still resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `tsrs` from core at runtime,
-  // and its declarations import their types, so isolated installs need them
-  // declared here.
+  // dts plugin still resolves `vue-tsc`, `@volar/typescript` and
+  // `@vue/language-core` from core at runtime, and its declarations import their
+  // types, so isolated installs need them declared here. `tsrs` is a core
+  // `dependency` instead (see the deletion below).
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
@@ -772,6 +777,16 @@ async function mergePackageJson() {
   // `rolldown` is bundled into core (see bundleRolldown).
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
+
+  // `tsrs` is a core `dependency`, not an optional peer. An optional peer let
+  // pnpm resolve two core variants in one workspace — `core` for consumers
+  // without `tsrs` (for example a root `vite` alias to core) and
+  // `core(tsrs@…)` for consumers that have it — and with them two Vitest
+  // instances. `vite-plus` ships `tsrs` at the same catalog version, and
+  // `vp pack` passes its own copy to the declaration plugin through
+  // `dts.tsrs.moduleUrl`, so nothing depends on the peer declaration.
+  delete destPkg.peerDependencies.tsrs;
+  delete destPkg.peerDependenciesMeta.tsrs;
 
   // `@tsdown/exe` and `@tsdown/css` are bundled into core (see bundleTsdown), so
   // they must not be advertised as peers anymore. `lightningcss` (which the

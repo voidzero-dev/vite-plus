@@ -103,6 +103,7 @@
     "@oxc-project/types": "catalog:",
     "lightningcss": "catalog:",
     "postcss": "^8.5.34",
+    "tsrs": "catalog:",
     "yuku": "0.29.0"
   },
   "devDependencies": {
@@ -149,7 +150,6 @@
     "stylus": ">=0.54.8",
     "sugarss": "^5.0.0",
     "terser": "^5.16.0",
-    "tsrs": "*",
     "tsx": "^4.8.1",
     "typescript": "^5.0.0 || ^6.0.0 || ^7.0.0 || ~7.1.0-0",
     "unplugin-unused": ">=0.5.0",
@@ -162,9 +162,6 @@
       "optional": true
     },
     "@vue/language-core": {
-      "optional": true
-    },
-    "tsrs": {
       "optional": true
     },
     "typescript": {

@@ -188,10 +188,12 @@ describe('build artifacts', () => {
     expect(coreRequire('yuku/package.json').version).toBe(yukuVersion);
   });
 
-  // The bundled dts plugin resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `tsrs` from core at runtime,
+  // The bundled dts plugin resolves `vue-tsc`, `@volar/typescript` and
+  // `@vue/language-core` from core at runtime,
   // so isolated installs such as pnpm's global virtual store need core to
-  // declare them.
+  // declare them. `tsrs` is a core `dependency` instead: as an optional peer
+  // it let pnpm resolve two core variants in one workspace (#3742), which
+  // duplicated the bundled Vitest.
   it('should declare the peers of the bundled rolldown-plugin-dts as optional', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
     // Read the copy that tsdown depends on, which is the one bundled into dist/tsdown.
@@ -200,12 +202,27 @@ describe('build artifacts', () => {
 
     // `rolldown` is bundled into core, so it must not be a peer.
     expect(pkg.peerDependencies).not.toHaveProperty('rolldown');
-    const peers = Object.keys(dtsPkg.peerDependencies).filter((name) => name !== 'rolldown');
+    const peers = Object.keys(dtsPkg.peerDependencies).filter(
+      (name) => name !== 'rolldown' && name !== 'tsrs',
+    );
     expect(peers).toContain('vue-tsc');
     for (const name of peers) {
       expect(pkg.peerDependencies).toHaveProperty([name]);
       expect(pkg.peerDependenciesMeta).toHaveProperty([name], { optional: true });
     }
+  });
+
+  it('ships tsrs as a dependency so one workspace resolves one core', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
+    expect(pkg.peerDependencies).not.toHaveProperty('tsrs');
+    expect(pkg.peerDependenciesMeta).not.toHaveProperty('tsrs');
+    // `vite-plus` and core share one catalog entry, so both ship the same
+    // version and pnpm cannot split core into peer-suffixed variants.
+    expect(pkg.dependencies.tsrs).toBe('catalog:');
+    const cliPkg = JSON.parse(
+      fs.readFileSync(path.join(coreDir, '..', 'cli', 'package.json'), 'utf8'),
+    );
+    expect(cliPkg.dependencies.tsrs).toBe(pkg.dependencies.tsrs);
   });
 
   it('accepts the native TypeScript beta and existing stable compilers as peers', () => {
