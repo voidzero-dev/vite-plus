@@ -316,6 +316,8 @@ describe('remote repository templates', () => {
   });
 
   it.each([
+    ['https://github.com/github/gitignore/tree/main', 'gitignore'],
+    ['https://github.com/github/gitignore/tree/main/Global', 'Global'],
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
     ['https://gitlab.com/group/subgroup/repo#main', 'repo'],
@@ -329,11 +331,12 @@ describe('remote repository templates', () => {
     expect(inferRemoteRepoName(source)).toBe(directory);
   });
 
-  it('should resolve a bare GitLab repository URL over HTTPS', () => {
-    expect(getDegitSource('gitlab.com/group/subgroup/repo')).toBe(
-      'https://gitlab.com/group/subgroup/repo',
-    );
-  });
+  it.each(['github.com/github/gitignore/tree/main/Global', 'gitlab.com/group/subgroup/repo'])(
+    'should resolve %s over HTTPS',
+    (source) => {
+      expect(getDegitSource(source)).toBe(`https://${source}`);
+    },
+  );
 
   it.each(['https://git.example.com/group/repo', 'gitlab://git.example.com/group/repo'])(
     'should skip unsupported remote source %s',
