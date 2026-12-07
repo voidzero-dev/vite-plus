@@ -18,6 +18,8 @@ steps = [
   ["vp", "run", "--cache", "--filter", "model", "build"],
   { argv = ["vp", "run", "--cache", "build:model"], comment = "a root script that builds the package with `-C`" },
   ["vp", "run", "--cache", "build:model"],
+  { argv = ["vp", "run", "--cache", "--filter", "model", "verify"], comment = "a package script that checks the root after `cd ../..`" },
+  ["vp", "run", "--cache", "--filter", "model", "verify"],
   ["vp", "run", "--cache", "--filter", "model", "pack"],
   ["vp", "run", "--cache", "--filter", "model", "pack"],
   ["vpt", "print-file", "packages/model/dist/index.d.mts"],
@@ -26,6 +28,7 @@ steps = [
   { argv = ["node", "copy-checkout.mjs", "cache"], snapshot = false },
   { argv = ["vp", "run", "--cache", "--filter", "model", "build"], cwd = "checkout-2", comment = "the cache key names no checkout path: the package's own vp runs the build" },
   { argv = ["vp", "run", "--cache", "build:model"], cwd = "checkout-2", comment = "the root's script names the package's CLI entry relative to the root" },
+  { argv = ["vp", "run", "--cache", "--filter", "model", "verify"], cwd = "checkout-2", comment = "the root's CLI entry is relative to the directory that `cd ../..` reaches" },
 ]
 
 [[case]]

@@ -602,8 +602,9 @@ mod tests {
             let plan = task.plan(&mut handler, args).await;
             assert_runs_cli(&plan, &task, &runtime, &running, args);
         }
-        // `cd ../.. && vp check` keeps the package's `PATH`.
-        let after_cd = Task::new(&root, &path);
+        // `cd ../.. && vp check` keeps the package's `PATH`, and Vite Task keeps `..`
+        // in its directory.
+        let after_cd = Task::new(&app.join("..").join(".."), &path);
         let plan = after_cd.plan(&mut handler, &["check"]).await;
         assert_runs_cli(&plan, &after_cd, &runtime, &running, &["check"]);
 

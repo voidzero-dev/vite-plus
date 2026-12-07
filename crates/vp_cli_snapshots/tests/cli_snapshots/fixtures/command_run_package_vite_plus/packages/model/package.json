@@ -6,7 +6,8 @@
   "scripts": {
     "build": "vp build",
     "pack": "vp pack",
-    "test": "vp test"
+    "test": "vp test",
+    "verify": "cd ../.. && vp check main.js"
   },
   "devDependencies": {
     "typescript": "7.1.0-beta",

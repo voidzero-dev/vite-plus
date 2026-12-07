@@ -132,6 +132,31 @@ dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
 vp run: cache hit, <duration> saved.
 ```
 
+## `vp run --cache --filter model verify`
+
+a package script that checks the root after `cd ../..`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+~/packages/model/../..$ vp check main.js
+pass: All 1 file are correctly formatted (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
+```
+
+## `vp run --cache --filter model verify`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+~/packages/model/../..$ vp check main.js ◉ cache hit, replaying
+pass: All 1 file are correctly formatted (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
+
+---
+vp run: cache hit, <duration> saved.
+```
+
 ## `vp run --cache --filter model pack`
 
 ```
@@ -228,6 +253,21 @@ dist/index.html                <size> kB │ gzip: <size> kB
 dist/assets/index-<hash>.js  <size> kB │ gzip: <size> kB
 
 ✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `cd checkout-2 && vp run --cache --filter model verify`
+
+the root's CLI entry is relative to the directory that `cd ../..` reaches
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+~/packages/model/../..$ vp check main.js ◉ cache hit, replaying
+pass: All 1 file are correctly formatted (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
 
 ---
 vp run: cache hit, <duration> saved.

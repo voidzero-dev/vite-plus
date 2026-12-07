@@ -315,10 +315,14 @@ impl PackageCli {
     fn entry_from(&self, cwd: &AbsolutePath) -> Str {
         let entry = Path::new(self.entry.as_str());
         let workspace = self.workspace_path.as_path();
-        if entry.starts_with(workspace)
-            && cwd.as_path().starts_with(workspace)
-            && let Some(relative) = pathdiff::diff_paths(entry, cwd.as_path())
-            // `..` leaves a linked `cwd` through its target, so check what it reaches.
+        // A `cd ../..` leaves `..` in `cwd`, which the OS resolves through links, so
+        // count the steps up from the directory that Node.js starts in.
+        if let Ok(in_workspace) = entry.strip_prefix(workspace)
+            && let (Ok(real_workspace), Ok(real_cwd)) =
+                (dunce::canonicalize(workspace), dunce::canonicalize(cwd.as_path()))
+            && real_cwd.starts_with(&real_workspace)
+            && let Some(relative) =
+                pathdiff::diff_paths(real_workspace.join(in_workspace), &real_cwd)
             && same_file::is_same_file(cwd.as_path().join(&relative), entry).unwrap_or(false)
             && let Some(relative) = relative.to_str()
         {
@@ -712,6 +716,15 @@ pub(super) mod tests {
         let entry = Path::new("node_modules").join("vite-plus").join("dist").join("bin.js");
         assert_eq!(Path::new(&entry_from(&root)), entry);
         assert_eq!(Path::new(&entry_from(&app)), Path::new("..").join("..").join(&entry));
+        // Vite Task keeps `..` in the directory of a `cd ../..`.
+        assert_eq!(Path::new(&entry_from(&app.join("..").join(".."))), entry);
+        // `..` leaves a linked directory through its target.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(app.as_path(), root.join("app-link")).unwrap();
+            let in_packages = root.join("app-link").join("..");
+            assert_eq!(Path::new(&entry_from(&in_packages)), Path::new("..").join(&entry));
+        }
 
         // A relative path that leaves the workspace would name the checkout's location.
         let outside = tempfile::tempdir().unwrap();
