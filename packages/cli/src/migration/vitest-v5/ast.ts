@@ -17,6 +17,12 @@ interface Binding {
   constant: boolean;
 }
 
+interface Edit {
+  start: number;
+  end: number;
+  text: string;
+}
+
 type NodeByType = { [Variant in Node as Variant['type']]: Variant };
 type Visitors = { [Type in keyof NodeByType]?: (node: NodeByType[Type]) => void };
 
@@ -219,9 +225,8 @@ export class SourceEditor {
   private readonly parents = new Map<Node, Node>();
   private readonly bindings = new Map<number, Binding>();
   private readonly names = new Set<string>();
-  private readonly edits: Array<{ start: number; end: number; text: string }> = [];
-  // The first edit registered for each span, so large files avoid a linear search per edit.
-  private readonly editsBySpan = new Map<string, { start: number; end: number; text: string }>();
+  private readonly edits: Array<Edit> = [];
+  private readonly firstEditBySpan = new Map<string, Edit>();
   private readonly additions = new Map<ObjectExpression, Map<string, AddedProperty>>();
   private readonly reported = new Set<string>();
   private lineStarts?: Array<number>;
@@ -318,7 +323,7 @@ export class SourceEditor {
 
   edit(start: number, end: number, text: string): void {
     const key = `${start}:${end}`;
-    const same = this.editsBySpan.get(key);
+    const same = this.firstEditBySpan.get(key);
     if (same?.text === text) {
       return;
     }
@@ -329,7 +334,7 @@ export class SourceEditor {
     const edit = { start, end, text };
     this.edits.push(edit);
     if (!same) {
-      this.editsBySpan.set(key, edit);
+      this.firstEditBySpan.set(key, edit);
     }
   }
 
