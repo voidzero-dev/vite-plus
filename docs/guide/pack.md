@@ -97,8 +97,6 @@ export default defineConfig({
 });
 ```
 
-The `build` API of `vite-plus/pack` does not supply `tsrs`. To select `generator: 'tsrs'` there, install `tsrs` and set `dts.tsrs.moduleUrl` to `import.meta.resolve('tsrs')`.
-
 ## Standalone Executables
 
 `vp pack` can also build standalone executables through tsdown's experimental [`exe` option](https://tsdown.dev/options/exe#executable).

@@ -492,9 +492,8 @@ async function bundleTsdown() {
   // so Yuku can resolve its native binding for the user's platform.
   //
   // The declaration plugin resolves `tsrs` at runtime and loads its native
-  // binding. Keep it external. Core does not declare `tsrs`, so the peer list
-  // above does not cover it. `vp pack` passes the `tsrs` of `vite-plus` as
-  // `dts.tsrs.moduleUrl`.
+  // binding. Keep it external. It is a core `dependency`, not a peer, so the
+  // peer list above does not cover it.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
@@ -759,8 +758,8 @@ async function mergePackageJson() {
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
   // dts plugin still resolves `vue-tsc`, `@volar/typescript` and
   // `@vue/language-core` from core at runtime, and its declarations import their
-  // types, so isolated installs need them declared here. `tsrs` is not a core
-  // peer (see the deletion below).
+  // types, so isolated installs need them declared here. `tsrs` is a core
+  // `dependency` instead (see the deletion below).
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
@@ -779,11 +778,11 @@ async function mergePackageJson() {
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
 
-  // `vite-plus` ships `tsrs`, and core does not declare it. pnpm resolves
-  // core's peers from the package that depends on core. As an optional peer,
-  // `tsrs` resolved for the core under `vite-plus` but not for a direct `vite`
-  // alias to core, so one workspace got two core variants and two Vitest
-  // instances (#3742).
+  // `tsrs` is a core `dependency` at the catalog version that `vite-plus` also
+  // ships. pnpm resolves core's peers from the package that depends on core. As
+  // an optional peer, `tsrs` resolved for the core under `vite-plus` but not for
+  // a direct `vite` alias to core, so one workspace got two core variants and
+  // two Vitest instances (#3742).
   delete destPkg.peerDependencies.tsrs;
   delete destPkg.peerDependenciesMeta.tsrs;
 

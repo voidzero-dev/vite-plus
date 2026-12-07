@@ -177,10 +177,10 @@ jobs:
               `peerDependencies.typescript` range of the plugin bundled through tsdown.
               If a fixup changes that plugin, check the constant against its new range.
             - `tsrs` is the type-aware backend of `vp lint` and `vp check` and the
-              declaration generator that `vp pack` ships. `vite-plus` depends on it
-              through the catalog, and core does not. If a `tsrs` update breaks
-              declaration emit, keep the previous catalog version. Do not add `tsrs` to
-              core's dependencies or peers.
+              declaration generator that `vp pack` ships. Core and `vite-plus` depend on
+              it through one catalog entry. If a `tsrs` update breaks declaration emit,
+              keep the previous catalog version for both packages. Do not pin a separate
+              core version or declare `tsrs` as a core peer.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}

@@ -1,6 +1,6 @@
 # pnpm_root_vite_alias_tsrs_identity
 
-A root Vite alias to core without tsrs and a member with its own tsrs resolve one core and one Vitest, because core does not declare a tsrs peer (#3742).
+A root Vite alias to core without tsrs and a member with its own tsrs resolve one core and one Vitest, because core ships tsrs as a dependency and not as an optional peer (#3742).
 
 ## `vpt json-edit package.json packageManager pnpm@10.33.0`
 
