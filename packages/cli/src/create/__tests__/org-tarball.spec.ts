@@ -107,17 +107,51 @@ function manifestFor(version: string): OrgManifest {
   };
 }
 
+/** A GitLab project registry: one host serves each project under its own path. */
+function projectManifest(id: number, integrity?: string): OrgManifest {
+  return {
+    ...manifestFor('1.0.0'),
+    tarballUrl: `https://gitlab.example.com/api/v4/projects/${id}/packages/npm/@your-org/create/-/create-1.0.0.tgz`,
+    integrity,
+  };
+}
+
 describe('resolveExtractionDir', () => {
   const cacheRoot = path.resolve(os.tmpdir(), 'vp-cache-root');
 
   it.each(['1.0.0', '0.0.0', '1.2.3', '2.0.0-beta.1', '10.20.30+build.5'])(
     'places version %s beneath the cache root',
     (version) => {
-      expect(resolveExtractionDir(cacheRoot, manifestFor(version))).toBe(
+      const dir = resolveExtractionDir(cacheRoot, manifestFor(version));
+      expect(path.dirname(dir)).toBe(
         path.join(cacheRoot, 'registry.npmjs.org', '@your-org', 'create', version),
       );
+      expect(path.basename(dir)).toMatch(/^[0-9a-f]{64}$/);
     },
   );
+
+  it('separates archives that share a host, scope, and version', () => {
+    // Without integrity, the full URL tells the registries apart.
+    expect(resolveExtractionDir(cacheRoot, projectManifest(1))).not.toBe(
+      resolveExtractionDir(cacheRoot, projectManifest(2)),
+    );
+    // A republished archive gets its own directory.
+    expect(resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-first'))).not.toBe(
+      resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-second')),
+    );
+    // The same archive from another path shares the cached extraction.
+    expect(resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-same'))).toBe(
+      resolveExtractionDir(cacheRoot, projectManifest(2, 'sha512-same')),
+    );
+  });
+
+  it('does not store the tarball URL in the cache path', () => {
+    const manifest = {
+      ...manifestFor('1.0.0'),
+      tarballUrl: 'https://registry.example.com/secret-token/@your-org/create/-/create-1.0.0.tgz',
+    };
+    expect(resolveExtractionDir(cacheRoot, manifest)).not.toContain('secret-token');
+  });
 
   // Three `..` segments reach the cache root; four escape it.
   it.each(['../../..', '../../../../outside', '../../../../../../outside-write', '/absolute'])(
