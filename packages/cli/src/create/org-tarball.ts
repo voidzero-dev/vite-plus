@@ -11,7 +11,9 @@ import type { OrgManifest } from './org-manifest.ts';
 import { parseOrgTarball } from './org-tarball-reader.ts';
 
 function getCacheRoot(): string {
-  return path.join(getVpDirs().cache, 'create-org');
+  // Older CLIs share this cache and expect `<version>/package.json` directly
+  // under `create-org`, so the archive-keyed layout lives in its own directory.
+  return path.join(getVpDirs().cache, 'create-org', 'v2');
 }
 
 /**

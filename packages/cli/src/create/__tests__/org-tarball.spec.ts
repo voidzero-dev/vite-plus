@@ -316,6 +316,28 @@ describe('archive resource limits', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the archive-keyed cache apart from the layout older CLIs use', async () => {
+    const archive = await createTarGzip([
+      { name: 'package/package.json', data: '{"name":"@your-org/create"}' },
+    ]);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(archive)));
+    const cache = mockCacheDir();
+    const legacyDir = path.join(
+      cache,
+      'create-org',
+      'registry.npmjs.org',
+      '@your-org',
+      'create',
+      '1.0.0',
+    );
+
+    const dest = await ensureOrgPackageExtracted(manifestFor('1.0.0'));
+
+    expect(dest.startsWith(path.join(cache, 'create-org', 'v2') + path.sep)).toBe(true);
+    // An older CLI must still be able to create its version directory.
+    expect(fs.existsSync(legacyDir)).toBe(false);
+  });
+
   it.each(['manifest', 'extraction'])('rejects a compressed bomb during %s', async (operation) => {
     const archive = await createTarGzip([
       { name: 'package/package.json', data: '{"name":"@your-org/create"}' },
@@ -332,7 +354,9 @@ describe('archive resource limits', () => {
         : ensureOrgPackageExtracted(manifest),
     ).rejects.toThrow(/decompressed.*limit/);
 
-    const parent = path.dirname(resolveExtractionDir(path.join(cache, 'create-org'), manifest));
+    const parent = path.dirname(
+      resolveExtractionDir(path.join(cache, 'create-org', 'v2'), manifest),
+    );
     const remaining = fs.existsSync(parent) ? fs.readdirSync(parent) : undefined;
     expect(remaining).toEqual(operation === 'extraction' ? [] : undefined);
   });
