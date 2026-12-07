@@ -17,9 +17,6 @@ use crate::cli::{
     resolve_and_capture_output,
 };
 
-/// Both the static and dynamic paths read these blocks before Vite plugin hooks.
-pub(crate) const CHECK_CONFIG_FIELDS: &[&str] = &["check", "lint", "fmt"];
-
 /// Execute the `vp check` composite command (fmt + lint + optional type checks).
 pub(crate) async fn execute_check(
     resolver: &SubcommandResolver,

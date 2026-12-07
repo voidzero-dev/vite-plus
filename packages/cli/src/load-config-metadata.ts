@@ -2,9 +2,10 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
 
+import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
-import { readStaticConfig } from './static-config.ts';
+import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 export interface LoadConfigMetadataOptions<K extends keyof UserConfig = keyof UserConfig> {
@@ -37,6 +38,20 @@ function observePluginPromises(value: unknown): void {
   }
 }
 
+function selectFields(config: UserConfig, fields: LoadConfigMetadataOptions['fields']): UserConfig {
+  if (!fields) {
+    return config;
+  }
+  // Read each requested getter once and preserve explicitly undefined values.
+  const entries: Array<[keyof UserConfig, unknown]> = [];
+  for (const key of new Set(fields)) {
+    if (Object.hasOwn(config, key)) {
+      entries.push([key, config[key]]);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
 /**
  * Read the config as declared, without Vite plugin hooks or path normalization.
  * A dynamic file still runs its imports, top-level code and config function.
@@ -60,10 +75,10 @@ export async function loadConfigMetadata(
     }
     // defineConfig injects internal plugins. Read the actual export if a caller
     // asks for plugins or the full config, even when the source is literal.
-    if (fields && !fields.includes('plugins')) {
-      const config = readStaticConfig(file, fields);
-      if (config) {
-        return { path: file, config };
+    if (fields && !fields.includes('plugins') && process.env.VP_SKIP_STATIC_CONFIG !== '1') {
+      const json = readLiteralConfig(file, [...fields]);
+      if (json !== null) {
+        return { path: file, config: parseJsonObject(json) };
       }
     }
 
@@ -84,24 +99,12 @@ export async function loadConfigMetadata(
       throw new Error('Config file not found.');
     }
     const { config } = loaded;
-    // Avoid evaluating unrelated getters when selecting a field.
+    // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    if (!fields) {
-      return { path: file, config };
-    }
-    const selected = Object.fromEntries(
-      [...new Set(fields)].flatMap((key) =>
-        Object.hasOwn(config, key) ? [[key, config[key]]] : [],
-      ),
-    );
-    return { path: file, config: selected };
+    return { path: file, config: selectFields(config, fields) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw Object.assign(
-      new Error(`Failed to load config from ${file}: ${message}`, { cause: error }),
-      {
-        code: 'ERR_VP_CONFIG',
-      },
-    );
+    const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause: error });
+    throw Object.assign(failure, { code: 'ERR_VP_CONFIG' });
   }
 }

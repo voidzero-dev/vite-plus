@@ -65,12 +65,8 @@ impl SubcommandResolver {
     /// Read the workspace root's check settings without applying Vite plugins.
     pub(crate) async fn resolve_check_config(&self) -> anyhow::Result<ResolvedUniversalViteConfig> {
         let resolve_fn = &self.cli_options()?.resolve_check_config;
-        resolve_vite_config_fields(
-            &self.workspace_path,
-            crate::check::CHECK_CONFIG_FIELDS,
-            resolve_fn,
-        )
-        .await
+        resolve_vite_config_fields(&self.workspace_path, &["check", "lint", "fmt"], resolve_fn)
+            .await
     }
 
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
