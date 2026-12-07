@@ -54,7 +54,8 @@ export function resolveExtractionDir(cacheRoot: string, manifest: OrgManifest): 
     throw new Error(`org template extraction path escapes the cache root: ${manifest.version}`);
   }
   const archive = createHash('sha256')
-    .update(manifest.integrity ?? manifest.tarballUrl)
+    // Like `verifyIntegrity`, treat an empty integrity as missing.
+    .update(manifest.integrity || manifest.tarballUrl)
     .digest('hex');
   return path.join(versionDir, archive);
 }

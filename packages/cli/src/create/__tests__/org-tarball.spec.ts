@@ -107,8 +107,7 @@ function manifestFor(version: string): OrgManifest {
   };
 }
 
-/** A GitLab project registry: one host serves each project under its own path. */
-function projectManifest(id: number, integrity?: string): OrgManifest {
+function gitlabProjectManifest(id: number, integrity?: string): OrgManifest {
   return {
     ...manifestFor('1.0.0'),
     tarballUrl: `https://gitlab.example.com/api/v4/projects/${id}/packages/npm/@your-org/create/-/create-1.0.0.tgz`,
@@ -130,18 +129,24 @@ describe('resolveExtractionDir', () => {
     },
   );
 
-  it('separates archives that share a host, scope, and version', () => {
-    // Without integrity, the full URL tells the registries apart.
-    expect(resolveExtractionDir(cacheRoot, projectManifest(1))).not.toBe(
-      resolveExtractionDir(cacheRoot, projectManifest(2)),
+  it.each([undefined, ''])(
+    'separates registries by tarball URL when integrity is %j',
+    (integrity) => {
+      expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, integrity))).not.toBe(
+        resolveExtractionDir(cacheRoot, gitlabProjectManifest(2, integrity)),
+      );
+    },
+  );
+
+  it('separates a republished archive', () => {
+    expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-first'))).not.toBe(
+      resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-second')),
     );
-    // A republished archive gets its own directory.
-    expect(resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-first'))).not.toBe(
-      resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-second')),
-    );
-    // The same archive from another path shares the cached extraction.
-    expect(resolveExtractionDir(cacheRoot, projectManifest(1, 'sha512-same'))).toBe(
-      resolveExtractionDir(cacheRoot, projectManifest(2, 'sha512-same')),
+  });
+
+  it('shares the extraction for the same integrity across paths', () => {
+    expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-same'))).toBe(
+      resolveExtractionDir(cacheRoot, gitlabProjectManifest(2, 'sha512-same')),
     );
   });
 
@@ -334,7 +339,6 @@ describe('archive resource limits', () => {
     const dest = await ensureOrgPackageExtracted(manifestFor('1.0.0'));
 
     expect(dest.startsWith(path.join(cache, 'create-org', 'v2') + path.sep)).toBe(true);
-    // An older CLI must still be able to create its version directory.
     expect(fs.existsSync(legacyDir)).toBe(false);
   });
 
