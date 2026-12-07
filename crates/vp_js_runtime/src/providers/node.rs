@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use js_semver::{Range, Version};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
@@ -62,13 +63,17 @@ pub enum LtsInfo {
 }
 
 /// Cached version index with expiration
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 struct VersionIndexCache {
     /// Unix timestamp when cache expires
     expires_at: u64,
     /// `ETag` from HTTP response (for conditional requests)
     #[serde(default)]
     etag: Option<Str>,
+    /// Fingerprint of the distribution URL the index came from, because another
+    /// mirror can publish other versions. See [`source_fingerprint`].
+    #[serde(default)]
+    source_fingerprint: Option<Str>,
     /// Cached version entries
     versions: Vec<NodeVersionEntry>,
 }
@@ -116,11 +121,18 @@ impl NodeProvider {
         cache_dir: &AbsolutePath,
     ) -> Result<Option<Str>, Error> {
         let matches = self.matching_installs(version_req, cache_dir).await?;
-        if matches.is_empty() {
-            return Ok(None);
+        match matches.as_slice() {
+            [] => Ok(None),
+            // A single match needs no LTS comparison, so it must not need the network.
+            [version] => {
+                crate::runtime::ensure_managed_node_allowed()?;
+                Ok(Some(version.to_string().into()))
+            }
+            _ => {
+                let index = self.fetch_version_index().await?;
+                Ok(Self::preferred_install(&matches, &index))
+            }
         }
-        let index = self.fetch_version_index().await?;
-        Ok(Self::preferred_install(&matches, &index))
     }
 
     /// Like `find_cached_version`, but never fetch the index to determine LTS status.
@@ -219,33 +231,41 @@ impl NodeProvider {
             return self.fetch_and_cache(&cache_path).await;
         };
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        // Another mirror can publish other versions, so only this mirror's cache
+        // may answer while fresh or revalidate with its `ETag`.
+        if cache.from_current_mirror() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
 
-        // If cache is still fresh, use it
-        if now < cache.expires_at {
-            tracing::debug!("Using cached version index (expires in {}s)", cache.expires_at - now);
-            return Ok(cache.versions);
-        }
+            // If cache is still fresh, use it
+            if now < cache.expires_at {
+                tracing::debug!(
+                    "Using cached version index (expires in {}s)",
+                    cache.expires_at - now
+                );
+                return Ok(cache.versions);
+            }
 
-        // Cache expired - try conditional request with ETag if available
-        if let Some(ref etag) = cache.etag {
-            tracing::debug!("Cache expired, trying conditional request with ETag");
-            match self.fetch_with_etag(etag, &cache, &cache_path).await {
-                Ok(versions) => return Ok(versions),
-                Err(e) => {
-                    // Network error with ETag request - return cached version
-                    tracing::warn!("Conditional request failed: {e}, using expired cache");
-                    return Ok(cache.versions);
+            // Cache expired - try conditional request with ETag if available
+            if let Some(ref etag) = cache.etag {
+                tracing::debug!("Cache expired, trying conditional request with ETag");
+                match self.fetch_with_etag(etag, &cache, &cache_path).await {
+                    Ok(versions) => return Ok(versions),
+                    Err(e) => {
+                        // Network error with ETag request - return cached version
+                        tracing::warn!("Conditional request failed: {e}, using expired cache");
+                        return Ok(cache.versions);
+                    }
                 }
             }
         }
 
-        // No ETag - try full fetch, fallback to cache
-        tracing::debug!("Cache expired, no ETag available for conditional request");
+        // Full fetch. When the mirror cannot answer, any cached list still resolves
+        // installed runtimes, which beats failing.
+        tracing::debug!("Fetching the version index without a usable cache entry");
         match self.fetch_and_cache(&cache_path).await {
             Ok(versions) => Ok(versions),
             Err(e) => {
-                tracing::warn!("Failed to fetch version index: {e}, using expired cache");
+                tracing::warn!("Failed to fetch version index: {e}, using the cached index");
                 Ok(cache.versions)
             }
         }
@@ -269,11 +289,10 @@ impl NodeProvider {
             tracing::debug!("Server returned 304 Not Modified, refreshing cache TTL");
             let new_cache = VersionIndexCache {
                 expires_at: calculate_expires_at(response.max_age),
-                etag: cache.etag.clone(),
-                versions: cache.versions.clone(),
+                ..cache.clone()
             };
             save_cache(cache_path, &new_cache).await;
-            return Ok(cache.versions.clone());
+            return Ok(new_cache.versions);
         }
 
         // Got new data
@@ -284,6 +303,7 @@ impl NodeProvider {
         let new_cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &new_cache).await;
@@ -309,6 +329,7 @@ impl NodeProvider {
         let cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &cache).await;
@@ -572,6 +593,22 @@ pub fn resolve_version_from_list(
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
     serde_json::from_str(&content).ok()
+}
+
+impl VersionIndexCache {
+    /// Whether the current distribution URL served this index. A cache from a
+    /// release that did not record its source counts as another mirror's.
+    fn from_current_mirror(&self) -> bool {
+        self.source_fingerprint.as_deref() == Some(source_fingerprint(&get_dist_url()).as_str())
+    }
+}
+
+/// An irreversible fingerprint of a distribution URL for the index cache.
+///
+/// A private mirror URL can carry credentials or an access token, so the cache
+/// stores this hash instead of the URL.
+fn source_fingerprint(url: &str) -> Str {
+    vt_str::format!("sha256.{}", hex::encode(Sha256::digest(url.as_bytes())))
 }
 
 /// Save cache to file.
@@ -1326,6 +1363,114 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                 provider.find_cached_version_offline(">=24").await.as_deref(),
                 Some("24.11.0")
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn single_installed_match_resolves_without_the_index() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |_| async {
+                let provider = NodeProvider::new();
+                let root = crate::cache::runtime_root();
+                let binary = root
+                    .join("node/22.12.0")
+                    .join(provider.binary_relative_path(Platform::current()));
+                tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+                tokio::fs::write(binary, "node").await.unwrap();
+
+                let found = provider.find_cached_version("^22", &root).await.unwrap();
+                assert_eq!(found.as_deref(), Some("22.12.0"));
+            },
+        )
+        .await;
+        index.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn version_index_cache_belongs_to_its_mirror() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let first = MockServer::start_async().await;
+        let second = MockServer::start_async().await;
+        let first_index = first
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(NODE_INDEX);
+            })
+            .await;
+        let second_index = second
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(r#"[{"version": "v20.17.0", "lts": "Iron"}]"#);
+            })
+            .await;
+        let resolve_with = |mirror: String| {
+            let vp_home = vp_home.path().as_os_str().to_owned();
+            async move {
+                vp_shared::EnvConfig::with_vars_async(
+                    [
+                        (env_vars::VP_HOME, vp_home.as_os_str()),
+                        (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&mirror)),
+                    ],
+                    |_| async {
+                        let resolved = NodeProvider::new().resolve_version("*").await.unwrap();
+                        let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+                        let cache = tokio::fs::read_to_string(cache_path).await.unwrap();
+                        // A private mirror URL can carry credentials, so only its hash is stored.
+                        assert!(!cache.contains(&mirror), "{cache}");
+                        resolved
+                    },
+                )
+                .await
+            }
+        };
+
+        assert_eq!(resolve_with(first.base_url()).await, "24.11.0");
+        assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
+        first_index.assert_hits_async(1).await;
+        second_index.assert_hits_async(1).await;
+
+        // An unreachable mirror falls back to the index another mirror cached.
+        let unreachable = MockServer::start_async().await;
+        let unreachable_index = unreachable
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        assert_eq!(resolve_with(unreachable.base_url()).await, "20.17.0");
+        // The client retries a failing mirror, so only require that it was tried.
+        assert!(unreachable_index.hits_async().await > 0);
+    }
+
+    #[tokio::test]
+    async fn version_index_cache_without_source_is_refetched() {
+        with_mock_index(|provider| async move {
+            let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+            tokio::fs::create_dir_all(cache_path.parent().unwrap()).await.unwrap();
+            let legacy = serde_json::json!({
+                "expires_at": u64::MAX,
+                "versions": [{ "version": "v20.17.0", "lts": "Iron" }],
+            });
+            tokio::fs::write(&cache_path, legacy.to_string()).await.unwrap();
+
+            assert_eq!(provider.resolve_version("*").await.unwrap(), "24.11.0");
         })
         .await;
     }
