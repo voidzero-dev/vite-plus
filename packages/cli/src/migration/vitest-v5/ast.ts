@@ -220,6 +220,8 @@ export class SourceEditor {
   private readonly bindings = new Map<number, Binding>();
   private readonly names = new Set<string>();
   private readonly edits: Array<{ start: number; end: number; text: string }> = [];
+  // The first edit registered for each span, so large files avoid a linear search per edit.
+  private readonly editsBySpan = new Map<string, { start: number; end: number; text: string }>();
   private readonly additions = new Map<ObjectExpression, Map<string, AddedProperty>>();
   private readonly reported = new Set<string>();
   private lineStarts?: Array<number>;
@@ -315,7 +317,8 @@ export class SourceEditor {
   }
 
   edit(start: number, end: number, text: string): void {
-    const same = this.edits.find((edit) => edit.start === start && edit.end === end);
+    const key = `${start}:${end}`;
+    const same = this.editsBySpan.get(key);
     if (same?.text === text) {
       return;
     }
@@ -323,7 +326,11 @@ export class SourceEditor {
       same.text += text;
       return;
     }
-    this.edits.push({ start, end, text });
+    const edit = { start, end, text };
+    this.edits.push(edit);
+    if (!same) {
+      this.editsBySpan.set(key, edit);
+    }
   }
 
   add(
