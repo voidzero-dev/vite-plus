@@ -12,14 +12,14 @@ The features that Vite+ owns have no JavaScript API. These are the task runner (
 
 This RFC defines JavaScript APIs for the Vite+-owned features. It selects a first scope, gives signatures and examples, and lists the work for later phases.
 
-| Decision              | Items                                                                                                                                                                                                                                                 |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Phase 1 (this RFC)    | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/config` (name open): `loadConfigMetadata()`. `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`. A prerequisite: `lazyPlugins` suppression for one call only. |
-| Unchanged             | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                                                                                                                                      |
-| Later phases          | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                                                                                                                                     |
-| Non-goals             | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.                                                                                                                      |
-| Stability in phase 1  | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                                                                                                                                      |
-| Reference integration | Vite DevTools: `@vitejs/devtools-vite-task` and `@vitejs/devtools-oxc`. See [Reference integration](#reference-integration-vite-devtools).                                                                                                            |
+| Decision              | Items                                                                                                                                                                                                                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 1 (this RFC)    | `vite-plus/workspace`: `findWorkspace()`. `vite-plus/config`: `loadUserConfig()`, in open PR [#3684](https://github.com/voidzero-dev/vite-plus/pull/3684). `vite-plus/run`: `getTaskGraph()`, `planRun()`, `run()`. `vite-plus/check`: `check()`. A prerequisite: `lazyPlugins` suppression for one call only. |
+| Unchanged             | `vite-plus/lint` and `vite-plus/fmt` keep the Oxlint and Oxfmt APIs. Only the import path differs from upstream.                                                                                                                                                                                               |
+| Later phases          | `staged()`, `cleanCache()`, package-manager commands (`install()`, `add()`, `remove()`), `create()`, `migrate()`.                                                                                                                                                                                              |
+| Non-goals             | Global CLI features (`vp env`, `vp upgrade`, `vp implode`). New wrappers around the Vite, Vitest, tsdown, Oxlint, or Oxfmt APIs.                                                                                                                                                                               |
+| Stability in phase 1  | All phase 1 APIs are experimental. The task graph and run plan documents already carry their own format version.                                                                                                                                                                                               |
+| Reference integration | Vite DevTools: `@vitejs/devtools-vite-task` and `@vitejs/devtools-oxc`. See [Reference integration](#reference-integration-vite-devtools).                                                                                                                                                                     |
 
 ## Lint and Fmt: What Differs From Oxlint and Oxfmt
 
@@ -199,7 +199,7 @@ Value is the number of user groups that need the feature. Cost is the implementa
 | Candidate                                  | User value                                                     | Cost                                                                                     | Stability risk                                                     | Decision  |
 | ------------------------------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------- |
 | Workspace and package-manager detection    | High. Every integration needs it first.                        | Low. NAPI functions exist.                                                               | Low. The detection order is documented.                            | Phase 1   |
-| Raw config metadata                        | High for config validators and CI planners. #3689 requests it. | Low after the call-scoped `lazyPlugins` suppression, which phase 1 needs anyway.         | Low. The result is Vite's `UserConfig` type with the Vite+ blocks. | Phase 1   |
+| Raw user config                            | High for config validators and CI planners. #3689 requests it. | Low. Open PR #3684 implements it with a call-scoped `lazyPlugins` suppression.           | Low. The result is Vite's `UserConfig` type with the Vite+ blocks. | Phase 1   |
 | Task graph (`vp run --json`)               | High for editors, agents, monorepo tools.                      | Low. `Session::task_graph_json()` is public in Vite Task.                                | Low. The document has `version: 1`.                                | Phase 1   |
 | Run plan (`vp run --dry-run --json`)       | High for CI and agents.                                        | Low to medium. Vite Task must return the document as a value.                            | Low. The document has `version: 1`.                                | Phase 1   |
 | Run tasks (`vp run`)                       | Highest. It is the main Vite+-owned workflow.                  | Medium to high. Vite Task needs a public reporter, a result document, and a cancel hook. | Medium. The result format is new.                                  | Phase 1   |
@@ -217,20 +217,20 @@ Value is the number of user groups that need the feature. Cost is the implementa
 
 Phase 1 has six functions in four entries. It also needs `lazyPlugins` suppression for one call only. [Call-scoped `lazyPlugins` suppression](#call-scoped-lazyplugins-suppression) explains why `getTaskGraph()` and `planRun()` depend on it.
 
-| Item                   | In or out | Reason                                                                                                                                                                                                                                                                |
-| ---------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `findWorkspace()`      | In        | Other calls depend on the same detection. The Rust code and the NAPI function exist. An integration can adopt it alone.                                                                                                                                               |
-| `loadConfigMetadata()` | In        | An external tool requests it (#3689). It needs no Vite Task change. It uses the same call-scoped suppression as `getTaskGraph()`.                                                                                                                                     |
-| `getTaskGraph()`       | In        | It needs no Vite Task change. It gives editors and monorepo tools typed data at once.                                                                                                                                                                                 |
-| `planRun()`            | In        | It answers "what would run, and is it cached" without side effects. The format exists.                                                                                                                                                                                |
-| `run()`                | In        | Without it the API cannot run a task, and callers stay on child processes. It has the highest cost, so it ships last in the phase.                                                                                                                                    |
-| `check()`              | In        | `vp check` is the Vite+-owned composite command. It has no structured output in any form today.                                                                                                                                                                       |
-| `vp check` CLI output  | Out       | This RFC defines the JavaScript API only. Open PR [#3333](https://github.com/voidzero-dev/vite-plus/pull/3333) adds `--format` to `vp check` for the lint step, and neither change depends on the other. A CLI flag that prints `CheckResult` is a separate decision. |
-| `staged()`             | Out       | Git hooks call `vp staged`. No user group above needs it from a script. lint-staged already has a programmatic API.                                                                                                                                                   |
-| `cleanCache()`         | Out       | It is small, but it adds an entry to maintain before any user asked for it.                                                                                                                                                                                           |
-| Package commands       | Out       | The package-management docs state that `--json` output keeps each package manager's native schema. A typed result needs a shared schema first. `findWorkspace()` covers the detection part now.                                                                       |
-| Create, migrate        | Out       | Both are scripts that prompt and exit the process. An API needs a rewrite into functions first.                                                                                                                                                                       |
-| `vp env`               | Out       | It belongs to the global CLI. The boundary rule keeps it out of the `vite-plus` package.                                                                                                                                                                              |
+| Item                  | In or out | Reason                                                                                                                                                                                                                                                                |
+| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findWorkspace()`     | In        | Other calls depend on the same detection. The Rust code and the NAPI function exist. An integration can adopt it alone.                                                                                                                                               |
+| `loadUserConfig()`    | In        | An external tool requests it (#3689), and open PR #3684 implements it. It needs no Vite Task change. Its call-scoped suppression is the base for `getTaskGraph()`.                                                                                                    |
+| `getTaskGraph()`      | In        | It needs no Vite Task change. It gives editors and monorepo tools typed data at once.                                                                                                                                                                                 |
+| `planRun()`           | In        | It answers "what would run, and is it cached" without side effects. The format exists.                                                                                                                                                                                |
+| `run()`               | In        | Without it the API cannot run a task, and callers stay on child processes. It has the highest cost, so it ships last in the phase.                                                                                                                                    |
+| `check()`             | In        | `vp check` is the Vite+-owned composite command. It has no structured output in any form today.                                                                                                                                                                       |
+| `vp check` CLI output | Out       | This RFC defines the JavaScript API only. Open PR [#3333](https://github.com/voidzero-dev/vite-plus/pull/3333) adds `--format` to `vp check` for the lint step, and neither change depends on the other. A CLI flag that prints `CheckResult` is a separate decision. |
+| `staged()`            | Out       | Git hooks call `vp staged`. No user group above needs it from a script. lint-staged already has a programmatic API.                                                                                                                                                   |
+| `cleanCache()`        | Out       | It is small, but it adds an entry to maintain before any user asked for it.                                                                                                                                                                                           |
+| Package commands      | Out       | The package-management docs state that `--json` output keeps each package manager's native schema. A typed result needs a shared schema first. `findWorkspace()` covers the detection part now.                                                                       |
+| Create, migrate       | Out       | Both are scripts that prompt and exit the process. An API needs a rewrite into functions first.                                                                                                                                                                       |
+| `vp env`              | Out       | It belongs to the global CLI. The boundary rule keeps it out of the `vite-plus` package.                                                                                                                                                                              |
 
 ## Phase 1 API
 
@@ -330,66 +330,66 @@ The package list and the dependency edges between packages come from `getTaskGra
 
 ### `vite-plus/config`
 
-[#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) requests this API. Its requester confirmed that a subpath and an options object work for their tool. The entry name is provisional. See open question 15.
+[#3689](https://github.com/voidzero-dev/vite-plus/issues/3689) requests this API. Its requester confirmed that a subpath and an options object work for their tool. Open PR [#3684](https://github.com/voidzero-dev/vite-plus/pull/3684) implements it as `loadUserConfig()`. The signature below is the one in #3684 at commit `3d11e6af1`. #3684 depends on [#3687](https://github.com/voidzero-dev/vite-plus/pull/3687), which adds a reader for literal config fields.
 
 ```ts
-import { loadConfigMetadata } from 'vite-plus/config';
+import { loadUserConfig } from 'vite-plus/config';
 
-export function loadConfigMetadata(
-  options?: LoadConfigMetadataOptions,
-): Promise<ConfigMetadata | undefined>;
+export function loadUserConfig<K extends keyof UserConfig = keyof UserConfig>(
+  options?: LoadUserConfigOptions<K>,
+): Promise<LoadUserConfigResult<K> | undefined>;
 
-export interface LoadConfigMetadataOptions extends CommonOptions {
-  /**
-   * The config file. Relative paths resolve from `cwd`.
-   * Omitted: the `vite.config.*` file in `cwd`, found as `vp` finds it.
-   */
+export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserConfig> {
+  /** Directory for config discovery and relative paths. Defaults to process.cwd(). */
+  cwd?: string;
+  /** Read this file instead of searching cwd. A missing explicit file is an error. */
   configFile?: string;
-  /**
-   * The argument for a config that exports a function.
-   * @default { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
-   * the values that `resolveConfig()` passes when `vp` reads config blocks
-   */
+  /** Argument for a config function. Defaults to the CLI's build command in development mode. */
   configEnv?: ConfigEnv;
+  /** Only return these top-level fields. Omit to load the entire config. */
+  fields?: ReadonlyArray<K>;
 }
 
-export interface ConfigMetadata {
-  /** Absolute path of the loaded config file. */
+export interface LoadUserConfigResult<K extends keyof UserConfig = keyof UserConfig> {
+  /** Absolute path of the selected file. */
   path: string;
-  /** The config as the file exports it. `run`, `lint`, `fmt`, and the other blocks are as written. */
-  config: UserConfig;
+  config: Pick<UserConfig, K>;
 }
 ```
 
 **Behavior.**
 
-- The call evaluates the config module one time. No `lazyPlugins()` factory runs for this call. Other config loads in the same process, at the same time or later, still call their factories.
+- With `fields`, the call first reads the requested fields as literals, without running JavaScript. If the reader cannot read them, for example because the file exports a function, the call evaluates the file. A request for `plugins` always evaluates the file, because `defineConfig` adds internal plugins.
+- Without `fields`, the call evaluates the file and returns the whole config.
+- An evaluation loads the config module one time with Vite's `loadConfigFromFile`. Imports, top-level code, and the config function run. The default `configEnv` is `{ command: 'build', mode: 'development', isSsrBuild: false, isPreview: false }`, the values that `resolveConfig()` passes when `vp` reads config blocks.
+- No `lazyPlugins()` factory runs for this call. Other config loads in the same process, at the same time or later, still call their factories.
 - No plugin hook runs. `root` and other paths stay as written. Tasks that a plugin `config()` hook adds are absent.
 - Plugin constructors that the config calls outside `lazyPlugins()`, such as `react()`, still run, because they run when the module evaluates. The guide page must state this limit.
-- The function resolves with `undefined` when `configFile` is omitted and `cwd` has no config file. It rejects with `ERR_VP_CONFIG` when the file does not load.
+- Discovery looks for a `vite.config.*` file in `cwd` only, not in parent directories. The function resolves with `undefined` when `configFile` is omitted and discovery finds no file. It rejects with `ERR_VP_CONFIG` when an explicit `configFile` is empty or missing, or when the file does not load.
+- #3684 rejects with an `Error` that has `code: 'ERR_VP_CONFIG'`, because the `VitePlusError` class does not exist yet. When it exists, the function can reject with it. The `code` stays the same, and `VitePlusError` extends `Error`, so callers see no breaking change.
 
-| Function                                      | Runs `lazyPlugins` factories | Runs plugin hooks | Result                                | Owner |
-| --------------------------------------------- | ---------------------------- | ----------------- | ------------------------------------- | ----- |
-| `loadConfigFromFile`, re-exported from `vite` | Yes                          | No                | Raw `UserConfig`                      | Vite  |
-| `resolveConfigFromFile`                       | No                           | Yes               | `ResolvedConfig`, with resolved paths | Vite+ |
-| `loadConfigMetadata`                          | No                           | No                | Raw `UserConfig`                      | Vite+ |
+| Function                                      | Runs `lazyPlugins` factories | Runs plugin hooks | Result                                   | Owner |
+| --------------------------------------------- | ---------------------------- | ----------------- | ---------------------------------------- | ----- |
+| `loadConfigFromFile`, re-exported from `vite` | Yes                          | No                | Raw `UserConfig`                         | Vite  |
+| `resolveConfigFromFile`                       | No                           | Yes               | `ResolvedConfig`, with resolved paths    | Vite+ |
+| `loadUserConfig`                              | No                           | No                | Raw `UserConfig`, or the selected fields | Vite+ |
 
 **Mapping.**
 
-| Aspect         | Today                                                                                                                                                                                   |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CLI            | No command. `resolveViteConfig()` reads config blocks for `vp`, but it runs plugin hooks.                                                                                               |
-| Implementation | Vite's `loadConfigFromFile`, which the root entry re-exports. `withConfigMetadataResolution()` in `packages/cli/src/config-metadata.ts` gives the current, process-wide metadata scope. |
-| Work needed    | The [call-scoped `lazyPlugins` suppression](#call-scoped-lazyplugins-suppression). A new entry.                                                                                         |
+| Aspect         | Today                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI            | No command. In #3684, `vp check` calls it through `resolveCheckConfig()` for the `check`, `lint`, and `fmt` fields. `resolveViteConfig()` reads the other config blocks for `vp` and runs plugin hooks. |
+| Implementation | `packages/cli/src/load-user-config.ts` and `packages/cli/src/raw-config-scope.ts` in #3684. The `readLiteralConfig()` NAPI function reads literal fields.                                               |
+| Work needed    | Merge #3684 and the PRs below it.                                                                                                                                                                       |
 
 **Example.** A CI planner lists the tasks that a package declares, without plugin side effects.
 
 ```ts
-import { loadConfigMetadata } from 'vite-plus/config';
+import { loadUserConfig } from 'vite-plus/config';
 
-const metadata = await loadConfigMetadata({ cwd: packageDir });
-const declaredTasks = Object.keys(metadata?.config.run?.tasks ?? {});
-const lintRules = metadata?.config.lint?.rules;
+const loaded = await loadUserConfig({ cwd: packageDir, fields: ['run', 'lint'] });
+const declaredTasks = Object.keys(loaded?.config.run?.tasks ?? {});
+const lintRules = loaded?.config.lint?.rules;
 ```
 
 The list holds only the tasks that the file declares. `getTaskGraph()` gives the tasks that `vp run` sees, which include `package.json` scripts and tasks that plugin hooks add.
@@ -874,13 +874,13 @@ const todo = (result.lint.report?.diagnostics ?? []).map((d) => ({
 
 ### Where the code lives
 
-| Part                | Location                                                                                                                                                                                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public entries      | `packages/cli/src/workspace.ts`, `packages/cli/src/run.ts`, `packages/cli/src/check.ts`, next to `fmt.ts`, `lint.ts`, and `pack.ts`. The source file for `vite-plus/config` needs a name that does not clash with `packages/cli/src/config/`, which holds the `vp config` command. |
-| Shared JS code      | A new `packages/cli/src/api/` directory: option validation, `VitePlusError`, and the resolver set that `bin.ts` builds inline today                                                                                                                                                |
-| NAPI functions      | A new module in `packages/cli/binding/src/`, next to `package_manager.rs` and `migration.rs`                                                                                                                                                                                       |
-| Check report        | `packages/cli/binding/src/check/`                                                                                                                                                                                                                                                  |
-| Task runner changes | The `voidzero-dev/vite-task` repository. Vite+ pins the `vt` crates by git revision in `Cargo.toml`. A change lands there first, then the pin moves.                                                                                                                               |
+| Part                | Location                                                                                                                                                                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public entries      | `packages/cli/src/workspace.ts`, `packages/cli/src/run.ts`, `packages/cli/src/check.ts`, next to `fmt.ts`, `lint.ts`, and `pack.ts`. #3684 adds `packages/cli/src/load-user-config.ts` for `vite-plus/config`, so the name does not clash with `packages/cli/src/config/`, which holds the `vp config` command. |
+| Shared JS code      | A new `packages/cli/src/api/` directory: option validation, `VitePlusError`, and the resolver set that `bin.ts` builds inline today                                                                                                                                                                             |
+| NAPI functions      | A new module in `packages/cli/binding/src/`, next to `package_manager.rs` and `migration.rs`                                                                                                                                                                                                                    |
+| Check report        | `packages/cli/binding/src/check/`                                                                                                                                                                                                                                                                               |
+| Task runner changes | The `voidzero-dev/vite-task` repository. Vite+ pins the `vt` crates by git revision in `Cargo.toml`. A change lands there first, then the pin moves.                                                                                                                                                            |
 
 The API stays inside the `vite-plus` package. It needs no change to `crates/vp_global_cli`.
 
@@ -905,17 +905,23 @@ In a host process, the variable causes two problems. [#3689](https://github.com/
 - **Concurrent loads.** While `getTaskGraph()` or `planRun()` loads package configs, any other config load in the process can also skip its `lazyPlugins` factories. An example is a dev server that reloads its config while Vite DevTools reads the task graph.
 - **Module cache.** A shared helper module can call `lazyPlugins()` when it is imported. When the helper's package is external to the bundled config, Node caches the module. The first result, empty or full, then stays for later loads.
 
-The phase 1 requirement: suppression applies only to the config evaluation that one call starts, and `process.env` stays unchanged (principle 5). `getTaskGraph()`, `planRun()`, and `loadConfigMetadata()` need it before they can run in a host process.
+The phase 1 requirement: suppression applies only to the config evaluation that one call starts, and `process.env` stays unchanged (principle 5). `getTaskGraph()`, `planRun()`, and `loadUserConfig()` need it before they can run in a host process.
 
-Proposed direction:
+**What #3684 implements.** Open PR #3684 adds the call scope for `loadUserConfig()`:
 
-1. `lazyPlugins()` keeps its return type, `Array<PluginOption>`. It returns `[entry]`, where the entry is deferred and promise-like, not the factory result. An async factory already gives `[promise]` today. Thus `plugins: lazyPlugins(...)` and `plugins: [...lazyPlugins(...), other]` both keep working. The entry has the type `Promise<PluginOption[]>`, which `PluginOption` accepts. A cached helper module then holds the entry, not a result.
-2. Vite's `resolveConfig()` flattens `config.plugins` with `asyncFlatten()`, which awaits promise-like entries. The entry decides in its `then()` call: inside a metadata scope it gives `[]`, and outside it calls the factory.
-3. An `AsyncLocalStorage` store holds the metadata scope of one call. On Node.js 22.18.0, 24.11.0, and 26.0.0, the store that `AsyncLocalStorage.run()` sets is visible in the `then()` call of an entry that `Promise.all()` awaits. One shared entry gave `[]` to a metadata call and called the factory for a concurrent normal call.
-4. `loadConfigMetadata()` does not flatten `plugins`, so no factory runs.
-5. The environment variable stays for child processes. `resolve-lint.ts` and `resolve-fmt.ts` set it in the environment of the tools that they start. There, the process is the correct scope.
+1. `packages/cli/src/raw-config-scope.ts` holds an `AsyncLocalStorage` store. The store is on `globalThis` under `Symbol.for('vite-plus:raw-config-scope')`, so another copy of `vite-plus` that a bundled config imports sees the same scope.
+2. `loadUserConfig()` calls `loadConfigFromFile` inside that scope.
+3. Inside the scope, `lazyPlugins()` returns `[entry]`, where the entry is deferred and promise-like, not the factory result. Outside the scope, `lazyPlugins()` does not change. The entry has the type `Promise<PluginOption[]>`, which `PluginOption` accepts. Thus `plugins: lazyPlugins(...)` and `plugins: [...lazyPlugins(...), other]` both keep working.
+4. The entry decides in its `then()` call. Inside the scope, or while the environment variable is set, it gives `[]`. Otherwise it calls the factory one time. Vite's `resolveConfig()` flattens `config.plugins` with `asyncFlatten()`, which awaits promise-like entries. A helper module that Node caches during a raw read thus holds the entry, not an empty result, and a later build still gets its plugins.
+5. `loadUserConfig()` does not flatten `plugins`, so no factory runs.
 
-This changes when a factory runs: during config resolution, not when the module evaluates. See open question 16.
+**What remains for the task runner.** `resolveViteConfig()` and `resolveConfigFromFile()` still use the process-wide variable of `withConfigMetadataResolution()`. `getTaskGraph()` and `planRun()` load package configs through `resolveViteConfig()`, so they must use the scope of #3684 instead:
+
+1. Each call passes the binding its own config resolver, and that resolver runs `resolveViteConfig()` inside the scope. This RFC did not verify that the store propagates through a NAPI threadsafe function call, so the resolver enters the scope itself.
+2. Inside the scope, Vite flattens the deferred entry in the same async context, so the entry gives `[]`. On Node.js 22.18.0, 24.11.0, and 26.0.0, the store that `AsyncLocalStorage.run()` sets is visible in the `then()` call of an entry that `Promise.all()` awaits. One shared entry gave `[]` to a metadata call and called the factory for a concurrent normal call.
+3. The environment variable stays for child processes. `resolve-lint.ts` and `resolve-fmt.ts` set it in the environment of the tools that they start. There, the process is the correct scope.
+
+Inside the scope, a factory runs during config resolution, not when the module evaluates. See open question 16.
 
 ### Sharing code with the CLI
 
@@ -929,7 +935,7 @@ This changes when a factory runs: during config resolution, not when the module 
 
 Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outside `./test*` is a manual entry in `packages/cli/package.json`.
 
-1. Add `workspace`, `config`, `run`, and `check` to the ESM `entry` map in `packages/cli/tsdown.config.ts`. tsdown emits `dist/<name>.js` and `dist/<name>.d.ts`.
+1. Add `workspace`, `run`, and `check` to the ESM `entry` map in `packages/cli/tsdown.config.ts`. tsdown emits `dist/<name>.js` and `dist/<name>.d.ts`. #3684 already adds `config` in this form, with the `./config` export below.
 2. Add the exports with the `types` and `default` conditions, as `./toolchain` does. Principle 10 gives the reason.
 
    ```json
@@ -961,7 +967,7 @@ Per [packages/cli/BUNDLING.md](../packages/cli/BUNDLING.md), every export outsid
 
 ### Delivery order
 
-1. Call-scoped `lazyPlugins` suppression, then `findWorkspace()`, `loadConfigMetadata()`, and `getTaskGraph()`. No Vite Task change.
+1. `loadUserConfig()` and its call scope, in #3684. Then `findWorkspace()`, and `getTaskGraph()` with the same scope. No Vite Task change.
 2. `planRun()`. One Vite Task method.
 3. `check()`. A refactor inside the binding.
 4. `run()`. The Vite Task reporter, result document, and cancel hook.
@@ -1034,7 +1040,7 @@ Deferred. Functions are enough for the phase 1 workflows. A session object fixes
 
 Export the existing guard, so that callers wrap Vite's `loadConfigFromFile` in it. #3689 lists this alternative.
 
-Rejected. The guard sets a process-wide variable, so concurrent normal loads also skip their `lazyPlugins` factories while the scope is open. Callers also stay on `loadConfigFromFile`, which Vite owns. `loadConfigMetadata()` gives the same result in one call without these problems.
+Rejected. The guard sets a process-wide variable, so concurrent normal loads also skip their `lazyPlugins` factories while the scope is open. Callers also stay on `loadConfigFromFile`, which Vite owns. `loadUserConfig()` gives the same result in one call without these problems.
 
 ## Open Questions
 
@@ -1052,5 +1058,5 @@ Rejected. The guard sets a process-wide variable, so concurrent normal loads als
 12. **Error codes.** Is the `ERR_VP_*` list in this RFC the right granularity? Vite Task errors arrive as message chains today, so a code needs a mapping in the binding.
 13. **Terminal output with `stdio: 'pipe'`.** Do tasks see a TTY, and do they keep colors? Vite DevTools shows a run in a terminal panel with colors. Its `ctx.terminals.startChildProcess()` takes a command. It is not known if devtools-kit can show a stream from `onEvent`. Does `run()` need a PTY option, or does the caller set `FORCE_COLOR` in `env`?
 14. **Extra result fields.** `@vitejs/devtools-oxc` shows the format duration for each file, which it parses from Oxfmt output. It also shows the Oxlint summary fields `number_of_rules` and `threads_count`, which `lint.report` now carries. `FmtStepResult` has no duration for each file. Does `check()` add it, or does an integration that needs it keep its own Oxfmt call?
-15. **Entry name of the config loader.** The requester of #3689 confirmed that a subpath and an options object work for their tool, so the API needs no root export and no positional form. `vite-plus/config` is the candidate. But `vp config` is the project setup command (hooks and agent integration), so that name breaks the rule that a subpath has the name of its command. Keep `vite-plus/config` as an exception, or choose another name?
-16. **Deferred `lazyPlugins()`.** With the proposed direction, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Both call forms keep working, because the return type stays `Array<PluginOption>`. Code that reads the elements of the returned array, for example to filter plugins or to read plugin names, sees one deferred entry, not the plugins. Is that use supported? An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
+15. **Entry name of the config loader.** Resolved: `vite-plus/config`, as #3684 implements. The requester of #3689 confirmed that a subpath and an options object work for their tool, so the API needs no root export and no positional form. The name is an exception to principle 1, because `vp config` is the project setup command (hooks and agent integration).
+16. **Deferred `lazyPlugins()`.** Inside the raw config scope, a factory runs when Vite flattens `plugins`, not when the config module evaluates. Outside the scope, `lazyPlugins()` does not change. Both call forms keep working, because the return type stays `Array<PluginOption>`. Code that reads the elements of the returned array, for example to filter plugins or to read plugin names, sees one deferred entry when the module evaluates inside the scope. A later build that reuses a helper module that Node cached during a raw read sees the same entry. Is that use supported? An alternative to the check in `then()` is a pass in Vite+ config resolution that replaces deferred entries before Vite flattens them.
