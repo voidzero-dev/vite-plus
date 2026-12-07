@@ -225,8 +225,7 @@ describe('build artifacts', () => {
   });
 
   // `vite-plus` ships `tsrs` for lint, check, and pack, so core does not install
-  // a second copy. The bundled declaration plugin reads the `tsrs` URL that
-  // `vite-plus/pack` registers.
+  // a second copy. `vp pack` passes that `tsrs` as `dts.tsrs.moduleUrl`.
   it('leaves tsrs to vite-plus', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
     for (const field of [
@@ -237,18 +236,6 @@ describe('build artifacts', () => {
     ]) {
       expect(pkg[field], field).not.toHaveProperty('tsrs');
     }
-
-    const tsdownDir = path.join(distDir, 'tsdown');
-    const wired = fs
-      .readdirSync(tsdownDir)
-      .filter(
-        (file) =>
-          file.endsWith('.js') &&
-          fs
-            .readFileSync(path.join(tsdownDir, file), 'utf8')
-            .includes('globalThis[Symbol.for("vite-plus:tsrs-module-url")]?.()'),
-      );
-    expect(wired).toHaveLength(1);
   });
 
   it('accepts the native TypeScript beta and existing stable compilers as peers', () => {

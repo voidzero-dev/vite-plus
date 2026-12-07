@@ -87,7 +87,6 @@ This is the most complex step, using the upstream `vite-rolldown.config` with mo
 2. Detect third-party CJS modules using `find-create-require.ts`
 3. Bundle detected CJS dependencies using `build-cjs-deps.ts`
 4. Bundle type declarations using `rolldown-plugin-dts`
-5. Make the bundled declaration plugin read the `tsrs` URL that `vite-plus/pack` registers (`wireTsrsModuleUrl`). Core does not depend on `tsrs`.
 
 **Input**: `node_modules/tsdown/dist/`
 **Output**: `dist/tsdown/`

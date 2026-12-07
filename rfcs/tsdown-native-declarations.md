@@ -58,7 +58,7 @@ In every other case, leave the config unchanged. An explicit generator string or
 
 Pass `dts.tsrs.moduleUrl` as the file URL of the CLI's own `tsrs`, from `resolveBundled('tsrs')` in `packages/cli/src/utils/constants.ts`. Do this when Vite+ selects `tsrs`, and also when the user selects `generator: 'tsrs'` without a `moduleUrl`. A user value for `dts.tsrs.moduleUrl` stays as it is.
 
-The plugin loads `tsrs/async` relative to that URL, so lint and pack use the same binary. Core does not depend on `tsrs` (see [Packaging](#packaging)). The `build` API of `vite-plus/pack` does not run this selection, so `vite-plus/pack` registers a function under `Symbol.for('vite-plus:tsrs-module-url')` that returns the same URL. The core build makes the plugin call that function before its own `import.meta.resolve('tsrs')`. An explicit `generator: 'tsrs'` in the `build` API then also finds the CLI's `tsrs` in strict layouts.
+The plugin loads `tsrs/async` relative to that URL, so lint and pack use the same binary. Core does not depend on `tsrs` (see [Packaging](#packaging)). `vite-plus/pack` re-exports core's tsdown API unchanged, so its `build` API does not run this selection. Callers of that API who select `generator: 'tsrs'` install `tsrs` and set `dts.tsrs.moduleUrl`, for example to `import.meta.resolve('tsrs')`. [#3747](https://github.com/voidzero-dev/vite-plus/issues/3747) moves the tsdown bundle into `vite-plus`. The plugin's own lookup then finds the `tsrs` of `vite-plus`, which removes this limit.
 
 ### `tsrs` generator flow
 
@@ -101,7 +101,7 @@ When Vite+ supplies its own compiler, add the exact warning to `suppressWarnings
 The local `vite-plus` package owns this behavior. The global CLI continues to delegate to the project's `vite-plus`, and it does not supply a compiler.
 
 1. Only `packages/cli` depends on `tsrs`, through the catalog. Core does not, so an install of core without `vite-plus` does not download `tsrs` (about 4 MB, plus a native package of 26 to 39 MB). Do not ship a second `tsrs` version for pack.
-2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)). Direct core users who select `tsrs` without `vite-plus/pack` set `dts.tsrs.moduleUrl`, for example to `import.meta.resolve('tsrs')`.
+2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)).
 3. Show the declaration plugin version and the TypeScript version that `tsrs` targets in toolchain metadata, next to the existing `tsrs` entry.
 
 ## Compatibility limits

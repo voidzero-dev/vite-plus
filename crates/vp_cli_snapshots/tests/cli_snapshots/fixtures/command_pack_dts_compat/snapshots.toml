@@ -59,18 +59,6 @@ steps = [
 ]
 
 [[case]]
-name = "command_pack_dts_tsrs_programmatic"
-vp = "global"
-local-registry = true
-comment = "The build API of vite-plus/pack with generator 'tsrs' loads the tsrs that vite-plus ships. Core does not depend on tsrs, and pnpm hoist:false keeps the tsrs of vite-plus out of reach of core."
-steps = [
-  { argv = ["vpt", "write-file", "build.mjs", "import { build } from 'vite-plus/pack';\n\nawait build({\n  config: false,\n  entry: ['src/index.ts'],\n  dts: { generator: 'tsrs' },\n});\n"], snapshot = false },
-  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
-  ["node", "build.mjs"],
-  ["vpt", "print-file", "dist/index.d.mts"],
-]
-
-[[case]]
 name = "command_pack_dts_only_extension"
 vp = "global"
 local-registry = true

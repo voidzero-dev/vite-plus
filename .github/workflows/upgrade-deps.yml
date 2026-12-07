@@ -180,9 +180,7 @@ jobs:
               declaration generator that `vp pack` ships. `vite-plus` depends on it
               through the catalog, and core does not. If a `tsrs` update breaks
               declaration emit, keep the previous catalog version. Do not add `tsrs` to
-              core's dependencies or peers. If a rolldown-plugin-dts update makes
-              `wireTsrsModuleUrl` in `packages/core/build.ts` fail, update its pattern
-              to the new `tsrs.moduleUrl` default.
+              core's dependencies or peers.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}

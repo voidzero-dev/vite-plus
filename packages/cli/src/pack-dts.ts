@@ -88,39 +88,10 @@ export function createDtsGeneratorEnvironment(): DtsGeneratorEnvironment {
       }
       return undefined;
     },
-    tsrsModuleUrl: bundledTsrsModuleUrl,
-  };
-}
-
-/** Returns the `file://` URL of the `tsrs` package that `vite-plus` ships. */
-export function bundledTsrsModuleUrl(): string {
-  return pathToFileURL(resolveBundled('tsrs')).href;
-}
-
-/**
- * The global key of the function that returns {@link bundledTsrsModuleUrl}.
- * Core does not depend on `tsrs`. Its build makes the bundled declaration
- * plugin call this function when a config selects `generator: 'tsrs'` without
- * `dts.tsrs.moduleUrl` (see `wireTsrsModuleUrl` in `packages/core/build.ts`).
- */
-export const TSRS_MODULE_URL_KEY: unique symbol = Symbol.for('vite-plus:tsrs-module-url');
-
-/**
- * Lets the `build` API of `vite-plus/pack` use the `tsrs` that `vite-plus`
- * ships, as `vp pack` does.
- */
-export function registerBundledTsrs(): void {
-  Object.defineProperty(globalThis, TSRS_MODULE_URL_KEY, {
-    configurable: true,
-    value: (): string | undefined => {
-      try {
-        return bundledTsrsModuleUrl();
-      } catch {
-        // Keep the plugin's own lookup and its error message.
-        return undefined;
-      }
+    tsrsModuleUrl() {
+      return pathToFileURL(resolveBundled('tsrs')).href;
     },
-  });
+  };
 }
 
 /** The version of the `tsrs` package that `vite-plus` ships. */

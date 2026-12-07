@@ -74,7 +74,6 @@ await buildVite();
 await bundleTsdown();
 await brandTsdown();
 await wireBundledTsdownExtensions();
-await wireTsrsModuleUrl();
 generateLicenseFile({
   title: 'Vite-Plus core license',
   packageName: 'Vite-Plus',
@@ -493,8 +492,9 @@ async function bundleTsdown() {
   // so Yuku can resolve its native binding for the user's platform.
   //
   // The declaration plugin resolves `tsrs` at runtime and loads its native
-  // binding. Keep it external. Core does not declare `tsrs` (see
-  // `wireTsrsModuleUrl`), so the peer list above does not cover it.
+  // binding. Keep it external. Core does not declare `tsrs`, so the peer list
+  // above does not cover it. `vp pack` passes the `tsrs` of `vite-plus` as
+  // `dts.tsrs.moduleUrl`.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
@@ -721,31 +721,6 @@ async function wireBundledTsdownExtensions() {
   }
 }
 
-// Core does not depend on `tsrs`. `vp pack` passes the `tsrs` of `vite-plus` as
-// `dts.tsrs.moduleUrl`, and `vite-plus/pack` registers a function under this
-// key that returns the same URL (see `registerBundledTsrs` in
-// `packages/cli/src/pack-dts.ts`). The bundled declaration plugin calls that
-// function before its own `import.meta.resolve('tsrs')`, so the `build` API of
-// `vite-plus/pack` also finds `tsrs` in strict layouts.
-async function wireTsrsModuleUrl() {
-  const tsdownDistDir = join(projectDir, 'dist/tsdown');
-  const chunkFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
-  const search = /\b(tsrs\$?\w*)\.moduleUrl \?\?= ([\w$]+)\("tsrs"\);/;
-  const replacement =
-    '$1.moduleUrl ??= globalThis[Symbol.for("vite-plus:tsrs-module-url")]?.() ?? $2("tsrs");';
-  let wired = false;
-  for (const chunkFile of chunkFiles) {
-    const content = await readFile(chunkFile, 'utf8');
-    if (search.test(content)) {
-      await writeFile(chunkFile, content.replace(search, replacement), 'utf8');
-      wired = true;
-    }
-  }
-  if (!wired) {
-    throw new Error(`wireTsrsModuleUrl: pattern ${search} not found in dist/tsdown/`);
-  }
-}
-
 function requireTypeScriptPeerRange(pkg: PackageManifest, name: string): string {
   const range = pkg.peerDependencies?.typescript;
   if (!range?.trim()) {
@@ -804,11 +779,11 @@ async function mergePackageJson() {
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
 
-  // `vite-plus` ships `tsrs`, and core does not declare it (see
-  // `wireTsrsModuleUrl`). pnpm resolves core's peers from the package that
-  // depends on core. As an optional peer, `tsrs` resolved for the core under
-  // `vite-plus` but not for a direct `vite` alias to core, so one workspace got
-  // two core variants and two Vitest instances (#3742).
+  // `vite-plus` ships `tsrs`, and core does not declare it. pnpm resolves
+  // core's peers from the package that depends on core. As an optional peer,
+  // `tsrs` resolved for the core under `vite-plus` but not for a direct `vite`
+  // alias to core, so one workspace got two core variants and two Vitest
+  // instances (#3742).
   delete destPkg.peerDependencies.tsrs;
   delete destPkg.peerDependenciesMeta.tsrs;
 

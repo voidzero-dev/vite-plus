@@ -1,10 +1,6 @@
 import type { UserConfig as TsdownUserConfig } from 'vite/pack';
 
-import { registerBundledTsrs } from './pack-dts.ts';
-
 export * from 'vite/pack';
-
-registerBundledTsrs();
 
 export interface PackUserConfig extends TsdownUserConfig {
   /**
