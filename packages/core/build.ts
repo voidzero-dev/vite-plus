@@ -783,6 +783,13 @@ async function mergePackageJson() {
     delete destPkg.peerDependenciesMeta[bundled];
   }
 
+  // `tsrs` is a core `dependency`, pinned to the version that vite-plus uses.
+  // As an optional peer, pnpm creates a core variant for each package that
+  // supplies `tsrs`, including vite-plus itself, and Vitest can then bind to
+  // a different core than vite-plus.
+  delete destPkg.peerDependencies.tsrs;
+  delete destPkg.peerDependenciesMeta.tsrs;
+
   destPkg.bundledVersions = {
     ...destPkg.bundledVersions,
     vite: vitePkg.version,

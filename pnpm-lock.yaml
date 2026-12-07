@@ -628,6 +628,9 @@ importers:
       terser:
         specifier: ^5.16.0
         version: 5.51.4
+      tsrs:
+        specifier: 'catalog:'
+        version: 7.1.0-rc.1
       tsx:
         specifier: ^4.8.1
         version: 4.23.15
@@ -716,9 +719,6 @@ importers:
       tsdown:
         specifier: 'catalog:'
         version: 0.23.8(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.8)(@tsdown/exe@0.23.8)(@vitejs/devtools@0.8.3(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.24.2)(publint@0.3.24)(tsrs@7.1.0-rc.1)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
-      tsrs:
-        specifier: 'catalog:'
-        version: 7.1.0-rc.1
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
