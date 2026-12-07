@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
 
@@ -66,6 +67,10 @@ export async function loadConfigMetadata(
       }
     }
 
+    // Vite's bundler can resolve a missing .js entry to a .ts sibling.
+    if (configFile !== undefined && !statSync(file).isFile()) {
+      throw new Error('Config path must point to a file.');
+    }
     const { loadConfigFromFile } = await import('vite');
     const loaded = await rawConfigScope.run(true, () =>
       loadConfigFromFile(

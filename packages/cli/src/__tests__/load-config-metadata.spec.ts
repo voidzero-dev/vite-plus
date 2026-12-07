@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,7 +32,7 @@ it('only discovers configs in cwd and distinguishes a missing explicit path', as
     path: file,
     config: { root: 'relative', fmt: {} },
   });
-  for (const configFile of ['', 'missing.mjs']) {
+  for (const configFile of ['', 'missing.mjs', 'app']) {
     await expect(
       loadConfigMetadata({ cwd: dir, configFile, fields: ['lint'] }),
     ).rejects.toMatchObject({
@@ -74,6 +74,31 @@ it('evaluates the config once, skips hooks and preserves field presence', async 
     run: { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
   });
 });
+
+it.each([
+  ['vite.config.js', 'vite.config.ts'],
+  ['vite.config.mjs', 'vite.config.mts'],
+])(
+  'does not run a TypeScript sibling when the explicit %s is missing',
+  async (configFile, sibling) => {
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+    writeFileSync(
+      path.join(dir, sibling),
+      `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(new URL('./ran', import.meta.url), 'ran');
+      export default { fmt: { semi: false } };
+      `,
+    );
+    await expect(
+      loadConfigMetadata({ cwd: dir, configFile, fields: ['fmt'] }),
+    ).rejects.toMatchObject({
+      code: 'ERR_VP_CONFIG',
+      message: expect.stringContaining(configFile),
+    });
+    expect(existsSync(path.join(dir, 'ran'))).toBe(false);
+  },
+);
 
 it('passes configEnv to a config function without changing the host environment', async () => {
   vi.stubEnv('NODE_ENV', undefined);
