@@ -100,7 +100,7 @@ When Vite+ supplies its own compiler, add the exact warning to `suppressWarnings
 
 The local `vite-plus` package owns this behavior. The global CLI continues to delegate to the project's `vite-plus`, and it does not supply a compiler.
 
-1. `packages/cli` and core both depend on `tsrs` through one catalog entry, so they ship the same version. Do not ship a second `tsrs` version for pack. Production installs of core without `vite-plus`, such as `--prod` installs of a package whose `dependencies.vite` is the core alias, also download `tsrs` (4.3 MB plus a native package of 26 to 39 MB). [#3747](https://github.com/voidzero-dev/vite-plus/issues/3747) moves the tsdown bundle into `vite-plus`, and core then drops this dependency.
+1. `packages/cli` and core both depend on `tsrs` through one catalog entry, so they ship the same version. Do not ship a second `tsrs` version for pack. Production installs of core without `vite-plus`, such as `--prod` installs of a package whose `dependencies.vite` is the core alias, also download `tsrs` (4.3 MB plus a native package of 26 to 39 MB).
 2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)). The core dependency also serves direct core users who select `tsrs` programmatically.
 3. Show the declaration plugin version and the TypeScript version that `tsrs` targets in toolchain metadata, next to the existing `tsrs` entry.
 
