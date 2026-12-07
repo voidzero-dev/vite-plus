@@ -35,3 +35,15 @@ steps = [
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
   { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
 ]
+
+[[case]]
+name = "pack_workspace_format_flag"
+vp = "local"
+comment = "--format selects formats and keeps their entries from a package pack block."
+steps = [
+  { argv = ["vp", "pack", "--format", "esm"], comment = "builds every workspace package as esm", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/a/dist/index.mjs", "--assert", "file"], comment = "package a is built", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
+  { argv = ["vp", "pack", "--filter", "d", "--format", "esm"], comment = "builds only package d as esm" },
+  { argv = ["vp", "pack", "--format", "esm"], cwd = "packages/d", comment = "builds package d as esm from its own directory" },
+]

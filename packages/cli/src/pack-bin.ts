@@ -4,13 +4,7 @@ import path from 'node:path';
 
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
-import {
-  buildWithConfigs,
-  resolveUserConfig,
-  globalLogger,
-  enableDebug,
-  mergeConfig,
-} from 'vite/pack';
+import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
 
 import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig } from './pack-config.ts';
@@ -21,7 +15,7 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
-import { camelizeFlags } from './pack-flags.ts';
+import { camelizeFlags, mergeFlags } from './pack-flags.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
@@ -240,13 +234,11 @@ cli
       let tsrsNotice: { config: ResolvedConfig; message: () => string } | undefined;
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
-        // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
-        // Spread first, as tsdown does for config files: the merge drops non-plain objects.
-        const merged = mergeConfig({ ...packConfig }, flags);
+        // In workspace mode, `expandWorkspaceConfigs` merges the flags into each package.
         const expandedConfigs =
           inheritsRootConfig && flags.workspace === undefined
-            ? [merged]
-            : await expandWorkspaceConfigs(merged, { flags, loadPackageConfigs });
+            ? [mergeFlags(packConfig, flags)]
+            : await expandWorkspaceConfigs(packConfig, { flags, loadPackageConfigs });
         for (const expanded of expandedConfigs) {
           // Default after merging so `pack.envPrefix` from the config file is kept.
           expanded.envPrefix ??= DEFAULT_ENV_PREFIXES;

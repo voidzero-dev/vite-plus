@@ -34,9 +34,9 @@ export default defineConfig({
 });
 ```
 
-Each selected package builds with the root `pack` block. When the package has its own `vite.config.ts` with a `pack` block, that block merges over the root block, as a package `tsdown.config.ts` does in tsdown. Set `workspace.config` to `false` to use only the root block. CLI flags take precedence over both blocks. To also build the workspace root as a package, add `'.'` to the globs, as in `['.', 'packages/*']`. The root then builds with its `pack` block one time.
+Each selected package builds with the root `pack` block. When the package has its own `vite.config.ts` with a `pack` block, that block merges over the root block, as a package `tsdown.config.ts` does in tsdown. Set `workspace.config` to `false` to use only the root block. CLI flags merge over both blocks, so a nested flag such as `--env.KEY` adds to the `env` objects of the blocks. To also build the workspace root as a package, add `'.'` to the globs, as in `['.', 'packages/*']`. The root then builds with its `pack` block one time.
 
-`vp pack` builds a package only when an `entry` is set, for all formats or for one format in `format`, or when the package has a `src/index.ts` file. So the workspace root needs no entry. The `name` in each `package.json` labels the log lines, and `vp pack --filter <name>` builds one package.
+`vp pack` builds a package only when an `entry` is set, for all formats or for one format in `format`, or when the package has a `src/index.ts` file. `vp pack --format esm` keeps the `format.esm` settings of each block, so a package with only an `esm` entry still builds. So the workspace root needs no entry. The `name` in each `package.json` labels the log lines, and `vp pack --filter <name>` builds one package.
 
 When you run `vp pack` in a package directory without its own `vite.config.ts`, the package uses the root `pack` block, and `vp pack` builds only that package.
 

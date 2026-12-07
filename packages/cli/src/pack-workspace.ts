@@ -5,6 +5,8 @@ import { glob } from 'tinyglobby';
 import type { InlineConfig, UserConfig, Workspace } from 'vite/pack';
 import { mergeConfig } from 'vite/pack';
 
+import { mergeFlags } from './pack-flags.ts';
+
 /**
  * Mirrors tsdown's `DEFAULT_EXCLUDE_WORKSPACE`, so `vp pack` skips the same
  * directories when it expands the `workspace` option.
@@ -21,7 +23,10 @@ function toPosix(value: string): string {
 }
 
 export interface ExpandWorkspaceOptions {
-  /** CLI flags. They take precedence over the root and package `pack` blocks. */
+  /**
+   * CLI flags. They merge over the root and package `pack` blocks with
+   * `mergeFlags`, so pass the root block without them.
+   */
   flags?: InlineConfig;
   /**
    * Returns the `pack` configs from the package's own `vite.config.*`, or an
@@ -96,6 +101,8 @@ async function findWorkspacePackages(
  *   merges over the root block with tsdown's `mergeConfig`, where tsdown reads
  *   the package's `tsdown.config.*`. A package `pack` array gives one config
  *   per element. `workspace.config: false` skips the package configs.
+ * - CLI flags merge over the package block. tsdown merges the package config
+ *   over the flags, so there a package setting beats a flag.
  * - Each expanded config keeps `workspace` set, so tsdown takes the config
  *   name from the package's `package.json` and logs it as the `[name]` label.
  * - tsdown skips a package config without a top-level `entry`. `vp pack` also
@@ -108,20 +115,22 @@ export async function expandWorkspaceConfigs(
   config: InlineConfig,
   options: ExpandWorkspaceOptions = {},
 ): Promise<Array<InlineConfig>> {
-  if (!config.workspace) {
-    return [config];
+  const { flags = {}, loadPackageConfigs } = options;
+  // The flags can set `workspace` (`-W`), so read it after the merge.
+  const rootConfig = mergeFlags(config, flags);
+  if (!rootConfig.workspace) {
+    return [rootConfig];
   }
-  const workspace = normalizeWorkspace(config.workspace);
+  const workspace = normalizeWorkspace(rootConfig.workspace);
   if (typeof workspace.config === 'string') {
     throw new Error(
       '`pack.workspace.config` does not accept a file path in `vp pack`. Put package settings in the `pack` block of each package `vite.config.*`.',
     );
   }
-  const directories = await findWorkspacePackages(workspace, config.cwd ?? process.cwd());
+  const directories = await findWorkspacePackages(workspace, rootConfig.cwd ?? process.cwd());
   if (directories.length === 0) {
     throw new Error('No workspace packages found, please check your config');
   }
-  const { flags = {}, loadPackageConfigs } = options;
   const expanded: Array<InlineConfig> = [];
   for (const directory of directories) {
     const packageConfigs =
@@ -129,11 +138,10 @@ export async function expandWorkspaceConfigs(
     for (const packageConfig of packageConfigs.length > 0 ? packageConfigs : [{}]) {
       const cwd = packageConfig.cwd ? path.resolve(directory, packageConfig.cwd) : directory;
       // The package block takes precedence over the root block, and CLI flags
-      // take precedence over both, as they do outside workspace mode.
-      const merged: InlineConfig = {
-        ...mergeConfig(config, { ...packageConfig, cwd }),
-        ...flags,
-      };
+      // take precedence over both, as they do outside workspace mode. Start from
+      // the block without the flags: `mergeConfig` joins arrays, so a second
+      // merge of the flags repeats each value of an array flag.
+      const merged = mergeFlags(mergeConfig({ ...config }, { ...packageConfig, cwd }), flags);
       if (hasEntry(merged) || fs.existsSync(path.join(cwd, 'src/index.ts'))) {
         expanded.push(merged);
       }
