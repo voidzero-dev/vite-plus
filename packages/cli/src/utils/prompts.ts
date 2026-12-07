@@ -1,5 +1,4 @@
 import { cancel, confirm, isCancel, log, select } from '@voidzero-dev/vite-plus-prompts';
-import { coerce, isGreaterThanOrEqual } from 'verkit';
 
 import type { DownloadPackageManagerResult } from '../../binding/index.js';
 import {
@@ -19,38 +18,10 @@ export interface CommandRunSummary {
   status: 'installed' | 'formatted' | 'failed' | 'skipped';
   /**
    * Packages whose build (install/postinstall) scripts the package manager
-   * gated during the install. Only populated when `runViteInstall` is called
-   * with `detectIgnoredBuilds`. See {@link runViteInstall}.
+   * gated during an install run by `runViteInstall` (pnpm, yarn, npm >= 12).
+   * See {@link runViteInstall}.
    */
   pendingBuilds?: Array<string>;
-}
-
-/**
- * pnpm v11 promoted `ERR_PNPM_IGNORED_BUILDS` from a warning to a hard
- * exit-1. Auto-installs run by `vp migrate` / `vp create` happen before the
- * user has a chance to approve build scripts via `pnpm.onlyBuiltDependencies`,
- * so transitive deps like `esbuild` would fail the install. Pass
- * `--config.strict-dep-builds=false` in that window so the orchestration
- * succeeds: approved builds (for example a git dependency's `prepare`) still
- * run, only unapproved ones are skipped, and the user's own subsequent
- * `vp install` keeps default pnpm behavior. (`--ignore-scripts` would also
- * stop the install from failing, but it skips approved builds too, and a
- * skipped `prepare` is never re-run — a git dependency re-fetched after the
- * migration's `vite@*` override stays without its `dist/` until
- * `pnpm install --force`.)
- */
-export function shouldRelaxStrictDepBuildsForAutoInstall(
-  packageManager: PackageManager | undefined,
-  packageManagerVersion: string | undefined,
-): boolean {
-  if (packageManager !== PackageManager.pnpm) {
-    return false;
-  }
-  const coerced = packageManagerVersion ? coerce(packageManagerVersion) : undefined;
-  if (!coerced) {
-    return false;
-  }
-  return isGreaterThanOrEqual(coerced, '11.0.0');
 }
 
 export function cancelAndExit(message = 'Operation cancelled', exitCode = 0): never {
@@ -142,18 +113,8 @@ export async function runViteInstall(
   options?: {
     silent?: boolean;
     packageManager?: PackageManager;
-    packageManagerVersion?: string;
     /** Keep creation's resolved version when installation runs in the generated project. */
     packageManagerOverride?: string;
-    /**
-     * Surface the package manager's gated build scripts instead of suppressing
-     * them. When set, the auto `--config.strict-dep-builds=false` workaround is
-     * skipped (so pnpm records which packages need approval), a pnpm >= 11
-     * `ERR_PNPM_IGNORED_BUILDS` exit is treated as a successful install (deps
-     * are on disk), and the gated package names (pnpm, yarn, npm >= 12) are
-     * returned in `pendingBuilds`.
-     */
-    detectIgnoredBuilds?: boolean;
   },
 ): Promise<CommandRunSummary> {
   // Reconcile the project's registry with this build before installing: a
@@ -170,45 +131,26 @@ export async function runViteInstall(
     return { durationMs: 0, status: 'skipped' } satisfies CommandRunSummary;
   }
 
-  const detectIgnoredBuilds = options?.detectIgnoredBuilds === true;
-  const installArgs = [...(extraArgs ?? [])];
-  // `--config.strict-dep-builds=false` keeps auto-installs from hard-failing on
-  // pnpm >= 11 while still running approved builds (unlike `--ignore-scripts`,
-  // which also skips them unrecoverably). It must go through `vp install`'s
-  // pass-through slot — `vp install` has no first-class `--config` flag.
-  // Detection callers instead want pnpm to record the gated builds, so they
-  // leave the relaxation off and tolerate the resulting
-  // `ERR_PNPM_IGNORED_BUILDS` exit below.
-  if (
-    !detectIgnoredBuilds &&
-    shouldRelaxStrictDepBuildsForAutoInstall(
-      options?.packageManager,
-      options?.packageManagerVersion,
-    ) &&
-    !installArgs.includes('--ignore-scripts')
-  ) {
-    installArgs.push('--', '--config.strict-dep-builds=false');
-  }
-
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
   const startTime = Date.now();
   spinner.start(`Installing dependencies...`);
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    ...getVpCommand(['install', ...installArgs]),
+    ...getVpCommand(['install', ...(extraArgs ?? [])]),
     cwd,
     envs: options?.packageManagerOverride
       ? { ...process.env, VP_PACKAGE_MANAGER: options.packageManagerOverride }
       : process.env,
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;
-  const pendingBuilds = detectIgnoredBuilds
-    ? parseInstallGatedBuilds(combinedOutput, options?.packageManager)
-    : undefined;
+  const pendingBuilds = parseInstallGatedBuilds(combinedOutput, options?.packageManager);
   // pnpm >= 11 exits 1 when it gates a build script, but the install itself
-  // completed (deps are on disk). Treat that one case as success so callers can
-  // offer to approve the builds rather than report a broken install.
-  const ignoredBuildsOnly =
-    exitCode !== 0 && detectIgnoredBuilds && isPnpmIgnoredBuildsError(combinedOutput);
+  // completed: deps are on disk and approved builds ran. Treat that one case as
+  // success so callers can offer to approve the builds rather than report a
+  // broken install. Do not pass `--ignore-scripts` to avoid the exit: it also
+  // skips approved builds such as a git dependency's `prepare`, which pnpm never
+  // runs again. The `strict-dep-builds` setting is no replacement either, because
+  // some pnpm releases ignore it on the command line or in the environment.
+  const ignoredBuildsOnly = exitCode !== 0 && isPnpmIgnoredBuildsError(combinedOutput);
   if (exitCode === 0 || ignoredBuildsOnly) {
     spinner.stop(`Dependencies installed`);
     return {

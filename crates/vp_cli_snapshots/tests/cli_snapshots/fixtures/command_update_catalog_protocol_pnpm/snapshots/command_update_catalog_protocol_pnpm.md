@@ -55,6 +55,8 @@ the migrated project references the catalog
 the catalog keeps owning the resolved toolchain version
 
 ```
+allowBuilds:
+  esbuild: set this to true or false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>

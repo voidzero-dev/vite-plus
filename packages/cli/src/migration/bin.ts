@@ -939,7 +939,6 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     },
   );
 
@@ -1129,7 +1128,6 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     },
   );
   if (finalInstallSummary.status === 'failed') {
@@ -1788,7 +1786,6 @@ async function main() {
         {
           silent: true,
           packageManager,
-          packageManagerVersion,
         },
       );
       if (installSummary.status === 'failed') {

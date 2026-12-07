@@ -22,6 +22,8 @@ VITE+ - The Unified Toolchain for the Web
 the range-qualified override key is written on pnpm 12 too
 
 ```
+allowBuilds:
+  esbuild: set this to true or false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>

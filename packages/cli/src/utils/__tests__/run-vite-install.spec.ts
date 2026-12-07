@@ -16,7 +16,7 @@ function installResult(exitCode: number, stdout = '', stderr = '') {
   return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
 }
 
-describe('runViteInstall with detectIgnoredBuilds', () => {
+describe('runViteInstall', () => {
   beforeEach(() => {
     mockRun.mockReset();
     vi.stubEnv('VP_SKIP_INSTALL', undefined);
@@ -44,13 +44,11 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['better-sqlite3', 'esbuild']);
-    // Detection mode must NOT add --ignore-scripts (that would hide the builds
-    // from `approve-builds` afterwards).
+    // No --ignore-scripts: it would hide the builds from `approve-builds`
+    // afterwards.
     expect(mockRun).toHaveBeenCalledWith(
       expect.objectContaining({ command: process.execPath, args: [expect.any(String), 'install'] }),
     );
@@ -61,8 +59,6 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('failed');
   });
@@ -72,44 +68,25 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '10.16.1',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['esbuild']);
   });
 
-  it('relaxes strict-dep-builds (and reports no pendingBuilds) when detection is off', async () => {
+  it('passes the caller install args through without adding --ignore-scripts', async () => {
     mockRun.mockResolvedValue(installResult(0, ''));
-    const summary = await runViteInstall('/project', false, undefined, {
+    const summary = await runViteInstall('/project', false, ['--no-frozen-lockfile'], {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
     });
     expect(summary.status).toBe('installed');
-    expect(summary.pendingBuilds).toBeUndefined();
-    // The relaxation must reach pnpm via `vp install`'s pass-through slot:
-    // `--ignore-scripts` would skip approved builds too (e.g. a git
-    // dependency's `prepare`), leaving them unbuilt with no way to recover.
+    expect(summary.pendingBuilds).toEqual([]);
+    // `vp migrate` reinstalls this way after its `vite@*` override moves a git
+    // dependency into a new virtual-store directory. `--ignore-scripts` would
+    // skip the dependency's approved `prepare` there, and pnpm never runs it
+    // again, so the package would stay without its build output.
     expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: [expect.any(String), 'install', '--', '--config.strict-dep-builds=false'],
-      }),
-    );
-  });
-
-  it('keeps an explicit --ignore-scripts from the caller', async () => {
-    mockRun.mockResolvedValue(installResult(0, ''));
-    const summary = await runViteInstall('/project', false, ['--ignore-scripts'], {
-      silent: true,
-      packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-    });
-    expect(summary.status).toBe('installed');
-    expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: [expect.any(String), 'install', '--ignore-scripts'],
-      }),
+      expect.objectContaining({ args: [expect.any(String), 'install', '--no-frozen-lockfile'] }),
     );
   });
 });

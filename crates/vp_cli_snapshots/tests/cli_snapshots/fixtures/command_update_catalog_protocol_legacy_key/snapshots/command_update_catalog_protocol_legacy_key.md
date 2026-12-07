@@ -27,6 +27,8 @@ rewind the override key to the pre-#2309 bare spelling (fails if migrate stopped
 the pre-fix shape: bare override key over an exactly pinned catalog alias
 
 ```
+allowBuilds:
+  esbuild: set this to true or false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
@@ -75,6 +77,8 @@ VITE+ - The Unified Toolchain for the Web
 the bare key is replaced by the range-qualified one
 
 ```
+allowBuilds:
+  esbuild: set this to true or false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
