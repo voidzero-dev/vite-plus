@@ -13,7 +13,6 @@ import { glob } from 'tinyglobby';
 import { satisfies } from 'verkit';
 import { describe, expect, it } from 'vite-plus/test';
 
-import cliPkg from '../../cli/package.json' with { type: 'json' };
 import corePkg from '../package.json' with { type: 'json' };
 
 const coreDir = path.resolve(import.meta.dirname, '..');
@@ -199,25 +198,14 @@ describe('build artifacts', () => {
     const tsdownPkgPath = fs.realpathSync(path.join(coreDir, 'node_modules/tsdown/package.json'));
     const dtsPkg = createRequire(tsdownPkgPath)('rolldown-plugin-dts/package.json');
 
-    // `rolldown` is bundled into core, and `tsrs` is a core dependency, so
-    // neither may be a peer.
-    const notPeers = ['rolldown', 'tsrs'];
-    for (const name of notPeers) {
-      expect(pkg.peerDependencies).not.toHaveProperty([name]);
-      expect(pkg.peerDependenciesMeta).not.toHaveProperty([name]);
-    }
-    const peers = Object.keys(dtsPkg.peerDependencies).filter((name) => !notPeers.includes(name));
+    // `rolldown` is bundled into core, so it must not be a peer.
+    expect(pkg.peerDependencies).not.toHaveProperty('rolldown');
+    const peers = Object.keys(dtsPkg.peerDependencies).filter((name) => name !== 'rolldown');
     expect(peers).toContain('vue-tsc');
     for (const name of peers) {
       expect(pkg.peerDependencies).toHaveProperty([name]);
       expect(pkg.peerDependenciesMeta).toHaveProperty([name], { optional: true });
     }
-  });
-
-  // vite-plus depends on `tsrs` too. A core peer would give pnpm a core
-  // variant for each package that supplies `tsrs`.
-  it('depends on the tsrs version that vite-plus uses', () => {
-    expect(corePkg.dependencies.tsrs).toBe(cliPkg.dependencies.tsrs);
   });
 
   it('accepts the native TypeScript beta and existing stable compilers as peers', () => {

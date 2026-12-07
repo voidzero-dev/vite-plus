@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-// Directories that declare a direct Vite. A case can name more of them.
-const directVite = new Set(['packages/app', ...process.argv.slice(2)]);
 const instances = { cli: new Set(), vite: new Set(), vitest: new Set() };
 for (const directory of ['.', 'packages/utils', 'packages/app']) {
   const project = createRequire(new URL(`${directory}/package.json`, import.meta.url));
@@ -26,7 +24,7 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
     assert.equal(manifest.peerDependencies.vite, '^7');
     assert.equal(manifest.devDependencies.vite, undefined);
     assert.equal(project.resolve('vite/package.json'), vitePath);
-  } else if (directVite.has(directory)) {
+  } else if (directory === 'packages/app') {
     assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {

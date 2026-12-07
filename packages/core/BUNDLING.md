@@ -97,11 +97,9 @@ This is the most complex step, using the upstream `vite-rolldown.config` with mo
 
 **Updates**:
 
-- `peerDependencies` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages and `tsrs`)
-- `peerDependenciesMeta` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages and `tsrs`)
+- `peerDependencies` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages)
+- `peerDependenciesMeta` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages)
 - `bundledVersions` - Records vite, rolldown, and tsdown versions
-
-`tsrs` is a core `dependency` with the same catalog version as vite-plus. As an optional peer, it made pnpm create a core variant for each package that supplies `tsrs`, so Vitest could bind to a different core than vite-plus.
 
 ---
 
