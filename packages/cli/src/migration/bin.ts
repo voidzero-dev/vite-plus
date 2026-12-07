@@ -1068,7 +1068,7 @@ async function executeMigrationPlan(
       workspaceInfo.rootDir,
       true,
       report,
-      plan.packageManager,
+      { packageManager: plan.packageManager, packageManagerVersion: downloadResult.version },
       workspaceInfo.packages,
     );
   }
@@ -1742,14 +1742,17 @@ async function main() {
     }
 
     if (plan.shouldSetupHooks) {
-      await ensureExistingPackageManager();
+      const manager = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring git hooks');
       if (
         installGitHooks(
           workspaceInfoOptional.rootDir,
           true,
           report,
-          packageManager,
+          {
+            packageManager: manager.packageManager,
+            packageManagerVersion: manager.downloadPackageManager.version,
+          },
           workspaceInfoOptional.packages,
         )
       ) {
