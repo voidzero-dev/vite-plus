@@ -69,6 +69,25 @@ pub(crate) fn request_words(args: &[String], index: Option<usize>) -> Option<Vec
     Some(words)
 }
 
+/// Spell a leading `-C <dir>` value as `./<dir>` when it names a subcommand.
+///
+/// clap_complete's engine looks up subcommand names before it gives a word to
+/// a pending option, so `vp -C dev run <TAB>` completes inside `vp dev`.
+/// `./dev` matches no subcommand and keeps the word count that the cursor
+/// index depends on. The value is not read again: the `-C` peek has already
+/// run. `args` is the raw `[exe, "--", words...]` request, and `words` ends at
+/// the cursor, so a cursor on the value leaves it unchanged. Remove this when
+/// clap_complete gives the value to the option first, like clap's parser.
+pub(crate) fn qualify_chdir_value(args: &mut [String], words: &[String], root: &Command) {
+    if words.len() > 3
+        && words[1] == "-C"
+        && root.find_subcommand(&words[2]).is_some()
+        && let Some(value) = args.get_mut(4)
+    {
+        value.insert_str(0, "./");
+    }
+}
+
 /// Only the leading global -C grammar belongs to the launcher.
 pub(crate) fn command_words(words: &[String]) -> Option<&[String]> {
     let words = words.get(1..)?;
