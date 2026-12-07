@@ -491,9 +491,9 @@ async function bundleTsdown() {
   // The declaration plugin imports `yuku` and `yuku/utils`. Keep them external
   // so Yuku can resolve its native binding for the user's platform.
   //
-  // `tsrs` is a core `dependency` (it used to be an optional peer). The plugin
-  // loads it at runtime through the resolved module URL, so it must stay
-  // external instead of being bundled.
+  // The declaration plugin resolves `tsrs` at runtime and loads its native
+  // binding. Keep it external. It is a core `dependency`, not a peer, so the
+  // peer list above does not cover it.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
@@ -778,13 +778,11 @@ async function mergePackageJson() {
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
 
-  // `tsrs` is a core `dependency`, not an optional peer. An optional peer let
-  // pnpm resolve two core variants in one workspace — `core` for consumers
-  // without `tsrs` (for example a root `vite` alias to core) and
-  // `core(tsrs@…)` for consumers that have it — and with them two Vitest
-  // instances. `vite-plus` ships `tsrs` at the same catalog version, and
-  // `vp pack` passes its own copy to the declaration plugin through
-  // `dts.tsrs.moduleUrl`, so nothing depends on the peer declaration.
+  // `tsrs` is a core `dependency` at the catalog version that `vite-plus` also
+  // ships. pnpm resolves core's peers from the package that depends on core. As
+  // an optional peer, `tsrs` resolved for the core under `vite-plus` but not for
+  // a direct `vite` alias to core, so one workspace got two core variants and
+  // two Vitest instances (#3742).
   delete destPkg.peerDependencies.tsrs;
   delete destPkg.peerDependenciesMeta.tsrs;
 

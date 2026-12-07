@@ -130,7 +130,6 @@
     "tinyglobby": "^0.2.15",
     "tree-kill": "^1.2.2",
     "tsdown": "catalog:",
-    "tsrs": "catalog:",
     "typescript": "catalog:",
     "verkit": "catalog:",
     "vite": "workspace:*"

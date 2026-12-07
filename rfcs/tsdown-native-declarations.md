@@ -58,7 +58,7 @@ In every other case, leave the config unchanged. An explicit generator string or
 
 Pass `dts.tsrs.moduleUrl` as the file URL of the CLI's own `tsrs`, from `resolveBundled('tsrs')` in `packages/cli/src/utils/constants.ts`. Do this when Vite+ selects `tsrs`, and also when the user selects `generator: 'tsrs'` without a `moduleUrl`. A user value for `dts.tsrs.moduleUrl` stays as it is.
 
-The plugin loads `tsrs/async` relative to that URL. Lint and pack then use the same binary, and `@voidzero-dev/vite-plus-core` needs no new dependency. Without this URL, the plugin's default `import.meta.resolve('tsrs')` from core can fail in strict layouts, because core declares `tsrs` only as an optional peer.
+The plugin loads `tsrs/async` relative to that URL, so lint and pack use the same binary. Without this URL, the plugin falls back to `import.meta.resolve('tsrs')` from core. That lookup works in strict layouts because core also depends on `tsrs`, at the same catalog version (see [Packaging](#packaging)).
 
 ### `tsrs` generator flow
 
@@ -100,8 +100,8 @@ When Vite+ supplies its own compiler, add the exact warning to `suppressWarnings
 
 The local `vite-plus` package owns this behavior. The global CLI continues to delegate to the project's `vite-plus`, and it does not supply a compiler.
 
-1. Keep the `tsrs` dependency in `packages/cli` only. Do not add it to core.
-2. Keep the optional `tsrs: "*"` peer that #3511 declares in core. It serves direct core users who select `tsrs` programmatically.
+1. `packages/cli` and core both depend on `tsrs` through one catalog entry, so they ship the same version. Do not ship a second `tsrs` version for pack.
+2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)). The core dependency also serves direct core users who select `tsrs` programmatically.
 3. Show the declaration plugin version and the TypeScript version that `tsrs` targets in toolchain metadata, next to the existing `tsrs` entry.
 
 ## Compatibility limits

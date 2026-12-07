@@ -191,9 +191,8 @@ describe('build artifacts', () => {
   // The bundled dts plugin resolves `vue-tsc`, `@volar/typescript` and
   // `@vue/language-core` from core at runtime,
   // so isolated installs such as pnpm's global virtual store need core to
-  // declare them. `tsrs` is a core `dependency` instead: as an optional peer
-  // it let pnpm resolve two core variants in one workspace (#3742), which
-  // duplicated the bundled Vitest.
+  // declare them. The plugin also loads `tsrs`, which core ships as a
+  // dependency (see the next test).
   it('should declare the peers of the bundled rolldown-plugin-dts as optional', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
     // Read the copy that tsdown depends on, which is the one bundled into dist/tsdown.
@@ -212,17 +211,21 @@ describe('build artifacts', () => {
     }
   });
 
-  it('ships tsrs as a dependency so one workspace resolves one core', () => {
+  // pnpm resolves core's peers from the package that depends on core. A peer
+  // that `vite-plus` ships as a dependency resolves for the core under
+  // `vite-plus`, but not for a direct `vite` alias to core. One workspace then
+  // gets two core variants and two Vitest instances (#3742).
+  it('declares no peer that vite-plus ships as a dependency', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
-    expect(pkg.peerDependencies).not.toHaveProperty('tsrs');
-    expect(pkg.peerDependenciesMeta).not.toHaveProperty('tsrs');
-    // `vite-plus` and core share one catalog entry, so both ship the same
-    // version and pnpm cannot split core into peer-suffixed variants.
-    expect(pkg.dependencies.tsrs).toBe('catalog:');
     const cliPkg = JSON.parse(
       fs.readFileSync(path.join(coreDir, '..', 'cli', 'package.json'), 'utf8'),
     );
-    expect(cliPkg.dependencies.tsrs).toBe(pkg.dependencies.tsrs);
+    const shared = Object.keys(pkg.peerDependencies).filter((name) => name in cliPkg.dependencies);
+    expect(shared).toEqual([]);
+    expect(pkg.peerDependenciesMeta).not.toHaveProperty('tsrs');
+    // Core and `vite-plus` use one catalog entry, so they ship the same `tsrs`.
+    expect(pkg.dependencies.tsrs).toBe('catalog:');
+    expect(cliPkg.dependencies.tsrs).toBe('catalog:');
   });
 
   it('accepts the native TypeScript beta and existing stable compilers as peers', () => {

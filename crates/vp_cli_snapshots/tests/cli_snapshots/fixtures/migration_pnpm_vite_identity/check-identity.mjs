@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
+// Cases that add a root `vite` alias pass this flag. Other cases keep the
+// check that migration adds no direct Vite to the root.
+const expectRootViteAlias = process.argv.includes('--root-vite-alias');
 const instances = { cli: new Set(), vite: new Set(), vitest: new Set() };
 for (const directory of ['.', 'packages/utils', 'packages/app']) {
   const project = createRequire(new URL(`${directory}/package.json`, import.meta.url));
@@ -27,9 +30,10 @@ for (const directory of ['.', 'packages/utils', 'packages/app']) {
   } else if (directory === 'packages/app') {
     assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
-  } else if (manifest.devDependencies.vite) {
-    // #3742: a root `vite` alias to core is a valid direct consumer. It must
-    // resolve the same core instance as Vite+, not a peer-suffixed variant.
+  } else if (directory === '.' && expectRootViteAlias) {
+    // #3742: the root alias must resolve the core instance that Vite+ uses,
+    // not a variant without core's former optional `tsrs` peer.
+    assert.ok(manifest.devDependencies.vite);
     assert.equal(project.resolve('vite/package.json'), vitePath);
   } else {
     assert.equal(manifest.devDependencies.vite, undefined, `${directory} needs no direct Vite`);
