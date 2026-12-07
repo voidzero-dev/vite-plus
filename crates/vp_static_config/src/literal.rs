@@ -1,6 +1,7 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Expression, ObjectProperty, PropertyKey, PropertyKind, Statement, UnaryOperator,
+    Expression, ObjectExpression, ObjectProperty, PropertyKey, PropertyKind, Statement,
+    UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -25,32 +26,7 @@ pub fn read_literal_config(path: &AbsolutePath, fields: &[&str]) -> Option<Value
         return None;
     }
 
-    let (export, wrapped) = match parsed.program.body.as_slice() {
-        [Statement::ExportDefaultDeclaration(export)] => (export, false),
-        [
-            import @ Statement::ImportDeclaration(decl),
-            Statement::ExportDefaultDeclaration(export),
-        ] if decl.source.value.as_str() == Some("vite-plus")
-            && decl.phase.is_none()
-            && decl.with_clause.is_none()
-            && decl.specifiers.as_ref()?.len() == 1
-            && is_trusted_define_config_import(import) =>
-        {
-            (export, true)
-        }
-        _ => return None,
-    };
-    let mut expr = export.declaration.as_expression()?.get_inner_expression();
-    if wrapped {
-        let Expression::CallExpression(call) = expr else { return None };
-        let [arg] = call.arguments.as_slice() else { return None };
-        if !call.callee.is_specific_id(DEFINE_CONFIG) {
-            return None;
-        }
-        expr = arg.as_expression()?.get_inner_expression();
-    }
-    let Expression::ObjectExpression(config) = expr else { return None };
-
+    let config = literal_config_object(&parsed.program.body)?;
     let mut result = serde_json::Map::new();
     for property in &config.properties {
         let property = property.as_property()?;
@@ -71,6 +47,32 @@ pub fn read_literal_config(path: &AbsolutePath, fields: &[&str]) -> Option<Value
         }
     }
     Some(Value::Object(result))
+}
+
+/// Accept only a bare default export or a single imported `defineConfig` call.
+fn literal_config_object<'a>(body: &'a [Statement<'a>]) -> Option<&'a ObjectExpression<'a>> {
+    let [prefix @ .., Statement::ExportDefaultDeclaration(export)] = body else { return None };
+    let expr = export.declaration.as_expression()?.get_inner_expression();
+    let value = match prefix {
+        [] => expr,
+        [import @ Statement::ImportDeclaration(decl)]
+            if decl.source.value.as_str() == Some("vite-plus")
+                && decl.phase.is_none()
+                && decl.with_clause.is_none()
+                && decl.specifiers.as_ref()?.len() == 1
+                && is_trusted_define_config_import(import) =>
+        {
+            let Expression::CallExpression(call) = expr else { return None };
+            let [arg] = call.arguments.as_slice() else { return None };
+            if !call.callee.is_specific_id(DEFINE_CONFIG) {
+                return None;
+            }
+            arg.as_expression()?.get_inner_expression()
+        }
+        _ => return None,
+    };
+    let Expression::ObjectExpression(config) = value else { return None };
+    Some(config)
 }
 
 fn literal_key<'a>(property: &'a ObjectProperty<'_>) -> Option<&'a str> {
