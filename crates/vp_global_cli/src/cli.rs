@@ -727,21 +727,9 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    let selected = commands::env::package_manager::resolve_current_spec(&cwd).await?;
-    let result = if let Some(selected) = selected.as_ref()
-        && commands::env::config::load_config()
-            .await?
-            .package_manager_shim_mode_for(selected.package_manager_type)
-            == commands::env::config::ShimMode::SystemFirst
-        && let Some(system_path) =
-            crate::shim::dispatch::find_system_tool(&selected.package_manager_type.to_string())
-        && let Some(manager) = vp_pm_cli::PackageManager::from_system_executable(
-            selected.package_manager_type,
-            &system_path,
-            &cwd,
-        )
-        .await
+    let system_first = commands::prepend_js_runtime_to_path_env(&cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(&cwd).await
     {
         vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
     } else {
@@ -1121,7 +1109,7 @@ pub async fn run_command_with_options(
             crate::apply_chdir(&cwd, dir).map_err(|message| Error::UserMessage(message.into()))?;
     }
 
-    // Handle --version flag (Category B: delegates to JS)
+    // Version reporting runs in Rust even before Homebrew installs the JS package.
     if args.version {
         return commands::version::execute(cwd).await;
     }

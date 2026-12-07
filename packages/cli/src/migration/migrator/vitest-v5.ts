@@ -42,6 +42,7 @@ import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
 import { findVitestV5ConfigEntries, resolveVitestV5TestModes } from '../vitest-v5/scopes.ts';
 import { hasVitestV5SourceUsage, migrateVitestV5Source } from '../vitest-v5/source.ts';
 import { migrateWebdriverioDependencies } from '../vitest-v5/webdriverio.ts';
+import { createGitignoreMatcher, scannedChildDirectories } from './source-scan.ts';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -132,15 +133,20 @@ function dependency(pkg: JsonObject, name: string): string | undefined {
 
 function filesInProject(directory: string): Array<string> {
   const files: Array<string> = [];
+  const matcher = createGitignoreMatcher(directory);
   const walk = (current: string) => {
     if (current !== directory && fs.existsSync(path.join(current, 'package.json'))) {
       return;
     }
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    const entries = fs.readdirSync(current, { withFileTypes: true });
+    const directories = scannedChildDirectories(current, entries, SKIP_DIRS, matcher);
+    for (const entry of entries) {
       const file = path.join(current, entry.name);
       // Never follow symlinks into another package or outside the workspace.
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
-        walk(file);
+      if (entry.isDirectory()) {
+        if (directories.has(entry.name)) {
+          walk(file);
+        }
       } else if (
         entry.isFile() &&
         !['.pnp.cjs', '.pnp.loader.mjs'].includes(entry.name) &&

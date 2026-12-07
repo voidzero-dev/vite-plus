@@ -1,0 +1,7 @@
+{
+  "name": "vitest-browser-preview-helpers-example",
+  "private": true,
+  "peerDependencies": {
+    "@vitest/browser-preview": "^4.1.0"
+  }
+}

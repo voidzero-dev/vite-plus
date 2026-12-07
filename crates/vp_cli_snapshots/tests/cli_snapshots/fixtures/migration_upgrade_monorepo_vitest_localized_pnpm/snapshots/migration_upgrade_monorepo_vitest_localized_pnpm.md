@@ -46,6 +46,7 @@ only the peer consumer should gain local vitest
   "name": "app",
   "devDependencies": {
     "@vitest/ui": "catalog:",
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   }

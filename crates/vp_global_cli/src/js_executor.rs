@@ -166,6 +166,23 @@ impl JsExecutor {
             .ok_or(Error::JsScriptsDirNotFound)
     }
 
+    /// Identify the CLI's installed runtime without fetching Node.js or its index.
+    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+        let cli_dir = self.get_cli_package_dir().ok()?;
+        Self::cached_runtime_for_project(&cli_dir).await
+    }
+
+    /// Find the installed match that `download_runtime_for_project` would reuse.
+    pub(crate) async fn cached_runtime_for_project(project: &AbsolutePath) -> Option<JsRuntime> {
+        let selected = config::resolve_project_version_source(project, false).await.ok()??;
+        // Install resolves aliases such as latest and lts/* from the release index.
+        if NodeProvider::is_version_alias(&selected.version) {
+            return None;
+        }
+        let version = NodeProvider::new().find_cached_version_offline(&selected.version).await?;
+        Some(JsRuntime::managed(JsRuntimeType::Node, &version))
+    }
+
     /// Ensure the CLI runtime is downloaded and cached.
     ///
     /// Uses the CLI's package.json `devEngines.runtime` configuration
@@ -208,18 +225,8 @@ impl JsExecutor {
             }
 
             // 1–2. Session overrides: env var (from `vp env use`), then file
-            let session_version = if let Some(session_version) = vp_shared::EnvConfig::get()
-                .node_version
-                .as_deref()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-            {
-                Some(config::resolve_version_alias(&session_version, &NodeProvider::new()).await?)
-            } else {
-                config::read_session_version().await
-            };
-            if let Some(version) = session_version {
-                let runtime = download_runtime(JsRuntimeType::Node, &version).await?;
+            if let Some(session) = config::resolve_session_version().await? {
+                let runtime = download_runtime(JsRuntimeType::Node, &session.version).await?;
                 return Ok(self.project_runtime.insert(runtime));
             }
 
@@ -381,7 +388,12 @@ impl JsExecutor {
             }
         };
 
-        tracing::debug!("Delegating to CLI via JS entry point: {:?} {:?}", entry_point, args);
+        // Args can carry tokens or one-time passwords, so log only their count.
+        tracing::debug!(
+            entry_point = %entry_point.as_path().display(),
+            arg_count = args.len(),
+            "Delegating to CLI via JS entry point",
+        );
 
         let mut cmd = Self::create_js_command(node_binary, bin_prefix)?;
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
@@ -418,6 +430,21 @@ impl JsExecutor {
         let mut cmd = self.prepare_js_entry(project_path, node_binary, bin_prefix, args)?;
         let output = cmd.output().await?;
         Ok(output)
+    }
+
+    /// Select the same scripts directory for execution and read-only completion.
+    /// A local CLI without metadata must not use another toolchain's metadata.
+    pub(crate) fn resolve_project_scripts_dir(
+        &self,
+        project_path: &AbsolutePath,
+    ) -> Result<AbsolutePathBuf, Error> {
+        if let Some(entry) = Self::resolve_local_vite_plus(project_path) {
+            return entry
+                .parent()
+                .map(AbsolutePath::to_absolute_path_buf)
+                .ok_or(Error::JsScriptsDirNotFound);
+        }
+        self.get_scripts_dir()
     }
 
     /// Resolve the local vite-plus package root from the project directory.

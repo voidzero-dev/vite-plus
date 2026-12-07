@@ -7,7 +7,6 @@ import { isCancel, log, multiselect, select } from '@voidzero-dev/vite-plus-prom
 import type { FormattingOptions, JSONPath } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
-import { getVpDirs } from '../../binding/index.js';
 import { PackageManager } from '../types/package.ts';
 import type { JsonObject } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
@@ -104,10 +103,6 @@ const JETBRAINS_EXTERNAL_DEPENDENCIES = `<?xml version="1.0" encoding="UTF-8"?>
 </project>
 `;
 
-function jetbrainsNodeInterpreterPath(): string {
-  return path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
-}
-
 function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
@@ -116,7 +111,6 @@ function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
       {
         keyToString: {
           'javascript.preferred.runtime.type.id': 'node',
-          nodejs_interpreter_path: jetbrainsNodeInterpreterPath(),
           nodejs_package_manager_path: packageManager,
         },
       },
@@ -337,7 +331,6 @@ export async function writeEditorConfigs({
   interactive,
   conflictDecisions,
   silent = false,
-  extraVsCodeSettings,
   packageManager = PackageManager.pnpm,
 }: {
   projectRoot: string;
@@ -345,7 +338,6 @@ export async function writeEditorConfigs({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent?: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager?: PackageManager;
 }) {
   const editorIds = normalizeEditorSelection(editorId);
@@ -360,7 +352,6 @@ export async function writeEditorConfigs({
       interactive,
       conflictDecisions,
       silent,
-      extraVsCodeSettings,
       packageManager,
     });
   }
@@ -372,7 +363,6 @@ async function writeEditorConfig({
   interactive,
   conflictDecisions,
   silent,
-  extraVsCodeSettings,
   packageManager,
 }: {
   projectRoot: string;
@@ -380,7 +370,6 @@ async function writeEditorConfig({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager: PackageManager;
 }) {
   const editorConfig = EDITORS.find((e) => e.id === editorId);
@@ -392,17 +381,10 @@ async function writeEditorConfig({
   await fsPromises.mkdir(targetDir, { recursive: true });
 
   for (const [fileName, baseIncoming] of Object.entries<EditorConfigValue>(editorConfig.files)) {
-    let incoming = baseIncoming;
-    if (
-      editorId === 'vscode' &&
-      fileName === 'settings.json' &&
-      extraVsCodeSettings &&
-      typeof baseIncoming !== 'string'
-    ) {
-      incoming = { ...extraVsCodeSettings, ...baseIncoming };
-    } else if (editorId === 'jetbrains' && fileName === 'workspace.xml') {
-      incoming = jetbrainsWorkspaceConfig(packageManager);
-    }
+    const incoming =
+      editorId === 'jetbrains' && fileName === 'workspace.xml'
+        ? jetbrainsWorkspaceConfig(packageManager)
+        : baseIncoming;
     const filePath = path.join(targetDir, fileName);
     const jsonFormat = isJsonLikeFile(fileName);
 

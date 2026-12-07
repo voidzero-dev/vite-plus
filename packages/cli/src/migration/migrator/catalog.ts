@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import tsrsPkg from 'tsrs/package.json' with { type: 'json' };
-import { coerce, isLessThan } from 'verkit';
+import { coerce, isLessThan, isRangeSubset, tryParseRange } from 'verkit';
 import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -55,6 +54,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
+  DependencyBag,
   PreparedOxlintConfigs,
   RetainedImportDependencies,
   PackageJsonDependencyField,
@@ -66,6 +66,7 @@ import {
   PROVIDER_OVERRIDE_DROP_NAMES,
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
+  findDeclaredSpec,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
   pinnedPackageManagerVersion,
@@ -104,15 +105,16 @@ const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
   ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
 ] as const;
 
-// The bootstrap placeholder used staged publishing; the real release uses
-// GitHub trusted publishing with provenance. pnpm ranks the former higher.
-// Use the same dependency metadata as vp toolchain. Exempt only the bundled
-// version, not other releases or the @tsrs/* platform packages.
-// https://github.com/oxc-project/tsrs/issues/945
-const PNPM_TSRS_TRUST_POLICY_EXCLUDE = `tsrs@${tsrsPkg.version}`;
-
-function hasTsrsTrustPolicyException(excludes: ReadonlyArray<unknown>): boolean {
-  return excludes.includes('tsrs') || excludes.includes(PNPM_TSRS_TRUST_POLICY_EXCLUDE);
+// `0` (also quoted) turns pnpm's gate off and an empty value leaves it unset,
+// so neither needs an exemption. pnpm expands `${VAR:-fallback}` with the
+// install environment, which the migrator cannot know, so a value that is not
+// a number keeps the exemptions.
+function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const minutes = Number(value);
+  return Number.isNaN(minutes) || minutes > 0;
 }
 
 // The packages field became optional in pnpm 10.5.0.
@@ -495,7 +497,7 @@ export function rewritePnpmWorkspaceYaml(
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
     // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (doc.has('minimumReleaseAge')) {
+    if (pnpmMinimumReleaseAgeEnabled(doc.get('minimumReleaseAge'))) {
       const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
       if (existingExclude && !isSeq(existingExclude)) {
         throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
@@ -508,18 +510,6 @@ export function rewritePnpmWorkspaceYaml(
         }
       }
       doc.setIn(['minimumReleaseAgeExclude'], minimumReleaseAgeExclude);
-    }
-
-    if (doc.get('trustPolicy') === 'no-downgrade') {
-      const node = doc.get('trustPolicyExclude');
-      if (node !== undefined && node !== null && !isSeq(node)) {
-        throw new Error('pnpm-workspace.yaml: trustPolicyExclude must be a sequence');
-      }
-      const excludes = node ?? new YAMLSeq<Scalar<string>>();
-      if (!hasTsrsTrustPolicyException(excludes.toJSON())) {
-        excludes.add(scalarString(PNPM_TSRS_TRUST_POLICY_EXCLUDE));
-        doc.set('trustPolicyExclude', excludes);
-      }
     }
   });
 }
@@ -742,6 +732,37 @@ export function setDirectViteEdge(
     delete target[key];
   }
   Object.assign(target, Object.fromEntries(entries));
+}
+
+export function ensurePnpmVitestVitePeer(
+  pkg: DependencyBag,
+  packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
+  supportCatalog: boolean,
+  catalogDependencyResolver?: CatalogDependencyResolver,
+): void {
+  if (
+    packageManager !== PackageManager.pnpm ||
+    !VITEST_IS_MANAGED_OVERRIDE ||
+    !VITE_PLUS_OVERRIDE_PACKAGES.vite ||
+    findDeclaredSpec(pkg, 'vite') !== undefined
+  ) {
+    return;
+  }
+  const installsVitest = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+    (deps) => deps?.vitest !== undefined,
+  );
+  if (!installsVitest) {
+    return;
+  }
+
+  // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
+  // devEngines can specify a range. Skip the workaround only if every version has the fix.
+  const range = packageManagerVersion && tryParseRange(packageManagerVersion);
+  if (range && isRangeSubset(range, '>=11.18.0')) {
+    return;
+  }
+  setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
 }
 
 // A peer declaration does not install Vitest and therefore must not keep a
@@ -1345,14 +1366,11 @@ export function rewriteRootWorkspacePackageJson(
   // rewrite package.json — `projectPath` IS the workspace root here, so
   // `workspaceContext.rootDir` matches it; sanitizer resolves
   // sibling-package paths against `projectPath`.
-  rewriteMonorepoProject(
-    projectPath,
-    packageManager,
+  rewriteMonorepoProject(projectPath, packageManager, {
+    packageManagerVersion: pnpmVersion,
     skipStagedMigration,
-    undefined,
-    undefined,
     catalogDependencyResolver,
-    packages
+    workspaceContext: packages
       ? {
           rootDir: projectPath,
           packages,
@@ -1360,9 +1378,9 @@ export function rewriteRootWorkspacePackageJson(
           retainedImportDependencies,
         }
       : undefined,
-    true,
+    deferLazyPluginWrapping: true,
     supportCatalog,
-  );
+  });
 }
 
 export function readPnpmWorkspaceCatalogDependencyResolver(
@@ -1394,13 +1412,12 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml configures `minimumReleaseAge` but its
+// True when pnpm-workspace.yaml enables the `minimumReleaseAge` gate but its
 // `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
 // `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
 // otherwise-current workspace is not reported "already using Vite+" while the
-// freshly pinned versions would still be quarantined by the age gate. Gated on
-// `minimumReleaseAge` being present, mirroring the writer (no gate -> nothing to
-// exempt).
+// freshly pinned versions would still be quarantined by the age gate. Uses the
+// same gate check as the writer.
 export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: string): boolean {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
@@ -1410,31 +1427,13 @@ export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: str
     minimumReleaseAge?: unknown;
     minimumReleaseAgeExclude?: Array<string>;
   } | null;
-  if (!doc || doc.minimumReleaseAge === undefined) {
+  if (!doc || !pnpmMinimumReleaseAgeEnabled(doc.minimumReleaseAge)) {
     return false;
   }
   const existing = new Set(
     Array.isArray(doc.minimumReleaseAgeExclude) ? doc.minimumReleaseAgeExclude : [],
   );
   return PNPM_MINIMUM_RELEASE_AGE_EXCLUDES.some((exclude) => !existing.has(exclude));
-}
-
-// Reconcile the exception even when the project already uses Vite+ and its
-// other migration settings are current. Mirror the writer's policy gate.
-export function pnpmWorkspaceTsrsTrustPolicyExceptionPending(projectPath: string): boolean {
-  const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
-  if (!fs.existsSync(workspacePath)) {
-    return false;
-  }
-  const doc = readYamlFile(workspacePath) as {
-    trustPolicy?: unknown;
-    trustPolicyExclude?: unknown;
-  } | null;
-  if (doc?.trustPolicy !== 'no-downgrade') {
-    return false;
-  }
-  const excludes = Array.isArray(doc.trustPolicyExclude) ? doc.trustPolicyExclude : [];
-  return !hasTsrsTrustPolicyException(excludes);
 }
 
 // Write one pnpm-workspace.yaml `peerDependencyRules` field, or delete it when

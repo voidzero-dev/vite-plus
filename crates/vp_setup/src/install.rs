@@ -83,7 +83,7 @@ pub async fn extract_platform_package(
                 && relative == Path::new(lockfile::INSTALL_LOCKFILE)
                 && entry.header().entry_type().is_file()
             {
-                lockfile::write_atomic(
+                vp_shared::replace_file_durably(
                     &bin_dir_clone.join(lockfile::INSTALL_LOCKFILE),
                     &mut entry,
                 )?;
@@ -286,6 +286,8 @@ pub async fn write_upgrade_log(
 pub enum NodeVersion<'a> {
     /// Reuse a CI-selected runtime when it supports the pinned pnpm.
     Preferred(&'a str),
+    /// Use a system Node.js compatible with this CLI if it also supports the pinned pnpm.
+    PreferSystem { binary: AbsolutePathBuf, version: String },
     /// Use the target release's exact runtime or fail before activation.
     Required(&'a str),
     /// Use the system `node` and `pnpm` that [`system_install_tools`] checked.
@@ -389,7 +391,7 @@ fn system_tool(
     ))
 }
 
-/// Install production dependencies with a compatible managed Node.js and pinned pnpm.
+/// Install production dependencies with a compatible Node.js and pinned pnpm.
 ///
 /// Spawns: `node <managed-pnpm>/bin/pnpm.cjs install --ignore-workspace`
 /// with `CI=true`. With [`NodeVersion::System`], which `VP_ENV_FORBIDDEN=1`
@@ -527,6 +529,14 @@ async fn prepare_install_runtime(
         Error::Setup(format!("Failed to read pnpm's Node.js requirement: {error}").into())
     })?;
     let node_version = match node_version {
+        Some(NodeVersion::PreferSystem { binary, version })
+            if supports_pnpm_node(&package, &version) =>
+        {
+            return Ok((
+                vp_js_runtime::JsRuntime::from_system(JsRuntimeType::Node, binary),
+                pnpm_entry,
+            ));
+        }
         Some(NodeVersion::Required(version)) => {
             if !supports_pnpm_node(&package, version) {
                 return Err(Error::Setup(
@@ -873,7 +883,9 @@ pub async fn discard_failed_version_dir(version_dir: &AbsolutePath, created: boo
 
 /// Clean up old version directories, keeping at most `max_keep` versions.
 ///
-/// Sorts by creation time (newest first, matching install.sh behavior) and removes
+/// Only directories holding the wrapper `package.json` for their own version are
+/// considered, because a shared data root can contain other tools' semver-named
+/// directories. Sorts by creation time (newest first, matching install.sh behavior) and removes
 /// the oldest beyond the limit. Protected versions are never removed, even if they
 /// fall outside the keep limit (e.g., the active version after a downgrade).
 pub async fn cleanup_old_versions(
@@ -891,7 +903,9 @@ pub async fn cleanup_old_versions(
         // Only consider entries that parse as semver. Forced-reinstall dirs use
         // semver build metadata (see `forced_reinstall_dir_name`), so they pass
         // this filter and get garbage-collected like any other version dir.
-        if js_semver::Version::parse(&name_str).is_ok() {
+        if js_semver::Version::parse(&name_str).is_ok()
+            && has_wrapper_for_version(&entry.path(), &name_str).await
+        {
             let metadata = entry.metadata().await?;
             // Use creation time (birth time), fallback to modified time
             let time = metadata.created().unwrap_or_else(|_| {
@@ -912,6 +926,21 @@ pub async fn cleanup_old_versions(
     }
 
     Ok(())
+}
+
+/// Whether `dir` holds the wrapper written by [`generate_wrapper_package_json`]
+/// for the version that `dir_name` names. Every installer has written it.
+async fn has_wrapper_for_version(dir: &Path, dir_name: &str) -> bool {
+    let Ok(content) = tokio::fs::read(dir.join("package.json")).await else {
+        return false;
+    };
+    let Ok(wrapper) = serde_json::from_slice::<serde_json::Value>(&content) else {
+        return false;
+    };
+    wrapper["name"] == "vp-global"
+        && wrapper["dependencies"]["vite-plus"]
+            .as_str()
+            .is_some_and(|version| is_install_dir_for_version(dir_name, version))
 }
 
 /// Select the version directories that [`cleanup_old_versions`] removes.
@@ -1119,7 +1148,20 @@ mod tests {
                 assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 index.assert_calls(0);
 
+                let system_node = env.dirs.data.join("system-node");
+                let prefer_system = || NodeVersion::PreferSystem {
+                    binary: system_node.clone(),
+                    version: "22.23.1".into(),
+                };
+                let (runtime, entry) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.get_binary_path(), system_node);
+                assert_eq!(entry, pnpm.join("bin/pnpm.cjs"));
+
                 tokio::fs::write(manifest, r#"{"engines":{"node":">=24"}}"#).await.unwrap();
+                let (runtime, _) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 let (runtime, _) =
                     prepare_install_runtime(Some(NodeVersion::Preferred("22.23.1")), None)
                         .await
@@ -1372,14 +1414,32 @@ mod tests {
 
         // Keeping no versions makes the outcome independent of creation order.
         let forced = "0.1.23+force.123.456";
-        for name in [forced, "0.1.24", "0.1.25", "current"] {
+        for (name, version) in [(forced, "0.1.23"), ("0.1.24", "0.1.24"), ("0.1.25", "0.1.25")] {
+            let dir = install_dir.join(name);
+            tokio::fs::create_dir(&dir).await.unwrap();
+            generate_wrapper_package_json(&dir, version).await.unwrap();
+        }
+        tokio::fs::create_dir(install_dir.join("current")).await.unwrap();
+        // A shared data root can hold other tools' semver-named directories.
+        let foreign = ["1.0.0", "1.1.0", "1.2.0", "1.3.0"];
+        for name in foreign {
             tokio::fs::create_dir(install_dir.join(name)).await.unwrap();
         }
+        tokio::fs::write(install_dir.join("1.1.0/package.json"), "{}").await.unwrap();
+        tokio::fs::write(install_dir.join("1.2.0/package.json"), "not json").await.unwrap();
+        // A wrapper for another version does not identify this directory.
+        generate_wrapper_package_json(&install_dir.join("1.3.0"), "0.1.24").await.unwrap();
 
         cleanup_old_versions(&install_dir, 0, &["0.1.25"]).await.unwrap();
 
         assert!(!tokio::fs::try_exists(install_dir.join(forced)).await.unwrap());
         assert!(!tokio::fs::try_exists(install_dir.join("0.1.24")).await.unwrap());
+        for name in foreign {
+            assert!(
+                tokio::fs::try_exists(install_dir.join(name)).await.unwrap(),
+                "{name} is not a Vite+ installation and must survive cleanup"
+            );
+        }
         assert!(
             tokio::fs::try_exists(install_dir.join("0.1.25")).await.unwrap(),
             "protected version must survive cleanup"

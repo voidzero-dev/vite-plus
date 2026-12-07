@@ -120,6 +120,34 @@ pub fn download_timeout() -> Duration {
     }
 }
 
+/// A URL whose username and password were replaced with `***`.
+///
+/// Error fields that show a mirror or registry URL take this type, so they
+/// cannot hold a URL that skipped [`RedactedUrl::new`].
+#[derive(Debug)]
+pub struct RedactedUrl(Str);
+
+impl RedactedUrl {
+    #[must_use]
+    pub fn new(url: &str) -> Self {
+        match reqwest::Url::parse(url) {
+            Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+                // These only fail for URLs without a host, which cannot carry credentials.
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(None);
+                Self(parsed.as_str().into())
+            }
+            _ => Self(url.into()),
+        }
+    }
+}
+
+impl std::fmt::Display for RedactedUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Vite+ version reported in the `User-Agent` header.
 static USER_AGENT_VERSION: OnceLock<&'static str> = OnceLock::new();
 
@@ -324,6 +352,22 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[test]
+    fn redacts_url_credentials() {
+        assert_eq!(
+            RedactedUrl::new("https://user:secret@mirror.example/node/index.json").to_string(),
+            "https://***@mirror.example/node/index.json"
+        );
+        assert_eq!(
+            RedactedUrl::new("https://token@mirror.example/node").to_string(),
+            "https://***@mirror.example/node"
+        );
+        assert_eq!(
+            RedactedUrl::new("https://mirror.example/node").to_string(),
+            "https://mirror.example/node"
+        );
+    }
 
     /// Valid PEM, invalid DER: `from_pem_bundle` accepts it, `build` rejects
     /// it. Portable way into the build-failure branch, unlike an empty trust

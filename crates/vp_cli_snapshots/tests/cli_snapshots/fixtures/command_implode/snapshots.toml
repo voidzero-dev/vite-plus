@@ -80,3 +80,63 @@ name = "implode_legacy_upgrade_split"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [["node", "legacy-upgrade.mjs", "--split"]]
+
+[[case]]
+name = "implode_interactive_branch_bash"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["bash"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.bashrc", "if [[ $- == *i* ]]; then\n  export EDITOR=vim\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.bashrc"],
+  { argv = ["bash", "--norc", "-i", "-c", ". \"$HOME/.bashrc\"; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_interactive_branch_zsh"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["zsh"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.zshrc", "if [[ -o interactive ]]; then\n  export EDITOR=vim\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.zshrc"],
+  { argv = ["zsh", "-f", "-i", "-c", ". \"$HOME/.zshrc\"; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_interactive_branch_fish"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["fish"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.config/fish/config.fish", "if status is-interactive\n  set -gx EDITOR vim\n  source \"$HOME/.vite-plus/env.fish\"\nend\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.config/fish/config.fish"],
+  { argv = ["fish", "--no-config", "-i", "-c", "source ~/.config/fish/config.fish; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_zsh_empty_interactive_branch"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["zsh"]
+comment = "Zsh accepts an empty branch, so cleanup removes the only source line of an interactive branch."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.zshenv", "if [[ -o interactive ]]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.zshenv"],
+  { argv = ["zsh", "-f", "-i", "-c", ". \"$HOME/.zshenv\"; print ok"], comment = "An interactive shell without system startup files loads the profile without errors" },
+]

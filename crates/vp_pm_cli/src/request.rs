@@ -173,7 +173,7 @@ impl HttpClient {
         url: &str,
         progress: Option<&ProgressBar>,
     ) -> Result<Vec<u8>, Error> {
-        tracing::debug!("Fetching bytes from: {}", url);
+        tracing::debug!("Fetching bytes from: {}", vp_shared::RedactedUrl::new(url));
 
         let client = vp_shared::shared_http_client()?;
 
@@ -250,7 +250,11 @@ impl HttpClient {
         url: &str,
         accept: Option<&str>,
     ) -> Result<T, Error> {
-        tracing::debug!("Fetching JSON from: {} (accept: {:?})", url, accept);
+        tracing::debug!(
+            "Fetching JSON from: {} (accept: {:?})",
+            vp_shared::RedactedUrl::new(url),
+            accept
+        );
 
         let client = self.request_client()?;
         (|| async {
@@ -292,7 +296,7 @@ impl HttpClient {
         message: Option<&str>,
     ) -> Result<(), Error> {
         let target_path = target_path.as_ref();
-        tracing::debug!("Downloading {} to {:?}", url, target_path);
+        tracing::debug!("Downloading {} to {:?}", vp_shared::RedactedUrl::new(url), target_path);
 
         let client = self.request_client()?;
 
@@ -526,7 +530,11 @@ pub(crate) async fn download_and_extract_tgz(
     }
 
     let target_dir = target_dir.as_ref().to_path_buf();
-    tracing::debug!("Start download and extract {} to {:?}", download.url, target_dir);
+    tracing::debug!(
+        "Start download and extract {} to {:?}",
+        vp_shared::RedactedUrl::new(&download.url),
+        target_dir
+    );
 
     // This is the single retry layer for the whole download → verify → extract
     // pipeline: each attempt does one download (no nested retry — see

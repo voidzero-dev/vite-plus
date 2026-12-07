@@ -26,6 +26,35 @@ base: InputBase, };
 
 export type InputBase = "package" | "workspace";
 
+export type RemoteCacheConfig = {
+/**
+ * Optional HTTP or HTTPS namespace endpoint. Overridden by
+ * `VP_REMOTE_CACHE_URL`; can be omitted when the endpoint is supplied via
+ * `VP_REMOTE_CACHE_URL` (for example, when configuring only `headers`).
+ *
+ * In a GitHub Actions job with `permissions: id-token: write`, uploads
+ * authenticate with a GitHub Actions OIDC token whose audience is the
+ * endpoint without a trailing slash.
+ */
+url?: string,
+/**
+ * Custom HTTP headers sent on every remote cache request (`fetch`,
+ * `download`, and `store`) to whichever remote cache endpoint is active
+ * (including values configured in `vite.config.*` when the endpoint is
+ * overridden via `VP_REMOTE_CACHE_URL`), never on GitHub Actions OIDC
+ * token requests.
+ *
+ * Empty string values are preserved as valid HTTP header values (to omit a
+ * header when an env var is unset in `vite.config.*`, omit the key or set
+ * it to `undefined`).
+ * Overridden per header by `VP_REMOTE_CACHE_HEADER_<NAME>` env vars
+ * (because `_` maps to `-` in env var suffixes, configured headers
+ * containing literal `_` cannot be overridden via env).
+ * Setting an `Authorization` header suppresses automatic GitHub Actions
+ * OIDC.
+ */
+headers?: { [key in string]: string | undefined }, };
+
 export type Task = {
 /**
  * Command to run, or an array of commands to run in order.
@@ -87,7 +116,18 @@ input?: Array<string | GlobWithBase | AutoTracking>,
  * - `{auto: true}` enables automatic output tracking
  * - Negative patterns (e.g. `"!dist/cache/**"`) exclude matched files
  */
-output?: Array<string | GlobWithBase | AutoTracking>, };
+output?: Array<string | GlobWithBase | AutoTracking>,
+/**
+ * Whether this task can use the remote cache. Defaults to `true`.
+ *
+ * The remote cache is used only when these also hold:
+ * - Caching isn't turned off by `--no-cache` or the workspace root's `cache` setting.
+ * - An endpoint is set with `cache.remote.url` in the workspace root config or with
+ *   `VP_REMOTE_CACHE_URL`.
+ * - Remote access isn't set to `off` with `--remote-cache` or `VP_REMOTE_CACHE`. It
+ *   defaults to `read`, which downloads cached results without uploading new ones.
+ */
+remote?: boolean, };
 
 export type TaskDefinition = Task | Command;
 
@@ -111,7 +151,11 @@ scripts?: boolean,
  *
  * Default: `true`
  */
-tasks?: boolean, };
+tasks?: boolean,
+/**
+ * Remote cache shared by tasks in the workspace.
+ */
+remote?: RemoteCacheConfig, };
 
 export type UserPackageDependency = {
 /**

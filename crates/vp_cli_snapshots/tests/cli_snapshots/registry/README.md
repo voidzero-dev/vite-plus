@@ -7,7 +7,7 @@ the original published bytes, with their original integrity hashes. Only
 Metadata omits unused versions, their timestamps, and tags that refer to them.
 No package-manager or toolchain implementation is mocked.
 
-`packages/` contains two dependency-free CLI packages authored for the tests.
+`packages/` contains dependency-free packages authored for the tests.
 `vp-test-echo` prints arguments or standard input; `vp-test-upper` converts
 standard input to uppercase. They replace unrelated public CLI dependencies in
 the `dlx`, `vpx`, global binary lookup, and native pnpm shim cases. Package
@@ -15,6 +15,8 @@ managers still download, install, and execute real tarballs. The multiple-packag
 case runs both binaries through a pipe.
 The echo package also exposes an alias to preserve coverage for packages with
 multiple binaries. CommonJS entry points work with Yarn PnP without an ESM loader.
+`vp-test-classic-ts` has no executable. Its `typescript` peer range ends below 7, so it
+stands in for a tool such as knip in the native-preview migration cases.
 
 Regenerate `local/tarballs/` and `local/manifest.json` after editing their source:
 

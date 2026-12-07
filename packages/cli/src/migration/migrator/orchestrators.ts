@@ -11,7 +11,7 @@ import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
-  collectBrowserCatalogAdditions,
+  collectCatalogAdditions,
   collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
   collectRetainedImportDependencies,
@@ -112,7 +112,7 @@ export function rewriteStandaloneProject(
     workspaceInfo.packages,
   );
   // Source-tree scan signals are computed once here and reused below (and inside
-  // projectUsesVitestDirectly / collectBrowserCatalogAdditions) so the source tree
+  // projectUsesVitestDirectly / collectCatalogAdditions) so the source tree
   // is traversed once each instead of repeatedly. They do not depend on
   // package.json contents and no scanned source files are mutated before they
   // are consumed, so the values match the previous lazy per-call scans exactly.
@@ -126,7 +126,7 @@ export function rewriteStandaloneProject(
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath);
-  const browserCatalogAdditions = collectBrowserCatalogAdditions(
+  const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
     retainedImportDependencies.browser,
@@ -263,20 +263,18 @@ export function rewriteStandaloneProject(
       }
     }
 
-    extractedStagedConfig = rewritePackageJson(
-      pkg,
-      packageManager,
-      supportCatalog,
+    extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
+      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
       catalogDependencyResolver,
-      browserMode,
+      vitestBrowserMode: browserMode,
       providerSourceModes,
-      usesVitest,
+      usesVitestDirectly: usesVitest,
       retainedVitestModule,
       requiredVitestPeer,
-      browserCatalogAdditions,
-      retainedImportDependencies.browser.get(projectPath),
-    );
+      catalogAdditions,
+      retainedBrowserPackages: retainedImportDependencies.browser.get(projectPath),
+    });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
     // direct dependency/devDependency, so a project that declares vite-plus in
@@ -316,7 +314,7 @@ export function rewriteStandaloneProject(
       usesVitest,
       vitestEcosystemPackages,
       usePnpmWorkspaceYaml,
-      browserCatalogAdditions,
+      catalogAdditions,
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
     );
@@ -343,7 +341,7 @@ export function rewriteStandaloneProject(
       projectPath,
       usesVitest,
       vitestEcosystemPackages,
-      browserCatalogAdditions,
+      catalogAdditions,
       supportCatalog,
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
@@ -430,7 +428,7 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
   );
-  const browserCatalogAdditions = collectBrowserCatalogAdditions(
+  const catalogAdditions = collectCatalogAdditions(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
     retainedImportDependencies.browser,
@@ -454,7 +452,7 @@ export function rewriteMonorepo(
       workspaceInfo.rootDir,
       workspaceUsesVitest,
       vitestEcosystemPackages,
-      browserCatalogAdditions,
+      catalogAdditions,
       supportCatalog,
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
@@ -481,7 +479,7 @@ export function rewriteMonorepo(
       workspaceUsesVitest,
       vitestEcosystemPackages,
       usePnpmWorkspaceSettings,
-      browserCatalogAdditions,
+      catalogAdditions,
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
     );
@@ -499,7 +497,7 @@ export function rewriteMonorepo(
       vitestEcosystemPackages,
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
-      browserCatalogAdditions,
+      catalogAdditions,
     );
   }
   // (mergeViteConfigFiles below will sanitize the merged lint config
@@ -517,14 +515,17 @@ export function rewriteMonorepo(
     rewriteMonorepoProject(
       path.join(workspaceInfo.rootDir, pkg.path),
       workspaceInfo.packageManager,
-      skipStagedMigration,
-      silent,
-      report,
-      catalogDependencyResolver,
-      workspaceContext,
-      true,
-      supportCatalog,
-      browserCatalogAdditions,
+      {
+        packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+        skipStagedMigration,
+        silent,
+        report,
+        catalogDependencyResolver,
+        workspaceContext,
+        deferLazyPluginWrapping: true,
+        supportCatalog,
+        catalogAdditions,
+      },
     );
   }
 
@@ -562,35 +563,39 @@ export function rewriteMonorepo(
   reportPeerDependencyRuleRemoval();
 }
 
-/**
- * Rewrite monorepo project to add vite-plus dependencies
- * @param projectPath - The path to the project
- * @param workspaceContext - Full workspace info, used so the lint-config
- *   sanitizer can see hoisted deps living elsewhere in the workspace,
- *   not just this sub-package's own `package.json`. `rootDir` is the
- *   workspace root (paths in `packages` are relative to it); `packages`
- *   is the workspace package list.
- */
-export function rewriteMonorepoProject(
-  projectPath: string,
-  packageManager: PackageManager,
-  skipStagedMigration?: boolean,
-  silent = false,
-  report?: MigrationReport,
-  catalogDependencyResolver?: CatalogDependencyResolver,
+interface MonorepoProjectOptions {
+  packageManagerVersion?: string;
+  skipStagedMigration?: boolean;
+  silent?: boolean;
+  report?: MigrationReport;
+  catalogDependencyResolver?: CatalogDependencyResolver;
+  // The lint-config sanitizer resolves hoisted dependencies across these packages.
   workspaceContext?: {
     rootDir: string;
     packages: Array<WorkspacePackage>;
     oxlintConfigs?: PreparedOxlintConfigs;
     retainedImportDependencies?: RetainedImportDependencies;
-  },
-  deferLazyPluginWrapping = false,
-  // Whether this workspace's edges use catalog references. Yarn catalogs require
-  // Yarn >= 4.10.0; pnpm/bun monorepos always manage a catalog. Defaults to true
-  // so the `vp create` callers (always a catalog-capable bundled PM) are covered.
-  supportCatalog = true,
-  // An installed provider references the shared catalog entry added for a sibling.
-  browserCatalogAdditions: ReadonlySet<string> = new Set(),
+  };
+  deferLazyPluginWrapping?: boolean;
+  supportCatalog?: boolean;
+  catalogAdditions?: ReadonlySet<string>;
+}
+
+/** Rewrite a workspace package to use Vite+. */
+export function rewriteMonorepoProject(
+  projectPath: string,
+  packageManager: PackageManager,
+  {
+    packageManagerVersion,
+    skipStagedMigration,
+    silent = false,
+    report,
+    catalogDependencyResolver,
+    workspaceContext,
+    deferLazyPluginWrapping = false,
+    supportCatalog = true,
+    catalogAdditions = new Set(),
+  }: MonorepoProjectOptions = {},
 ): void {
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
   rewriteTsconfigTypes(projectPath, silent, report);
@@ -638,23 +643,22 @@ export function rewriteMonorepoProject(
       workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
       sourceTreeReferencesRetainedVitestModule(projectPath);
     // rewrite scripts in package.json
-    extractedStagedConfig = rewritePackageJson(
-      pkg,
-      packageManager,
-      supportCatalog,
+    extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
+      packageManagerVersion,
       skipStagedMigration,
       catalogDependencyResolver,
-      browserMode,
-      collectProviderSourceModes(projectPath),
-      projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
+      vitestBrowserMode: browserMode,
+      providerSourceModes: collectProviderSourceModes(projectPath),
+      usesVitestDirectly: projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
         browserMode,
         retainedModule: retainedVitestModule,
       }),
       retainedVitestModule,
       requiredVitestPeer,
-      browserCatalogAdditions,
-      workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
-    );
+      catalogAdditions,
+      retainedBrowserPackages:
+        workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
+    });
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own
     // `installConfig.hoistingLimits`), dedupe the bundled `vitest` family to the

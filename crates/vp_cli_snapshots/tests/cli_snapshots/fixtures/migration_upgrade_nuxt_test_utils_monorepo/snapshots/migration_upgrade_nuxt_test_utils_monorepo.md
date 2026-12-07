@@ -27,6 +27,7 @@ affected workspace keeps direct Vitest
   "private": true,
   "devDependencies": {
     "@nuxt/test-utils": "file:../../.fixture/nuxt-test-utils",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

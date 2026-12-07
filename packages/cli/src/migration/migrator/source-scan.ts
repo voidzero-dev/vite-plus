@@ -1,9 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { findRetainedVitestPackages } from '../../../binding/index.js';
+import {
+  findRetainedVitestPackages,
+  GitignoreMatcher,
+  isDirectoryGitignored,
+} from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
+import { findGitRoot } from '../../utils/git.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -227,6 +232,34 @@ const VITEST_SCAN_SKIP_DIRS = new Set([
 ]);
 
 /**
+ * Match the `.gitignore` rules that apply under `directory`, rooted at the Git root
+ * so that a workspace package inherits the repository's rules. Returns undefined
+ * when the rules ignore `directory` itself: a workspace can include an ignored
+ * package explicitly, and then all of its files count.
+ */
+export function createGitignoreMatcher(directory: string): GitignoreMatcher | undefined {
+  const ignoreRoot = findGitRoot(directory) ?? directory;
+  return isDirectoryGitignored(ignoreRoot, directory)
+    ? undefined
+    : new GitignoreMatcher(ignoreRoot);
+}
+
+/** Return the child directories of `dir` that a scan enters. */
+export function scannedChildDirectories(
+  dir: string,
+  entries: ReadonlyArray<fs.Dirent>,
+  skipDirs: ReadonlySet<string>,
+  gitignore: GitignoreMatcher | undefined,
+): Set<string> {
+  const names = entries.flatMap((entry) =>
+    entry.isDirectory() && !skipDirs.has(entry.name) ? [entry.name] : [],
+  );
+  return new Set(
+    gitignore && names.length > 0 ? gitignore.unignoredChildDirectories(dir, names) : names,
+  );
+}
+
+/**
  * Detect whether a package uses vitest's browser mode.
  *
  * Upstream `@vitest/browser` injects `optimizeDeps.include` entries of the form
@@ -264,10 +297,13 @@ export function sourceTreeMatches(
     includeExtensionless?: boolean;
     matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
     skipDirs?: ReadonlySet<string>;
+    /** Skip directories that `.gitignore` files exclude. */
+    skipGitignoredDirs?: boolean;
   } = {},
 ): boolean {
   const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
   const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
+  const gitignore = options.skipGitignoredDirs ? createGitignoreMatcher(projectPath) : undefined;
   function scanDir(dir: string, isRoot: boolean): boolean {
     let entries: Array<fs.Dirent>;
     try {
@@ -284,13 +320,11 @@ export function sourceTreeMatches(
     ) {
       return false;
     }
+    const directories = scannedChildDirectories(dir, entries, skipDirs, gitignore);
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) {
-          continue;
-        }
-        if (scanDir(entryPath, false)) {
+        if (directories.has(entry.name) && scanDir(entryPath, false)) {
           return true;
         }
       } else if (

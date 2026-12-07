@@ -1,0 +1,24 @@
+[[case]]
+name = "migration_pack_native_preview_function_config"
+vp = "global"
+local-registry = true
+comment = "Migrate a library that used native-preview for declarations next to a member whose config function declares a variable before its return. The member builds no declarations, so it must not keep the shared compiler on the preview."
+steps = [
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["node", "-e", "require('node:assert/strict').equal(require('./package.json').devDependencies['@typescript/native-preview'], undefined)"], snapshot = false },
+  ["vp", "pack"],
+  ["vpt", "print-file", "dist/index.d.mts"],
+]
+
+[[case]]
+name = "migration_pack_native_preview_shared_review"
+vp = "global"
+local-registry = true
+comment = "A member config with a dynamic declaration generator needs review, so migration keeps the shared compiler. It also names the root config that loads the same compiler."
+steps = [
+  { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "export default { pack: { dts: { generator: process.env.DTS_GENERATOR } } };\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+]

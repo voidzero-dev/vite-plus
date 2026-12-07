@@ -1,7 +1,11 @@
+mod native_preview;
 use std::{ops::Range, path::Path};
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
+pub use native_preview::{
+    classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
+};
 
 use crate::vite_config::{
     is_direct_recognized_config_object, pair_key_matches, rewrite_pack_dts_generators,
@@ -416,7 +420,7 @@ fn is_static_external<D: Doc>(value: &Node<'_, D>) -> bool {
 
 /// Follow a local const binding without replacing the reference or evaluating
 /// its initializer. Stop at shadowing bindings and unsupported lexical scopes.
-fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
+pub(crate) fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
     let name = reference.text();
     let mentions_name = |pattern: &Node<'_, D>| pattern.dfs().any(|node| node.text() == name);
     for scope in reference.ancestors() {

@@ -18,7 +18,7 @@
  * Native binding is built first because TypeScript may depend on generated binding types.
  */
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -31,6 +31,7 @@ import { z } from 'zod';
 
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import corePkg from '../core/package.json' with { type: 'json' };
+import { writeTestCompletionMetadata } from './build/completion-metadata.ts';
 import { VITEST_VERSION } from './src/utils/constants.ts';
 import { errorMessage } from './src/utils/error.ts';
 import type { JsonObject, JsonValue } from './src/utils/json-value.ts';
@@ -182,6 +183,7 @@ if (!skipTs) {
   await syncCorePackageExports();
   await syncTestPackageExports();
   await syncToolchainExports();
+  await writeTestCompletionMetadata(projectDir, VITEST_VERSION);
 }
 await copyBundledDocs();
 await syncReadmeFromRoot();
@@ -238,7 +240,8 @@ async function buildNapiBinding() {
 }
 
 function buildWithTsdown() {
-  execSync('npx tsdown', {
+  const tsdown = createRequire(import.meta.url).resolve('tsdown/run');
+  execFileSync(process.execPath, [tsdown], {
     cwd: projectDir,
     stdio: 'inherit',
   });

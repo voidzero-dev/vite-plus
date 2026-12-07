@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   findTsconfigFiles,
   hasTypesToRewriteInTsconfig,
+  includePatternCoversDotFiles,
   removeDeprecatedTsconfigFalseOption,
+  widenTsconfigInclude,
   rewriteTypesInTsconfig,
 } from '../tsconfig.ts';
 
@@ -297,6 +299,24 @@ describe('rewriteTypesInTsconfig', () => {
     expect(rewriteTypesInTsconfig(filePath)).toBe(false);
   });
 
+  it('keeps tsdown/client and migrates other entries when tsdown is kept', () => {
+    const filePath = path.join(tmpDir, 'tsconfig.json');
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        compilerOptions: { types: ['tsdown/client', 'vite-plus/test/coverage'] },
+      }),
+    );
+    expect(hasTypesToRewriteInTsconfig(filePath, true)).toBe(true);
+    expect(rewriteTypesInTsconfig(filePath, true)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).compilerOptions.types).toEqual([
+      'tsdown/client',
+      'vite-plus/test/node',
+    ]);
+    expect(hasTypesToRewriteInTsconfig(filePath, true)).toBe(false);
+    expect(rewriteTypesInTsconfig(filePath, true)).toBe(false);
+  });
+
   it('preserves vite/client (issue #2004: vite refs stay outside config files)', () => {
     const filePath = path.join(tmpDir, 'tsconfig.json');
     const original = `{
@@ -374,4 +394,171 @@ describe('removeDeprecatedTsconfigFalseOption — combined removal', () => {
       }"
     `);
   });
+});
+
+describe('widenTsconfigInclude', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsconfig-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function readTsconfig() {
+    return fs.readFileSync(path.join(tmpDir, 'tsconfig.json'), 'utf8');
+  }
+
+  it('removes the include list and keeps comments', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  "compilerOptions": {
+    /* Linting */
+    "noUnusedLocals": true
+  },
+  "include": ["src"]
+}
+`,
+    );
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(true);
+    expect(readTsconfig()).toMatchInlineSnapshot(`
+      "{
+        "compilerOptions": {
+          /* Linting */
+          "noUnusedLocals": true
+        }
+      }
+      "
+    `);
+  });
+
+  it('keeps a tsconfig with project references', () => {
+    const tsconfig = '{ "include": ["src"], "references": [{ "path": "./tsconfig.node.json" }] }';
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(false);
+    expect(readTsconfig()).toBe(tsconfig);
+  });
+
+  it('keeps a tsconfig with files', () => {
+    const tsconfig = '{ "include": ["src"], "files": ["env.d.ts"] }';
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(false);
+    expect(readTsconfig()).toBe(tsconfig);
+  });
+
+  it('removes an include list with several entries for visible paths', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  "compilerOptions": { "strict": true },
+  "include": ["src", "tests/**/*", "./scripts", "**/*"]
+}
+`,
+    );
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(true);
+    expect(readTsconfig()).toMatchInlineSnapshot(`
+      "{
+        "compilerOptions": { "strict": true }
+      }
+      "
+    `);
+  });
+
+  // React Router includes its generated route types from a hidden directory,
+  // which TypeScript's default `**/*` skips (issue: `href("/typo")` stops erroring).
+  it('keeps React Router route types and replaces visible paths with **/*', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  "include": [
+    // Generated route types
+    ".react-router/types/**/*",
+    "app/**/*"
+  ],
+  "compilerOptions": {
+    "rootDirs": [".", "./.react-router/types"]
+  }
+}
+`,
+    );
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(true);
+    expect(readTsconfig()).toMatchInlineSnapshot(`
+      "{
+        "include": [
+          "**/*",
+          // Generated route types
+          ".react-router/types/**/*"
+        ],
+        "compilerOptions": {
+          "rootDirs": [".", "./.react-router/types"]
+        }
+      }
+      "
+    `);
+    expect(widenTsconfigInclude(tmpDir)).toBe(false);
+  });
+
+  it('keeps every entry for hidden paths next to **/*', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  "include": ["app", "**/.server/**/*", "src", "**/.client/**/*", ".react-router/types/**/*"]
+}
+`,
+    );
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(true);
+    expect(readTsconfig()).toMatchInlineSnapshot(`
+      "{
+        "include": [
+          "**/*",
+          "**/.server/**/*",
+          "**/.client/**/*",
+          ".react-router/types/**/*"
+        ]
+      }
+      "
+    `);
+  });
+
+  it('leaves an include list that already pairs **/* with hidden paths unchanged', () => {
+    const tsconfig = `{
+  "include": ["**/*", ".react-router/types/**/*"]
+}
+`;
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
+
+    expect(widenTsconfigInclude(tmpDir)).toBe(false);
+    expect(readTsconfig()).toBe(tsconfig);
+  });
+});
+
+describe('includePatternCoversDotFiles', () => {
+  it.each([
+    '.react-router/types/**/*',
+    './.react-router/types',
+    '**/.server/**/*',
+    '**/.*/**/*',
+    '**/.*',
+    'src/.hidden/**',
+    '.eslintrc.cjs',
+    String.raw`src\.hidden`,
+  ])('%s covers hidden paths', (pattern) => {
+    expect(includePatternCoversDotFiles(pattern)).toBe(true);
+  });
+
+  it.each(['**/*', 'src', './src', '../shared/**/*', 'app/**/*', 'tests', '*.ts', '**/*.d.ts'])(
+    '%s does not cover hidden paths',
+    (pattern) => {
+      expect(includePatternCoversDotFiles(pattern)).toBe(false);
+    },
+  );
 });

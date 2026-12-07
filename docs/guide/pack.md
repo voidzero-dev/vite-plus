@@ -41,6 +41,62 @@ export default defineConfig({
 });
 ```
 
+### Plugins
+
+Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. By default, `vp pack` does not reuse the top-level `plugins` array that `vp dev` and `vp build` use.
+
+```ts [vite.config.ts]
+import SomePlugin from 'some-plugin';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [SomePlugin()],
+  },
+});
+```
+
+::: warning
+Do not use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) for `pack.plugins`. When `vp pack` reads the config, `lazyPlugins` skips its callback and returns an empty array. The build can succeed without applying your plugins.
+:::
+
+::: details When to use a getter
+With the array above, `SomePlugin()` runs whenever a command loads `vite.config.ts`. If it does expensive work during setup, such as scanning files, use a getter to defer that work until something reads `pack.plugins`. This lets commands like `vp lint` load the config without creating the plugin.
+
+```ts [vite.config.ts]
+import SomePlugin from 'some-plugin';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    get plugins() {
+      return [SomePlugin()];
+    },
+  },
+});
+```
+
+The static import still loads with the config. Each read of `pack.plugins` calls `SomePlugin()` again. If you use `mergeConfig` to combine two `pack` blocks, the merge can trigger setup early.
+:::
+
+## Declaration Files
+
+With `dts` enabled, tsdown selects the declaration generator. It uses the project's `typescript`, or Oxc when the tsconfig enables `isolatedDeclarations`.
+
+If `typescript` is not installed, `vp pack` generates declarations with the `tsrs` compiler that Vite+ ships for type-aware linting. This support is experimental. tsrs reads compiler options only from the tsconfig file, so `dts.compilerOptions` and `dts.tsconfigRaw` require `typescript`.
+
+To use tsrs also when the project installs `typescript`, set the generator. `vp pack` then uses the `tsrs` that Vite+ ships and prints the same experimental notice. To use another `tsrs` installation, set `dts.tsrs.moduleUrl`. The experimental warning of the declaration plugin then stays.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    dts: { generator: 'tsrs' },
+  },
+});
+```
+
 ## Standalone Executables
 
 `vp pack` can also build standalone executables through tsdown's experimental [`exe` option](https://tsdown.dev/options/exe#executable).
@@ -67,3 +123,20 @@ See the official [tsdown executable docs](https://tsdown.dev/options/exe#executa
 ## CSS Bundling
 
 `vp pack` can transform and bundle CSS (including CSS Modules and [Lightning CSS](https://lightningcss.dev/) optimizations) for your entry points. This support is bundled into Vite+, so you do not need to install `@tsdown/css` or `lightningcss` separately, it works out of the box.
+
+## Asset Imports
+
+`vp pack` does not handle Vite's asset import queries such as `?raw` and `?url`, so an import like `./icon.svg?raw` fails to build. CSS `?inline` imports work through the bundled CSS support.
+
+To import a file as a string, add [`unplugin-raw`](https://github.com/unplugin/unplugin-raw) to [`pack.plugins`](#plugins):
+
+```ts [vite.config.ts]
+import Raw from 'unplugin-raw/rolldown';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [Raw()],
+  },
+});
+```

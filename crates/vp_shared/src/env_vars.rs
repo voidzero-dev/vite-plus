@@ -11,6 +11,20 @@
 //! excluded — they're well-known and benefit less from constant definitions.
 //! The `XDG_*_HOME` base-directory variables are the exception: they
 //! participate in `VpDirs` path resolution, so they get constants too.
+//!
+//! # Adding a new variable
+//!
+//! `vp run` hides `VP_*` variables from cached tasks unless they are listed in
+//! `vp_untracked_env_vars()` in `packages/cli/binding/src/cli/mod.rs`. When
+//! you add a variable here, decide whether it belongs in that list:
+//!
+//! - **Add it** if a `vp`/`vpx` process spawned inside a task needs the same
+//!   value to behave consistently, such as runtime or layout configuration
+//!   (`VP_HOME`, `VP_NODE_VERSION`). Listed variables are passed through
+//!   without affecting the cache key.
+//! - **Leave it out** if it carries secrets, controls the task runner itself
+//!   (`VP_REMOTE_CACHE*`, `VP_RUN*`), or is a one-shot handoff marker meant only
+//!   for the next process (`VP_RAW_SUBCOMMAND`, `VP_DUMP_DIRS`).
 
 // ── Config: read once at startup via EnvConfig ──────────────────────────
 
