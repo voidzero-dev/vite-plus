@@ -7,8 +7,12 @@ use std::{
 };
 
 use vp_static_config::FieldValue;
-use vt::config::user::{
-    AutoTracking, EnabledCacheConfig, GlobWithBase, InputBase, UserCacheConfig, UserInputEntry,
+use vt::{
+    ScriptCommand,
+    config::user::{
+        AutoTracking, EnabledCacheConfig, GlobWithBase, InputBase, UserCacheConfig, UserInputEntry,
+    },
+    plan_request::SyntheticPlanRequest,
 };
 use vt_casefold::EnvName;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
@@ -292,21 +296,22 @@ impl PackageCli {
         same_file::is_same_file(package_dir, &self.package_dir).unwrap_or(false)
     }
 
-    /// Run `vp` with `args` through this CLI in `cwd`, keeping the built-in's cache
+    /// Run the task's `vp` command through this CLI, keeping the built-in's cache
     /// config.
-    pub(super) fn resolve(
+    pub(super) fn plan(
         &self,
-        args: &[Str],
+        command: &ScriptCommand,
         cache_config: UserCacheConfig,
-        envs: &Arc<EnvMap>,
-        cwd: &AbsolutePath,
-    ) -> ResolvedSubcommand {
+    ) -> SyntheticPlanRequest {
         ResolvedSubcommand {
             program: Arc::clone(&self.node),
-            args: iter::once(self.entry_from(cwd)).chain(args.iter().cloned()).collect(),
+            args: iter::once(self.entry_from(&command.cwd))
+                .chain(command.args.iter().cloned())
+                .collect(),
             cache_config,
-            envs: Arc::clone(envs),
+            envs: Arc::clone(&command.envs),
         }
+        .into_synthetic_plan_request()
     }
 
     /// The CLI entry as Node.js started in `cwd` loads it. Vite Task keys the cache
@@ -642,31 +647,36 @@ pub(super) mod tests {
         package_dir
     }
 
+    /// The Node.js runtime of the resolvers that [`resolver_at`] creates.
+    pub(in crate::cli) const RUNTIME: &str = "node";
+
+    /// A resolver for `workspace`, running from the `vite-plus` at `running`.
+    fn resolver_at(workspace: &AbsolutePath, running: &AbsolutePath) -> SubcommandResolver {
+        let mut options = cli_options(Arc::from(OsStr::new(RUNTIME)));
+        options.vite_plus_package_path = running.as_path().to_str().unwrap().to_owned();
+        SubcommandResolver::new(workspace.to_absolute_path_buf().into()).with_cli_options(options)
+    }
+
     /// A resolver running from the `vite-plus` installed at the root of a new temp dir.
-    pub(in crate::cli) fn resolver_in_workspace(
-        runtime: &Arc<OsStr>,
-    ) -> (tempfile::TempDir, AbsolutePathBuf, SubcommandResolver) {
+    pub(in crate::cli) fn resolver_in_workspace()
+    -> (tempfile::TempDir, AbsolutePathBuf, SubcommandResolver) {
         let temp = tempfile::tempdir().unwrap();
         // Node.js resolution follows links, as on macOS from `/var` to `/private/var`.
         let root = AbsolutePathBuf::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let running = install_vite_plus(&root);
-        let mut options = cli_options(Arc::clone(runtime));
-        options.vite_plus_package_path = running.as_path().to_str().unwrap().to_owned();
-        let resolver = SubcommandResolver::new(root.clone().into()).with_cli_options(options);
+        let resolver = resolver_at(&root, &install_vite_plus(&root));
         (temp, root, resolver)
     }
 
     /// Assert that `package_cli` starts the entry of the package at `package_dir`.
-    fn assert_starts(package_cli: &PackageCli, runtime: &Arc<OsStr>, package_dir: &AbsolutePath) {
-        assert_eq!(&package_cli.node, runtime);
+    fn assert_starts(package_cli: &PackageCli, package_dir: &AbsolutePath) {
+        assert_eq!(package_cli.node.as_ref(), OsStr::new(RUNTIME));
         let entry = package_dir.join("dist").join("bin.js");
         assert!(same_file::is_same_file(package_cli.entry.as_str(), entry).unwrap());
     }
 
     #[test]
     fn package_cli_names_the_installation_a_directory_resolves() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("/runtime/node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let running = root.join("node_modules").join("vite-plus");
         let app = root.join("packages").join("app");
         fs::create_dir_all(app.as_path()).unwrap();
@@ -675,7 +685,7 @@ pub(super) mod tests {
         for dir in [&root, &app] {
             let package_cli = resolver.package_cli(dir).expect("the root has vite-plus");
             assert!(package_cli.is_running());
-            assert_starts(&package_cli, &runtime, &running);
+            assert_starts(&package_cli, &running);
         }
 
         // pnpm installs another instance for the package and hard-links its files to
@@ -685,7 +695,7 @@ pub(super) mod tests {
         fs::hard_link(running.join("package.json"), package_dir.join("package.json")).unwrap();
         let package_cli = resolver.package_cli(&app).expect("the package has its own vite-plus");
         assert!(!package_cli.is_running());
-        assert_starts(&package_cli, &runtime, &package_dir);
+        assert_starts(&package_cli, &package_dir);
         assert!(resolver.package_cli(&root).expect("the root has vite-plus").is_running());
 
         // Without a built entry, the built-in keeps running here.
@@ -703,16 +713,11 @@ pub(super) mod tests {
 
     #[test]
     fn package_cli_starts_an_entry_in_the_workspace_by_a_relative_path() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let app = root.join("packages").join("app");
         fs::create_dir_all(app.as_path()).unwrap();
         let package_cli = resolver.package_cli(&app).expect("the root has vite-plus");
-        let entry_from = |cwd: &AbsolutePath| {
-            let resolved =
-                package_cli.resolve(&[], UserCacheConfig::disabled(), &Arc::default(), cwd);
-            resolved.args[0].as_str().to_owned()
-        };
+        let entry_from = |cwd: &AbsolutePath| package_cli.entry_from(cwd).as_str().to_owned();
         let entry = Path::new("node_modules").join("vite-plus").join("dist").join("bin.js");
         assert_eq!(Path::new(&entry_from(&root)), entry);
         assert_eq!(Path::new(&entry_from(&app)), Path::new("..").join("..").join(&entry));
@@ -730,20 +735,15 @@ pub(super) mod tests {
         let outside = tempfile::tempdir().unwrap();
         let outside = AbsolutePathBuf::new(dunce::canonicalize(outside.path()).unwrap()).unwrap();
         assert_eq!(Path::new(&entry_from(&outside)), root.join(&entry).as_path());
-        let mut options = cli_options(Arc::clone(&runtime));
-        options.vite_plus_package_path =
-            root.join("node_modules").join("vite-plus").as_path().to_str().unwrap().to_owned();
-        let in_app = SubcommandResolver::new(app.clone().into()).with_cli_options(options);
+        let in_app = resolver_at(&app, &root.join("node_modules").join("vite-plus"));
         let package_cli = in_app.package_cli(&app).expect("the root has vite-plus");
-        let resolved = package_cli.resolve(&[], UserCacheConfig::disabled(), &Arc::default(), &app);
-        assert_eq!(Path::new(resolved.args[0].as_str()), root.join(&entry).as_path());
+        assert_eq!(Path::new(package_cli.entry_from(&app).as_str()), root.join(&entry).as_path());
     }
 
     #[cfg(unix)]
     #[test]
     fn package_cli_follows_links_to_the_running_installation() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let app = root.join("packages").join("app");
         fs::create_dir_all(app.join("node_modules").as_path()).unwrap();
         // pnpm links each dependency into the package's `node_modules`.
@@ -755,6 +755,6 @@ pub(super) mod tests {
 
         let package_cli = resolver.package_cli(&app).expect("the link resolves vite-plus");
         assert!(package_cli.is_running());
-        assert_starts(&package_cli, &runtime, &root.join("node_modules").join("vite-plus"));
+        assert_starts(&package_cli, &root.join("node_modules").join("vite-plus"));
     }
 }

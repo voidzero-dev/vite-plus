@@ -205,13 +205,16 @@ export declare function greet(name: string): {
 };
 ```
 
-## `node copy-checkout.mjs sources`
+## `node copy-checkout.mjs`
 
 
 ## `cd checkout-2 && vp install --ignore-scripts`
 
 
-## `node copy-checkout.mjs cache`
+## `vpt mkdir -p checkout-2/node_modules/.vite`
+
+
+## `vpt cp -r node_modules/.vite/task-cache checkout-2/node_modules/.vite`
 
 
 ## `cd checkout-2 && vp run --cache --filter model build`

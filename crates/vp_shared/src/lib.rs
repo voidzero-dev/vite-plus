@@ -16,6 +16,7 @@ pub mod header;
 mod http;
 mod interactivity;
 mod json_edit;
+#[cfg(feature = "local-vite-plus")]
 mod local_vite_plus;
 pub mod output;
 mod package_json;
@@ -47,6 +48,7 @@ pub use interactivity::{
     is_stdout_terminal,
 };
 pub use json_edit::{JsonStyle, edit_json_object, insert_after};
+#[cfg(feature = "local-vite-plus")]
 pub use local_vite_plus::{
     resolve_local_vite_plus, resolve_local_vite_plus_package_dir, vite_plus_cli_entry,
 };

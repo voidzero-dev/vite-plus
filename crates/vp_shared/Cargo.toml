@@ -13,11 +13,14 @@ rust-version.workspace = true
 # `[dev-dependencies]` so the helpers exist for their test builds but stay out
 # of release binaries.
 test-utils = ["dep:temp-env"]
+# Resolution of the `vite-plus` package that a project directory resolves, for
+# the global CLI and the `vite-plus` binding. Other crates skip `oxc_resolver`.
+local-vite-plus = ["dep:oxc_resolver"]
 
 [dependencies]
 directories = { workspace = true }
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }
-oxc_resolver = { workspace = true }
+oxc_resolver = { workspace = true, optional = true }
 console = { workspace = true }
 indicatif = { workspace = true }
 cow-utils = { workspace = true }
@@ -48,9 +51,10 @@ dunce = { workspace = true }
 indicatif = { workspace = true, features = ["in_memory"] }
 serial_test = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
-# Enables the `test-utils` feature for this crate's own tests and doctests
-# (a package's dev-dependencies are active when it is the tested target).
-vp_shared = { path = ".", features = ["test-utils"] }
+# Enables the `test-utils` and `local-vite-plus` features for this crate's own
+# tests and doctests (a package's dev-dependencies are active when it is the
+# tested target).
+vp_shared = { path = ".", features = ["test-utils", "local-vite-plus"] }
 
 [lints]
 workspace = true

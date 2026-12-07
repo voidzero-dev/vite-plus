@@ -17,7 +17,16 @@ package's Node.js 24 over the root's 22.
 ## `vpt write-file packages/model/.node-version 24.22.1`
 
 
-## `node external-launcher.mjs copy`
+## `vpt mkdir -p launcher`
+
+
+## `vpt cp $VP_HOME/current/bin/vp launcher/vp`
+
+
+## `vpt write-file home/.vp-owned vite-plus-owned-directory`
+
+
+## `node external-launcher.mjs runtimes`
 
 
 ## `VP_HOME=${workspace}/home VP_SKIP_DEPS_INSTALL=1 VP_VERSION=launcher-test VP_SELF_SETUP_NO_MODIFY_PATH=1 VP_NODE_MANAGER=yes ./launcher/vp --help`
@@ -25,7 +34,10 @@ package's Node.js 24 over the root's 22.
 First start installs the managed copy
 
 
-## `node external-launcher.mjs link`
+## `vpt mkdir -p home/launcher-test/node_modules`
+
+
+## `node external-launcher.mjs vite-plus`
 
 
 ## `vpt stat-file home/launcher-test/bin/.vp-setup-complete --assert file`

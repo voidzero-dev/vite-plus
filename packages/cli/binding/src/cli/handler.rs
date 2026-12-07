@@ -85,7 +85,6 @@ impl CommandHandler for VitePlusCommandHandler {
             let target_dir = command.cwd.join(dir).clean();
             let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
             rebase_package_inputs(&mut cache_config, target.as_ref().map(|path| path.as_str()));
-            // The target's `vite-plus` applies the directory, as the global CLI's would.
             let package_cli = self.resolver.package_cli(&target_dir);
             return Ok(child_vp(command, package_cli, cache_config));
         }
@@ -148,9 +147,9 @@ fn child_vp(
     cache_config: UserCacheConfig,
 ) -> HandledCommand {
     HandledCommand::Synthesized(match package_cli {
-        Some(package_cli) if !path_vp_runs(command, &package_cli) => package_cli
-            .resolve(&command.args, cache_config, &command.envs, &command.cwd)
-            .into_synthetic_plan_request(),
+        Some(package_cli) if !path_vp_runs(command, &package_cli) => {
+            package_cli.plan(command, cache_config)
+        }
         _ => command.to_synthetic_plan_request(cache_config),
     })
 }
@@ -165,18 +164,11 @@ fn path_vp_runs(command: &ScriptCommand, package_cli: &PackageCli) -> bool {
     let Ok(bin) = vp_command::resolve_bin("vp", Some(path_env.as_ref()), &command.cwd) else {
         return false;
     };
-    let bin = bin.as_path();
-    let is_named = |path: Option<&Path>, name: &str| {
-        path.and_then(Path::file_name).is_some_and(|file| file.eq_ignore_ascii_case(name))
-    };
-    let bin_dir = bin.parent();
-    let node_modules = bin_dir.and_then(Path::parent);
-    if is_named(bin_dir, ".bin") && is_named(node_modules, "node_modules") {
-        return node_modules.is_some_and(|node_modules| {
-            package_cli.is_installed_at(&node_modules.join("vite-plus"))
-        });
+    if vp_command::is_in_node_modules_bin(&bin) {
+        let node_modules = bin.as_path().parent().and_then(Path::parent);
+        return node_modules.is_some_and(|dir| package_cli.is_installed_at(&dir.join("vite-plus")));
     }
-    is_global_cli(command, bin)
+    is_global_cli(command, bin.as_path())
 }
 
 /// Whether `bin` is the global `vp` CLI: the one that started this `vp run`, as
@@ -294,7 +286,7 @@ mod tests {
 
     use super::*;
     use crate::cli::{
-        resolver::tests::{install_vite_plus, resolver_in_workspace},
+        resolver::tests::{RUNTIME, install_vite_plus, resolver_in_workspace},
         types::EnvMap,
     };
 
@@ -357,30 +349,24 @@ mod tests {
     impl Task {
         fn new(cwd: &AbsolutePath, path: &[&AbsolutePath]) -> Self {
             let path = std::env::join_paths(path.iter().map(|dir| dir.as_path())).unwrap();
-            let mut envs = EnvMap::default();
-            for (name, value) in
-                [(OsStr::new("PATH"), path.as_os_str()), ("VP_RUN".as_ref(), "1".as_ref())]
-            {
-                envs.insert(EnvName::new(Arc::from(name)), Arc::from(value));
-            }
-            Self { cwd: cwd.to_absolute_path_buf(), envs: Arc::new(envs) }
+            Self { cwd: cwd.to_absolute_path_buf(), envs: Arc::default() }
+                .with_env("PATH", path)
+                .with_env(env_vars::VP_RUN, "1")
         }
 
         /// The task after the global CLI at `cli` started `vp run`.
         fn started_by(self, cli: &AbsolutePath) -> Self {
-            self.with_env(env_vars::VP_CLI_BIN, cli)
+            self.with_env(env_vars::VP_CLI_BIN, cli.as_path())
         }
 
         /// The task after the external `vp` at `launcher` ran the global CLI that it set up.
         fn launched_by(self, launcher: &AbsolutePath) -> Self {
-            self.with_env(env_vars::VP_CLI_LAUNCHER, launcher)
+            self.with_env(env_vars::VP_CLI_LAUNCHER, launcher.as_path())
         }
 
-        fn with_env(mut self, name: &str, path: &AbsolutePath) -> Self {
-            Arc::make_mut(&mut self.envs).insert(
-                EnvName::new(Arc::from(OsStr::new(name))),
-                Arc::from(path.as_path().as_os_str()),
-            );
+        fn with_env(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
+            Arc::make_mut(&mut self.envs)
+                .insert(EnvName::new(Arc::from(OsStr::new(name))), Arc::from(value.as_ref()));
             self
         }
 
@@ -437,17 +423,16 @@ mod tests {
     }
 
     /// Assert that `plan` runs `vp <args>` with the CLI entry of the package at
-    /// `package_dir`, started with `runtime`, in the task's environment. The entry
+    /// `package_dir`, started with [`RUNTIME`], in the task's environment. The entry
     /// is relative to the task's directory, so the cache key holds no checkout path.
     fn assert_runs_cli(
         plan: &SyntheticPlanRequest,
         task: &Task,
-        runtime: &Arc<OsStr>,
         package_dir: &AbsolutePath,
         args: &[&str],
     ) {
         let command = format!("`vp {}`", args.join(" "));
-        assert_eq!(&plan.program, runtime, "{command}");
+        assert_eq!(plan.program.as_ref(), OsStr::new(RUNTIME), "{command}");
         let (entry, vp_args) = plan.args.split_first().unwrap();
         assert!(Path::new(entry.as_str()).is_relative(), "{command}: {entry}");
         let expected_entry = package_dir.join("dist").join("bin.js");
@@ -466,8 +451,7 @@ mod tests {
 
     #[tokio::test]
     async fn builtins_run_in_the_package_installation() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let app = root.join("packages").join("app");
         let task = Task::new(&app, &[&package_bin(&root)]);
         let mut handler = VitePlusCommandHandler::new(resolver);
@@ -494,7 +478,7 @@ mod tests {
         // `cd packages/app && vp <cmd>` in a root script keeps the root's `PATH`.
         for args in builtins {
             let plan = task.plan(&mut handler, args).await;
-            assert_runs_cli(&plan, &task, &runtime, &package_dir, args);
+            assert_runs_cli(&plan, &task, &package_dir, args);
             assert_eq!(
                 plan.cache_config,
                 cache_config_for(&parse(args)),
@@ -519,8 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn chdir_runs_in_the_target_installation() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let app = root.join("packages").join("app");
         let task = Task::new(&root, &[&package_bin(&root)]);
         let mut handler = VitePlusCommandHandler::new(resolver);
@@ -539,23 +522,23 @@ mod tests {
 
         let package_dir = install_vite_plus(&app);
         let in_target = task.plan(&mut handler, &args).await;
-        assert_runs_cli(&in_target, &task, &runtime, &package_dir, &args);
+        assert_runs_cli(&in_target, &task, &package_dir, &args);
         assert_eq!(rebased(&in_target), inputs);
 
         // The global CLI selects the target's installation and runtime itself, also
-        // from a `.bin` directory outside `node_modules`.
-        for dir in [root.join("global-bin"), root.join(".bin")] {
-            let bin_dir = add_vp(dir);
-            let global = Task::new(&root, &[&bin_dir]).started_by(&bin_dir.join(VP_FILE));
-            assert_runs_path_vp(&global.plan(&mut handler, &args).await, &global, &args);
-        }
-        // An external `vp` on `PATH` runs the installation it set up, which started
-        // this `vp run`.
+        // from a `.bin` directory outside `node_modules`. An external `vp` on `PATH`
+        // runs the installation it set up, which started this `vp run`.
+        let global = |bin_dir: AbsolutePathBuf| {
+            let bin_dir = add_vp(bin_dir);
+            Task::new(&root, &[&bin_dir]).started_by(&bin_dir.join(VP_FILE))
+        };
         let (launcher_dir, installed_dir) = (add_vp(root.join("ci")), add_vp(root.join("home")));
         let launched = Task::new(&root, &[&launcher_dir])
             .started_by(&installed_dir.join(VP_FILE))
             .launched_by(&launcher_dir.join(VP_FILE));
-        assert_runs_path_vp(&launched.plan(&mut handler, &args).await, &launched, &args);
+        for global in [global(root.join("global-bin")), global(root.join(".bin")), launched] {
+            assert_runs_path_vp(&global.plan(&mut handler, &args).await, &global, &args);
+        }
         let vp_home = root.join("vp-home");
         let (plan, shim) =
             EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.as_path())], |config| {
@@ -568,27 +551,23 @@ mod tests {
 
         // Any other `vp`, such as a JavaScript bin installed globally, may start yet
         // another installation, as may a `.bin/vp` without a `vite-plus` beside it.
-        let other_vps = [
-            vec![add_vp(root.join("npm-global"))],
-            vec![add_vp(root.join("tools").join("node_modules").join(".bin"))],
-            vec![],
-        ];
-        for path in &other_vps {
-            let path: Vec<&AbsolutePath> = path.iter().map(AsRef::as_ref).collect();
-            let other = Task::new(&root, &path);
-            let plan = other.plan(&mut handler, &args).await;
-            assert_runs_cli(&plan, &other, &runtime, &package_dir, &args);
-        }
         let mut no_path = Task::new(&root, &[&package_bin(&root)]);
         Arc::make_mut(&mut no_path.envs).remove(EnvName::from_ref(OsStr::new("PATH")));
-        let plan = no_path.plan(&mut handler, &args).await;
-        assert_runs_cli(&plan, &no_path, &runtime, &package_dir, &args);
+        let others = [
+            Task::new(&root, &[&add_vp(root.join("npm-global"))]),
+            Task::new(&root, &[&add_vp(root.join("tools").join("node_modules").join(".bin"))]),
+            Task::new(&root, &[]),
+            no_path,
+        ];
+        for other in &others {
+            let plan = other.plan(&mut handler, &args).await;
+            assert_runs_cli(&plan, other, &package_dir, &args);
+        }
     }
 
     #[tokio::test]
     async fn leaving_a_package_runs_the_target_installation() {
-        let runtime: Arc<OsStr> = Arc::from(OsStr::new("node"));
-        let (_temp, root, resolver) = resolver_in_workspace(&runtime);
+        let (_temp, root, resolver) = resolver_in_workspace();
         let running = root.join("node_modules").join("vite-plus");
         let app = root.join("packages").join("app");
         install_vite_plus(&app);
@@ -600,13 +579,13 @@ mod tests {
         let task = Task::new(&app, &path);
         for args in [&["-C", "../..", "fmt", "--check"][..], &["-C../..", "check"]] {
             let plan = task.plan(&mut handler, args).await;
-            assert_runs_cli(&plan, &task, &runtime, &running, args);
+            assert_runs_cli(&plan, &task, &running, args);
         }
         // `cd ../.. && vp check` keeps the package's `PATH`, and Vite Task keeps `..`
         // in its directory.
         let after_cd = Task::new(&app.join("..").join(".."), &path);
         let plan = after_cd.plan(&mut handler, &["check"]).await;
-        assert_runs_cli(&plan, &after_cd, &runtime, &running, &["check"]);
+        assert_runs_cli(&plan, &after_cd, &running, &["check"]);
 
         // A target that resolves no `vite-plus` keeps the `vp` on `PATH`.
         let outside = tempfile::tempdir().unwrap();
