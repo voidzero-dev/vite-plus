@@ -77,11 +77,6 @@ overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
   '@vitest/browser@*': <version>
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 allowBuilds:
   edgedriver: true
   geckodriver: true

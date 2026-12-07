@@ -56,7 +56,7 @@ import {
   setDirectViteEdge,
   pnpmPeerDependencyRuleKeys,
   takePnpmWorkspaceSettings,
-  trackVitePeerDependencyRuleRemoval,
+  trackPeerDependencyRuleRemoval,
   vitestEcosystemCatalogReferencesPending,
   workspaceUsesVitestDirectly,
   workspaceUsesWebdriverio,
@@ -213,7 +213,7 @@ function pnpmPeerDependencyRulesSatisfyVitePlus(
     | undefined,
   { managed, stale }: PnpmPeerDependencyRuleKeys,
 ): boolean {
-  // A lingering managed `vitest` rule or a stale `vite` rule is NOT satisfied.
+  // A stale `vite` or `vitest` rule is NOT satisfied.
   if (peerDependencyRulesHaveStaleEntry(peerDependencyRules, stale)) {
     return false;
   }
@@ -792,7 +792,7 @@ export function detectVitePlusBootstrapPending(
           ) ||
           !pnpmPeerDependencyRulesSatisfyVitePlus(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+            pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
           )
         );
       }
@@ -807,7 +807,7 @@ export function detectVitePlusBootstrapPending(
         ) ||
         !pnpmPeerDependencyRulesSatisfyVitePlus(
           pkg.pnpm?.peerDependencyRules,
-          pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+          pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
         )
       );
     }
@@ -823,7 +823,7 @@ export function detectVitePlusBootstrapPending(
       ) ||
       !pnpmPeerDependencyRulesSatisfyVitePlus(
         readPnpmWorkspacePeerDependencyRules(projectPath),
-        pnpmPeerDependencyRuleKeys(usesVitest, detectedPackageManagerVersion),
+        pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
       ) ||
       pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
     );
@@ -982,7 +982,7 @@ export function ensureVitePlusBootstrap(
   if (!fs.existsSync(packageJsonPath)) {
     return result;
   }
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
     workspaceInfo.packageManager,
     report,
@@ -1128,7 +1128,7 @@ export function ensureVitePlusBootstrap(
       packageJsonChanged =
         ensurePnpmPeerDependencyRules(
           pkg,
-          pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+          pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
         ) || packageJsonChanged;
       if (pnpmMajorVersion !== undefined && pkg.pnpm) {
         const beforePnpm = JSON.stringify(pkg.pnpm);
@@ -1222,7 +1222,7 @@ export function ensureVitePlusBootstrap(
         ) ||
         !pnpmPeerDependencyRulesSatisfyVitePlus(
           readPnpmWorkspacePeerDependencyRules(projectPath),
-          pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+          pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
         )
       ) {
         rewritePnpmWorkspaceYaml(
@@ -1284,7 +1284,7 @@ export function ensureVitePlusBootstrap(
   if (result.changed && report) {
     report.packageManagerBootstrapConfigured = true;
   }
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
   return result;
 }
 
