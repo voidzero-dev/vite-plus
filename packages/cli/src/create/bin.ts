@@ -75,6 +75,7 @@ import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
+  isYarnClassicWorkspace,
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
@@ -1267,13 +1268,22 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       .relative(workspaceInfo.rootDir, fullPath)
       .split(path.sep)
       .join('/');
-    const dependencyCandidates = workspaceInfo.packages.filter(
-      (pkg) => pkg.path !== projectPackagePath,
-    );
+    const otherPackages = workspaceInfo.packages.filter((pkg) => pkg.path !== projectPackagePath);
+    const yarnClassic = options.interactive && isYarnClassicWorkspace(workspaceInfo);
+    const versionlessPackages = yarnClassic ? otherPackages.filter((pkg) => !pkg.version) : [];
+    const dependencyCandidates = otherPackages.filter((pkg) => !yarnClassic || pkg.version);
+    if (versionlessPackages.length > 0) {
+      pauseCreateProgress();
+      promptLog.info(
+        `Yarn Classic links a workspace package only when it has a version, so these cannot be added as dependencies: ${versionlessPackages.map((pkg) => accent(pkg.name)).join(', ')}`,
+      );
+      resumeCreateProgress();
+    }
     if (dependencyCandidates.length > 0) {
       if (options.interactive) {
         pauseCreateProgress();
         const selectedDepTypeOptions = await multiselect({
+          testId: 'dependency-types',
           message: `Add workspace dependencies to ${accent(projectDir)}?`,
           options: [
             {
@@ -1299,6 +1309,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
         for (const selectedDepType of selectedDepTypes) {
           const selected = await multiselect({
+            testId: 'workspace-dependencies',
             message: `Which packages should be added as ${selectedDepType} to ${success(
               projectDir,
             )}?`,
@@ -1315,12 +1326,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
           if (selectedDeps.length > 0) {
             // FIXME: should use `vp add` command instead
-            updatePackageJsonWithDeps(
-              workspaceInfo.rootDir,
-              projectDir,
-              selectedDeps,
-              selectedDepType,
-            );
+            updatePackageJsonWithDeps(workspaceInfo, projectDir, selectedDeps, selectedDepType);
           }
         }
         resumeCreateProgress();

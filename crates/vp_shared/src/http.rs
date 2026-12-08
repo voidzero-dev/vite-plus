@@ -490,6 +490,107 @@ mod tests {
         }
     }
 
+    /// Certificate parameters valid from yesterday to tomorrow. macOS rejects
+    /// server certificates that are valid for more than 825 days, so neither
+    /// rcgen's default validity nor a checked-in chain without an expiry date
+    /// works there.
+    #[cfg(not(target_os = "windows"))]
+    fn short_lived_cert_params(common_name: &str) -> rcgen::CertificateParams {
+        let epoch = rcgen::date_time_ymd(1970, 1, 1);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch");
+        let day = Duration::from_hours(24);
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = epoch + now.saturating_sub(day);
+        params.not_after = epoch + (now + day);
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params.distinguished_name.push(rcgen::DnType::CommonName, common_name);
+        params
+    }
+
+    /// Regression for #2792: TLS-intercepting proxies such as Cloudflare WARP
+    /// Gateway present chains with ECDSA P-521 keys. The ring provider cannot
+    /// verify P-521 or SHA-512 ECDSA signatures, so every request failed.
+    ///
+    /// The P-521 leaf covers the handshake signature, which rustls verifies on
+    /// every platform. The P-256 leaf covers the chain signature made by the
+    /// P-521 CA: rustls verifies it on Linux, and macOS hands the chain to
+    /// Security.framework.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn client_accepts_ecdsa_p521_chain() {
+        use std::{
+            io::{Read, Write},
+            net::{IpAddr, Ipv4Addr},
+            sync::Arc,
+        };
+
+        use rcgen::{
+            BasicConstraints, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+            KeyUsagePurpose, SanType,
+        };
+
+        // `build_with` skips the provider setup in `build_clients`.
+        crate::ensure_tls_provider();
+
+        let mut ca_params = short_lived_cert_params("vp test root");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512).expect("CA key");
+        let ca = CertifiedIssuer::self_signed(ca_params, ca_key).expect("CA certificate");
+        let ca_cert = reqwest::Certificate::from_der(ca.der()).expect("CA as extra root");
+
+        for (leaf_key_type, leaf_alg) in
+            [("P-521", &rcgen::PKCS_ECDSA_P521_SHA512), ("P-256", &rcgen::PKCS_ECDSA_P256_SHA256)]
+        {
+            let mut leaf_params = short_lived_cert_params("localhost");
+            leaf_params.subject_alt_names =
+                vec![SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST))];
+            leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            let leaf_key = KeyPair::generate_for(leaf_alg).expect("leaf key");
+            let leaf = leaf_params.signed_by(&leaf_key, &ca).expect("leaf certificate");
+
+            // The server names its provider, so it can sign with a P-521 key
+            // whichever provider the client installed.
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], leaf_key.into())
+            .expect("server config");
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("local addr");
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("accept");
+                let conn =
+                    rustls::ServerConnection::new(Arc::new(config)).expect("server connection");
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut buf = [0_u8; 4096];
+                // A rejected handshake ends this read with an error. The
+                // client reports it below, so the server only stops.
+                if tls.read(&mut buf).is_ok() {
+                    let _ = tls.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            });
+
+            let client = build_with(vec![ca_cert.clone()], false, true).expect("build client");
+            if let Err(err) = client.get(vt_str::format!("https://{addr}/").as_str()).send().await {
+                panic!(
+                    "request to a server with a {leaf_key_type} leaf under a P-521 CA failed: {}",
+                    format_error_chain(&err)
+                );
+            }
+            server.join().expect("server thread");
+        }
+    }
+
     #[test]
     fn error_reports_the_cause_and_a_remedy() {
         let cause = "builder error: proxy scheme is not supported";
