@@ -2050,9 +2050,6 @@ fn name_hashed_artifact(
     }))
 }
 
-/// Open a lock file without truncating it. This is required on Windows
-/// where `File::create` implies truncation, which is forbidden when another
-/// process holds an exclusive lock on the file.
 fn get_bun_platform_package_name() -> Result<String, Error> {
     let name = match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => "@oven/bun-darwin-aarch64",
@@ -5273,12 +5270,57 @@ mod tests {
         }
     }
 
+    const LOCK_WAIT_CHILD: &str = "VP_PM_CLI_LOCK_WAIT_CHILD";
+
     /// Both install paths must wait for another installer's version lock
     /// without blocking the async runtime, so a task that holds the lock in the
-    /// same runtime can still release it.
+    /// same runtime can still release it. The scenario runs in a child process
+    /// so a regression that hangs it cannot keep holding the environment lock
+    /// that other tests need.
     #[test]
     fn install_waits_for_the_version_lock_without_blocking_the_runtime() {
-        use std::{sync::mpsc, time::Instant};
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os(LOCK_WAIT_CHILD).is_some() {
+            wait_for_the_version_lock_in_both_install_paths();
+            return;
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "package_manager::tests::install_waits_for_the_version_lock_without_blocking_the_runtime",
+            ])
+            .env(LOCK_WAIT_CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut timed_out = false;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                timed_out = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output().unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !timed_out,
+            "an install blocked the runtime while waiting for the version lock\n{log}"
+        );
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    fn wait_for_the_version_lock_in_both_install_paths() {
+        use std::time::Instant;
 
         use httpmock::prelude::*;
 
@@ -5296,56 +5338,46 @@ mod tests {
                 vec![if cfg!(windows) { "package/pnpm.exe" } else { "package/pnpm" }],
             ),
         ] {
-            let (done, finished) = mpsc::channel();
-            let installer = std::thread::spawn(move || {
-                let vp_home = create_temp_dir();
-                let server = MockServer::start();
-                let tarball = create_tgz(
-                    &entries
-                        .iter()
-                        .map(|path| (*path, b"mock executable".as_slice()))
-                        .collect::<Vec<_>>(),
-                );
-                mount_package(&server, &package, version, tarball);
-                let runtime =
-                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                runtime.block_on(EnvConfig::with_vars_async(
-                    [
-                        (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                        (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                    ],
-                    |_| async {
-                        let manager_dir = package_manager_version_dir(kind, version)
-                            .parent()
-                            .unwrap()
-                            .to_absolute_path_buf();
-                        fs::create_dir_all(&manager_dir).unwrap();
-                        let held = vp_shared::file_lock::lock_exclusive(
-                            &manager_dir.join(format!("{version}.lock")),
-                        )
-                        .await
-                        .unwrap();
-                        let release = async move {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                            drop(held);
-                            Instant::now()
-                        };
-                        let install = async {
-                            download_package_manager(kind, version, None).await.unwrap();
-                            Instant::now()
-                        };
-                        let (installed_at, released_at) = tokio::join!(install, release);
-                        assert!(installed_at >= released_at, "{kind} published without the lock");
-                    },
-                ));
-                done.send(()).unwrap();
-            });
-            match finished.recv_timeout(Duration::from_secs(30)) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("{kind} install blocked the runtime while waiting for the version lock")
-                }
-                _ => installer.join().unwrap(),
-            }
+            let vp_home = create_temp_dir();
+            let server = MockServer::start();
+            let tarball = create_tgz(
+                &entries
+                    .iter()
+                    .map(|path| (*path, b"mock executable".as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            mount_package(&server, &package, version, tarball);
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(EnvConfig::with_vars_async(
+                [
+                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                ],
+                |_| async {
+                    let manager_dir = package_manager_version_dir(kind, version)
+                        .parent()
+                        .unwrap()
+                        .to_absolute_path_buf();
+                    fs::create_dir_all(&manager_dir).unwrap();
+                    let held = vp_shared::file_lock::lock_exclusive(
+                        &manager_dir.join(format!("{version}.lock")),
+                    )
+                    .await
+                    .unwrap();
+                    let release = async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        drop(held);
+                        Instant::now()
+                    };
+                    let install = async {
+                        download_package_manager(kind, version, None).await.unwrap();
+                        Instant::now()
+                    };
+                    let (installed_at, released_at) = tokio::join!(install, release);
+                    assert!(installed_at >= released_at, "{kind} published without the lock");
+                },
+            ));
         }
     }
 
