@@ -96,7 +96,7 @@ fn persist_cache(
 ) -> std::io::Result<()> {
     let cache_path = cache_dir.join(CACHE_FILE_NAME);
     let data = serde_json::to_vec(cache).map_err(std::io::Error::other)?;
-    vp_shared::replace_file_durably(&cache_path, data.as_slice())
+    vp_shared::replace_file(&cache_path, data.as_slice())
 }
 
 fn try_acquire_lock(

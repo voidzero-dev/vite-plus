@@ -10550,15 +10550,9 @@ describe('Git hook setup policy', () => {
     expect(fs.readFileSync(path.join(appDir, '.husky', 'pre-commit'), 'utf8')).toBe(
       'npx lint-staged\n',
     );
-    expect(
-      installGitHooks(
-        tmpDir,
-        true,
-        undefined,
-        workspaceInfo.packageManager,
-        workspaceInfo.packages,
-      ),
-    ).toBe(false);
+    expect(installGitHooks(tmpDir, true, undefined, workspaceInfo, workspaceInfo.packages)).toBe(
+      false,
+    );
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
   });
 

@@ -3766,6 +3766,12 @@ export declare class GitignoreMatcher {
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
 
+/** Append a generator to `create.templates` without evaluating other config properties. */
+export declare function appendCreateTemplate(
+  source: string,
+  entryJson: string,
+): MergeJsonConfigResult;
+
 /**
  * List the package managers `downloadPackageManager` can provide.
  *

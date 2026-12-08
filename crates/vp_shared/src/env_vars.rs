@@ -230,6 +230,11 @@ pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.
 pub const VP_CLI_BIN: &str = "VP_CLI_BIN";
 
+/// Path to the external `vp` binary that ran the installation it set up, as
+/// `VP_CLI_BIN` names. A `vp run` task that finds this binary on `PATH` runs
+/// the global CLI.
+pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
+
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 
