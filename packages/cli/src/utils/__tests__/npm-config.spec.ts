@@ -92,11 +92,13 @@ describe('URL credential redaction', () => {
 
   it('keeps credentials out of fetch errors', async () => {
     // Node's fetch rejects credential URLs locally, so this makes no network request.
-    await expect(
-      fetchNpmResource('https://user:token@reg.example/pkg', { timeoutMs: 1000 }),
-    ).rejects.toMatchObject({
+    const error = await fetchNpmResource('https://user:token@reg.example/pkg', {
+      timeoutMs: 1000,
+    }).catch((error_: unknown) => error_);
+    expect(error).toMatchObject({
       message: expect.stringContaining('https://***@reg.example/pkg'),
       stack: expect.not.stringContaining('token'),
     });
+    expect(error).not.toHaveProperty('cause');
   });
 });

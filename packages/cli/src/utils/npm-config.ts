@@ -29,6 +29,8 @@ export function getNpmAuthHeader(registryOrUrl: string): string | undefined {
   return resolveNpmAuthorization(process.cwd(), registryOrUrl) ?? undefined;
 }
 
+type NpmFetchInit = Omit<RequestInit, 'signal'> & { timeoutMs: number };
+
 /**
  * `fetch` wrapper for npm registry URLs that retries with an
  * `Authorization` header on 401/403. Public registries never see the
@@ -37,10 +39,7 @@ export function getNpmAuthHeader(registryOrUrl: string): string | undefined {
  * `init.headers` is forwarded verbatim on both attempts (the retry
  * merges in the discovered auth header on top).
  */
-export async function fetchNpmResource(
-  url: string,
-  init: Omit<RequestInit, 'signal'> & { timeoutMs: number },
-): Promise<Response> {
+export async function fetchNpmResource(url: string, init: NpmFetchInit): Promise<Response> {
   try {
     return await fetchWithAuthRetry(url, init);
   } catch (error) {
@@ -49,7 +48,6 @@ export async function fetchNpmResource(
       const text = error.cause ? `${error.message}: ${errorMessage(error.cause)}` : error.message;
       const redacted = redactUrlCredentials(text);
       if (redacted !== text) {
-        // The original stack and cause repeat the credentials, so neither is kept.
         // oxlint-disable-next-line preserve-caught-error
         throw new Error(redacted);
       }
@@ -58,10 +56,7 @@ export async function fetchNpmResource(
   }
 }
 
-async function fetchWithAuthRetry(
-  url: string,
-  init: Omit<RequestInit, 'signal'> & { timeoutMs: number },
-): Promise<Response> {
+async function fetchWithAuthRetry(url: string, init: NpmFetchInit): Promise<Response> {
   const { timeoutMs, headers: callerHeaders, ...rest } = init;
   const first = await fetch(url, {
     ...rest,
