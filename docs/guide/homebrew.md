@@ -37,6 +37,8 @@ vp --help
 Setup runs the release's pinned pnpm. In system-first mode, it uses the system Node.js if that version supports both the CLI and pnpm. Otherwise, it uses the release's pinned Node.js. An explicit [`VP_SETUP_NODE_VERSION`](/guide/global-cli#vp-setup-node-version) takes precedence.
 
 Open a new terminal after setup so the shims are available on `PATH`. Later invocations reuse the completed setup.
+
+Setup adds a `# Vite+ bin` block to your shell profiles. If a profile already has this block, setup updates the block instead of adding another one. If `VP_HOME`, `VP_BIN_DIR`, `VP_DATA_DIR`, or `VP_CACHE_DIR` is set, setup does not change your shell profiles and prints a note. Run `vp env doctor` with the same variables to see the command that loads that installation.
 Use [`vp env on` and `vp env off`](/guide/env) to change which tools `vp` manages, even if dependency installation failed.
 
 ## Custom npm registry

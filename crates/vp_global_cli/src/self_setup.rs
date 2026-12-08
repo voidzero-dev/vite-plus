@@ -454,7 +454,7 @@ async fn run(
 
     // Existing Windows installs also need the fallback directory in their persistent PATH.
     #[cfg(windows)]
-    if in_place && std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
+    if in_place && may_modify_shell() {
         shell::configure().await?;
     }
 
@@ -504,8 +504,32 @@ fn node_management_override() -> Option<config::ShimMode> {
         .or_else(|| shim_mode(env.node_manager))
 }
 
+/// Whether setup may persist this installation in the user's shell profiles
+/// and, on Windows, in the user `PATH`.
+///
+/// `VP_SELF_SETUP_NO_MODIFY_PATH=1` always opts out. Setup that no installer
+/// requested also skips the change when `VP_HOME` or a `VP_*_DIR` variable
+/// selects the directories. That override belongs to the process that set it,
+/// such as a test or a one-off command. Persisting it would send every new
+/// shell to that root, and a package-managed binary (Homebrew) runs this setup
+/// once for each new root.
+fn may_modify_shell() -> bool {
+    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() == Ok("1") {
+        return false;
+    }
+    let installer_request = std::env::var_os(env_vars::VP_SELF_SETUP_SHELL).is_some()
+        || std::env::var_os(env_vars::VP_SELF_SETUP_REPLACE_EXISTING).is_some();
+    if !installer_request && vp_shared::dir_env_override_set() {
+        output::note(
+            "Skipped shell profile changes because VP_HOME or VP_*_DIR is set. Run `vp env doctor` with the same variables to see how to load this installation.",
+        );
+        return false;
+    }
+    true
+}
+
 async fn configure_shell() {
-    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1")
+    if may_modify_shell()
         && let Err(error) = shell::configure().await
     {
         output::warn(&format!(

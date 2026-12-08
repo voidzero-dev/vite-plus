@@ -9,9 +9,9 @@
 ## `vpt chmod +x external/vp`
 
 
-## `HOME=${workspace}/user VP_HOME=${workspace}/home VP_SKIP_DEPS_INSTALL=1 VP_VERSION=bootstrap-test VP_NODE_MANAGER=no bash -c './external/vp > setup.log 2>&1'`
+## `HOME=${workspace}/user VP_HOME=${workspace}/home VP_SKIP_DEPS_INSTALL=1 VP_VERSION=bootstrap-test VP_NODE_MANAGER=no VP_SELF_SETUP_SHELL=sh bash -c './external/vp > setup.log 2>&1'`
 
-An unreadable shell profile warns without preventing installation
+During an installer run, an unreadable shell profile warns without preventing installation
 
 
 ## `vpt grep-file setup.log 'Could not configure shell profiles'`

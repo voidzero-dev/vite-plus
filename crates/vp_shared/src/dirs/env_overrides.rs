@@ -55,6 +55,10 @@ impl DirEnvOverrides {
         self.home.absolute().cloned()
     }
 
+    pub(super) fn any_set(&self) -> bool {
+        [&self.home, &self.bin, &self.data, &self.cache].iter().any(|value| value.is_set())
+    }
+
     pub(super) fn split_dirs(&self) -> Option<(AbsolutePathBuf, AbsolutePathBuf, AbsolutePathBuf)> {
         Some((
             self.bin.absolute()?.clone(),

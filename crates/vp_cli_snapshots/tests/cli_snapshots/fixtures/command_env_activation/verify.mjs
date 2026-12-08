@@ -108,7 +108,11 @@ if (kind === 'external') {
   const escaped = path.join(config, 'env').replace(/[\\$`"]/g, '\\$&');
   activation = `. "${escaped}"`;
 } else {
-  const first = captureVp(['env', 'list', 'node']);
+  // Under a custom VP_HOME, only setup that an installer requests writes shell profiles.
+  const first = captureVp(
+    ['env', 'list', 'node'],
+    automaticProfile ? { VP_SELF_SETUP_REPLACE_EXISTING: '1' } : {},
+  );
   const setup = first.stderr.replace(/\u001b\[[0-9;]*m/g, '');
   assert.match(setup, /Vite\+ setup complete/);
   if (automaticProfile) {

@@ -10,6 +10,7 @@ Scoped Homebrew commands run without prompting. They detect other tools once and
 ```
 VITE+ - The Unified Toolchain for the Web
 
+note: Skipped shell profile changes because VP_HOME or VP_*_DIR is set. Run `vp env doctor` with the same variables to see how to load this installation.
 ✓ Node.js management set to system-first.
 
 Selected commands and shims will now prefer system tools, falling back to managed tools.
@@ -22,6 +23,7 @@ Run `vp env on` to always use Vite+ managed tools.
 ```
 VITE+ - The Unified Toolchain for the Web
 
+note: Skipped shell profile changes because VP_HOME or VP_*_DIR is set. Run `vp env doctor` with the same variables to see how to load this installation.
 ✓ pnpm management set to managed.
 
 Selected commands and shims will now use Vite+ managed tools.
@@ -36,6 +38,7 @@ Without system Node.js, leave Node.js in managed mode.
 ```
 VITE+ - The Unified Toolchain for the Web
 
+note: Skipped shell profile changes because VP_HOME or VP_*_DIR is set. Run `vp env doctor` with the same variables to see how to load this installation.
 ✓ Package-manager management set to system-first.
 
 Selected commands and shims will now prefer system tools, falling back to managed tools.

@@ -12,6 +12,41 @@ use crate::{
     error::Error,
 };
 
+/// The comment line above each entrypoint that setup and the installers write.
+const PROFILE_HEADER: &str = "# Vite+ bin (https://viteplus.dev)";
+
+/// Point the last Vite+ block in `content` at `line` and return the result.
+///
+/// A block is [`PROFILE_HEADER`] followed by a `. "<dir>/env"` line, the form
+/// that setup and the installers write in POSIX profiles. The shell runs the
+/// last block after the others, so this update has the effect of an appended
+/// block without one more block for each installation. Return `None` when
+/// `content` has no such block.
+fn replace_last_block(content: &str, line: &str) -> Option<String> {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let source = 1 + lines.windows(2).rposition(|pair| {
+        pair[0].trim_end() == PROFILE_HEADER && is_env_source_line(pair[1].trim_end())
+    })?;
+    let old = lines[source];
+    let ending = &old[old.trim_end_matches(['\r', '\n']).len()..];
+    let mut updated = String::with_capacity(content.len() + line.len());
+    for (index, text) in lines.iter().enumerate() {
+        if index == source {
+            updated.push_str(line);
+            updated.push_str(ending);
+        } else {
+            updated.push_str(text);
+        }
+    }
+    Some(updated)
+}
+
+fn is_env_source_line(line: &str) -> bool {
+    line.strip_prefix(". \"")
+        .and_then(|rest| rest.strip_suffix("/env\""))
+        .is_some_and(|dir| !dir.is_empty())
+}
+
 pub(super) async fn configure() -> Result<(), Error> {
     let config = EnvConfig::get();
     for profile in ALL_SHELL_PROFILES {
@@ -55,7 +90,7 @@ pub(super) async fn configure() -> Result<(), Error> {
         };
         let source = if shell == "bash" || shell == "zsh" { "." } else { "source" };
         let line = format!("{source} \"{escaped}\"");
-        let content = format!("# Vite+ bin (https://viteplus.dev)\n{line}\n");
+        let content = format!("{PROFILE_HEADER}\n{line}\n");
         match profile.kind {
             ShellProfileKind::Snippet => {
                 let parent = path.parent().ok_or(Error::CliBinaryNotFound)?;
@@ -81,8 +116,14 @@ pub(super) async fn configure() -> Result<(), Error> {
                 }
                 let parent = path.parent().ok_or(Error::CliBinaryNotFound)?;
                 tokio::fs::create_dir_all(parent).await?;
-                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-                write!(file, "\n{content}")?;
+                if let Some(updated) = replace_last_block(&existing, &line) {
+                    // Write through the path, as implode does, so a symlinked profile stays a link.
+                    tokio::fs::write(&path, updated).await?;
+                } else {
+                    let mut file =
+                        std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+                    write!(file, "\n{content}")?;
+                }
             }
         }
     }
@@ -109,4 +150,52 @@ pub(super) async fn configure() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NEW: &str = ". \"/new/vite-plus/env\"";
+
+    #[test]
+    fn replace_last_block_updates_only_the_last_block() {
+        let content = format!(
+            "# mine\n\n{PROFILE_HEADER}\n. \"/old/env\"\n\nexport A=1\n\n{PROFILE_HEADER}\n. \"$HOME/.vite-plus/env\"\nexport B=2\n"
+        );
+        assert_eq!(
+            replace_last_block(&content, NEW).as_deref(),
+            Some(
+                format!(
+                    "# mine\n\n{PROFILE_HEADER}\n. \"/old/env\"\n\nexport A=1\n\n{PROFILE_HEADER}\n{NEW}\nexport B=2\n"
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn replace_last_block_keeps_line_endings() {
+        let crlf = format!("{PROFILE_HEADER}\r\n. \"/old/env\"\r\nexport A=1\r\n");
+        assert_eq!(
+            replace_last_block(&crlf, NEW),
+            Some(format!("{PROFILE_HEADER}\r\n{NEW}\r\nexport A=1\r\n"))
+        );
+        let no_final_newline = format!("{PROFILE_HEADER}\n. \"/old/env\"");
+        assert_eq!(
+            replace_last_block(&no_final_newline, NEW),
+            Some(format!("{PROFILE_HEADER}\n{NEW}"))
+        );
+    }
+
+    #[test]
+    fn replace_last_block_needs_a_header_and_an_env_source() {
+        assert_eq!(replace_last_block("export A=1\n", NEW), None);
+        assert_eq!(replace_last_block(". \"/old/env\"\n", NEW), None);
+        // A header whose next line is not a plain env source is not a block.
+        let edited = format!("{PROFILE_HEADER}\n[ -f /old/env ] && . \"/old/env\"\n");
+        assert_eq!(replace_last_block(&edited, NEW), None);
+        let other_file = format!("{PROFILE_HEADER}\n. \"/old/env.sh\"\n");
+        assert_eq!(replace_last_block(&other_file, NEW), None);
+    }
 }

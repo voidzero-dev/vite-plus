@@ -22,6 +22,13 @@ pub(crate) fn vp_home_override() -> Option<AbsolutePathBuf> {
     env_overrides::DirEnvOverrides::from_env().home()
 }
 
+/// Return whether `VP_HOME`, `VP_BIN_DIR`, `VP_DATA_DIR` or `VP_CACHE_DIR` is
+/// set in the process environment. An empty value counts as unset.
+#[must_use]
+pub fn dir_env_override_set() -> bool {
+    env_overrides::DirEnvOverrides::from_env().any_set()
+}
+
 /// Platform-specific binary name for the `vp` CLI.
 pub const VP_BINARY_NAME: &str = if cfg!(windows) { "vp.exe" } else { "vp" };
 

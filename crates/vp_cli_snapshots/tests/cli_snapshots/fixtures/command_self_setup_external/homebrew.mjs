@@ -366,10 +366,11 @@ try {
     bashModeEnvironment('scoped-mode');
   delete scoped.VP_PM_MANAGER;
   fs.symlinkSync(path.join(npmRoot, 'bin/npm-cli.js'), path.join(tools, 'npm'));
-  // A read-only profile may prevent automatic activation, but must not block the change.
+  // Setup under a scoped VP_HOME leaves shell profiles alone and still applies the change.
   fs.writeFileSync(readOnlyProfile, '# managed externally\n', { mode: 0o444 });
   const changed = await run(publicVp, ['env', 'on', 'pnpm'], scoped);
-  if (process.getuid() !== 0) assert.match(changed.stderr, /Could not configure shell profiles/);
+  assert.match(changed.stderr, /Skipped shell profile changes/);
+  assert.equal(fs.readFileSync(readOnlyProfile, 'utf8'), '# managed externally\n');
   assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'env')));
   assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'fallback-bin/npm')));
   assert.ok(!fs.existsSync(path.join(scoped.VP_HOME, 'bin/npm')));
@@ -395,10 +396,11 @@ try {
     });
     assert.equal(fs.existsSync(path.join(fresh.VP_HOME, '.vp-owned')), !shared);
     assert.ok(fs.existsSync(path.join(fresh.VP_HOME, 'env')));
-    assert.ok(fs.readFileSync(profile, 'utf8').includes(path.join(fresh.VP_HOME, 'env')));
+    // The scoped VP_HOME stays out of the user's profile; its env file activates it.
+    assert.equal(fs.readFileSync(profile, 'utf8'), '# existing profile\n');
     const shell = await run(
       'bash',
-      ['-c', '. "$HOME/.bashrc"; command -v pnpm; command -v node'],
+      ['-c', '. "$VP_HOME/env"; command -v pnpm; command -v node'],
       fresh,
     );
     assert.deepEqual(shell.stdout.trim().split('\n'), [

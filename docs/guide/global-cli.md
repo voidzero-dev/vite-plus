@@ -156,6 +156,7 @@ Keep this override temporary. Later installations and upgrades use the published
 
 - **Purpose**: Optional pin for the single-root layout. Set it to an absolute path. Vite+ then puts bin, data, cache, config, and state under that directory. The installed CLI reads the same variable. See [Environment](/guide/env).
 - **Default**: unset. Vite+ reuses an existing install in `~/.vite-plus` on Unix or `%USERPROFILE%\.vite-plus` on Windows. The directory must contain a `current` link. Otherwise, a fresh install uses the split platform layout shown below.
+- **Shell profiles**: The installer adds the `VP_HOME` installation to your shell profiles. First-use setup outside the installer, for example in a [Homebrew](/guide/homebrew) `vp`, does not change your shell profiles when `VP_HOME` is set. It prints a note instead. Run `vp env doctor` with the same `VP_HOME` to see the command that loads the installation.
 - **Example**:
 
   ```bash
