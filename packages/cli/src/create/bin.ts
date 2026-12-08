@@ -1282,6 +1282,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       if (options.interactive) {
         pauseCreateProgress();
         const selectedDepTypeOptions = await multiselect({
+          testId: 'dependency-types',
           message: `Add workspace dependencies to ${accent(projectDir)}?`,
           options: [
             {
@@ -1307,6 +1308,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
         for (const selectedDepType of selectedDepTypes) {
           const selected = await multiselect({
+            testId: 'workspace-dependencies',
             message: `Which packages should be added as ${selectedDepType} to ${success(
               projectDir,
             )}?`,

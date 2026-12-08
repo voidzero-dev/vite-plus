@@ -349,11 +349,11 @@ steps = [
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
 Milestone names follow `<kind>:<id>:<state>`. The prompt components in
-`packages/prompts` (`select`, `confirm`, `text`) already emit them; `id`
-defaults to the kind and is overridden with the `testId` prompt option when
-a flow shows several prompts of the same kind. States: cursor index for
-select, `yes`/`no` for confirm, the typed value for text, plus
-`submit`/`cancel`. When you instrument a new prompt component or a
+`packages/prompts` (`select`, `multiselect`, `confirm`, `text`) already emit
+them; `id` defaults to the kind and is overridden with the `testId` prompt
+option when a flow shows several prompts of the same kind. States: cursor index
+for select, `<cursor>:<selected count>` for multiselect, `yes`/`no` for confirm,
+the typed value for text, plus `submit`/`cancel`. When you instrument a new prompt component or a
 non-prompt sync point (`dev-server:ready` style), keep the name a pure
 function of the rendered state.
 
