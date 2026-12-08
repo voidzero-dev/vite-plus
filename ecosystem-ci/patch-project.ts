@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -375,8 +375,37 @@ if (project === 'bun-vite-template') {
 // Install through the local registry. `vp migrate` already pinned
 // `vite-plus@<version>` in package.json exactly like a real migration, so no
 // manual rewrite of the Vite+ version is needed.
-execSync(`${cli} install --no-frozen-lockfile`, {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: { ...process.env, ...registryEnv, ...releaseAgeEnv },
-});
+const installEnv = { ...process.env, ...registryEnv, ...releaseAgeEnv };
+function install() {
+  const result = spawnSync(`${cli} install --no-frozen-lockfile`, {
+    cwd: repoRoot,
+    env: installEnv,
+    shell: true,
+    stdio: ['inherit', 'inherit', 'pipe'],
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  const stderr = result.stderr.toString();
+  process.stderr.write(stderr);
+  return { status: result.status, stderr };
+}
+
+let installResult = install();
+// pnpm >= 11 fails every install while a dependency build waits for a
+// decision. `vp migrate` lists those builds and tells the user to approve or
+// deny them, so approve them here. pnpm 10 and other package managers only
+// warn, so their projects keep the builds skipped.
+if (installResult.status !== 0 && installResult.stderr.includes('ERR_PNPM_IGNORED_BUILDS')) {
+  execSync(`${cli} pm approve-builds --all`, {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: installEnv,
+  });
+  installResult = install();
+}
+if (installResult.status !== 0) {
+  throw new Error(
+    `${cli} install --no-frozen-lockfile failed with exit code ${installResult.status}`,
+  );
+}
