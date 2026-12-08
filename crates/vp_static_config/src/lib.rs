@@ -505,11 +505,12 @@ fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
             open = true;
             continue;
         }
-        let ObjectPropertyKind::ObjectProperty(prop) = prop else { continue };
         // A key with a lone surrogate is statically known but not
         // UTF-8-representable, so it cannot key the map — treat it like a
         // computed key and open the map.
-        let Some(key) = prop.key.static_name().and_then(StaticPropertyName::into_cow_str) else {
+        let Some(key) =
+            prop.key().and_then(|key| key.static_name()).and_then(StaticPropertyName::into_cow_str)
+        else {
             map.clear();
             open = true;
             continue;
@@ -518,7 +519,16 @@ fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
         // Open and closed maps alike record explicit declarations, including
         // NonStatic ones: `get_declared` must distinguish a written
         // `key: expr` from a key that merely might exist behind a spread.
-        let value = expr_to_json(&prop.value).map_or(FieldValue::NonStatic, FieldValue::Json);
+        // A method or accessor (`get run() {}`) declares its key, but its value
+        // comes from running code.
+        let value = match prop {
+            ObjectPropertyKind::ObjectProperty(prop) => {
+                expr_to_json(&prop.value).map_or(FieldValue::NonStatic, FieldValue::Json)
+            }
+            ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => {
+                FieldValue::NonStatic
+            }
+        };
         map.insert(Box::from(key), value);
     }
 
@@ -597,8 +607,9 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
                 if prop.is_spread() {
                     return None;
                 }
+                // Methods and accessors only produce a value when they run.
                 let ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                    continue;
+                    return None;
                 };
                 let key = prop.key.static_name()?.into_cow_str()?;
                 let value = expr_to_json(&prop.value)?;
@@ -1201,6 +1212,25 @@ mod tests {
             ",
         );
         assert_non_static(&result, "run");
+    }
+
+    #[test]
+    fn methods_and_accessors_are_non_static() {
+        // A getter or method declares its key, but only running it yields the value.
+        let result = parse(
+            r"
+            export default {
+              get run() { return { cacheScripts: true }; },
+              lint() {},
+              fmt: { get printWidth() { return 80; } },
+            }
+            ",
+        );
+        assert_non_static(&result, "run");
+        assert_non_static(&result, "lint");
+        assert_non_static(&result, "fmt");
+        // The map stays closed: an undeclared key is still known to be absent.
+        assert_eq!(result.get("pack"), None);
     }
 
     #[test]
