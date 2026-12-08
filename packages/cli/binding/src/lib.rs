@@ -53,8 +53,9 @@ pub fn init() {
     vp_shared::ensure_blocking_stdio();
     vp_shared::ensure_windows_pathext();
     vp_shared::set_user_agent_version(env!("CARGO_PKG_VERSION"));
-    // vt_remote_cache installs the ring provider on first use, and the first
-    // install wins. Install ours before any vt code can run.
+    // The first rustls provider installed in a process wins. vt_remote_cache
+    // installs the aws-lc-rs default on first use; install ours before any vt
+    // code can run, so every request offers the same key exchange groups.
     vp_shared::ensure_tls_provider();
     crate::cli::init_tracing();
 
