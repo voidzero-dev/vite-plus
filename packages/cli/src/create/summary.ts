@@ -38,7 +38,10 @@ export function showCreateSummary(options: {
   formatCommand: string;
   /** Directory of the install, relative to the current directory. The default is `projectDir`. */
   installDir?: string;
-  /** Format targets, relative to `installDir`. The default is the full directory. */
+  /**
+   * Format targets, relative to `installDir`. The default is the full
+   * directory. With an empty list, the retry has no format step.
+   */
   formatPaths?: Array<string>;
   packageManager: string;
   packageManagerVersion: string;
@@ -56,15 +59,12 @@ export function showCreateSummary(options: {
     packageManagerVersion,
     projectDir,
     installDir = projectDir,
-    formatPaths = [],
+    formatPaths,
   } = options;
   const installFailed = installSummary?.status === 'failed';
-  const retryCommand = [
-    installCommand,
-    '&&',
-    formatCommand,
-    ...formatPaths.map(formatPathArgument),
-  ].join(' ');
+  const formatStep = [formatCommand, ...(formatPaths ?? []).map(formatPathArgument)].join(' ');
+  const retryCommand =
+    formatPaths?.length === 0 ? installCommand : `${installCommand} && ${formatStep}`;
   const nextCommand = installFailed
     ? getNextCommand(installDir, retryCommand)
     : getNextCommand(projectDir, runCommand);

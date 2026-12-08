@@ -1065,8 +1065,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     // A scaffold around existing files formats only the files that it added.
-    const fmtSummary = await formatProject(fullPath, installSummary, merged?.written);
-    return { installSummary, fmtSummary };
+    const formatPaths = merged?.written;
+    const fmtSummary = await formatProject(fullPath, installSummary, formatPaths);
+    return { installSummary, fmtSummary, formatPaths };
   };
 
   // Their migration needs an install first, which a staging area does not get.
@@ -1177,17 +1178,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(workPath, bundled.scope, compactOutput);
     }
     workspaceInfo.rootDir = fullPath;
-    const { installSummary, fmtSummary } = await finishProject(
-      staging,
-      fullPath,
-      workspaceInfo.packages,
-    );
+    const finished = await finishProject(staging, fullPath, workspaceInfo.packages);
     clearCreateProgress();
     showCreateSummary({
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
       gitInitialized,
-      installSummary,
-      fmtSummary,
+      ...finished,
       ...summaryCommands,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
@@ -1341,8 +1337,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let installSummary: CommandRunSummary | undefined;
   let fmtSummary: CommandRunSummary | undefined;
-  // Where and what a retry must run when the install did not run in the project directory.
-  let workspaceRetry: { installDir: string; formatPaths: Array<string> } | undefined;
+  // For the retry of a failed install: the format targets when they are not the full
+  // directory, and the directory when the install did not run in the project directory.
+  let formatPaths: Array<string> | undefined;
+  let installDir: string | undefined;
 
   // For templates that ship ESLint/Prettier, install template deps first so
   // `@oxlint/migrate` can resolve eslint.config.js's plugin imports, then
@@ -1516,15 +1514,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
-    const fmtPaths = registeredConfigPath
+    formatPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
-    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, fmtPaths);
+    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
-    workspaceRetry = {
-      installDir: displayRelative(workspaceInfo.rootDir, cwd),
-      formatPaths: fmtPaths,
-    };
+    installDir = displayRelative(workspaceInfo.rootDir, cwd);
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {
@@ -1552,7 +1547,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         addFrameworkShim(workPath, framework);
       }
     }
-    ({ installSummary, fmtSummary } = await finishProject(staging, fullPath));
+    ({ installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath));
   }
 
   clearCreateProgress();
@@ -1561,8 +1556,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     gitInitialized,
     installSummary,
     fmtSummary,
+    formatPaths,
+    installDir,
     ...summaryCommands,
-    ...workspaceRetry,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,

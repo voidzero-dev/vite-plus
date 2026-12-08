@@ -121,6 +121,27 @@ describe('showCreateSummary', () => {
     expect(output()).toContain('Next: vp install && vp fmt "examples with spaces/my-app"');
   });
 
+  // `vp create --keep-existing` formats only the files that the scaffold added.
+  it('repeats the format step only for the files that a scaffold around existing files added', () => {
+    showCreateSummary({
+      ...baseOptions,
+      installSummary: failed,
+      formatPaths: ['index.html', 'package.json', 'src'],
+    });
+
+    expect(output()).toContain(
+      'Next: cd create-failure-demo && vp install && vp fmt index.html package.json src',
+    );
+  });
+
+  it('suggests only the install command when the scaffold added no file', () => {
+    showCreateSummary({ ...baseOptions, installSummary: failed, formatPaths: [] });
+
+    const text = output();
+    expect(text).toContain('Next: cd create-failure-demo && vp install');
+    expect(text).not.toContain('vp fmt');
+  });
+
   it('suggests the run command in the project directory after a workspace install', () => {
     showCreateSummary({ ...workspaceOptions, ...allStepsPassed, installDir: '' });
 
