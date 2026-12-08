@@ -68,6 +68,9 @@ try {
     { cause: error },
   );
 }
+// The copy and build steps below only add files. Remove the previous output so
+// chunks from an earlier Rolldown or Vite checkout do not ship in the package.
+await rm(join(projectDir, 'dist'), { recursive: true, force: true });
 await bundleRolldownPluginutils();
 await bundleRolldown();
 await buildVite();
