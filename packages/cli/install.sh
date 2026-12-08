@@ -64,7 +64,7 @@ warn() {
 
 # Replace URL credentials with ***, matching vp's RedactedUrl, so registry tokens stay out of logs.
 redact_url_credentials() {
-  printf '%s' "$1" | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*://)[^/?#@[:space:]]+@|\1***@|g'
+  printf '%s' "$1" | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*://)[^/?#[:space:]]+@|\1***@|g'
 }
 
 error() {

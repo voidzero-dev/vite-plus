@@ -82,6 +82,9 @@ describe('URL credential redaction', () => {
     expect(redactUrlCredentials('failed: https://user:token@reg.example/@scope/create?x=a@b')).toBe(
       'failed: https://***@reg.example/@scope/create?x=a@b',
     );
+    expect(redactUrlCredentials('https://user@example.com:token@reg.example/pkg')).toBe(
+      'https://***@reg.example/pkg',
+    );
     expect(redactUrlCredentials('https://registry.npmjs.org/@scope/create')).toBe(
       'https://registry.npmjs.org/@scope/create',
     );

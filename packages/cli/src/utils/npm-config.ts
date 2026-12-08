@@ -4,9 +4,10 @@ import { errorMessage } from './error.ts';
 /**
  * Replace URL credentials in `text` with `***`, matching the Rust
  * `RedactedUrl`, so registry tokens in `user:token@host` URLs stay out of output.
+ * Like URL parsers, the last `@` before the path ends the userinfo.
  */
 export function redactUrlCredentials(text: string): string {
-  return text.replaceAll(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#@]+@/gi, '$1***@');
+  return text.replaceAll(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#]+@/gi, '$1***@');
 }
 
 /**
