@@ -1,8 +1,8 @@
 import type { InlineConfig } from 'vite/pack';
+import { camelizeFlags } from 'vite/pack/internal';
 import { describe, expect, it } from 'vitest';
 
-import type { CliFlags } from '../pack-flags.js';
-import { camelizeFlags, mergeFlags } from '../pack-flags.js';
+import { mergeFlags } from '../pack-flags.js';
 
 describe('camelizeFlags', () => {
   it('camel-cases nested option names', () => {
@@ -10,7 +10,7 @@ describe('camelizeFlags', () => {
       deps: { 'never-bundle': 'cli-ext' },
       exports: { 'dev-exports': 'source' },
       format: { esm: { 'out-dir': 'dist/esm' } },
-    } satisfies CliFlags;
+    };
     camelizeFlags(flags);
     expect(flags).toEqual({
       deps: { neverBundle: 'cli-ext' },
@@ -24,7 +24,7 @@ describe('camelizeFlags', () => {
       env: { 'MY-VAR': 'a', 'my-var': 'b' },
       define: { 'import.meta.some-flag': 'true' },
       entry: { 'cli-entry': 'src/cli.ts' },
-    } satisfies CliFlags;
+    };
     camelizeFlags(flags);
     expect(flags).toEqual({
       env: { 'MY-VAR': 'a', 'my-var': 'b' },
@@ -34,7 +34,7 @@ describe('camelizeFlags', () => {
   });
 
   it('keeps a camel-cased key that is already set', () => {
-    const flags = { deps: { neverBundle: 'a', 'never-bundle': 'b' } } satisfies CliFlags;
+    const flags = { deps: { neverBundle: 'a', 'never-bundle': 'b' } };
     camelizeFlags(flags);
     expect(flags).toEqual({ deps: { neverBundle: 'a' } });
   });
