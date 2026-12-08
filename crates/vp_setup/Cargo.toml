@@ -28,6 +28,7 @@ vt_str = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 junction = { workspace = true }
 winreg = { workspace = true }
+winsafe = { workspace = true, features = ["kernel"] }
 
 [dev-dependencies]
 httpmock = { workspace = true }

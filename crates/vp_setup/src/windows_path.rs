@@ -47,12 +47,20 @@ fn update_path(environment: &RegKey, bin: &str, fallback: Option<&str>) -> io::R
     let mut entries = vec![bin];
     if !current.is_empty() {
         for entry in current.split(';') {
-            if matches(entry, bin) {
+            // Compare the directory Windows will see, but keep unrelated entries verbatim.
+            let expanded;
+            let resolved = if kind == REG_EXPAND_SZ && entry.contains('%') {
+                expanded = winsafe::ExpandEnvironmentStrings(entry).map_err(io::Error::other)?;
+                expanded.as_str()
+            } else {
+                entry
+            };
+            if matches(resolved, bin) {
                 if fallback.is_none() {
                     // Legacy setup leaves an existing bin entry in place.
                     return Ok(false);
                 }
-            } else if !fallback.is_some_and(|dir| matches(entry, dir)) {
+            } else if !fallback.is_some_and(|dir| matches(resolved, dir)) {
                 entries.push(entry);
             }
         }
@@ -163,6 +171,42 @@ mod tests {
             key.get_value::<String, _>("Path").unwrap(),
             r"C:\bin;C:\tools;C:\other;C:\fallback"
         );
+    }
+
+    #[test]
+    fn expanded_fallback_follows_system_tools() {
+        let (_dir, key) = test_key();
+        vp_shared::EnvConfig::with_vars([("LOCALAPPDATA", r"C:\Local")], |_| {
+            let bin = r"C:\Local\vite-plus\bin";
+            let fallback = r"C:\Local\vite-plus\data\fallback-bin";
+            let before = r"%LOCALAPPDATA%\vite-plus\data\fallback-bin;C:\tools";
+            key.set_raw_value("Path", &value(before, REG_EXPAND_SZ)).unwrap();
+            update_path(&key, bin, Some(fallback)).unwrap();
+
+            let path: String = key.get_value("Path").unwrap();
+            let expanded = winsafe::ExpandEnvironmentStrings(&path).unwrap();
+            assert_eq!(expanded.split(';').collect::<Vec<_>>(), [bin, r"C:\tools", fallback]);
+            assert_eq!(key.get_raw_value("Path").unwrap().vtype, REG_EXPAND_SZ);
+        });
+    }
+
+    #[test]
+    fn only_expands_managed_entries_for_comparison() {
+        let (_dir, key) = test_key();
+        vp_shared::EnvConfig::with_vars([("LOCALAPPDATA", r"C:\Local")], |_| {
+            let before = r"%LOCALAPPDATA%\tools;;%localappdata%\BIN\";
+            let bin = r"C:\Local\bin";
+            let fallback = r"C:\fallback";
+            for (kind, preserved) in [(REG_EXPAND_SZ, r"%LOCALAPPDATA%\tools;"), (REG_SZ, before)] {
+                key.set_raw_value("Path", &value(before, kind.clone())).unwrap();
+                update_path(&key, bin, Some(fallback)).unwrap();
+                assert_eq!(
+                    key.get_raw_value("Path").unwrap(),
+                    value(&format!("{bin};{preserved};{fallback}"), kind)
+                );
+                assert!(!update_path(&key, bin, Some(fallback)).unwrap());
+            }
+        });
     }
 
     #[test]
