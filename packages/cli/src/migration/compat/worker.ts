@@ -4,6 +4,7 @@ import type { OxlintConfig } from 'oxlint';
 import type { InlineConfig } from 'vite';
 
 import { PREFER_VITE_PLUS_IMPORTS_RULE } from '../../oxlint-plugin-config.ts';
+import { configNodeEnv } from '../../utils/config-node-env.ts';
 import { createMigrationReport } from '../report.ts';
 import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
 import { resolvedEsbuildMinify } from './esbuild-minify.ts';
@@ -39,20 +40,18 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { resolveConfig } = await import('../../index.js');
-  const { withConfigMetadataResolution } = await import('../../define-config.js');
   const flags = new Set(process.argv.slice(3));
-  // Bundling supports CommonJS lint configs. Neither probe needs lazy plugin
-  // factories.
   if (flags.has('lint')) {
-    const config = await withConfigMetadataResolution(() =>
-      resolveConfig({ root: rootDir, logLevel: 'silent', configLoader: 'bundle' }, 'build'),
-    );
-    const lint = config.lint ? importRuleMetadata(config.lint) : null;
-    writeWorkerResult(LINT_CONFIG_RESULT_PREFIX, { lint });
+    const { loadUserConfig } = await import('../../load-user-config.ts');
+    process.env.NODE_ENV = configNodeEnv();
+    const loaded = await loadUserConfig({ cwd: rootDir, fields: ['lint'] });
+    const lint = loaded?.config.lint;
+    writeWorkerResult(LINT_CONFIG_RESULT_PREFIX, { lint: lint ? importRuleMetadata(lint) : null });
     return;
   }
 
+  const { resolveConfig } = await import('../../index.js');
+  const { withConfigMetadataResolution } = await import('../../define-config.js');
   // Vite adds `charset` and `legalComments` to the resolved `esbuild` option.
   // The last `config` hook reads the option that the config and its plugins
   // supply, before Vite adds those defaults.
