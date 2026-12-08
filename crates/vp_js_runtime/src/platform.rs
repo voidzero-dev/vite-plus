@@ -11,6 +11,7 @@ pub struct Platform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
     Linux,
+    Android,
     Darwin,
     Windows,
 }
@@ -41,6 +42,7 @@ impl Os {
     ///
     /// # Supported platforms
     /// - Linux (`target_os = "linux"`)
+    /// - Android (`target_os = "android"`)
     /// - macOS (`target_os = "macos"`)
     /// - Windows (`target_os = "windows"`)
     ///
@@ -51,6 +53,10 @@ impl Os {
         {
             Self::Linux
         }
+        #[cfg(target_os = "android")]
+        {
+            Self::Android
+        }
         #[cfg(target_os = "macos")]
         {
             Self::Darwin
@@ -59,10 +65,15 @@ impl Os {
         {
             Self::Windows
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "windows"
+        )))]
         {
             compile_error!(
-                "Unsupported operating system. vp_js_runtime only supports Linux, macOS, and Windows."
+                "Unsupported operating system. vp_js_runtime only supports Linux, Android, macOS, and Windows."
             )
         }
     }
@@ -72,6 +83,7 @@ impl fmt::Display for Os {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Linux => write!(f, "linux"),
+            Self::Android => write!(f, "android"),
             Self::Darwin => write!(f, "darwin"),
             Self::Windows => write!(f, "windows"),
         }
@@ -136,6 +148,8 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64"),
+            (Platform { os: Os::Android, arch: Arch::X64 }, "android-x64"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "windows-x64"),
