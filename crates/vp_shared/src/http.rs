@@ -575,7 +575,13 @@ mod tests {
 
     /// Regression for #3422: `mirrors.aliyun.com` returns 403 to requests
     /// without a `User-Agent`. Both shared clients must send one.
+    ///
+    /// The client build reads `SSL_CERT_FILE`/`SSL_CERT_DIR`, so the test takes
+    /// the `serial(env)` lock: without it, a test that temporarily points those
+    /// variables at an empty CA store can leak them into this build and fail it
+    /// with "No CA certificates were loaded from the system" (#3768).
     #[tokio::test]
+    #[serial_test::serial(env)]
     async fn clients_send_a_user_agent() {
         use std::io::{Read, Write};
 
