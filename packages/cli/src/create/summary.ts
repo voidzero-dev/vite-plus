@@ -59,11 +59,14 @@ export function showCreateSummary(options: {
     formatPaths = [],
   } = options;
   const installFailed = installSummary?.status === 'failed';
+  const retryCommand = [
+    installCommand,
+    '&&',
+    formatCommand,
+    ...formatPaths.map(formatPathArgument),
+  ].join(' ');
   const nextCommand = installFailed
-    ? getNextCommand(
-        installDir,
-        `${installCommand} && ${[formatCommand, ...formatPaths.map(formatPathArgument)].join(' ')}`,
-      )
+    ? getNextCommand(installDir, retryCommand)
     : getNextCommand(projectDir, runCommand);
 
   log(
@@ -83,6 +86,7 @@ export function showCreateSummary(options: {
   }
   if (installFailed) {
     log(`${styleText('red', '✗')} Dependencies were not installed`);
+    process.exitCode = 1;
   } else if (fmtSummary?.status === 'failed') {
     log(`${styleText('yellow', '!')} Code was not formatted`);
   }
@@ -93,7 +97,4 @@ export function showCreateSummary(options: {
     log(`${styleText('blue', '→')} Git (optional): ${accent(gitCommand)}`);
   }
   log(`${styleText('blue', '→')} Next: ${accent(nextCommand)}`);
-  if (installFailed) {
-    process.exitCode = 1;
-  }
 }

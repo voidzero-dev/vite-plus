@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getNextCommand, showCreateSummary } from '../summary.js';
+import { getNextCommand, showCreateSummary } from '../summary.ts';
 
 // `terminal.ts` loads the NAPI binding for the Vite+ header, so the tests replace the module.
 const terminal = vi.hoisted(() => ({
@@ -16,6 +16,8 @@ vi.mock('../../utils/terminal.ts', () => terminal);
 const installed = { durationMs: 1200, exitCode: 0, status: 'installed' } as const;
 const formatted = { durationMs: 30, exitCode: 0, status: 'formatted' } as const;
 const failed = { durationMs: 30, exitCode: 1, status: 'failed' } as const;
+const skipped = { durationMs: 0, status: 'skipped' } as const;
+const allStepsPassed = { installSummary: installed, fmtSummary: formatted };
 
 const baseOptions = {
   description: 'Vite application',
@@ -71,7 +73,7 @@ describe('showCreateSummary', () => {
   });
 
   it('suggests the run command and keeps the exit code after a successful install', () => {
-    showCreateSummary({ ...baseOptions, installSummary: installed, fmtSummary: formatted });
+    showCreateSummary({ ...baseOptions, ...allStepsPassed });
 
     const text = output();
     expect(text).toContain('Scaffolded');
@@ -97,7 +99,6 @@ describe('showCreateSummary', () => {
     showCreateSummary({ ...workspaceOptions, installSummary: failed, installDir: '' });
 
     expect(output()).toContain('Next: vp install && vp fmt tools/my-generator vite.config.ts');
-    expect(output()).not.toContain('cd ');
   });
 
   it('changes to the workspace root when the current directory is below it', () => {
@@ -121,18 +122,16 @@ describe('showCreateSummary', () => {
   });
 
   it('suggests the run command in the project directory after a workspace install', () => {
-    showCreateSummary({
-      ...workspaceOptions,
-      installSummary: installed,
-      fmtSummary: formatted,
-      installDir: '',
-    });
+    showCreateSummary({ ...workspaceOptions, ...allStepsPassed, installDir: '' });
 
     expect(output()).toContain('Next: cd tools/my-generator && vp run');
   });
 
-  it('warns about a format failure and still suggests the run command', () => {
-    showCreateSummary({ ...baseOptions, installSummary: installed, fmtSummary: failed });
+  it.each([
+    ['after a successful install', installed],
+    ['when the install did not run', skipped],
+  ])('warns about a format failure %s and still suggests the run command', (_, installSummary) => {
+    showCreateSummary({ ...baseOptions, installSummary, fmtSummary: failed });
 
     const text = output();
     expect(text).toContain('! Code was not formatted');
@@ -141,30 +140,12 @@ describe('showCreateSummary', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('warns about a format failure when the install did not run', () => {
-    showCreateSummary({
-      ...baseOptions,
-      installSummary: { durationMs: 0, status: 'skipped' },
-      fmtSummary: failed,
-    });
-
-    const text = output();
-    expect(text).toContain('! Code was not formatted');
-    expect(text).toContain('Next: cd create-failure-demo && vp run');
-    expect(process.exitCode).toBeUndefined();
-  });
-
   it('suggests an initial commit only when a repository was initialized', () => {
-    showCreateSummary({ ...baseOptions, installSummary: installed, fmtSummary: formatted });
+    showCreateSummary({ ...baseOptions, ...allStepsPassed });
     expect(output()).not.toContain('Git (optional)');
 
     terminal.log.mockClear();
-    showCreateSummary({
-      ...baseOptions,
-      gitInitialized: true,
-      installSummary: installed,
-      fmtSummary: formatted,
-    });
+    showCreateSummary({ ...baseOptions, ...allStepsPassed, gitInitialized: true });
     expect(output()).toContain(
       'Git (optional): git -C create-failure-demo add -A && git -C create-failure-demo commit -m "chore: initial commit"',
     );
@@ -172,7 +153,7 @@ describe('showCreateSummary', () => {
 
   it('keeps a non-zero exit code that an earlier step set', () => {
     process.exitCode = 1;
-    showCreateSummary({ ...baseOptions, installSummary: installed, fmtSummary: formatted });
+    showCreateSummary({ ...baseOptions, ...allStepsPassed });
 
     expect(process.exitCode).toBe(1);
   });

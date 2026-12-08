@@ -714,15 +714,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     packageManagerOverride: resolvedPackageManagerOverride,
   };
   // Only the global CLI puts `vp` on PATH; launches through a package manager reach it through the project's package manager.
-  const vpRunCommand = launcherPackageManager
-    ? formatLocalVpCommand(packageManager, 'vp run')
-    : 'vp run';
-  // `vp create` skips the format step after a failed install, so the summary suggests both commands.
-  // A launch through a package manager has no local `vp` until that package manager installs it.
-  const vpInstallCommand = launcherPackageManager ? `${packageManager} install` : 'vp install';
-  const vpFormatCommand = launcherPackageManager
-    ? formatLocalVpCommand(packageManager, 'vp fmt')
-    : 'vp fmt';
+  const viaLauncher = (command: string) =>
+    launcherPackageManager ? formatLocalVpCommand(packageManager, command) : command;
+  const summaryCommands = {
+    runCommand: viaLauncher('vp run'),
+    // `vp create` skips the format step after a failed install, so the summary suggests both commands.
+    // A launch through a package manager has no local `vp` until that package manager installs it.
+    installCommand: launcherPackageManager ? `${packageManager} install` : 'vp install',
+    formatCommand: viaLauncher('vp fmt'),
+  };
 
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
     editor: options.editor,
@@ -1188,9 +1188,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       gitInitialized,
       installSummary,
       fmtSummary,
-      runCommand: vpRunCommand,
-      installCommand: vpInstallCommand,
-      formatCommand: vpFormatCommand,
+      ...summaryCommands,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       projectDir,
@@ -1343,7 +1341,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let installSummary: CommandRunSummary | undefined;
   let fmtSummary: CommandRunSummary | undefined;
-  let fmtPaths: Array<string> | undefined;
+  // Where and what a retry must run when the install did not run in the project directory.
+  let workspaceRetry: { installDir: string; formatPaths: Array<string> } | undefined;
 
   // For templates that ship ESLint/Prettier, install template deps first so
   // `@oxlint/migrate` can resolve eslint.config.js's plugin imports, then
@@ -1517,10 +1516,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
-    fmtPaths = registeredConfigPath
+    const fmtPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
     fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, fmtPaths);
+    // The install and the format step ran from the workspace root, so a retry must too.
+    workspaceRetry = {
+      installDir: displayRelative(workspaceInfo.rootDir, cwd),
+      formatPaths: fmtPaths,
+    };
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {
@@ -1557,12 +1561,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     gitInitialized,
     installSummary,
     fmtSummary,
-    runCommand: vpRunCommand,
-    installCommand: vpInstallCommand,
-    formatCommand: vpFormatCommand,
-    // In a monorepo the install and the format step run from the workspace root.
-    installDir: isMonorepo ? displayRelative(workspaceInfo.rootDir, cwd) : undefined,
-    formatPaths: fmtPaths,
+    ...summaryCommands,
+    ...workspaceRetry,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,
