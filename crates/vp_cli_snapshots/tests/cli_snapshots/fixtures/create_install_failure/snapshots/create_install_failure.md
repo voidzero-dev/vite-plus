@@ -1,46 +1,28 @@
 # create_install_failure
 
-The root package depends on a workspace package that does not exist, so the install fails. `vp create` reports the failure, gives the commands that finish the setup, and exits with code 1.
+npm does not support the `workspace:` protocol of the root dependency, so the install at the workspace root fails. `vp create` skips the format step, reports the failure, and exits with code 1. The retry runs from the workspace root with the format targets of `vp create`.
 
-## `vp create vite:library --no-interactive`
+## `vp create vite:generator --no-interactive --directory tools/my-generator`
 
 **Exit code:** 1
 
 ```
-● Using default package name: vite-plus-library
-● Scope: all 2 workspace projects
-   ERR_PNPM_WORKSPACE_PKG_NOT_FOUND  In : "missing-package@workspace:*" is in the dependencies but no package named "missing-package" is present in the workspace
+●
+■ npm error code EUNSUPPORTEDPROTOCOL
+  npm error Unsupported URL Type "workspace:": workspace:*
+  npm error A complete log of this run can be found in: <home>/.npm/_logs/<timestamp>-debug-0.log
 
-  This error happened while installing a direct dependency of <workspace>
-
-  Packages found in the workspace:
-
-■
 ● You may need to run "vp install" manually in <workspace>
-◇ Scaffolded packages/vite-plus-library with TypeScript library
-• Node <version>  pnpm <version>
+◇ Scaffolded tools/my-generator with generator scaffold
+• Node <version>  npm <version>
 ✗ Dependencies were not installed
-→ Next: cd packages/vite-plus-library && vp install && vp fmt
+→ Next: vp install && vp fmt tools/my-generator vite.config.ts
 ```
 
-## `vpt print-file packages/vite-plus-library/vite.config.ts`
+## `vpt print-file vite.config.ts`
 
-The format step did not run: the config keeps the layout that the scaffold wrote.
+The format step did not run: the root config keeps the JSON style of the generator registration.
 
 ```
-import { defineConfig } from "vite-plus";
-
-export default defineConfig({
-  pack: { deps: {
-      // tsdown <0.23 compatibility: resolve external dependency subpaths.
-      // Remove to preserve subpath imports as written (the new default).
-      // https://tsdown.dev/options/dependencies#deps-resolvedepsubpath
-      resolveDepSubpath: true },
-    dts: {
-      generator: 'tsgo',
-    },
-    exports: true,
-  },
-
-});
+export default { create: { templates: [{"name":"my-generator","description":"A starter for creating a Vite+ code generator.","template":"./tools/my-generator"}] },};
 ```

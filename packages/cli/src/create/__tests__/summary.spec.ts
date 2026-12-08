@@ -24,7 +24,15 @@ const baseOptions = {
   packageManagerVersion: '11.21.0',
   projectDir: 'create-failure-demo',
   runCommand: 'vp run',
-  recoveryCommand: 'vp install && vp fmt',
+  installCommand: 'vp install',
+  formatCommand: 'vp fmt',
+};
+
+// `vp create vite:generator` in a monorepo: the install and the format step run from the workspace root.
+const workspaceOptions = {
+  ...baseOptions,
+  projectDir: 'tools/my-generator',
+  formatPaths: ['tools/my-generator', 'vite.config.ts'],
 };
 
 function output() {
@@ -83,6 +91,44 @@ describe('showCreateSummary', () => {
     expect(text).toContain('Next: cd create-failure-demo && vp install && vp fmt');
     expect(text).not.toContain('vp run');
     expect(process.exitCode).toBe(1);
+  });
+
+  it('repeats a workspace install from the workspace root with the same format targets', () => {
+    showCreateSummary({ ...workspaceOptions, installSummary: failed, installDir: '' });
+
+    expect(output()).toContain('Next: vp install && vp fmt tools/my-generator vite.config.ts');
+    expect(output()).not.toContain('cd ');
+  });
+
+  it('changes to the workspace root when the current directory is below it', () => {
+    showCreateSummary({ ...workspaceOptions, installSummary: failed, installDir: '../..' });
+
+    expect(output()).toContain(
+      'Next: cd ../.. && vp install && vp fmt tools/my-generator vite.config.ts',
+    );
+  });
+
+  it('quotes a format target that the shell would split', () => {
+    showCreateSummary({
+      ...baseOptions,
+      projectDir: 'examples with spaces/my-app',
+      installSummary: failed,
+      installDir: '',
+      formatPaths: ['examples with spaces/my-app'],
+    });
+
+    expect(output()).toContain('Next: vp install && vp fmt "examples with spaces/my-app"');
+  });
+
+  it('suggests the run command in the project directory after a workspace install', () => {
+    showCreateSummary({
+      ...workspaceOptions,
+      installSummary: installed,
+      fmtSummary: formatted,
+      installDir: '',
+    });
+
+    expect(output()).toContain('Next: cd tools/my-generator && vp run');
   });
 
   it('warns about a format failure and still suggests the run command', () => {

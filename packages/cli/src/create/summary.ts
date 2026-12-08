@@ -3,15 +3,15 @@ import { styleText } from 'node:util';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { accent, formatDuration, log } from '../utils/terminal.ts';
 
-export function getNextCommand(projectDir: string, command: string) {
-  if (!projectDir || projectDir === '.') {
+export function getNextCommand(dir: string, command: string) {
+  if (!dir || dir === '.') {
     return command;
   }
-  return `cd ${formatProjectDirArgument(projectDir)} && ${command}`;
+  return `cd ${formatPathArgument(dir)} && ${command}`;
 }
 
-function formatProjectDirArgument(projectDir: string) {
-  const argument = projectDir.startsWith('-') ? `./${projectDir}` : projectDir;
+function formatPathArgument(file: string) {
+  const argument = file.startsWith('-') ? `./${file}` : file;
   return /^[A-Za-z0-9_@./\\-]+$/.test(argument) ? argument : JSON.stringify(argument);
 }
 
@@ -19,9 +19,10 @@ function formatProjectDirArgument(projectDir: string) {
  * Print the result of `vp create`.
  *
  * A failed install leaves the project without `node_modules`. The summary
- * reports that, suggests `recoveryCommand` in place of `runCommand`, and sets
- * exit code 1. A format failure leaves a project that runs, so it shows as a
- * warning and the exit code stays 0.
+ * reports that, sets exit code 1, and suggests the commands that repeat the
+ * install and the format step in place of `runCommand`. A format failure
+ * leaves a project that runs, so it shows as a warning and the exit code
+ * stays 0.
  */
 export function showCreateSummary(options: {
   description?: string;
@@ -31,8 +32,14 @@ export function showCreateSummary(options: {
   fmtSummary?: CommandRunSummary;
   /** Command that runs the project, such as `vp run` or `pnpm exec vp run`. */
   runCommand: string;
-  /** Commands that finish the setup after a failed install, such as `vp install && vp fmt`. */
-  recoveryCommand: string;
+  /** Command that repeats the install, such as `vp install` or `pnpm install`. */
+  installCommand: string;
+  /** Command that repeats the format step, such as `vp fmt` or `pnpm exec vp fmt`. */
+  formatCommand: string;
+  /** Directory of the install, relative to the current directory. The default is `projectDir`. */
+  installDir?: string;
+  /** Format targets, relative to `installDir`. The default is the full directory. */
+  formatPaths?: Array<string>;
   packageManager: string;
   packageManagerVersion: string;
   projectDir: string;
@@ -43,12 +50,21 @@ export function showCreateSummary(options: {
     installSummary,
     fmtSummary,
     runCommand,
-    recoveryCommand,
+    installCommand,
+    formatCommand,
     packageManager,
     packageManagerVersion,
     projectDir,
+    installDir = projectDir,
+    formatPaths = [],
   } = options;
   const installFailed = installSummary?.status === 'failed';
+  const nextCommand = installFailed
+    ? getNextCommand(
+        installDir,
+        `${installCommand} && ${[formatCommand, ...formatPaths.map(formatPathArgument)].join(' ')}`,
+      )
+    : getNextCommand(projectDir, runCommand);
 
   log(
     `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${
@@ -72,15 +88,11 @@ export function showCreateSummary(options: {
   }
   if (gitInitialized) {
     const git =
-      !projectDir || projectDir === '.' ? 'git' : `git -C ${formatProjectDirArgument(projectDir)}`;
+      !projectDir || projectDir === '.' ? 'git' : `git -C ${formatPathArgument(projectDir)}`;
     const gitCommand = `${git} add -A && ${git} commit -m "chore: initial commit"`;
     log(`${styleText('blue', '→')} Git (optional): ${accent(gitCommand)}`);
   }
-  log(
-    `${styleText('blue', '→')} Next: ${accent(
-      getNextCommand(projectDir, installFailed ? recoveryCommand : runCommand),
-    )}`,
-  );
+  log(`${styleText('blue', '→')} Next: ${accent(nextCommand)}`);
   if (installFailed) {
     process.exitCode = 1;
   }

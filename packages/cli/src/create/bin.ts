@@ -717,11 +717,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const vpRunCommand = launcherPackageManager
     ? formatLocalVpCommand(packageManager, 'vp run')
     : 'vp run';
-  // `vp create` skips the format step after a failed install, so the recovery command runs both.
+  // `vp create` skips the format step after a failed install, so the summary suggests both commands.
   // A launch through a package manager has no local `vp` until that package manager installs it.
-  const vpRecoveryCommand = launcherPackageManager
-    ? `${packageManager} install && ${formatLocalVpCommand(packageManager, 'vp fmt')}`
-    : 'vp install && vp fmt';
+  const vpInstallCommand = launcherPackageManager ? `${packageManager} install` : 'vp install';
+  const vpFormatCommand = launcherPackageManager
+    ? formatLocalVpCommand(packageManager, 'vp fmt')
+    : 'vp fmt';
 
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
     editor: options.editor,
@@ -1188,7 +1189,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installSummary,
       fmtSummary,
       runCommand: vpRunCommand,
-      recoveryCommand: vpRecoveryCommand,
+      installCommand: vpInstallCommand,
+      formatCommand: vpFormatCommand,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       projectDir,
@@ -1341,6 +1343,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let installSummary: CommandRunSummary | undefined;
   let fmtSummary: CommandRunSummary | undefined;
+  let fmtPaths: Array<string> | undefined;
 
   // For templates that ship ESLint/Prettier, install template deps first so
   // `@oxlint/migrate` can resolve eslint.config.js's plugin imports, then
@@ -1514,7 +1517,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
-    const fmtPaths = registeredConfigPath
+    fmtPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
     fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, fmtPaths);
@@ -1555,7 +1558,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     installSummary,
     fmtSummary,
     runCommand: vpRunCommand,
-    recoveryCommand: vpRecoveryCommand,
+    installCommand: vpInstallCommand,
+    formatCommand: vpFormatCommand,
+    // In a monorepo the install and the format step run from the workspace root.
+    installDir: isMonorepo ? displayRelative(workspaceInfo.rootDir, cwd) : undefined,
+    formatPaths: fmtPaths,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,
