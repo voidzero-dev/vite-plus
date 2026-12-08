@@ -43,7 +43,7 @@ export default defineConfig({
 
 ### Plugins
 
-Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. By default, `vp pack` does not reuse the top-level `plugins` array that `vp dev` and `vp build` use.
+Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. To also use the top-level `plugins` array that `vp dev` and `vp build` use, run `vp pack --from-vite`.
 
 ```ts [vite.config.ts]
 import SomePlugin from 'some-plugin';
@@ -56,9 +56,7 @@ export default defineConfig({
 });
 ```
 
-::: warning
-Do not use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) for `pack.plugins`. When `vp pack` reads the config, `lazyPlugins` skips its callback and returns an empty array. The build can succeed without applying your plugins.
-:::
+To defer plugin setup, use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) in `pack.plugins`. For example, `plugins: lazyPlugins(() => [SomePlugin()])` creates the plugin when tsdown loads the pack plugins. This works with or without `--from-vite`.
 
 ::: details When to use a getter
 With the array above, `SomePlugin()` runs whenever a command loads `vite.config.ts`. If it does expensive work during setup, such as scanning files, use a getter to defer that work until something reads `pack.plugins`. This lets commands like `vp lint` load the config without creating the plugin.

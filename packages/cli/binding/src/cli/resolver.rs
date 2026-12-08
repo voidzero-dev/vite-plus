@@ -62,13 +62,11 @@ impl SubcommandResolver {
             .ok_or_else(|| anyhow::anyhow!("CLI options not available (running without NAPI?)"))
     }
 
-    /// Resolve `fields` of the workspace root's Vite config.
-    pub(crate) async fn resolve_universal_vite_config(
-        &self,
-        fields: &[&str],
-    ) -> anyhow::Result<ResolvedUniversalViteConfig> {
-        let resolve_fn = &self.cli_options()?.resolve_universal_vite_config;
-        resolve_vite_config_fields(&self.workspace_path, fields, resolve_fn).await
+    /// Read the workspace root's check settings without applying Vite plugins.
+    pub(crate) async fn resolve_check_config(&self) -> anyhow::Result<ResolvedUniversalViteConfig> {
+        let resolve_fn = &self.cli_options()?.resolve_check_config;
+        resolve_vite_config_fields(&self.workspace_path, &["check", "lint", "fmt"], resolve_fn)
+            .await
     }
 
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
@@ -338,7 +336,7 @@ impl PackageCli {
 }
 
 /// Resolve `fields` of the Vite config in `dir`. Static extraction answers when
-/// it accounts for every field, and `resolve_fn` loads the config through Vite
+/// it accounts for every field, and `resolve_fn` loads the config in JavaScript
 /// otherwise or when `VP_SKIP_STATIC_CONFIG=1`. Fields not listed may be absent
 /// from the result.
 pub(super) async fn resolve_vite_config_fields(
@@ -398,6 +396,8 @@ fn exclude_glob(pattern: &str, base: InputBase) -> UserInputEntry {
 /// Cache config for each synthesizable subcommand, shared by the resolver and by task
 /// commands that keep running in a child `vp`.
 pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCacheConfig {
+    const CONFIG_ENV: &[&str] = &["NODE_ENV", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG];
+
     let enabled = |env: Option<&[&str]>, input: Option<Vec<UserInputEntry>>| {
         UserCacheConfig::with_config(EnabledCacheConfig {
             env: env.map(|names| names.iter().copied().map(Str::from).collect()),
@@ -410,7 +410,13 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
             Some(&["OXLINT_TSGOLINT_PATH", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
             Some(check_cache_inputs()),
         ),
-        SynthesizableSubcommand::Lint { .. } => enabled(Some(&["OXLINT_TSGOLINT_PATH"]), None),
+        // Cached tasks run the tool directly. Its config function needs the
+        // same NODE_ENV as a standalone invocation, including on a cache miss.
+        SynthesizableSubcommand::Lint { .. } => enabled(
+            Some(&["NODE_ENV", "OXLINT_TSGOLINT_PATH", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
+            None,
+        ),
+        SynthesizableSubcommand::Fmt { .. } => enabled(Some(CONFIG_ENV), None),
         SynthesizableSubcommand::Test { .. } => enabled(
             None,
             Some(vec![
@@ -418,15 +424,17 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
                 exclude_glob("!node_modules/.vite/vitest/**/results.json", InputBase::Package),
             ]),
         ),
-        SynthesizableSubcommand::Pack { .. } => enabled(None, Some(build_pack_cache_inputs())),
+        SynthesizableSubcommand::Pack { .. } => {
+            enabled(Some(CONFIG_ENV), Some(build_pack_cache_inputs()))
+        }
         SynthesizableSubcommand::Dev { .. } | SynthesizableSubcommand::Preview { .. } => {
             UserCacheConfig::disabled()
         }
         // Vite reports its inputs, outputs, and envs to the runner through
         // `@voidzero-dev/vite-task-client`, so build keeps automatic tracking.
-        SynthesizableSubcommand::Fmt { .. }
-        | SynthesizableSubcommand::Build { .. }
-        | SynthesizableSubcommand::Doc { .. } => enabled(None, None),
+        SynthesizableSubcommand::Build { .. } | SynthesizableSubcommand::Doc { .. } => {
+            enabled(None, None)
+        }
     }
 }
 
@@ -483,6 +491,23 @@ pub(super) mod tests {
     use super::*;
     use crate::cli::types::{BoxedResolverFn, ResolveCommandResult};
 
+    #[test]
+    fn tool_cache_keys_include_config_environment() {
+        for command in [
+            SynthesizableSubcommand::Lint { args: vec![] },
+            SynthesizableSubcommand::Fmt { args: vec![] },
+            SynthesizableSubcommand::Pack { args: vec![] },
+        ] {
+            let UserCacheConfig::Config(config) = cache_config_for(&command) else {
+                panic!("expected a cached tool");
+            };
+            let env = config.env.unwrap();
+            for name in ["NODE_ENV", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG] {
+                assert!(env.iter().any(|key| key.as_str() == name), "missing {name}");
+            }
+        }
+    }
+
     fn tool_resolver() -> BoxedResolverFn {
         Box::new(|_, _| {
             Box::pin(async {
@@ -507,6 +532,9 @@ pub(super) mod tests {
             doc: tool_resolver(),
             toolchain_manifest_path: String::new(),
             vite_plus_package_path: String::new(),
+            resolve_check_config: Arc::new(|_| {
+                Box::pin(async { anyhow::bail!("check config loading is not expected") })
+            }),
             resolve_universal_vite_config: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("config loading is not expected for this command") })
             }),
@@ -537,24 +565,21 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn vite_config_skips_javascript_only_when_static() {
-        use crate::check::CHECK_CONFIG_FIELDS as CHECK_FIELDS;
+    async fn check_loads_javascript_only_for_dynamic_settings_or_opt_out() {
         let temp = tempfile::tempdir().unwrap();
         let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
         let mut options = cli_options(Arc::from(OsStr::new("node")));
-        options.resolve_universal_vite_config = Arc::new(|_| {
-            Box::pin(async {
-                Ok(r#"{"configFile":"from-vite","check":{"fromVite":true}}"#.to_owned())
-            })
+        options.resolve_check_config = Arc::new(|_| {
+            Box::pin(async { Ok(r#"{"configFile":"dynamic","check":{"lint":false}}"#.to_owned()) })
         });
         let resolver = SubcommandResolver::new(root.clone().into()).with_cli_options(options);
-        let from_vite = |config: ResolvedUniversalViteConfig| {
-            config.config_file.as_deref() == Some("from-vite")
-                && config.check == Some(serde_json::json!({ "fromVite": true }))
+        let from_js = |config: ResolvedUniversalViteConfig| {
+            config.config_file.as_deref() == Some("dynamic")
+                && config.check == Some(serde_json::json!({ "lint": false }))
         };
 
         // No config file: every block is absent, and JavaScript is not needed.
-        let config = resolver.resolve_universal_vite_config(CHECK_FIELDS).await.unwrap();
+        let config = resolver.resolve_check_config().await.unwrap();
         assert!(config.config_file.is_none() && config.lint.is_none() && config.fmt.is_none());
 
         let config_path = temp.path().join("vite.config.ts");
@@ -563,32 +588,39 @@ pub(super) mod tests {
             "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ lint: { options: { typeAware: true } }, fmt: null, check: { fmt: false } });",
         )
         .unwrap();
-        let config = resolver.resolve_universal_vite_config(CHECK_FIELDS).await.unwrap();
+        let config = resolver.resolve_check_config().await.unwrap();
         assert_eq!(config.config_file.as_deref(), config_path.to_str());
         assert_eq!(config.lint, Some(serde_json::json!({ "options": { "typeAware": true } })));
         assert_eq!(config.fmt, None);
         assert_eq!(config.check, Some(serde_json::json!({ "fmt": false })));
 
-        // `VP_SKIP_STATIC_CONFIG=1` loads even a static config through Vite.
+        // `VP_SKIP_STATIC_CONFIG=1` sends even a static config to the check callback.
         let config = vp_shared::EnvConfig::with_vars_async(
             [(vp_shared::env_vars::VP_SKIP_STATIC_CONFIG, "1")],
-            |_| resolver.resolve_universal_vite_config(CHECK_FIELDS),
+            |_| resolver.resolve_check_config(),
         )
         .await
         .unwrap();
-        assert!(from_vite(config));
+        assert!(from_js(config));
 
         // A spread may hide any block, so the JavaScript resolver must run.
         std::fs::write(&config_path, "const base = {}; export default { ...base };").unwrap();
-        assert!(from_vite(resolver.resolve_universal_vite_config(CHECK_FIELDS).await.unwrap()));
+        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
 
-        // A plugin's `config` hook may add `lint` or `check`, so the JavaScript resolver must run.
+        // Plugins cannot change check settings, so an unrelated plugin factory
+        // does not force JavaScript evaluation.
         std::fs::write(
             &config_path,
             "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ plugins: [typeCheck()], fmt: {} });",
         )
         .unwrap();
-        assert!(from_vite(resolver.resolve_universal_vite_config(CHECK_FIELDS).await.unwrap()));
+        let config = resolver.resolve_check_config().await.unwrap();
+        assert_eq!(config.fmt, Some(serde_json::json!({})));
+        assert!(config.check.is_none() && config.lint.is_none());
+
+        std::fs::write(&config_path, "export default { lint: getLint(), plugins: [plugin()] };")
+            .unwrap();
+        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
 
         // Code after `module.exports = ...` may change `check`, so the JavaScript resolver must run.
         std::fs::remove_file(&config_path).unwrap();
@@ -597,7 +629,7 @@ pub(super) mod tests {
             "module.exports = { check: { lint: false } };\nif (process.env.CI) module.exports.check.lint = true;",
         )
         .unwrap();
-        assert!(from_vite(resolver.resolve_universal_vite_config(CHECK_FIELDS).await.unwrap()));
+        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
     }
 
     #[tokio::test]

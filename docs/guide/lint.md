@@ -1,6 +1,6 @@
 # Lint
 
-`vp lint` lints code with Oxlint.
+`vp lint` and `vp check` use the version of Oxlint that comes with Vite+. Installing `oxlint` separately in your project does not change that version.
 
 ## Overview
 

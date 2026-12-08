@@ -2,16 +2,10 @@
 
 ## `vp pack --logLevel silent`
 
-Load the parent config through traverseUp while plugin hooks and pack paths stay at the package cwd, overriding the file's root.
+Read the parent config from the package directory. The declared entry and output paths stay relative to the package.
 
 ```
-apply root: <workspace>/packages/lib
-apply cwd: <workspace>/packages/lib
-config root: <workspace>/packages/lib
 config cwd: <workspace>/packages/lib
-configResolved root: <workspace>/packages/lib
-configResolved cwd: <workspace>/packages/lib
-configResolved configFile: <workspace>/vite.config.mjs
 ℹ Build start
 ```
 
