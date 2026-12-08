@@ -1247,6 +1247,10 @@ export function rewriteRootWorkspacePackageJson(
   supportCatalog = true,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   retainedImportDependencies?: RetainedImportDependencies,
+  // Workspace-wide WebdriverIO provider signal. A caller that already has the
+  // result of `workspaceUsesWebdriverioProvider` passes it, and this function
+  // then does no source scan of its own.
+  usesWebdriverioProvider?: boolean,
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -1254,7 +1258,7 @@ export function rewriteRootWorkspacePackageJson(
   }
   const managed = managedOverridePackages(
     workspaceUsesVitest,
-    workspaceUsesWebdriverioProvider(projectPath, packages),
+    usesWebdriverioProvider ?? workspaceUsesWebdriverioProvider(projectPath, packages),
   );
 
   let movedPnpmSettings: JsonObject | undefined;

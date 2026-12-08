@@ -16,6 +16,7 @@ import {
 } from '../../utils/constants.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { editYamlFile, readYamlFile, scalarString } from '../../utils/yaml.ts';
+import type { PackageSourceScanCache } from '../migrator.ts';
 import { overridesSatisfyVitePlus, rewriteCatalog, usesWebdriverioProvider } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -39,16 +40,13 @@ const WEBDRIVERIO_ALLOW_SIGNAL_DEPS = [WEBDRIVERIO_PEER_DEP, WEBDRIVERIO_PROVIDE
 export function workspaceUsesWebdriverioProvider(
   rootDir: string,
   packages?: Array<WorkspacePackage>,
-  // Optional precomputed `usesWebdriverioProvider` results keyed by absolute
-  // package path. A caller that already scanned a path reuses the result;
-  // unknown paths fall back to a fresh scan.
-  precomputedSourceScans?: ReadonlyMap<string, boolean>,
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))].some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
     return Boolean(
       (pkg && findDeclaredSpec(pkg, WEBDRIVERIO_PROVIDER)) ||
-      (precomputedSourceScans?.get(dir) ?? usesWebdriverioProvider(dir)),
+      usesWebdriverioProvider(dir, sourceScans),
     );
   });
 }
@@ -70,6 +68,7 @@ export function hasOwnWebdriverioDependency(pkg: DependencyBag): boolean {
 export function workspaceUsesWebdriverio(
   rootDir: string,
   packages: Array<WorkspacePackage> | undefined,
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   const rootPkg = readPackageJsonIfExists(path.join(rootDir, 'package.json'));
   if (rootPkg && hasOwnWebdriverioDependency(rootPkg)) {
@@ -78,7 +77,7 @@ export function workspaceUsesWebdriverio(
   // Source-only signal: a package may target the webdriverio provider purely
   // through imports (e.g. `vite-plus/test/browser-webdriverio`) without a
   // declared dep yet. Allow driver builds when the user installs the provider.
-  if (usesWebdriverioProvider(rootDir)) {
+  if (usesWebdriverioProvider(rootDir, sourceScans)) {
     return true;
   }
   if (!packages) {
@@ -90,7 +89,7 @@ export function workspaceUsesWebdriverio(
     if (subPkg && hasOwnWebdriverioDependency(subPkg)) {
       return true;
     }
-    if (usesWebdriverioProvider(packageDir)) {
+    if (usesWebdriverioProvider(packageDir, sourceScans)) {
       return true;
     }
   }

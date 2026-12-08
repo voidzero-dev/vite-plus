@@ -7,6 +7,7 @@ import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
 import { VITE_PLUS_NAME, VITE_PLUS_VERSION, isForceOverrideMode } from '../../utils/constants.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile } from '../../utils/json.ts';
+import type { PackageSourceScanCache } from '../migrator.ts';
 import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
@@ -14,7 +15,6 @@ import {
   collectCatalogAdditions,
   collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
-  collectPackageSourceScanSignals,
   collectRetainedImportDependencies,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
@@ -39,6 +39,7 @@ import {
   migratePnpmOverridesToWorkspaceYaml,
   migratePnpmSettingsToWorkspaceYaml,
   migrateTaskCacheConfigInViteConfig,
+  packageSourceScanSignals,
   pnpmRequiresWorkspacePackages,
   pnpmSupportsWorkspaceSettings,
   prepareOxlintConfigs,
@@ -108,18 +109,13 @@ export function rewriteStandaloneProject(
     projectPath,
     workspaceInfo.packages,
   );
-  // Source-tree scan signals are computed once here and reused below (and inside
-  // projectUsesVitestDirectly / collectCatalogAdditions) so the source tree
-  // is traversed once instead of repeatedly. They do not depend on
-  // package.json contents and no scanned source files are mutated before they
-  // are consumed, so the values match the previous lazy per-call scans exactly.
+  // One scan of the source tree supplies every source signal that this function
+  // and its helpers read. The signals do not depend on package.json, and no
+  // scanned source file changes before the last read.
+  const sourceScans: PackageSourceScanCache = new Map();
   const { providerSourceModes, browserMode, retainedModule, webdriverioProvider } =
-    collectPackageSourceScanSignals(projectPath);
-  const usesWebdriverio = workspaceUsesWebdriverioProvider(
-    projectPath,
-    undefined,
-    new Map([[projectPath, webdriverioProvider]]),
-  );
+    packageSourceScanSignals(projectPath, sourceScans);
+  const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, undefined, sourceScans);
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
@@ -129,7 +125,7 @@ export function rewriteStandaloneProject(
     projectPath,
     undefined,
     retainedImportDependencies.browser,
-    new Map([[projectPath, providerSourceModes]]),
+    sourceScans,
   );
   const pnpmMajorVersion = pnpmMajor(workspaceInfo.downloadPackageManager.version);
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
@@ -166,14 +162,11 @@ export function rewriteStandaloneProject(
     scripts?: Record<string, string>;
     pnpm?: PnpmPackageJsonSettings;
   }>(packageJsonPath, (pkg) => {
-    // The single scan above already holds the webdriverio source signal, so
-    // reuse it instead of a second scan of the tree.
     shouldAllowBrowserProviderBuilds = hasOwnWebdriverioDependency(pkg) || webdriverioProvider;
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    usesVitest = projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
-      browserMode,
-      retainedModule: retainedVitestModule,
-    });
+    usesVitest =
+      retainedVitestModule ||
+      projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, sourceScans);
     const managed = managedOverridePackages(usesVitest, usesWebdriverio);
     // Strip stale `vite-plus-test` wrapper aliases before injecting new overrides
     // so the deleted wrapper doesn't survive migration in any sink.
@@ -404,13 +397,20 @@ export function rewriteMonorepo(
   const usePnpmWorkspaceSettings = pnpmSupportsWorkspaceSettings(
     workspaceInfo.downloadPackageManager.version,
   );
+  // Source signals for the workspace-wide decisions below, one scan per package.
+  // Every read comes before `rewriteRootWorkspacePackageJson`, the first step
+  // that can change a scanned source file. Each package rewrite scans again,
+  // after its config merge.
+  const sourceScans: PackageSourceScanCache = new Map();
   const workspaceShouldAllowBrowserBuilds = workspaceUsesWebdriverio(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
+    sourceScans,
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
+    sourceScans,
   );
   // The SHARED workspace sinks (catalog / overrides / peer rules) keep `vitest`
   // managed iff ANY package in the workspace uses vitest directly.
@@ -423,6 +423,7 @@ export function rewriteMonorepo(
     workspaceInfo.packages,
     true,
     retainedImportDependencies.vitest,
+    sourceScans,
   );
   const vitestEcosystemPackages = collectVitestEcosystemInstallDependencyNames(
     workspaceInfo.rootDir,
@@ -432,6 +433,7 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
     retainedImportDependencies.browser,
+    sourceScans,
   );
   // Catalog support: pnpm >= 9.5.0, Yarn >= 4.10.0, bun per `bunSupportsCatalog`.
   // An older PM falls back to concrete.
@@ -470,6 +472,7 @@ export function rewriteMonorepo(
     supportCatalog,
     workspaceContext.oxlintConfigs,
     retainedImportDependencies,
+    usesWebdriverio,
   );
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     rewritePnpmWorkspaceYaml(
@@ -634,13 +637,14 @@ export function rewriteMonorepoProject(
     installConfig?: { hoistingLimits?: string };
   }>(packageJsonPath, (pkg) => {
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    // Compute the browser-mode, retained-module and provider source scans in a
-    // single traversal and reuse them across rewritePackageJson and
-    // projectUsesVitestDirectly: the scans do not depend on package.json and
-    // nothing mutates the source tree between these reads, so this is identical
-    // to the previous per-call scans.
-    const { browserMode, retainedModule, providerSourceModes } =
-      collectPackageSourceScanSignals(projectPath);
+    // One scan, after the config merge above, supplies the source signals for
+    // `rewritePackageJson` and `projectUsesVitestDirectly`. The signals do not
+    // depend on package.json, and no scanned source file changes between the reads.
+    const sourceScans: PackageSourceScanCache = new Map();
+    const { browserMode, retainedModule, providerSourceModes } = packageSourceScanSignals(
+      projectPath,
+      sourceScans,
+    );
     const retainedVitestModule =
       workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) || retainedModule;
     // rewrite scripts in package.json
@@ -650,10 +654,9 @@ export function rewriteMonorepoProject(
       catalogDependencyResolver,
       vitestBrowserMode: browserMode,
       providerSourceModes,
-      usesVitestDirectly: projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
-        browserMode,
-        retainedModule: retainedVitestModule,
-      }),
+      usesVitestDirectly:
+        retainedVitestModule ||
+        projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, sourceScans),
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,

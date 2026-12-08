@@ -10703,6 +10703,18 @@ function countReadsPerSourceFile(sourceFiles: Array<string>, run: () => void): M
   return counts;
 }
 
+function writeSourceFiles(dir: string, fileCount: number): Array<string> {
+  const srcDir = path.join(dir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  const sourceFiles: Array<string> = [];
+  for (let index = 0; index < fileCount; index++) {
+    const filePath = path.join(srcDir, `mod-${index}.ts`);
+    fs.writeFileSync(filePath, `export const value${index} = ${index};\n`);
+    sourceFiles.push(filePath);
+  }
+  return sourceFiles;
+}
+
 describe('source-tree scan read amplification (#2420)', () => {
   let tmpDir: string;
 
@@ -10727,15 +10739,36 @@ describe('source-tree scan read amplification (#2420)', () => {
         devDependencies: { vite: '^7.0.0' },
       }),
     );
-    const srcDir = path.join(tmpDir, 'src');
-    fs.mkdirSync(srcDir);
-    const sourceFiles: Array<string> = [];
-    for (let index = 0; index < fileCount; index++) {
-      const filePath = path.join(srcDir, `mod-${index}.ts`);
-      fs.writeFileSync(filePath, `export const value${index} = ${index};\n`);
-      sourceFiles.push(filePath);
+    return writeSourceFiles(tmpDir, fileCount);
+  }
+
+  // The same full-miss sources in the workspace root and in two packages.
+  function writeFullMissMonorepo(fileCount: number, rootDevDependencies: Record<string, string>) {
+    const packages = ['a', 'b'].map((name) => ({ name, path: `packages/${name}` }));
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'scan-reads', private: true, devDependencies: rootDevDependencies }),
+    );
+    fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    const sourceFiles = writeSourceFiles(tmpDir, fileCount);
+    for (const pkg of packages) {
+      const dir = path.join(tmpDir, pkg.path);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ name: pkg.name, devDependencies: { vite: '^7.0.0' } }),
+      );
+      sourceFiles.push(...writeSourceFiles(dir, fileCount));
     }
-    return sourceFiles;
+    return {
+      workspace: {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        workspacePatterns: ['packages/*'],
+        packages,
+      },
+      sourceFiles,
+    };
   }
 
   it('reads each source file once during a standalone migration', () => {
@@ -10754,5 +10787,48 @@ describe('source-tree scan read amplification (#2420)', () => {
     // Before the single-traversal change this was 5: two provider scans, browser
     // mode, the retained-vitest-module scan, and a redundant webdriverio rescan.
     expect(Math.max(...counts.values())).toBe(1);
+  });
+
+  it('reads each source file once per phase during a monorepo migration', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(6, { vite: '^7.0.0' });
+
+    const counts = countReadsPerSourceFile(sourceFiles, () => {
+      rewriteMonorepo(workspace, true, true);
+    });
+
+    // One read for the workspace-wide decisions, and one read after the config
+    // merge of each package.
+    expect([...new Set(counts.values())]).toEqual([2]);
+  });
+
+  it('reads each source file once during the bootstrap of an existing Vite+ workspace', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(6, {
+      vite: '^7.0.0',
+      'vite-plus': 'latest',
+    });
+
+    const counts = countReadsPerSourceFile(sourceFiles, () => {
+      ensureVitePlusBootstrap(workspace);
+    });
+
+    expect([...new Set(counts.values())]).toEqual([1]);
+  });
+
+  it('reads each source file once during the bootstrap check of a settled workspace', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(6, {
+      vite: '^7.0.0',
+      'vite-plus': 'latest',
+    });
+    const { rootDir, packageManager, packages, packageManagerVersion } = workspace;
+    ensureVitePlusBootstrap(workspace);
+
+    // Nothing is pending, so the check does not stop early.
+    const counts = countReadsPerSourceFile(sourceFiles, () => {
+      expect(
+        detectVitePlusBootstrapPending(rootDir, packageManager, packages, packageManagerVersion),
+      ).toBe(false);
+    });
+
+    expect([...new Set(counts.values())]).toEqual([1]);
   });
 });

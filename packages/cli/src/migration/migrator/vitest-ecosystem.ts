@@ -17,7 +17,7 @@ import { readJsonFile } from '../../utils/json.ts';
 import { extractOverrideTargetName } from '../../utils/package-overrides.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { isAlignableVitestEcosystemPackage } from '../../utils/vitest-ecosystem.ts';
-import type { BootstrapPackageJson } from '../migrator.ts';
+import type { BootstrapPackageJson, PackageSourceScanCache } from '../migrator.ts';
 import {
   bootstrapProjectPaths,
   getCatalogDependencySpec,
@@ -506,15 +506,15 @@ export function projectUsesVitestDirectly(
     peerDependencies?: Record<string, string>;
   },
   // Lazily computed when omitted, after the cheap ecosystem-dep check below
-  // short-circuits, mirroring the precomputedScans pattern. Avoids the
-  // dependency scan when the project already lists a vitest-ecosystem dep.
+  // short-circuits. Avoids the dependency scan when the project already lists
+  // a vitest-ecosystem dep.
   requiredVitestPeer?: boolean,
   preserveNuxtVitestImports = true,
-  // Optional precomputed source-tree scan results. Callers that already computed
-  // these for the same `projectPath` at the same point (no source mutation in
-  // between) thread them here to avoid re-traversing the source tree. When
-  // omitted, the scans run lazily as before, preserving short-circuit behavior.
-  precomputedScans?: { browserMode: boolean; retainedModule: boolean },
+  // Source signals shared with the other readers of the same phase. No scan
+  // runs when a dependency check above decides the result. The first read of a
+  // package collects all its signals, so that scan continues after the signal
+  // for this check matches.
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   return (
     projectListsVitestEcosystemDep(pkg) ||
@@ -526,9 +526,9 @@ export function projectUsesVitestDirectly(
     // catalog/override ownership is decided, otherwise the promoted provider's
     // exact Vitest peer is left unsatisfied under strict pnpm/Yarn layouts.
     VITEST_BROWSER_DEP_NAMES.some((name) => pkg.peerDependencies?.[name] !== undefined) ||
-    (precomputedScans?.retainedModule ?? sourceTreeReferencesRetainedVitestModule(projectPath)) ||
+    sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans) ||
     (preserveNuxtVitestImports && hasNuxtTestUtilsDependency(pkg)) ||
-    (precomputedScans?.browserMode ?? usesVitestBrowserMode(projectPath))
+    usesVitestBrowserMode(projectPath, sourceScans)
   );
 }
 

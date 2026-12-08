@@ -96,13 +96,14 @@ export function workspaceUsesVitestDirectly(
   packages: Array<WorkspacePackage> | undefined,
   preserveNuxtVitestImports = true,
   protectedVitestImportOwners?: ReadonlySet<string>,
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   if (protectedVitestImportOwners?.size) {
     return true;
   }
   return getWorkspaceProjectPaths({ rootDir, packages }).some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) ?? {};
-    return projectUsesVitestDirectly(dir, pkg, undefined, preserveNuxtVitestImports);
+    return projectUsesVitestDirectly(dir, pkg, undefined, preserveNuxtVitestImports, sourceScans);
   });
 }
 
@@ -445,15 +446,26 @@ export function hasNuxtTestUtilsDependency(pkg: DependencyBag): boolean {
 
 // These references keep their upstream package identity even when import
 // rewriting is enabled. They need a package-local Vitest dependency.
-export function sourceTreeReferencesRetainedVitestModule(projectPath: string): boolean {
+export function sourceTreeReferencesRetainedVitestModule(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  if (sourceScans) {
+    return packageSourceScanSignals(projectPath, sourceScans).retainedModule;
+  }
   return (
     findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig) ||
     sourceTreeMatches(projectPath, matchesRetainedVitestModule)
   );
 }
 
-export function usesVitestBrowserMode(projectPath: string): boolean {
-  return sourceTreeReferencesAny(projectPath, VITEST_BROWSER_SPECIFIER_HINTS);
+export function usesVitestBrowserMode(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  return sourceScans
+    ? packageSourceScanSignals(projectPath, sourceScans).browserMode
+    : sourceTreeReferencesAny(projectPath, VITEST_BROWSER_SPECIFIER_HINTS);
 }
 
 // Source-only signal that a package targets the WEBDRIVERIO provider — used to
@@ -461,15 +473,26 @@ export function usesVitestBrowserMode(projectPath: string): boolean {
 // webdriverio-specific postinstall hazard; playwright has no such drivers). See
 // `usesVitestBrowserMode` for the shared traversal semantics (extensions, skip
 // dirs, nested-package boundary).
-export function usesWebdriverioProvider(projectPath: string): boolean {
-  return sourceTreeReferencesAny(projectPath, WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS);
+export function usesWebdriverioProvider(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  return sourceScans
+    ? packageSourceScanSignals(projectPath, sourceScans).webdriverioProvider
+    : sourceTreeReferencesAny(projectPath, WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS);
 }
 
 // Source-scan signal per opt-in browser provider, used to inject the (opt-in,
 // no-longer-bundled) provider + its framework peer even when no dep is declared
 // yet (e.g. a `vite.config.ts` importing the provider via a `vite-plus/test`
 // shim). Mirrors `usesWebdriverioProvider`'s scan for each provider.
-export function collectProviderSourceModes(projectPath: string) {
+export function collectProviderSourceModes(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+) {
+  if (sourceScans) {
+    return packageSourceScanSignals(projectPath, sourceScans).providerSourceModes;
+  }
   const matches = sourceTreeMatchesEach(
     projectPath,
     OPT_IN_BROWSER_PROVIDERS.map((provider) =>
@@ -483,16 +506,19 @@ export function collectProviderSourceModes(projectPath: string) {
   return modes;
 }
 
-/** The source-scan signals that the migration needs for one package. */
+/**
+ * The source-scan signals that the migration needs for one package. Every
+ * reader of one cache shares the same object, so the fields are read-only.
+ */
 export interface PackageSourceScanSignals {
   /** @see usesVitestBrowserMode */
-  browserMode: boolean;
+  readonly browserMode: boolean;
   /** @see sourceTreeReferencesRetainedVitestModule */
-  retainedModule: boolean;
+  readonly retainedModule: boolean;
   /** @see collectProviderSourceModes */
-  providerSourceModes: Record<string, boolean>;
+  readonly providerSourceModes: Readonly<Record<string, boolean>>;
   /** @see usesWebdriverioProvider */
-  webdriverioProvider: boolean;
+  readonly webdriverioProvider: boolean;
 }
 
 /**
@@ -507,7 +533,7 @@ export interface PackageSourceScanSignals {
  * A tsconfig that already settles the retained-module signal keeps its
  * short-circuit: the scan then skips the source predicate for that signal.
  */
-export function collectPackageSourceScanSignals(projectPath: string): PackageSourceScanSignals {
+function collectPackageSourceScanSignals(projectPath: string): PackageSourceScanSignals {
   const retainedFromTsconfig = findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig);
 
   const predicates = [
@@ -536,6 +562,26 @@ export function collectPackageSourceScanSignals(projectPath: string): PackageSou
     providerSourceModes,
     webdriverioProvider,
   };
+}
+
+/**
+ * Source signals by package path. Use one cache for a stretch of work that
+ * changes no scanned source file. Each package is then scanned once, for any
+ * number of signals and callers.
+ */
+export type PackageSourceScanCache = Map<string, PackageSourceScanSignals>;
+
+/** Read the signals of one package from `cache`. The first read scans the package. */
+export function packageSourceScanSignals(
+  projectPath: string,
+  cache: PackageSourceScanCache,
+): PackageSourceScanSignals {
+  let signals = cache.get(projectPath);
+  if (signals === undefined) {
+    signals = collectPackageSourceScanSignals(projectPath);
+    cache.set(projectPath, signals);
+  }
+  return signals;
 }
 
 /**
