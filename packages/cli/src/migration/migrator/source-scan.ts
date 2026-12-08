@@ -96,18 +96,19 @@ export function workspaceUsesVitestDirectly(
   packages: Array<WorkspacePackage> | undefined,
   preserveNuxtVitestImports = true,
   protectedVitestImportOwners?: ReadonlySet<string>,
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   if (protectedVitestImportOwners?.size) {
     return true;
   }
   return getWorkspaceProjectPaths({ rootDir, packages }).some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) ?? {};
-    return projectUsesVitestDirectly(dir, pkg, undefined, preserveNuxtVitestImports);
+    return projectUsesVitestDirectly(dir, pkg, undefined, preserveNuxtVitestImports, sourceScans);
   });
 }
 
 // Specifier fragments that signal vitest browser mode. Matched as substrings
-// against source (see `sourceTreeReferencesAny`), so subpath imports are
+// against source (see `hintMatcher`), so subpath imports are
 // covered too. Each indicates the package drives vitest's browser runner:
 //   - `@vitest/browser`         upstream, pre-migration (incl. `/context`,
 //                               `/client`, … subpaths)
@@ -196,12 +197,6 @@ const PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS = [
   'vite-plus/test/plugins/browser-playwright',
 ] as const;
 
-// Per-provider source-scan hint lists, used to build the `providerSourceModes`
-// map passed to `rewritePackageJson`.
-const BROWSER_PROVIDER_SPECIFIER_HINTS = {
-  [PLAYWRIGHT_PROVIDER]: PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS,
-};
-
 // TypeScript/JavaScript source extensions scanned for browser-mode hints.
 const VITEST_SCAN_EXTENSIONS = new Set([
   '.ts',
@@ -259,6 +254,77 @@ export function scannedChildDirectories(
   );
 }
 
+interface SourceTreeScanOptions {
+  // Nested examples can resolve the root's dependency through source or
+  // package imports/scripts, even when they are not workspace members.
+  crossPackageBoundaries?: boolean;
+  extensions?: ReadonlySet<string>;
+  /** Additional text files whose names do not have a known source extension. */
+  fileNamePattern?: RegExp;
+  includePackageReferences?: boolean;
+  includeExtensionless?: boolean;
+  matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
+  skipDirs?: ReadonlySet<string>;
+  /** Skip directories that `.gitignore` files exclude. */
+  skipGitignoredDirs?: boolean;
+}
+
+interface ScannedSourceFile {
+  dir: string;
+  name: string;
+  path: string;
+}
+
+/**
+ * Walk the files that a source-tree scan reads, in scan order. The walk lists a
+ * directory only when the caller asks for a file in it, so a caller that stops
+ * lists and reads no more than it needs.
+ */
+function* scannedSourceFiles(
+  projectPath: string,
+  options: SourceTreeScanOptions = {},
+): Generator<ScannedSourceFile> {
+  const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
+  const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
+  const gitignore = options.skipGitignoredDirs ? createGitignoreMatcher(projectPath) : undefined;
+  function* scanDir(dir: string, isRoot: boolean): Generator<ScannedSourceFile> {
+    let entries: Array<fs.Dirent>;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    // A nested package.json marks a separate workspace package — it is migrated
+    // (and scanned) on its own pass, so don't let its files leak into this one.
+    if (
+      !options.crossPackageBoundaries &&
+      !isRoot &&
+      entries.some((e) => e.isFile() && e.name === 'package.json')
+    ) {
+      return;
+    }
+    const directories = scannedChildDirectories(dir, entries, skipDirs, gitignore);
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (directories.has(entry.name)) {
+          yield* scanDir(entryPath, false);
+        }
+      } else if (
+        entry.isFile() &&
+        !['.pnp.cjs', '.pnp.loader.mjs'].includes(entry.name) &&
+        (extensions.has(path.extname(entry.name)) ||
+          options.fileNamePattern?.test(entry.name) ||
+          (options.includeExtensionless && path.extname(entry.name) === '') ||
+          (options.includePackageReferences && entry.name === 'package.json'))
+      ) {
+        yield { dir, name: entry.name, path: entryPath };
+      }
+    }
+  }
+  yield* scanDir(projectPath, true);
+}
+
 /**
  * Detect whether a package uses vitest's browser mode.
  *
@@ -286,83 +352,55 @@ export function scannedChildDirectories(
 export function sourceTreeMatches(
   projectPath: string,
   matchesContent: (content: string, file: string) => boolean,
-  options: {
-    // Nested examples can resolve the root's dependency through source or
-    // package imports/scripts, even when they are not workspace members.
-    crossPackageBoundaries?: boolean;
-    extensions?: ReadonlySet<string>;
-    /** Additional text files whose names do not have a known source extension. */
-    fileNamePattern?: RegExp;
-    includePackageReferences?: boolean;
-    includeExtensionless?: boolean;
-    matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
-    skipDirs?: ReadonlySet<string>;
-    /** Skip directories that `.gitignore` files exclude. */
-    skipGitignoredDirs?: boolean;
-  } = {},
+  options: SourceTreeScanOptions = {},
 ): boolean {
-  const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
-  const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
-  const gitignore = options.skipGitignoredDirs ? createGitignoreMatcher(projectPath) : undefined;
-  function scanDir(dir: string, isRoot: boolean): boolean {
-    let entries: Array<fs.Dirent>;
+  for (const file of scannedSourceFiles(projectPath, options)) {
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return false;
-    }
-    // A nested package.json marks a separate workspace package — it is migrated
-    // (and scanned) on its own pass, so don't let its files leak into this one.
-    if (
-      !options.crossPackageBoundaries &&
-      !isRoot &&
-      entries.some((e) => e.isFile() && e.name === 'package.json')
-    ) {
-      return false;
-    }
-    const directories = scannedChildDirectories(dir, entries, skipDirs, gitignore);
-    for (const entry of entries) {
-      const entryPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (directories.has(entry.name) && scanDir(entryPath, false)) {
+      let content = fs.readFileSync(file.path, 'utf8');
+      if (file.name === 'package.json') {
+        // Check alias targets and inline scripts without counting dependency
+        // declarations as uses. Serialization includes conditional targets.
+        const pkg = parseJsonObject(content);
+        if (options.matchesPackage?.(file.dir, pkg)) {
           return true;
         }
-      } else if (
-        entry.isFile() &&
-        !['.pnp.cjs', '.pnp.loader.mjs'].includes(entry.name) &&
-        (extensions.has(path.extname(entry.name)) ||
-          options.fileNamePattern?.test(entry.name) ||
-          (options.includeExtensionless && path.extname(entry.name) === '') ||
-          (options.includePackageReferences && entry.name === 'package.json'))
-      ) {
-        try {
-          let content = fs.readFileSync(entryPath, 'utf8');
-          if (entry.name === 'package.json') {
-            // Check alias targets and inline scripts without counting dependency
-            // declarations as uses. Serialization includes conditional targets.
-            const pkg = parseJsonObject(content);
-            if (options.matchesPackage?.(dir, pkg)) {
-              return true;
-            }
-            content = JSON.stringify({ imports: pkg.imports, scripts: pkg.scripts });
-          }
-          if (matchesContent(content, entryPath)) {
-            return true;
-          }
-        } catch {
-          // Unreadable file — ignore and keep scanning.
-        }
+        content = JSON.stringify({ imports: pkg.imports, scripts: pkg.scripts });
       }
+      if (matchesContent(content, file.path)) {
+        return true;
+      }
+    } catch {
+      // Unreadable file — ignore and keep scanning.
     }
-    return false;
   }
-
-  return scanDir(projectPath, true);
+  return false;
 }
 
-function sourceTreeReferencesAny(projectPath: string, hints: ReadonlyArray<string>): boolean {
-  return sourceTreeMatches(projectPath, (content) => hints.some((hint) => content.includes(hint)));
+type ContentPredicate = (content: string) => boolean;
+
+function hintMatcher(hints: ReadonlyArray<string>): ContentPredicate {
+  return (content) => hints.some((hint) => content.includes(hint));
 }
+
+function matchesRetainedVitestModule(content: string): boolean {
+  return (
+    /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    content.includes('vitest/package.json') ||
+    /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
+  );
+}
+
+// The source signals that the migration reads from a package, each with the
+// predicate that one source file must match. An opt-in browser provider is the
+// signal with its package name (see `collectProviderSourceModes`).
+const SOURCE_SIGNAL_PREDICATES = {
+  browserMode: hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS),
+  retainedVitestModule: matchesRetainedVitestModule,
+  webdriverioProvider: hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS),
+  [PLAYWRIGHT_PROVIDER]: hintMatcher(PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS),
+} satisfies Record<string, ContentPredicate>;
+type SourceSignal = keyof typeof SOURCE_SIGNAL_PREDICATES;
 
 function findPackageTsconfigFiles(projectPath: string): Array<string> {
   const files: Array<string> = [];
@@ -399,22 +437,32 @@ export function hasNuxtTestUtilsDependency(pkg: DependencyBag): boolean {
 
 // These references keep their upstream package identity even when import
 // rewriting is enabled. They need a package-local Vitest dependency.
-export function sourceTreeReferencesRetainedVitestModule(projectPath: string): boolean {
+export function sourceTreeReferencesRetainedVitestModule(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
   return (
-    findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig) ||
-    sourceTreeMatches(projectPath, (content) => {
-      return (
-        /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
-        content.includes('vitest/package.json') ||
-        /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
-        /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
-      );
-    })
+    tsconfigListsVitestTypes(projectPath, sourceScans) ||
+    matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans)
   );
 }
 
-export function usesVitestBrowserMode(projectPath: string): boolean {
-  return sourceTreeReferencesAny(projectPath, VITEST_BROWSER_SPECIFIER_HINTS);
+function tsconfigListsVitestTypes(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  const listsVitestTypes = () =>
+    findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig);
+  return sourceScans
+    ? (packageSourceScan(projectPath, sourceScans).tsconfigListsVitestTypes ??= listsVitestTypes())
+    : listsVitestTypes();
+}
+
+export function usesVitestBrowserMode(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  return matchesSourceSignal(projectPath, 'browserMode', sourceScans);
 }
 
 // Source-only signal that a package targets the WEBDRIVERIO provider — used to
@@ -422,23 +470,104 @@ export function usesVitestBrowserMode(projectPath: string): boolean {
 // webdriverio-specific postinstall hazard; playwright has no such drivers). See
 // `usesVitestBrowserMode` for the shared traversal semantics (extensions, skip
 // dirs, nested-package boundary).
-export function usesWebdriverioProvider(projectPath: string): boolean {
-  return sourceTreeReferencesAny(projectPath, WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS);
+export function usesWebdriverioProvider(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  return matchesSourceSignal(projectPath, 'webdriverioProvider', sourceScans);
 }
 
 // Source-scan signal per opt-in browser provider, used to inject the (opt-in,
 // no-longer-bundled) provider + its framework peer even when no dep is declared
 // yet (e.g. a `vite.config.ts` importing the provider via a `vite-plus/test`
 // shim). Mirrors `usesWebdriverioProvider`'s scan for each provider.
-export function collectProviderSourceModes(projectPath: string) {
+export function collectProviderSourceModes(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+) {
   const modes: Record<string, boolean> = {};
   for (const provider of OPT_IN_BROWSER_PROVIDERS) {
-    modes[provider] = sourceTreeReferencesAny(
-      projectPath,
-      BROWSER_PROVIDER_SPECIFIER_HINTS[provider],
-    );
+    modes[provider] = matchesSourceSignal(projectPath, provider, sourceScans);
   }
   return modes;
+}
+
+/**
+ * The scan of one package that the signal readers of one phase share.
+ *
+ * A reader asks for one signal. The traversal of the source tree then continues
+ * from its last stop until a file matches that signal, and it checks each file
+ * that it reads for every signal that has no match. The readers of a phase thus
+ * read each file once at most, and no reader reads a file that its own scan
+ * would not read.
+ */
+interface PackageSourceScan {
+  /** The files that the traversal has not read. */
+  readonly files: Iterator<ScannedSourceFile>;
+  /** The signals that have no match, each with its predicate. */
+  readonly unmatched: Map<string, ContentPredicate>;
+  /** The result of `tsconfigListsVitestTypes`, when a reader has asked for it. */
+  tsconfigListsVitestTypes?: boolean;
+}
+
+/**
+ * The package scans of one phase. Use one cache for a stretch of work that
+ * changes no scanned source file.
+ */
+export type PackageSourceScanCache = Map<string, PackageSourceScan>;
+
+export function createPackageSourceScanCache(): PackageSourceScanCache {
+  return new Map();
+}
+
+function packageSourceScan(
+  projectPath: string,
+  sourceScans: PackageSourceScanCache,
+): PackageSourceScan {
+  let scan = sourceScans.get(projectPath);
+  if (!scan) {
+    scan = {
+      files: scannedSourceFiles(projectPath),
+      unmatched: new Map(Object.entries(SOURCE_SIGNAL_PREDICATES)),
+    };
+    sourceScans.set(projectPath, scan);
+  }
+  return scan;
+}
+
+/**
+ * Whether a source file of the package matches `signal`. Without `sourceScans`
+ * this is one scan for that signal. With it, the shared scan of the package
+ * gives the answer.
+ */
+function matchesSourceSignal(
+  projectPath: string,
+  signal: SourceSignal,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  if (!sourceScans) {
+    return sourceTreeMatches(projectPath, SOURCE_SIGNAL_PREDICATES[signal]);
+  }
+  const scan = packageSourceScan(projectPath, sourceScans);
+  while (scan.unmatched.has(signal)) {
+    const next = scan.files.next();
+    if (next.done) {
+      return false;
+    }
+    let content: string;
+    try {
+      content = fs.readFileSync(next.value.path, 'utf8');
+    } catch {
+      // An unreadable file matches no signal.
+      continue;
+    }
+    for (const [name, matches] of scan.unmatched) {
+      if (matches(content)) {
+        scan.unmatched.delete(name);
+      }
+    }
+  }
+  return true;
 }
 
 /**
