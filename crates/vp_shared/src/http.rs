@@ -26,10 +26,11 @@
 //!
 //! On non-Apple Unix targets, the client build fails when no root certificate
 //! loads: Debian slim images ship no `ca-certificates` package. vp then retries
-//! the build once with the Mozilla root store compiled into vp, the same list
-//! Node ships. Like Node, the fallback is silent apart from a debug-level
-//! trace. A populated system store is used as-is; the bundled roots are never
-//! merged over it. If `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced the system
+//! the build once with the `webpki-root-certs` snapshot of the Mozilla root
+//! store compiled into vp. That list can differ from the one in the Node.js
+//! release that vp runs. Like Node, the fallback is silent apart from a
+//! debug-level trace. A populated system store is used as-is; the bundled
+//! roots are never merged over it. If `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced the system
 //! store, vp does not fall back: the build fails and names the variable.
 //! macOS and Windows verify each chain through the OS (Security.framework,
 //! SChannel) during the handshake, so an empty store cannot fail the build,

@@ -27,11 +27,13 @@ export NODE_EXTRA_CA_CERTS=/path/to/corporate-ca.pem
 - **Windows and macOS**: `vp` trusts the certificates in the file together with the system store.
 - **Linux**: `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the system store, as in OpenSSL and curl. `vp` trusts only the certificates from these locations and from `NODE_EXTRA_CA_CERTS`.
 
-On Linux, if `SSL_CERT_FILE` or `SSL_CERT_DIR` supplies no certificates, for example because the file does not exist, `vp` stops with an error that names the variable.
+On Linux, if `SSL_CERT_FILE` or `SSL_CERT_DIR` supplies no certificates, for example because the file does not exist, `vp` trusts only the certificates from `NODE_EXTRA_CA_CERTS`. If that variable supplies none either, `vp` cannot create its HTTPS client, and each request fails with an error that names `SSL_CERT_FILE` or `SSL_CERT_DIR`. Commands that download files or query a registry then fail. When a [remote cache](/guide/remote-caching) request fails, `vp run` runs the task locally.
+
+On every platform, `vp` prints a warning and skips the file when it cannot read or parse the file that `SSL_CERT_FILE` or `NODE_EXTRA_CA_CERTS` names.
 
 ## Images without CA certificates
 
-Some minimal Linux images, such as `debian:bookworm-slim` and `node:24-bookworm-slim`, do not include the `ca-certificates` package. When `vp` finds no CA certificates on Linux, it uses the Mozilla root certificates that are built into `vp`, the same list that Node.js includes. Windows and macOS builds do not include these certificates, because the system store is always available there.
+Some minimal Linux images, such as `debian:bookworm-slim` and `node:24-bookworm-slim`, do not include the `ca-certificates` package. When `vp` finds no CA certificates on Linux, it uses a snapshot of the Mozilla root certificates that is built into `vp`. This list can differ from the list in Node.js, so `vp` and tools that run on Node.js can accept different certificate chains. Windows and macOS builds do not include these certificates, because the system store is always available there.
 
 `vp` does not use the built-in certificates in these cases:
 
@@ -43,4 +45,9 @@ To use the trust store of the distribution instead, install the `ca-certificates
 
 ## Rejected certificates
 
-`vp` does not retry a rejected certificate with other trusted certificates. To diagnose a TLS problem, set `VP_LOG=vp_shared=debug`: `vp` then logs the CA files that it loaded and whether it used the built-in certificates. `VP_INSECURE_TLS=1` disables certificate verification. Use it only to diagnose a problem, never in production.
+`vp` does not retry a rejected certificate with other trusted certificates. To diagnose a TLS problem, set `VP_LOG=vp_shared=debug`. `vp` then logs these messages when it creates its HTTPS client:
+
+- `added <count> extra root certs from <variable>`, for `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` when they supply certificates.
+- `system CA store is empty; using the bundled Mozilla root certificates for TLS verification`, when `vp` uses the built-in certificates.
+
+`VP_INSECURE_TLS=1` disables certificate verification. Use it only to diagnose a problem, never in production.
