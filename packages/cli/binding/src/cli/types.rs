@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use vt::{Command, ExitStatus, config::user::UserCacheConfig, plan_request::SyntheticPlanRequest};
 use vt_casefold::EnvName;
-use vt_path::AbsolutePath;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
 /// Environment variables for a spawned command. Names compare by the platform's
@@ -83,9 +83,15 @@ pub enum SynthesizableSubcommand {
     },
     /// Run format, lint, and type checks
     Check {
+        /// Run remaining checks even if an earlier check fails
+        #[arg(long)]
+        continue_on_error: bool,
         /// Auto-fix format and lint issues
         #[arg(long)]
         fix: bool,
+        /// Auto-fix format and lint issues, including dangerous fixes and suggestions
+        #[arg(long)]
+        fix_dangerously: bool,
         /// Disable reporting on warnings, only errors are reported
         #[arg(long)]
         quiet: bool,
@@ -105,6 +111,21 @@ pub enum SynthesizableSubcommand {
         #[arg(trailing_var_arg = true)]
         paths: Vec<String>,
     },
+}
+
+impl SynthesizableSubcommand {
+    /// The app command that may select a target directory, when its arguments
+    /// leave the selection to the CLI.
+    pub(super) fn bare_app_command(&self) -> Option<&'static str> {
+        let (command, args) = match self {
+            Self::Dev { args } => ("dev", args),
+            Self::Build { args } => ("build", args),
+            Self::Preview { args } => ("preview", args),
+            Self::Pack { args } => ("pack", args),
+            _ => return None,
+        };
+        vp_app_target::is_bare_app_command(args).then_some(command)
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -165,6 +186,9 @@ pub type ViteConfigResolverFn = Arc<
 /// CLI options containing JavaScript resolver functions (using boxed futures for simplicity)
 pub struct CliOptions {
     pub node_exec_path: Arc<OsStr>,
+    /// When set, `vp dev` returns [`Outcome::InProcess`] and starts no
+    /// process, so the launcher can run Vite in its own process.
+    pub in_process_dev: bool,
     pub lint: BoxedResolverFn,
     pub fmt: BoxedResolverFn,
     pub vite: BoxedResolverFn,
@@ -173,10 +197,30 @@ pub struct CliOptions {
     pub doc: BoxedResolverFn,
     pub toolchain_manifest_path: String,
     pub vite_plus_package_path: String,
+    pub resolve_check_config: ViteConfigResolverFn,
     pub resolve_universal_vite_config: ViteConfigResolverFn,
     /// Host Node.js version (`process.version`), used for the package-manager
     /// lifecycle env user agent.
     pub node_version: Option<String>,
+}
+
+/// A command that the launcher runs in its own process. The entry point is a
+/// JavaScript file for the launcher's Node.js.
+#[derive(Debug)]
+pub struct InProcessCommand {
+    pub entry: Str,
+    /// The arguments after the entry point.
+    pub args: Vec<Str>,
+    pub cwd: AbsolutePathBuf,
+    /// Environment variables that differ from the launcher's environment.
+    pub env: Vec<(Str, Str)>,
+}
+
+/// What a command did: it ran and exited, or it is for the launcher to run.
+#[derive(Debug)]
+pub enum Outcome {
+    Exit(ExitStatus),
+    InProcess(InProcessCommand),
 }
 
 /// A resolved subcommand ready for execution.
@@ -209,4 +253,31 @@ pub(crate) struct CapturedCommandOutput {
 /// both types are foreign here.
 pub(crate) fn exit_status_from(status: std::process::ExitStatus) -> ExitStatus {
     ExitStatus(vp_shared::exit_code_from_status(status) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SynthesizableSubcommand as Subcommand;
+
+    #[test]
+    fn only_app_commands_select_a_target() {
+        for (subcommand, expected) in [
+            (Subcommand::Dev { args: vec![] }, Some("dev")),
+            (Subcommand::Build { args: vec!["--".into()] }, Some("build")),
+            (Subcommand::Preview { args: vec![] }, Some("preview")),
+            (Subcommand::Pack { args: vec![] }, Some("pack")),
+            (Subcommand::Build { args: vec!["--watch".into()] }, None),
+            (Subcommand::Lint { args: vec![] }, None),
+            (Subcommand::Test { args: vec![] }, None),
+        ] {
+            assert_eq!(subcommand.bare_app_command(), expected);
+        }
+    }
+
+    /// The script note in `vp_cli_help` cannot depend on Vite Task, so it
+    /// keeps its own copy of the task marker name.
+    #[test]
+    fn script_note_uses_the_vite_task_marker() {
+        assert_eq!(vp_shared::env_vars::VP_RUN, vt::MARKER_ENV_NAME);
+    }
 }

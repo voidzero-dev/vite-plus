@@ -962,8 +962,8 @@ export interface JSONSourceMap {
    * This value is prepended to the individual entries in the "source" field.
    */
   sourceRoot?: string;
-  /** A list of original sources used by the "mappings" entry. */
-  sources: Array<string>;
+  /** A list of original sources used by the "mappings" entry, with `None` for unknown names. */
+  sources: Array<string | undefined | null>;
   /**
    * An optional list of source content, useful when the "source" can't be hosted.
    * The contents are listed in the same order as the sources in line 5. "null" may be used if some original sources should be retrieved by name.
@@ -987,7 +987,7 @@ export interface SourceMap {
   mappings: string;
   names: Array<string>;
   sourceRoot?: string;
-  sources: Array<string>;
+  sources: Array<string | undefined | null>;
   sourcesContent?: Array<string>;
   version: number;
   ignoreList?: Array<number>;
@@ -1669,6 +1669,15 @@ export interface TypeScriptOptions {
   rewriteImportExtensions?: 'rewrite' | 'remove' | boolean;
 }
 
+/**
+ * The selected tsconfig and its original source, sent to an asynchronous loader.
+ * `None` selects discovery explicitly, without consulting the receiving thread's env.
+ */
+export interface FrozenTsconfig {
+  path?: string;
+  source?: string;
+}
+
 export interface LoadContext {
   /** Export conditions of the relevant `package.json` */
   conditions?: Array<string>;
@@ -1756,7 +1765,7 @@ export declare class BindingCallableBuiltinPlugin {
     importer?: string | undefined | null,
     options?: BindingHookJsResolveIdOptions | undefined | null,
   ): Promise<BindingHookJsResolveIdOutput | undefined | null>;
-  load(id: string): Promise<BindingHookJsLoadOutput | undefined | null>;
+  load(id: string): Promise<BindingHookLoadOutput | undefined | null>;
   transform(
     code: string,
     id: string,
@@ -1767,6 +1776,25 @@ export declare class BindingCallableBuiltinPlugin {
 
 export declare class BindingChunkingContext {
   getModuleInfo(moduleId: string): BindingModuleInfo | null;
+  /**
+   * `getModuleInfo(moduleId)?.moduleSideEffects`, without copying the rest of the info. See
+   * `BindingPluginContext.getModuleSideEffects` for `callOption`.
+   */
+  getModuleSideEffects(
+    moduleId: string,
+    callOption?: (id: string, external: boolean) => boolean | undefined | null,
+  ): boolean | 'no-treeshake' | null;
+  /**
+   * A write to `getModuleInfo(moduleId).moduleSideEffects`. `null` and `undefined` mean
+   * "not decided". See `BindingPluginContext.setModuleSideEffects` for `callOption`.
+   * A write after `buildEnd` is ignored. Returns `true` for the first one in a build, so the
+   * caller can warn.
+   */
+  setModuleSideEffects(
+    moduleId: string,
+    sideEffects: boolean | 'no-treeshake' | null | undefined,
+    callOption?: (id: string, external: boolean) => boolean | undefined | null,
+  ): boolean;
 }
 
 /** A decoded source map with mappings as an array of arrays instead of VLQ-encoded string. */
@@ -1786,12 +1814,15 @@ export declare class BindingDecodedMap {
    * Each line is an array of segments, where each segment is [generatedColumn, sourceIndex, originalLine, originalColumn, nameIndex?].
    */
   get mappings(): Array<Array<Array<number>>>;
-  /** The list of source indices that should be excluded from debugging. */
-  get x_google_ignoreList(): Array<number> | null;
+  /**
+   * The list of source indices that should be excluded from debugging, or `undefined` when
+   * the map has none. `magic-string` leaves the field out in that case.
+   */
+  get x_google_ignoreList(): Array<number> | undefined;
 }
 
 export declare class BindingDevEngine {
-  constructor(options: BindingBundlerOptions, devOptions?: BindingDevOptions | undefined | null);
+  constructor(options: BindingBundlerOptions, devOptions: BindingDevOptions);
   run(): Promise<void>;
   ensureCurrentBuildFinish(): Promise<void>;
   getBundleState(): Promise<BindingBundleState>;
@@ -1816,8 +1847,13 @@ export declare class BindingDevEngine {
    * This is called when a dynamically imported module is first requested at runtime.
    * The module was previously stubbed with a proxy, and now we need to compile the
    * actual module and its dependencies.
+   * Failures come back as `BindingErrors`, the same shape the build and HMR callbacks
+   * use, rather than as a napi error carrying a formatted string. A lazy compile runs the
+   * full plugin pipeline, so what fails here is usually a user plugin - and `to_binding_error`
+   * hands its thrown JS error back untouched, keeping the stack and the diagnostic's module
+   * id instead of flattening both into a message.
    */
-  compileEntry(moduleId: string, clientId: string): Promise<BindingLazyChunkOutput>;
+  compileEntry(moduleId: string, clientId: string): Promise<BindingResult<BindingLazyChunkOutput>>;
   /**
    * Same data the plugin-context `getModuleInfo` returns, readable from the engine
    * handle at any time (no hook context needed).
@@ -1837,6 +1873,8 @@ export declare class BindingMagicString {
   get filename(): string | null;
   get indentExclusionRanges(): Array<Array<number>> | Array<number> | null;
   get ignoreList(): boolean;
+  /** The `hires` option of this instance, or `null` when it is not set. */
+  get hires(): boolean | 'boundary' | null;
   get offset(): number;
   set offset(offset: number);
   replace(from: string, to: string): this;
@@ -1920,6 +1958,18 @@ export declare class BindingMagicString {
    */
   slice(start?: number | undefined | null, end?: number | undefined | null): string;
   /**
+   * Returns the UTF-16 indices in the original source that `addSourcemapLocation()` registers.
+   * Each index appears once. The indices are in ascending order.
+   */
+  get sourcemapLocations(): Array<number>;
+  /**
+   * Registers a UTF-16 index in the original source for maps with `hires: false`.
+   * If the index falls within a non-newline character in an unedited piece,
+   * the map includes a segment for that index.
+   * The `offset` option does not change this index.
+   */
+  addSourcemapLocation(index: number): void;
+  /**
    * Generates a source map for the transformations applied to this MagicString.
    * Returns a BindingSourceMap object with version, file, sources, sourcesContent, names, mappings.
    */
@@ -1988,7 +2038,8 @@ export declare class BindingNormalizedOptions {
 }
 
 export declare class BindingOutputAsset {
-  dropInner(): ExternalMemoryStatus;
+  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
+  trackExternalMemory(): void;
   getFileName(): string;
   getOriginalFileName(): string | null;
   getOriginalFileNames(): Array<string>;
@@ -1998,7 +2049,8 @@ export declare class BindingOutputAsset {
 }
 
 export declare class BindingOutputChunk {
-  dropInner(): ExternalMemoryStatus;
+  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
+  trackExternalMemory(): void;
   getIsEntry(): boolean;
   getIsDynamicEntry(): boolean;
   getFacadeModuleId(): string | null;
@@ -2009,6 +2061,12 @@ export declare class BindingOutputChunk {
   getImports(): Array<string>;
   getDynamicImports(): Array<string>;
   getCode(): string;
+  /**
+   * Identity of the shared chunk data behind this object. Two `BindingOutputChunk` objects with the same
+   * identity share the same data, so a JavaScript string made from `getCode()` of one is valid for the other.
+   * The identity is the address of that data. It stays unique while a `BindingOutputChunk` keeps the data alive.
+   */
+  getCodeIdentity(): number;
   getMap(): string | null;
   getSourcemapFileName(): string | null;
   getPreliminaryFileName(): string;
@@ -2017,9 +2075,11 @@ export declare class BindingOutputChunk {
 
 export declare class BindingPluginContext {
   load(
-    specifier: string,
+    rawId: string,
+    attributes: Record<string, string>,
     sideEffects: boolean | 'no-treeshake' | undefined,
-    packageJsonPath?: string,
+    resolveDependencies: boolean,
+    options?: BindingPluginContextLoadOptions,
   ): Promise<void>;
   resolve(
     specifier: string,
@@ -2035,6 +2095,27 @@ export declare class BindingPluginContext {
   emitPrebuiltChunk(file: BindingEmittedPrebuiltChunk): string;
   getFileName(referenceId: string): string;
   getModuleInfo(moduleId: string): BindingModuleInfo | null;
+  /**
+   * `getModuleInfo(moduleId)?.moduleSideEffects`, without copying the rest of the info.
+   * `callOption` is the `treeshake.moduleSideEffects` function, if the option is one. It runs
+   * only when the value needs it and no earlier call for the module left a result.
+   */
+  getModuleSideEffects(
+    moduleId: string,
+    callOption?: (id: string, external: boolean) => boolean | undefined | null,
+  ): boolean | 'no-treeshake' | null;
+  /**
+   * A write to `getModuleInfo(moduleId).moduleSideEffects`. `null` and `undefined` mean
+   * "not decided". After such a write, the module shows the value without hooks, so
+   * `callOption` runs here if that value needs it. Tree shaking then reuses the result.
+   * A write after `buildEnd` is ignored. Returns `true` for the first one in a build, so the
+   * caller can warn.
+   */
+  setModuleSideEffects(
+    moduleId: string,
+    sideEffects: boolean | 'no-treeshake' | null | undefined,
+    callOption?: (id: string, external: boolean) => boolean | undefined | null,
+  ): boolean;
   getModuleIds(): Array<string>;
   addWatchFile(file: string): void;
 }
@@ -2058,6 +2139,8 @@ export declare class BindingRenderedChunkMeta {
 
 export declare class BindingRenderedModule {
   get code(): string | null;
+  /** `code.length` without materializing `code`. */
+  get renderedLength(): number;
   get renderedExports(): Array<string>;
 }
 
@@ -2075,8 +2158,11 @@ export declare class BindingSourceMap {
   get names(): Array<string>;
   /** The VLQ-encoded mappings string. */
   get mappings(): string;
-  /** The list of source indices that should be excluded from debugging. */
-  get x_google_ignoreList(): Array<number> | null;
+  /**
+   * The list of source indices that should be excluded from debugging, or `undefined` when
+   * the map has none. `magic-string` leaves the field out in that case.
+   */
+  get x_google_ignoreList(): Array<number> | undefined;
   /** Returns the source map as a JSON string. */
   toString(): string;
   /** Returns the source map as a base64-encoded data URL. */
@@ -2122,12 +2208,6 @@ export declare class BindingWatcherEvent {
   watchChangeData(): BindingWatcherChangeData;
 }
 
-export declare class ParallelJsPluginRegistry {
-  id: number;
-  workerCount: number;
-  constructor(workerCount: number);
-}
-
 export declare class TraceSubscriberGuard {
   close(): void;
 }
@@ -2168,6 +2248,7 @@ export interface BindingBuiltinPlugin {
 export declare const enum BindingBuiltinPluginName {
   BundleAnalyzer = 'builtin:bundle-analyzer',
   EsmExternalRequire = 'builtin:esm-external-require',
+  Inject = 'builtin:inject',
   IsolatedDeclaration = 'builtin:isolated-declaration',
   Replace = 'builtin:replace',
   ViteAlias = 'builtin:vite-alias',
@@ -2196,7 +2277,6 @@ export interface BindingBundleAnalyzerPluginConfig {
 export interface BindingBundlerOptions {
   inputOptions: BindingInputOptions;
   outputOptions: BindingOutputOptions;
-  parallelPluginsRegistry?: ParallelJsPluginRegistry;
 }
 
 export interface BindingBundleState {
@@ -2242,11 +2322,15 @@ export interface BindingChecksOptions {
   sourcemapBroken?: boolean;
   namespaceConflict?: boolean;
   shimmedExport?: boolean;
+  deprecatedImportAssertion?: boolean;
+  invalidImportAttribute?: boolean;
+  droppedImportAttribute?: boolean;
 }
 
 export interface BindingChunkImportMap {
   baseUrl?: string;
   fileName?: string;
+  include?: Array<BindingStringOrRegex>;
 }
 
 export declare const enum BindingChunkModuleOrderBy {
@@ -2290,12 +2374,6 @@ export interface BindingCompilerOptions {
   rootDirs?: Array<string>;
 }
 
-export interface BindingDeferSyncScanData {
-  /** ModuleId */
-  id: string;
-  sideEffects?: boolean | 'no-treeshake';
-}
-
 export interface BindingDevOptions {
   onHmrUpdates?:
     | undefined
@@ -2314,17 +2392,18 @@ export interface BindingDevOptions {
 
 export interface BindingDevtoolsOptions {
   sessionId?: string;
+  /**
+   * `"full"` (default): write JSON-lines devtools logs. `"report"`: aggregate the same
+   * event stream in-memory and emit an agent-readable report (`metrics.json` + markdown)
+   * under `node_modules/.rolldown/report/<output dir>` instead.
+   */
+  mode?: 'full' | 'report';
 }
 
 export interface BindingDevWatchOptions {
   enabled?: boolean;
   skipWrite?: boolean;
-  usePolling?: boolean;
-  pollInterval?: number;
-  useDebounce?: boolean;
-  debounceDuration?: number;
-  compareContentsForPolling?: boolean;
-  debounceTickRate?: number;
+  watcher?: BindingWatcherFileWatcherOptions;
   include?: Array<BindingStringOrRegex>;
   exclude?: Array<BindingStringOrRegex>;
 }
@@ -2512,11 +2591,7 @@ export interface BindingEsmExternalRequirePluginConfig {
 }
 
 export interface BindingExperimentalDevModeOptions {
-  host?: string;
-  port?: number;
   implement: string;
-  /** @deprecated Common runtime injection will be disabled by default in the future. */
-  skipCommonRuntimeInjection?: boolean;
   lazy?: boolean;
   hotUpdate?: boolean;
 }
@@ -2533,6 +2608,7 @@ export interface BindingExperimentalOptions {
   nativeMagicString?: boolean;
   chunkOptimization?: boolean | BindingChunkOptimizationOptions;
   lazyBarrel?: boolean;
+  importAttributes?: boolean;
 }
 
 export interface BindingFilterToken {
@@ -2565,12 +2641,6 @@ export interface BindingHookFilter {
   value?: Array<Array<BindingFilterToken>>;
 }
 
-export interface BindingHookJsLoadOutput {
-  code: string;
-  map?: string;
-  moduleSideEffects?: boolean | 'no-treeshake';
-}
-
 export interface BindingHookJsResolveIdOptions {
   isEntry?: boolean;
   /**
@@ -2598,11 +2668,22 @@ export interface BindingHookJsResolveIdOutput {
   id: string;
   external?: boolean | 'absolute' | 'relative';
   moduleSideEffects?: boolean | 'no-treeshake';
+  /**
+   * @internal The package json path resolved by oxc resolver, so that the caller can hand it
+   * back to rolldown instead of making it infer the module format from the id alone.
+   */
+  packageJsonPath?: string;
+}
+
+export interface BindingHookLoadExtraArgs {
+  rawId: string;
+  attributes: Record<string, string>;
 }
 
 export interface BindingHookLoadOutput {
   code: string;
   moduleSideEffects?: boolean | 'no-treeshake';
+  declaredModuleSize?: number;
   map?: BindingSourcemap;
   moduleType?: string;
 }
@@ -2614,6 +2695,19 @@ export interface BindingHookRenderChunkOutput {
    * omitting the field, which mirrors Rollup's "possibly broken" semantics).
    */
   map?: BindingSourcemap | null;
+}
+
+/**
+ * The extra arguments of `resolveDynamicImport`. Empty attributes and a raw id equal to the
+ * importer are left out, and `bindingify-build-hooks.ts` fills them in.
+ */
+export interface BindingHookResolveDynamicImportExtraArgs {
+  /** The import attributes of the import being resolved. Omitted when empty. */
+  attributes?: Record<string, string>;
+  /** The importer without its import attributes. Omitted when equal to the importer. */
+  importerRawId?: string;
+  /** The import attributes of the importer itself. Omitted when empty. */
+  importerAttributes?: Record<string, string>;
 }
 
 export interface BindingHookResolveFileUrlArgs {
@@ -2654,6 +2748,12 @@ export interface BindingHookResolveIdExtraArgs {
     | 'url-token'
     | 'new-url'
     | 'hot-accept';
+  /** The import attributes of the import being resolved. Omitted when empty. */
+  attributes?: Record<string, string>;
+  /** The importer without its import attributes. Omitted when equal to the importer. */
+  importerRawId?: string;
+  /** The import attributes of the importer itself. Omitted when empty. */
+  importerAttributes?: Record<string, string>;
 }
 
 export interface BindingHookResolveIdOutput {
@@ -2666,6 +2766,13 @@ export interface BindingHookResolveIdOutput {
    * we could get the related package json object via the path string.
    */
   packageJsonPath?: string | null;
+  /**
+   * Replaces the import attributes of the import. `{}` removes them. Ignored without
+   * `experimental.importAttributes`.
+   */
+  attributes?: Record<string, string>;
+  /** @internal See `ResolvedId::module_options_receipt`. */
+  moduleOptionsReceipt?: number;
 }
 
 export type BindingHookSideEffects = boolean | string;
@@ -2673,6 +2780,7 @@ export type BindingHookSideEffects = boolean | string;
 export interface BindingHookTransformOutput {
   code?: string;
   moduleSideEffects?: BindingHookSideEffects;
+  declaredModuleSize?: number;
   /**
    * A sourcemap, or `null` to explicitly signal "no sourcemap" (distinct from
    * omitting the field, which mirrors Rollup's "possibly broken" semantics).
@@ -2708,12 +2816,20 @@ export interface BindingInjectImportNamespace {
   from: string;
 }
 
+export interface BindingInjectPluginConfig {
+  values: Array<BindingInjectImport>;
+  include?: Array<BindingStringOrRegex>;
+  exclude?: Array<BindingStringOrRegex>;
+  cwd?: string;
+}
+
 /**
  * `output.codeSplitting.experimentalInlineCommonChunks`. `exclude` entries use the same shape
  * as `BindingMatchGroup.test`, including the batched function shim.
  */
 export interface BindingInlineCommonChunksOptions {
   maxSize?: number;
+  maxDuplicatedSize?: number;
   exclude?: Array<string | RegExp | ((ids: Array<string>) => Uint8Array)>;
 }
 
@@ -2732,7 +2848,7 @@ export interface BindingInputOptions {
     | Array<string | RegExp>
     | ((source: string, importer: string | undefined, isResolved: boolean) => boolean);
   input: Array<BindingInputItem>;
-  plugins: (BindingBuiltinPlugin | BindingPluginOptions | undefined)[];
+  plugins: (BindingBuiltinPlugin | BindingPluginOptions)[];
   resolve?: BindingResolveOptions;
   shimMissingExports?: boolean;
   platform?: 'node' | 'browser' | 'neutral';
@@ -2750,12 +2866,13 @@ export interface BindingInputOptions {
   watch?: BindingWatchOption;
   keepNames?: boolean;
   checks?: BindingChecksOptions;
-  deferSyncScanData?: undefined | (() => BindingDeferSyncScanData[]);
   /** Asked for while the build is closing, so what it returns includes `closeBundle`. */
   pluginTimings?: undefined | (() => BindingPluginTimingsMeasurement);
   makeAbsoluteExternalsRelative?: BindingMakeAbsoluteExternalsRelative;
   devtools?: BindingDevtoolsOptions;
   invalidateJsSideCache?: () => void;
+  resetJsModuleOptions?: (moduleIds: string[] | null) => void;
+  createJsModuleOptions?: (moduleId: string, moduleOptionsReceipt: number | null) => void;
   preserveEntrySignatures?: BindingPreserveEntrySignatures;
   optimization?: BindingOptimization;
   context?: string;
@@ -2833,6 +2950,13 @@ export interface BindingMagicStringOptions {
   offset?: number;
   indentExclusionRanges?: Array<Array<number>> | Array<number>;
   ignoreList?: boolean;
+  /**
+   * The resolution of the sourcemaps generated from this instance: `true`, `false` or
+   * `"boundary"`. It applies to the map that Rolldown generates when a hook returns this
+   * instance without a `map`, and to `generateMap()` without `hires`. When it is not set,
+   * Rolldown uses `"boundary"` and `generateMap()` uses `false`.
+   */
+  hires?: boolean | 'boundary';
 }
 
 export type BindingMakeAbsoluteExternalsRelative =
@@ -2924,7 +3048,7 @@ export interface BindingOutputOptions {
   intro?: string | ((chunk: BindingRenderedChunk) => MaybePromise<VoidNullable<string>>);
   outro?: string | ((chunk: BindingRenderedChunk) => MaybePromise<VoidNullable<string>>);
   paths?: Record<string, string> | ((id: string) => string);
-  plugins: (BindingBuiltinPlugin | BindingPluginOptions | undefined)[];
+  plugins: (BindingBuiltinPlugin | BindingPluginOptions)[];
   sourcemap?: 'file' | 'inline' | 'hidden';
   sourcemapFileNames?: string | ((chunk: PreRenderedChunk) => string);
   sourcemapBaseUrl?: string;
@@ -2967,11 +3091,25 @@ export interface BindingOverwriteOptions {
   storeName?: boolean;
 }
 
+/** The options of `BindingPluginContext.load` that a call can leave out. */
+export interface BindingPluginContextLoadOptions {
+  packageJsonPath?: string;
+  /**
+   * The receipt of the module options that `this.load` saved on the JS side. They apply only
+   * when this call creates the module.
+   */
+  moduleOptionsReceipt?: number;
+}
+
 export interface BindingPluginContextResolvedId {
+  /** The resolved id without its import attributes. */
   id: string;
+  attributes: Record<string, string>;
   packageJsonPath?: string;
   external: boolean | 'absolute' | 'relative';
   moduleSideEffects?: boolean | 'no-treeshake';
+  /** @internal See `ResolvedId::module_options_receipt`. */
+  moduleOptionsReceipt?: number;
 }
 
 export interface BindingPluginContextResolveOptions {
@@ -2996,6 +3134,7 @@ export interface BindingPluginContextResolveOptions {
   skipSelf?: boolean;
   custom?: number;
   vitePluginCustom?: BindingVitePluginCustom;
+  attributes?: Record<string, string>;
 }
 
 export interface BindingPluginHookMeta {
@@ -3022,11 +3161,13 @@ export interface BindingPluginOptions {
     ctx: BindingPluginContext,
     specifier: string,
     importer: Nullable<string>,
+    options: BindingHookResolveDynamicImportExtraArgs,
   ) => MaybePromise<VoidNullable<BindingHookResolveIdOutput>>;
   resolveDynamicImportMeta?: BindingPluginHookMeta;
   load?: (
     ctx: BindingLoadPluginContext,
     id: string,
+    options: Nullable<BindingHookLoadExtraArgs>,
   ) => MaybePromise<VoidNullable<BindingHookLoadOutput>>;
   loadMeta?: BindingPluginHookMeta;
   loadFilter?: BindingHookFilter;
@@ -3122,6 +3263,8 @@ export interface BindingPluginTiming {
   hook: string;
   calls: number;
   ms: number;
+  /** The longest single call. */
+  maxMs: number;
   maxInFlight: number;
   /** How much of `ms` is double counted because calls overlapped. */
   overlapMs: number;
@@ -3136,11 +3279,6 @@ export interface BindingPluginTimingsMeasurement {
   /** Wall time in which any measured callback was running, counting overlap once. */
   busyMs: number;
   rows: Array<BindingPluginTiming>;
-}
-
-export interface BindingPluginWithIndex {
-  index: number;
-  plugin: BindingPluginOptions;
 }
 
 export interface BindingPreRenderedAsset {
@@ -3194,9 +3332,7 @@ export interface BindingResolveOptions {
   yarnPnp?: boolean;
 }
 
-export interface BindingSourcemap {
-  inner: string | BindingJsonSourcemap;
-}
+export type BindingSourcemap = string | BindingJsonSourcemap;
 
 export interface BindingSourceMapOptions {
   /** The filename for the generated file (goes into `map.file`) */
@@ -3215,6 +3351,8 @@ export interface BindingSourceMapOptions {
 
 export interface BindingTransformHookExtraArgs {
   moduleType: string;
+  rawId?: string;
+  attributes?: Record<string, string>;
 }
 
 export interface BindingTreeshake {
@@ -3309,7 +3447,6 @@ export interface BindingViteAliasPluginConfig {
 export interface BindingViteBuildImportAnalysisPluginConfig {
   preloadCode: string;
   insertPreload: boolean;
-  optimizeModulePreloadRelativePaths: boolean;
   renderBuiltUrl: boolean;
   isRelativeBase: boolean;
 }
@@ -3431,17 +3568,21 @@ export interface BindingViteTransformPluginConfig {
   yarnPnp?: boolean;
 }
 
-export interface BindingWatchOption {
-  skipWrite?: boolean;
-  include?: Array<BindingStringOrRegex>;
-  exclude?: Array<BindingStringOrRegex>;
-  buildDelay?: number;
+export interface BindingWatcherFileWatcherOptions {
   usePolling?: boolean;
   pollInterval?: number;
   compareContentsForPolling?: boolean;
   useDebounce?: boolean;
   debounceDelay?: number;
   debounceTickRate?: number;
+}
+
+export interface BindingWatchOption {
+  skipWrite?: boolean;
+  include?: Array<BindingStringOrRegex>;
+  exclude?: Array<BindingStringOrRegex>;
+  buildDelay?: number;
+  watcher?: BindingWatcherFileWatcherOptions;
   onInvalidate?: ((id: string) => void) | undefined;
 }
 
@@ -3468,11 +3609,6 @@ export declare function enhancedTransformSync(
 export interface ExtensionAliasItem {
   target: string;
   replacements: Array<string>;
-}
-
-export interface ExternalMemoryStatus {
-  freed: boolean;
-  reason?: string;
 }
 
 export declare const enum FilterTokenKind {
@@ -3511,21 +3647,24 @@ export interface JsOutputAsset {
   source: BindingAssetSource;
 }
 
+/**
+ * What a `generateBundle` or `writeBundle` hook changed in an output chunk. A field that is left
+ * out is a property the plugin did not change, so the chunk keeps its value, which is never copied
+ * through JavaScript. See `collectChunkChange` in
+ * `packages/rolldown/src/utils/transform-to-rollup-output.ts`.
+ */
 export interface JsOutputChunk {
-  name: string;
-  isEntry: boolean;
-  isDynamicEntry: boolean;
-  facadeModuleId?: string;
-  moduleIds: Array<string>;
-  exports: Array<string>;
   filename: string;
-  modules: Record<string, BindingRenderedModule>;
-  imports: Array<string>;
-  dynamicImports: Array<string>;
-  code: string;
-  map?: BindingSourcemap;
-  sourcemapFilename?: string;
-  preliminaryFilename: string;
+  /**
+   * Always sent. Besides its value, it tells a chunk apart from a `JsOutputAsset`, which has no
+   * `isEntry`, when napi picks a side of `Either<JsOutputChunk, JsOutputAsset>`.
+   */
+  isEntry: boolean;
+  code?: string;
+  /** `null` removes the map. */
+  map?: BindingSourcemap | null;
+  imports?: Array<string>;
+  dynamicImports?: Array<string>;
 }
 
 /** Error emitted from native side, it only contains kind and message, no stack trace. */
@@ -3534,6 +3673,10 @@ export interface NativeError {
   message: string;
   /** The id of the file associated with the error */
   id?: string;
+  /** The name of the plugin that threw the error */
+  plugin?: string;
+  /** Code frame around the error location */
+  frame?: string;
   /** The exporter associated with the error (for import/export errors) */
   exporter?: string;
   /** Location information (line, column, file) */
@@ -3556,8 +3699,6 @@ export interface PreRenderedChunk {
   /** Exported variable names from this chunk. */
   exports: Array<string>;
 }
-
-export declare function registerPlugins(id: number, plugins: Array<BindingPluginWithIndex>): void;
 
 /**
  * Starts a new measuring window: the peak restarts from the current live
@@ -3587,8 +3728,60 @@ export interface ViteImportGlobMeta {
   isSubImportsPattern?: boolean;
 }
 
+export declare class Watcher {
+  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null);
+  add(paths: Array<string>): void;
+  remove(paths: Array<string>): void;
+  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean;
+  close(): void;
+  ref(): void;
+  unref(): void;
+}
+
+export interface WatcherEvent {
+  kind: string;
+  path?: string;
+  isDir?: boolean;
+  error?: string;
+}
+
+export interface WatcherOptions {
+  usePolling?: boolean;
+  pollInterval?: number;
+  compareContentsForPolling?: boolean;
+  useDebounce?: boolean;
+  debounceDelay?: number;
+  debounceTickRate?: number;
+  followSymlinks?: boolean;
+  ignored?: Array<string>;
+}
+
+/** Inherited `.gitignore` rules under `root`, compiled once per traversal. */
+export declare class GitignoreMatcher {
+  constructor(root: string);
+  /** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
+  unignoredChildDirectories(parent: string, names: Array<string>): Array<string>;
+}
+
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
+
+/** Append a generator to `create.templates` without evaluating other config properties. */
+export declare function appendCreateTemplate(
+  source: string,
+  entryJson: string,
+): MergeJsonConfigResult;
+
+/**
+ * List the package managers `downloadPackageManager` can provide.
+ *
+ * Without a global install, only the package managers on PATH are available.
+ * Pass the `cwd` that `downloadPackageManager` will receive, so relative PATH
+ * entries resolve against the same directory.
+ */
+export declare function availablePackageManagers(
+  cwd?: string | undefined | null,
+): Promise<Array<string>>;
 
 /** Error from batch import rewriting */
 export interface BatchRewriteError {
@@ -3610,6 +3803,13 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/** Classify the declaration compiler used by a Vite or standalone tsdown config. */
+export declare function classifyNativePreviewPackConfig(
+  source: string,
+  standalone: boolean,
+  tsdownConfig?: string | undefined | null,
+): 'tsgo' | 'standalone' | 'manual' | 'classic' | 'none';
+
 /** Configuration options passed from JavaScript to Rust. */
 export interface CliOptions {
   /** The current JavaScript runtime (`process.execPath`). */
@@ -3621,8 +3821,13 @@ export interface CliOptions {
   pack: (err: Error | null, arg: JsCommandContext) => Promise<JsCommandResolvedResult>;
   doc: (err: Error | null, arg: JsCommandContext) => Promise<JsCommandResolvedResult>;
   cwd?: string;
-  /** Whether the user supplied the global `-C` option. */
+  /** Whether `-C` or the global CLI's app target selection fixed the working directory. */
   explicitChdir?: boolean;
+  /**
+   * Return the `vp dev` command in `RunResult.devCommand` instead of
+   * starting it, so that the launcher runs Vite in its own process.
+   */
+  devInProcess?: boolean;
   /** CLI arguments (should be process.argv.slice(2) from JavaScript) */
   args?: Array<string>;
   /**
@@ -3634,7 +3839,9 @@ export interface CliOptions {
   toolchainManifestPath: string;
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
-  /** Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side */
+  /** Read dynamic check settings without running Vite plugin hooks. */
+  resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
+  /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
 
@@ -3698,11 +3905,26 @@ export interface DetectWorkspaceResult {
   root?: string;
 }
 
+/** A `node <entry> ...` command that the launcher runs in its own process. */
+export interface DevCommand {
+  /** The JavaScript entry point to import. */
+  entry: string;
+  /** The arguments after the entry point. */
+  args: Array<string>;
+  /** The working directory. */
+  cwd: string;
+  /** Environment variables that differ from the launcher's environment. */
+  env: Record<string, string>;
+}
+
 /** Build documentation links with the same compiled origin as the native CLI. */
 export declare function documentationUrl(path: string): string;
 
 /**
- * Download a package manager
+ * Download a package manager, or use the one on PATH when no global install manages it.
+ *
+ * See `vp_pm_cli::provide_for_local_cli` for when a download is allowed. The
+ * result describes the system installation when one is used.
  *
  * ## Parameters
  *
@@ -3710,16 +3932,18 @@ export declare function documentationUrl(path: string): string;
  *   - `name`: The name of the package manager
  *   - `version`: The version of the package manager
  *   - `expected_hash`: The expected hash of the package manager
- *   - `cwd`: An absolute directory used to load workspace npm configuration
+ *   - `cwd`: An absolute directory used to load workspace npm configuration and resolve relative PATH entries
+ *   - `fallback_to_npm`: Whether to use npm when the requested package manager is unavailable
  *
  * ## Returns
  *
  * Returns a `DownloadPackageManagerResult` containing:
- * - The name of the package manager
+ * - The name of the package manager, `npm` after a fallback
  * - The install directory of the package manager
  * - The binary prefix of the package manager
  * - The package name of the package manager
  * - The version of the package manager
+ * - The executables of the package manager by name
  *
  * ## Example
  *
@@ -3744,6 +3968,11 @@ export interface DownloadPackageManagerOptions {
   version: string;
   expectedHash?: string;
   cwd?: string;
+  /**
+   * Use the npm that ships with Node.js when the requested manager is unavailable.
+   * Set it only when the caller chose the manager itself, as `vp install` does.
+   */
+  fallbackToNpm?: boolean;
 }
 
 export interface DownloadPackageManagerResult {
@@ -3752,6 +3981,11 @@ export interface DownloadPackageManagerResult {
   binPrefix: string;
   packageName: string;
   version: string;
+  /**
+   * Executables in `bin_prefix` by name. Launch these, not a bare name that a
+   * Vite+ shim earlier on PATH would resolve to another version.
+   */
+  binPaths: Record<string, string>;
 }
 
 /** Re-enable blocking stdio after Node.js has initialized its lazy standard streams. */
@@ -3763,6 +3997,15 @@ export declare function ensureBlockingStdio(): void;
  * Returns `null` when `cwd` is not inside a pnpm or `package.json` workspace.
  */
 export declare function findMonorepoRoot(cwd: string): string | null;
+
+/** Upstream Vitest and browser imports preserved in files under each manifest. */
+export declare function findRetainedVitestPackages(
+  root: string,
+  importRuleConfig: string,
+): Array<RetainedVitestPackage>;
+
+/** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
+export declare function getPackageManagerOverride(): PackageManagerOverride | null;
 
 /**
  * Resolved on-disk category roots from [`vp_shared::EnvConfig`].
@@ -3785,6 +4028,7 @@ export declare function hasConfigKey(viteConfigPath: string, configKey: string):
 export interface HooksArgs {
   command: 'enable' | 'disable' | 'status';
   hooksDir?: string;
+  replaceHusky: boolean;
 }
 
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
@@ -3896,6 +4140,12 @@ export interface MigrateArgs {
  */
 export declare function migrateTaskCacheConfig(viteConfigPath: string): TaskCacheConfigResult;
 
+export interface PackageManagerOverride {
+  name: string;
+  version: string;
+  expectedHash?: string;
+}
+
 export declare function parseConfigArgs(argv: Array<string>): ParseConfigArgsOutcome;
 
 export type ParseConfigArgsOutcome =
@@ -3951,6 +4201,12 @@ export interface PathAccess {
   readDir: boolean;
 }
 
+/** Return a JSON object containing the requested fields, or null for runtime resolution. */
+export declare function readLiteralConfig(configFile: string, fields: Array<string>): string | null;
+
+/** JSON for a static lint block; undefined requests normal config resolution. */
+export declare function readStaticLintConfig(root: string): string | null;
+
 /** Remove a top-level key from a recognized Vite config object. */
 export declare function removeConfigKey(
   viteConfigPath: string,
@@ -3962,6 +4218,11 @@ export declare function resolveNpmAuthorization(cwd: string, url: string): strin
 
 /** Resolve the npm registry for packages in `scope` (without `@`) from the npm config at `cwd`. */
 export declare function resolveNpmRegistry(cwd: string, scope?: string | undefined | null): string;
+
+export interface RetainedVitestPackage {
+  packageDir: string;
+  dependencies: Array<string>;
+}
 
 /**
  * Rewrite ESLint scripts: rename `eslint` → `vp lint` and strip ESLint-only flags.
@@ -4012,7 +4273,18 @@ export declare function rewriteImportsInDirectory(
   root: string,
   preserveVitestInNuxtPackages?: boolean | undefined | null,
   oxlintOwnerDirs?: Array<string> | undefined | null,
+  importRuleConfig?: string | undefined | null,
 ): BatchRewriteResult;
+
+/**
+ * Select the classic `tsc` declaration generator where a config selects `tsgo`.
+ * Returns undefined unless every selection changes.
+ */
+export declare function rewriteNativePreviewPackConfigToTsc(
+  source: string,
+  standalone: boolean,
+  tsdownConfig?: string | undefined | null,
+): string | null;
 
 /**
  * Rewrite Prettier scripts: rename `prettier` → `vp fmt` and strip Prettier-only flags.
@@ -4058,7 +4330,7 @@ export declare function rewriteScripts(scriptsJson: string, rulesYaml: string): 
  * from vt, while allowing the NAPI async context to continue running
  * and process JavaScript callbacks (via ThreadsafeFunction).
  */
-export declare function run(options: CliOptions): Promise<number>;
+export declare function run(options: CliOptions): Promise<RunResult>;
 
 /**
  * Run a command with fspy tracking, callable from JavaScript.
@@ -4128,6 +4400,14 @@ export interface RunCommandResult {
   exitCode: number;
   /** Map of relative paths to their access modes */
   pathAccesses: Record<string, PathAccess>;
+}
+
+/** The result of [`run`]. */
+export interface RunResult {
+  /** The exit code. It is 0 when `devCommand` is set. */
+  exitCode: number;
+  /** The `vp dev` command for the launcher to run in its own process. */
+  devCommand?: DevCommand;
 }
 
 /**
@@ -4238,6 +4518,14 @@ export declare namespace oxcNode {
     ) => ResolveFnOutput | Promise<ResolveFnOutput>,
   ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function enableWatchReport(): void;
+  export function freezeTransformDeps(): string;
+  /** Freeze the effective config before registering the off-thread ESM hooks. */
+  export function freezeTsconfig(cwd: string): FrozenTsconfig;
+  /** Apply a frozen selection, including discovery without the receiving thread's env. */
+  export function initializeLoader(
+    path?: string | undefined | null,
+    source?: string | undefined | null,
+  ): void;
   export function load(
     url: string,
     context: LoadContext,

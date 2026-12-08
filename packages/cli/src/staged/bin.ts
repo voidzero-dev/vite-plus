@@ -1,7 +1,7 @@
 // Runs staged linters on staged files using the lint-staged programmatic API.
 // Bundled by rolldown — no runtime dependency needed in user projects.
 //
-// Reads the "staged" key from vite.config.ts via resolveConfig() and passes it
+// Reads the "staged" key from vite.config.ts and passes it
 // to lint-staged as an explicit config object.  Exits with a warning if no
 // staged config is found.
 //
@@ -9,63 +9,51 @@
 // lint-staged's dependency tree includes CJS modules that use require('node:events')
 // etc., which breaks when bundled to ESM format by rolldown.
 
-import lintStaged from 'lint-staged';
 import type { Options } from 'lint-staged';
+import lintStaged from 'lint-staged';
 
 import { parseStagedArgs } from '../../binding/index.js';
-import { resolveViteConfig } from '../resolve-vite-config.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
+import { resolveStagedConfig } from './config.ts';
 import { createStagedLogger } from './logger.ts';
 
 const args = unwrapCliParseOutcome(parseStagedArgs(process.argv.slice(3)));
 const options: Options = {};
+if (process.platform === 'win32') {
+  // lint-staged counts unquoted paths. Leave half of cmd.exe's 8191-character
+  // limit for argument quoting and the commands expanded by package-manager shims.
+  options.maxArgLength = Math.floor(8191 / 2);
+}
 
-// Boolean flags — only include if explicitly set
-if (args.allowEmpty != null) {
-  options.allowEmpty = args.allowEmpty;
-}
-if (args.debug != null) {
-  options.debug = args.debug;
-}
-if (args.continueOnError != null) {
-  options.continueOnError = args.continueOnError;
-}
-if (args.failOnChanges != null) {
-  options.failOnChanges = args.failOnChanges;
-}
-if (args.hidePartiallyStaged != null) {
-  options.hidePartiallyStaged = args.hidePartiallyStaged;
-}
-if (args.hideUnstaged != null) {
-  options.hideUnstaged = args.hideUnstaged;
-}
-if (args.quiet != null) {
-  options.quiet = args.quiet;
-}
-if (args.relative != null) {
-  options.relative = args.relative;
-}
-if (args.revert != null) {
-  options.revert = args.revert;
-}
-if (args.stash != null) {
-  options.stash = args.stash;
-}
-if (args.verbose != null) {
-  options.verbose = args.verbose;
+// Leave unspecified flags to lint-staged's defaults, and preserve explicit false.
+for (const flag of [
+  'allowEmpty',
+  'debug',
+  'continueOnError',
+  'failOnChanges',
+  'hidePartiallyStaged',
+  'hideUnstaged',
+  'quiet',
+  'relative',
+  'revert',
+  'stash',
+  'verbose',
+] as const) {
+  const value = args[flag];
+  if (value !== undefined && value !== null) {
+    options[flag] = value;
+  }
 }
 
 // Read "staged" from vite.config.ts and pass it as an inline config object to lint-staged.
 let stagedConfig;
 try {
-  const viteConfig = await resolveViteConfig(args.cwd ?? process.cwd());
-  stagedConfig = viteConfig.staged;
-} catch (err) {
+  stagedConfig = await resolveStagedConfig(args.cwd ?? process.cwd());
+} catch (error) {
   // Surface real errors (syntax errors, missing imports, etc.)
   // instead of masking them as "no config found"
-  const message = err instanceof Error ? err.message : String(err);
-  log(`Failed to load vite.config: ${message}`);
+  log(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
 if (stagedConfig) {
@@ -80,16 +68,13 @@ if (stagedConfig) {
   log('  });');
   process.exit(1);
 }
-if (args.cwd != null) {
-  options.cwd = args.cwd;
+for (const flag of ['cwd', 'diff', 'diffFilter'] as const) {
+  const value = args[flag];
+  if (value !== undefined && value !== null) {
+    options[flag] = value;
+  }
 }
-if (args.diff != null) {
-  options.diff = args.diff;
-}
-if (args.diffFilter != null) {
-  options.diffFilter = args.diffFilter;
-}
-if (args.concurrent != null) {
+if (args.concurrent !== null && args.concurrent !== undefined) {
   options.concurrent = args.concurrent;
 }
 

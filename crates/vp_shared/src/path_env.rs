@@ -3,7 +3,13 @@
 //! This module provides functions for prepending directories to the PATH
 //! environment variable with various deduplication strategies.
 
-use std::{collections::BTreeSet, env, ffi::OsString, io, path::Path};
+use std::{
+    collections::BTreeSet,
+    env,
+    ffi::{OsStr, OsString},
+    io,
+    path::{Path, PathBuf},
+};
 
 use vt_path::AbsolutePath;
 
@@ -74,6 +80,11 @@ impl ToolPathEnv {
         self.tools.contains(tool)
     }
 
+    /// The PATH that a child process receives.
+    pub fn path(&self) -> &OsStr {
+        &self.path
+    }
+
     /// Only pass tools supplied by this directory, never the names of vp shims.
     /// Use `dedupe_anywhere` to retain an existing directory's PATH precedence;
     /// explicit version selection instead moves the directory to the front.
@@ -84,14 +95,44 @@ impl ToolPathEnv {
         options: PrependOptions,
     ) -> io::Result<()> {
         let dir = dir.as_ref();
-        if !options.dedupe_anywhere || !env::split_paths(&self.path).any(|path| path == dir) {
-            let mut paths = vec![dir.to_path_buf()];
-            paths.extend(env::split_paths(&self.path).filter(|path| path != dir));
+        let cwd = if options.dedupe_anywhere { vt_path::current_dir().ok() } else { None };
+        if let Some(paths) = self.entries_with(dir, options, cwd.as_ref().map(|cwd| cwd.as_path()))
+        {
             self.path = env::join_paths(paths)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         }
         self.tools.extend(tools.iter().map(|tool| (*tool).to_owned()));
         Ok(())
+    }
+
+    /// The PATH entries after adding `dir`, or `None` when PATH already lists it.
+    ///
+    /// With `dedupe_anywhere`, a PATH lookup can also reach `dir` through a
+    /// relative entry that resolves against `cwd`. Then `dir` goes directly
+    /// before that entry: it keeps the entry's precedence, and it still names
+    /// `dir` for a child process that runs in another directory.
+    fn entries_with(
+        &self,
+        dir: &Path,
+        options: PrependOptions,
+        cwd: Option<&Path>,
+    ) -> Option<Vec<PathBuf>> {
+        let mut paths: Vec<PathBuf> = env::split_paths(&self.path).collect();
+        if options.dedupe_anywhere {
+            if paths.iter().any(|path| path == dir) {
+                return None;
+            }
+            if let Some(cwd) = cwd
+                && let Some(index) =
+                    paths.iter().position(|path| path.is_relative() && cwd.join(path) == dir)
+            {
+                paths.insert(index, dir.to_path_buf());
+                return Some(paths);
+            }
+        }
+        paths.retain(|path| path != dir);
+        paths.insert(0, dir.to_path_buf());
+        Some(paths)
     }
 
     pub fn into_envs(self) -> [(&'static str, OsString); 2] {
@@ -192,6 +233,32 @@ mod tests {
         let envs = child.into_envs();
         assert_eq!(envs[0].1, path);
         assert_eq!(envs[1].1, "node,npm,npx");
+    }
+
+    #[test]
+    fn a_directory_behind_a_relative_entry_goes_directly_before_it() {
+        let path = env::join_paths(["/node/bin", "tools/bin", "/system/bin"]).unwrap();
+        let child = ToolPathEnv::new(path, "");
+        let cwd = Some(Path::new("/project"));
+        let keep = PrependOptions { dedupe_anywhere: true };
+        assert_eq!(
+            child.entries_with(Path::new("/project/tools/bin"), keep, cwd),
+            Some(vec![
+                PathBuf::from("/node/bin"),
+                PathBuf::from("/project/tools/bin"),
+                PathBuf::from("tools/bin"),
+                PathBuf::from("/system/bin"),
+            ])
+        );
+        assert_eq!(child.entries_with(Path::new("/system/bin"), keep, cwd), None);
+        assert_eq!(
+            child.entries_with(Path::new("/other/bin"), keep, cwd).unwrap()[0],
+            PathBuf::from("/other/bin")
+        );
+        assert_eq!(
+            child.entries_with(Path::new("/project/tools/bin"), keep, None).unwrap()[0],
+            PathBuf::from("/project/tools/bin")
+        );
     }
 
     #[test]

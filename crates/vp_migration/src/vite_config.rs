@@ -76,35 +76,50 @@ pub fn merge_json_config(
     merge_json_config_content(&vite_config_content, &js_config, config_key)
 }
 
-/// Merge JSON configuration into vite config content
-///
-/// This is the internal function that performs the actual merge using ast-grep.
-/// It takes the vite config content and the JSON config as a TypeScript object literal string.
-///
-/// # Arguments
-///
-/// * `vite_config_content` - The content of the vite.config.ts or vite.config.js file
-/// * `ts_config` - The config as a TypeScript object literal string
-/// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
-///
-/// # Returns
-///
-/// Returns a `MergeResult` with the updated content and status flags.
+/// Prepend the JSON config under `config_key` in each supported Vite config object.
 fn merge_json_config_content(
     vite_config_content: &str,
     ts_config: &str,
     config_key: &str,
 ) -> Result<MergeResult, Error> {
-    // Strip "$schema" property — it's a JSON Schema annotation not valid in OxlintConfig
-    let ts_config = strip_schema_property(ts_config);
+    // A branch the merge rules cannot rewrite would silently lose the merged config.
+    if has_unsupported_direct_return(vite_config_content) {
+        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
+    }
 
-    // Generate the ast-grep rules with the actual config
-    let rule_yaml = generate_merge_rule(&ts_config, config_key);
+    // The rules insert a shorthand property on its own line. Choose a name absent
+    // from the source so only properties inserted by the rules are expanded.
+    let mut placeholder = String::from("__VITE_PLUS_CONFIG__");
+    while vite_config_content.contains(&placeholder) {
+        placeholder.push('_');
+    }
+    let rules = MERGE_CONFIG_RULES.replace("__PROPERTY__", &placeholder);
+    let (content, updated) = ast_grep::apply_rules(vite_config_content, &rules)?;
+    if !updated {
+        return Ok(MergeResult { content, updated });
+    }
 
-    // Apply the transformation
-    let (content, updated) = ast_grep::apply_rules(vite_config_content, &rule_yaml)?;
-
-    Ok(MergeResult { content, updated })
+    // Config values can contain ast-grep metavariables such as `$200` and
+    // `$$$CONFIG`. Insert them as text after all the rules have run.
+    let config = strip_schema_property(ts_config);
+    let mut config_lines = config.lines();
+    let property_start = format!("{config_key}: {}", config_lines.next().unwrap_or_default());
+    let mut merged = String::with_capacity(content.len());
+    for line in content.split_inclusive('\n') {
+        let Some((indent, suffix)) = line.split_once(&placeholder) else {
+            merged.push_str(line);
+            continue;
+        };
+        merged.push_str(indent);
+        merged.push_str(&property_start);
+        for continuation in config_lines.clone() {
+            merged.push('\n');
+            merged.push_str(indent);
+            merged.push_str(continuation);
+        }
+        merged.push_str(suffix);
+    }
+    Ok(MergeResult { content: merged, updated })
 }
 
 /// Set the value of a top-level config key in vite.config.ts/js (upsert).
@@ -268,7 +283,7 @@ fn strip_schema_property(config: &str) -> Cow<'_, str> {
 /// Check whether `config_key` is already declared as a top-level property in
 /// the vite config's `defineConfig({...})` (or equivalent) object literal.
 ///
-/// Mirrors the six shapes the merger understands (see `generate_merge_rule`):
+/// Mirrors the six shapes the merger understands (see `MERGE_CONFIG_RULES`):
 /// `defineConfig({...})`, `defineConfig((p) => ({...}))`, `return {...}`
 /// inside a `defineConfig` callback, `export default {...}`, and the
 /// `satisfies` export variant. The `return $VAR` variant cannot be inspected
@@ -614,26 +629,55 @@ static RE_NAMESPACE_LAZY_PLUGINS_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\s*import\s+\*\s+as\s+lazyPlugins\b"#).unwrap());
 
 /// A **direct** config object: the object literal that *is* the config —
-/// `defineConfig({...})`'s argument, an `export default {...}` (with or
-/// without `satisfies`), a `defineConfig` arrow body, or a direct `return`
-/// in a `defineConfig` callback. Unlike [`is_recognized_config_object`],
-/// returns inside nested functions (e.g. an inline plugin's `config()` hook)
-/// do NOT match, so destructive edits never touch them. Used by transforms
-/// that rewrite in place (`wrap_lazy_plugins`, `upsert_json_config`).
+/// `defineConfig({...})`'s argument, an `export default {...}`, a
+/// `defineConfig` arrow body, or a direct `return` in a `defineConfig`
+/// callback. Parentheses and type wrappers around the object and the callback
+/// are transparent. Unlike [`is_recognized_config_object`], returns inside
+/// nested functions (e.g. an inline plugin's `config()` hook) do NOT match, so
+/// destructive edits never touch them. Used by transforms that rewrite in
+/// place (`wrap_lazy_plugins`, `upsert_json_config`).
 pub(crate) fn is_direct_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
-    let Some(parent) = object_node.parent() else { return false };
+    let outer = outermost_wrapper(object_node);
+    let Some(parent) = outer.parent() else { return false };
     match parent.kind().as_ref() {
         "export_statement" => true,
-        "satisfies_expression" => parent.parent().is_some_and(|p| {
-            p.kind() == "export_statement"
-                || (p.kind() == "arguments"
-                    && p.parent().is_some_and(|c| is_define_config_call(&c)))
-        }),
         "arguments" => parent.parent().is_some_and(|c| is_define_config_call(&c)),
-        "parenthesized_expression" => is_define_config_arrow_body(&parent),
+        "arrow_function" => {
+            parent.field("body").is_some_and(|body| body.range() == outer.range())
+                && is_define_config_callback(&parent)
+        }
         "return_statement" => is_direct_return_in_define_config_callback(&parent),
         _ => false,
     }
+}
+
+/// The outermost parenthesized or type-asserted expression around `node`.
+pub(crate) fn outermost_wrapper<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
+    let mut outer = node.clone();
+    while let Some(parent) = outer.parent().filter(|parent| {
+        matches!(
+            parent.kind().as_ref(),
+            "parenthesized_expression"
+                | "as_expression"
+                | "satisfies_expression"
+                | "type_assertion"
+                | "non_null_expression"
+        )
+    }) {
+        outer = parent;
+    }
+    outer
+}
+
+/// Whether `function` is a callback passed to `defineConfig`, looking through
+/// parentheses and type wrappers.
+fn is_define_config_callback<D: Doc>(function: &Node<'_, D>) -> bool {
+    matches!(function.kind().as_ref(), "arrow_function" | "function_expression")
+        && outermost_wrapper(function)
+            .parent()
+            .filter(|node| node.kind() == "arguments")
+            .and_then(|node| node.parent())
+            .is_some_and(|call| is_define_config_call(&call))
 }
 
 fn is_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
@@ -675,22 +719,40 @@ fn is_inside_define_config_callback<D: Doc>(node: &Node<'_, D>) -> bool {
     false
 }
 
-fn is_direct_return_in_define_config_callback<D: Doc>(return_node: &Node<'_, D>) -> bool {
-    let mut current = return_node.parent();
-    while let Some(node) = current {
-        match node.kind().as_ref() {
-            "arrow_function" | "function_expression" => {
-                return node
-                    .parent()
-                    .filter(|parent| parent.kind() == "arguments")
-                    .and_then(|parent| parent.parent())
-                    .is_some_and(|call| is_define_config_call(&call));
-            }
-            "function_declaration" | "method_definition" => return false,
-            _ => current = node.parent(),
-        }
-    }
-    false
+/// Whether a direct `defineConfig` callback returns something other than an
+/// object literal or an identifier, which the merge return rules cannot rewrite.
+fn has_unsupported_direct_return(content: &str) -> bool {
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    grep.root().dfs().any(|node| {
+        node.kind() == "return_statement"
+            && is_direct_return_in_define_config_callback(&node)
+            && !node
+                .children()
+                .find(|child| child.is_named() && child.kind() != "comment")
+                .is_some_and(|value| matches!(value.kind().as_ref(), "object" | "identifier"))
+    })
+}
+
+/// Whether the nearest enclosing function of `return_node` is a `defineConfig`
+/// callback. Mirrors the function boundary and wrapper rules of
+/// `merge-json-config-return`.
+pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
+    return_node: &Node<'_, D>,
+) -> bool {
+    return_node
+        .ancestors()
+        .find(|node| {
+            matches!(
+                node.kind().as_ref(),
+                "arrow_function"
+                    | "function_expression"
+                    | "function_declaration"
+                    | "generator_function"
+                    | "generator_function_declaration"
+                    | "method_definition"
+            )
+        })
+        .is_some_and(|function| is_define_config_callback(&function))
 }
 
 fn node_has_descendant_kind<D: Doc>(node: &Node<'_, D>, kind: &str) -> bool {
@@ -797,9 +859,7 @@ fn strip_import_comments(input: &str) -> String {
     output
 }
 
-/// Generate the ast-grep rules YAML for merging JSON config
-///
-/// This generates six rules:
+/// Rules for prepending a property to these Vite config shapes:
 /// 1. For object literal: `defineConfig({ ... })`
 /// 2. For arrow function with direct return: `defineConfig((env) => ({ ... }))`
 /// 3. For return object literal inside defineConfig callback: `return { ... }`
@@ -808,11 +868,7 @@ fn strip_import_comments(input: &str) -> String {
 /// 6. For satisfies pattern: `export default { ... } satisfies Type`
 ///
 /// The config is placed first to avoid trailing comma issues.
-fn generate_merge_rule(ts_config: &str, config_key: &str) -> String {
-    // Indent the config to match the YAML structure
-    let indented_config = indent_multiline(ts_config, 4);
-
-    let template = r"---
+const MERGE_CONFIG_RULES: &str = r"---
 id: merge-json-config-object
 language: TypeScript
 rule:
@@ -822,7 +878,7 @@ rule:
     })
 fix: |-
   defineConfig({
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     $$$CONFIG
   })
 ---
@@ -835,7 +891,7 @@ rule:
     }))
 fix: |-
   defineConfig(($PARAMS) => ({
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     $$$CONFIG
   }))
 ---
@@ -847,11 +903,32 @@ rule:
       $$$CONFIG
     }
   inside:
-    stopBy: end
-    pattern: defineConfig($$$ARGS)
+    stopBy:
+      any:
+        - kind: arrow_function
+        - kind: function_expression
+        - kind: function_declaration
+        - kind: generator_function
+        - kind: generator_function_declaration
+        - kind: method_definition
+    any:
+      - kind: arrow_function
+      - kind: function_expression
+    inside:
+      kind: arguments
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: as_expression
+            - kind: satisfies_expression
+            - kind: type_assertion
+            - kind: non_null_expression
+      inside:
+        pattern: defineConfig($$$ARGS)
 fix: |-
   return {
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     $$$CONFIG
   }
 ---
@@ -863,11 +940,32 @@ rule:
     pattern: $VAR
     kind: identifier
   inside:
-    stopBy: end
-    pattern: defineConfig($$$ARGS)
+    stopBy:
+      any:
+        - kind: arrow_function
+        - kind: function_expression
+        - kind: function_declaration
+        - kind: generator_function
+        - kind: generator_function_declaration
+        - kind: method_definition
+    any:
+      - kind: arrow_function
+      - kind: function_expression
+    inside:
+      kind: arguments
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: as_expression
+            - kind: satisfies_expression
+            - kind: type_assertion
+            - kind: non_null_expression
+      inside:
+        pattern: defineConfig($$$ARGS)
 fix: |-
   return {
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     ...$VAR,
   }
 ---
@@ -880,7 +978,7 @@ rule:
     }
 fix: |-
   export default {
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     $$$CONFIG
   }
 ---
@@ -893,29 +991,10 @@ rule:
     } satisfies $TYPE
 fix: |-
   export default {
-    __CONFIG_KEY__: __JSON_CONFIG__,
+    __PROPERTY__,
     $$$CONFIG
   } satisfies $TYPE
 ";
-
-    template.replace("__CONFIG_KEY__", config_key).replace("__JSON_CONFIG__", &indented_config)
-}
-
-/// Indent each line of a multiline string
-fn indent_multiline(s: &str, spaces: usize) -> String {
-    let indent = " ".repeat(spaces);
-    let lines: Vec<&str> = s.lines().collect();
-
-    // First line doesn't get indented (it's on the same line as the key)
-    // Subsequent lines get the specified indent
-    // Join even single-line input so the generated comma stays inside the YAML block.
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| if i == 0 { line.to_string() } else { format!("{indent}{line}") })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 /// Merge tsdown config into vite.config.ts by importing it
 ///
@@ -970,7 +1049,7 @@ fn merge_tsdown_config_content(
         format!("import tsdownConfig from '{import_path}';\n\n{vite_config_content}");
 
     // Step 2: Add pack: tsdownConfig to defineConfig
-    let pack_rule = generate_merge_rule("tsdownConfig", "pack");
+    let pack_rule = MERGE_CONFIG_RULES.replace("__PROPERTY__", "pack: tsdownConfig");
     let (final_content, _) = ast_grep::apply_rules(&content_with_import, &pack_rule)?;
 
     Ok(MergeResult { content: final_content, updated: true })
@@ -1471,31 +1550,107 @@ export default defineConfig(async ({ command, mode }) => {
     }
 
     #[test]
-    fn test_generate_merge_rule() {
-        let config = "{ rules: { 'no-console': 'warn' } }";
+    fn test_merge_json_config_content_preserves_nested_returns() {
+        for callback in [
+            "name(id) { const c = id.includes('node_modules') ? 'vendor' : null; return c; }",
+            "name: (id) => { const c = 'vendor'; return c; }",
+            "name: function(id) { const c = 'vendor'; return c; }",
+            "name(id) { function helper() { return { value: 1 }; } return 'vendor'; }",
+            "name: () => { return { value: 1 }; }",
+            "name: function() { return { value: 1 }; }",
+            "name(id) { function helper() { const c = 'vendor'; return c; } return helper(); }",
+            "name(id) { function* helper() { return { value: 1 }; } return 'vendor'; }",
+            "name: function*() { const c = 'vendor'; return c; }",
+            "*name() { return { value: 1 }; }",
+        ] {
+            let config = format!(
+                "{{ build: {{ rolldownOptions: {{ output: {{ codeSplitting: {{ groups: [{{ {callback} }}] }} }} }} }} }}"
+            );
+            for argument in [
+                config.clone(),
+                format!("() => {{ return {config}; }}"),
+                format!("((() => {{ return {config}; }}) as UserConfigFn) satisfies UserConfigFn"),
+                format!("<UserConfigFn>(() => {{ return {config}; }})!"),
+            ] {
+                let source = format!("export default defineConfig({argument});");
+                let result = merge_json_config_content(&source, "{}", "lint").unwrap();
+                assert!(result.updated);
+                assert!(result.content.contains(callback), "{}", result.content);
+                assert_eq!(result.content.matches("lint:").count(), 1, "{}", result.content);
+            }
+        }
+    }
 
-        // Test with "lint" key
-        let rule = generate_merge_rule(config, "lint");
-        assert!(rule.contains("id: merge-json-config-object"));
-        assert!(rule.contains("id: merge-json-config-function"));
-        assert!(rule.contains("id: merge-json-config-return"));
-        assert!(rule.contains("id: merge-json-config-return-var"));
-        assert!(rule.contains("id: merge-json-config-plain-export"));
-        assert!(rule.contains("id: merge-json-config-satisfies"));
-        assert!(rule.contains("language: TypeScript"));
-        assert!(rule.contains("defineConfig"));
-        assert!(rule.contains("lint:"));
-        assert!(rule.contains("'no-console': 'warn'"));
-        assert!(rule.contains("($PARAMS) =>"));
-        assert!(rule.contains("inside:"));
-        assert!(rule.contains("defineConfig($$$ARGS)"));
-        assert!(rule.contains("export default {"));
-        assert!(rule.contains("...$VAR,"));
+    #[test]
+    fn test_merge_json_config_content_direct_callback_returns() {
+        for callback in ["(env) =>", "async (env) =>", "function(env)", "async function(env)"] {
+            let callback = format!(
+                "{callback} {{
+  const config = {{ server: {{ port: 3000 }} }};
+  if (env.command === 'serve') {{ return config; }}
+  return {{ server: {{ port: 4000 }} }};
+}}"
+            );
+            for argument in [
+                callback.clone(),
+                format!("({callback})"),
+                format!("({callback}) as UserConfigFn"),
+                format!("({callback}) satisfies UserConfigFn"),
+                format!("<UserConfigFn>({callback})"),
+                format!("({callback})!"),
+                format!("<UserConfigFn>((({callback}) as UserConfigFn) satisfies UserConfigFn)!"),
+            ] {
+                let source = format!("export default defineConfig({argument});");
+                let result = merge_json_config_content(&source, "{}", "lint").unwrap();
+                assert!(result.updated, "{source}");
+                assert_eq!(result.content.matches("lint:").count(), 2, "{}", result.content);
+                assert!(result.content.contains("...config"));
+                assert!(result.content.contains("port: 4000"));
+            }
+        }
+    }
 
-        // Test with "format" key
-        let rule = generate_merge_rule(config, "format");
-        assert!(rule.contains("format:"));
-        assert!(!rule.contains("lint:"));
+    #[test]
+    fn test_merge_json_config_content_rejects_partial_direct_returns() {
+        for unsupported in ["devConfig()", "command === 'serve' ? a : b", "await load()"] {
+            let callback = format!(
+                "async ({{ command }}) => {{
+  function devConfig() {{
+    return {{ server: {{ port: 3000 }} }};
+  }}
+  if (command === 'serve') return {unsupported};
+  return {{ build: {{ sourcemap: true }} }};
+}}"
+            );
+            for argument in [
+                callback.clone(),
+                format!("({callback}) as UserConfigFn"),
+                format!("({callback}) satisfies UserConfigFn"),
+                format!("<UserConfigFn>({callback})!"),
+            ] {
+                let source = format!("export default defineConfig({argument});");
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert!(!result.updated, "{}", result.content);
+                assert_eq!(result.content, source);
+            }
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_ignores_indirect_callbacks() {
+        let callback =
+            "(() => { const config = {}; if (condition) { return config; } return {}; })";
+        for argument in [
+            format!("wrap({callback})"),
+            format!("{callback}()"),
+            format!("condition ? {callback} : otherConfig"),
+            format!("<UserConfigFn>wrap({callback})!"),
+        ] {
+            let source = format!("export default defineConfig({argument});");
+            let result = merge_json_config_content(&source, "{}", "lint").unwrap();
+            assert!(!result.updated, "{}", result.content);
+            assert_eq!(result.content, source);
+        }
     }
 
     #[test]
@@ -1852,28 +2007,54 @@ export default defineConfig({});"#;
     }
 
     #[test]
-    fn test_indent_multiline() {
-        // Single line - no change
-        assert_eq!(indent_multiline("single line", 4), "single line");
-
-        // Empty string
-        assert_eq!(indent_multiline("", 4), "");
-
-        // Multiple lines
-        let input = "first\nsecond\nthird";
-        let expected = "first\n    second\n    third";
-        assert_eq!(indent_multiline(input, 4), expected);
+    fn test_merge_json_config_content_inserts_config_verbatim() {
+        for value in ["$OUT_DIR $200 $$$CONFIG", "a\u{2028}b\u{2029}c\u{85}d"] {
+            let config = format!(r#"{{"a":"{value}"}}"#);
+            let result =
+                merge_json_config_content("export default defineConfig({});", &config, "fmt")
+                    .unwrap();
+            assert!(result.content.contains(&config), "{value:?}");
+        }
     }
 
     #[test]
-    fn test_indent_multiline_trailing_line_endings() {
-        for ending in ["\n", "\r\n"] {
-            assert_eq!(indent_multiline(&format!("single line{ending}"), 4), "single line");
-            assert_eq!(
-                indent_multiline(&format!("first{ending}second{ending}"), 4),
-                "first\n    second"
-            );
-        }
+    fn test_merge_literal_config_into_each_return() {
+        let source = r"const label = '__VITE_PLUS_CONFIG__';
+export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return base;
+  }
+  return { root: label };
+});";
+        let config = r#"{
+  // costs $200
+  "message": "$$$CONFIG __VITE_PLUS_CONFIG___"
+}
+"#
+        .replace('\n', "\r\n");
+        let result = merge_json_config_content(source, &config, "lint").unwrap();
+        assert_eq!(
+            result.content,
+            r#"const label = '__VITE_PLUS_CONFIG__';
+export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return {
+      lint: {
+        // costs $200
+        "message": "$$$CONFIG __VITE_PLUS_CONFIG___"
+      },
+      ...base,
+    }
+  }
+  return {
+    lint: {
+      // costs $200
+      "message": "$$$CONFIG __VITE_PLUS_CONFIG___"
+    },
+    root: label
+  }
+});"#
+        );
     }
 
     #[test]
@@ -2705,6 +2886,29 @@ export default defineConfig({
         // The top-level value is replaced.
         assert!(result.content.contains(r#"create: { defaultTemplate: "@b" }"#));
         assert!(!result.content.contains(r#""@a""#));
+    }
+
+    #[test]
+    fn test_upsert_json_config_content_through_wrappers() {
+        for argument in [
+            "{ base: '/' } as UserConfig",
+            "<UserConfig>{ base: '/' }",
+            "({ base: '/' })!",
+            "() => ({ base: '/' }) as UserConfig",
+            "(() => ({ base: '/' })) as UserConfigFn",
+            "<UserConfigFn>(() => { return { base: '/' }; })",
+            "(function () { return { base: '/' } satisfies UserConfig; })!",
+        ] {
+            let source = format!("export default defineConfig({argument});");
+            let result = upsert_json_config_content(&source, "{}", "create").unwrap();
+            assert!(result.updated, "{source}");
+            assert_eq!(result.content.matches("create: {}").count(), 1, "{}", result.content);
+        }
+
+        // A generator nested in the callback is a function boundary.
+        let source = "export default defineConfig(() => { function* g() { return { base: '/' }; } return g().next().value; });";
+        let result = upsert_json_config_content(source, "{}", "create").unwrap();
+        assert!(!result.updated, "{}", result.content);
     }
 
     #[test]

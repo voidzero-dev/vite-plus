@@ -13,6 +13,7 @@ export function resolveViteRoot({ cwd, args }: JsCommandContext): string {
   // Match Vite's boolean options so cac does not consume the following root
   // as an option value. Other Vite options accept a required or optional value.
   for (const flag of [
+    '--bypass-lock',
     '--clearScreen',
     '--cors',
     '--strictPort',
@@ -45,9 +46,8 @@ export async function vite(
     throw new Error(`Could not find the bundled Vite CLI at ${binPath}. Run \`vp install\`.`);
   }
 
-  const envs: Record<string, string> = { ...DEFAULT_ENVS };
-  if (process.env.DEBUG_DISABLE_SOURCE_MAP) {
-    envs.DEBUG_DISABLE_SOURCE_MAP = process.env.DEBUG_DISABLE_SOURCE_MAP;
-  }
+  const envs = process.env.DEBUG_DISABLE_SOURCE_MAP
+    ? { ...DEFAULT_ENVS, DEBUG_DISABLE_SOURCE_MAP: process.env.DEBUG_DISABLE_SOURCE_MAP }
+    : { ...DEFAULT_ENVS };
   return { binPath, envs };
 }

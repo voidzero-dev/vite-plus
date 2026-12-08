@@ -71,7 +71,11 @@ irm https://vite.plus/ps1 | iex
 
 On Windows, you can instead download and run [`vp-setup.exe`](https://setup.viteplus.dev).
 
-The installer uses the latest Node.js LTS to install its JavaScript dependencies. CI integrations can select another compatible version through [`VP_SETUP_NODE_VERSION`](#vp-setup-node-version).
+For macOS and Linux, see the [Homebrew tap guide](/guide/homebrew) for installation instructions.
+
+If your firewall restricts outbound connections, see [Network Hosts](#network-hosts).
+
+By default, the installer uses the Node.js version pinned in the Vite+ repository's [`.node-version`](https://github.com/voidzero-dev/vite-plus/blob/main/.node-version) to install its JavaScript dependencies. Each Vite+ release embeds this version at build time. Development and CI use the same file, which the dependency-upgrade workflow keeps up to date. CI integrations can select another compatible version through [`VP_SETUP_NODE_VERSION`](#vp-setup-node-version).
 
 After installation, open a new shell and run:
 
@@ -81,9 +85,9 @@ vp help
 
 When you enable environment management during installation, Vite+ records managed mode for Node.js and the npm, pnpm, Yarn, and Bun shims. Run `vp env off` to prefer system tools, or scope the change with `vp env off node` or `vp env off pm`.
 
-::: details Installer Environment Variables & Options
+::: details Environment Variables & Options
 
-The Vite+ installers (`vp-setup.exe`, `install.ps1`, and `install.sh`) and the installed `vp` CLI read the environment variables below.
+The Vite+ installers (`vp-setup.exe`, `install.ps1`, and `install.sh`) and the CLI use the environment variables below for installation, runtime configuration, and child tools.
 
 ### Installation Variables
 
@@ -111,14 +115,14 @@ These variables control the installer scripts and the standalone Windows install
 
 - **Purpose**: Select the Node.js version used to install the global CLI's JavaScript dependencies. CI integrations such as [`setup-vp`](/guide/ci#node-js-during-installation) set this variable to reuse the project's runtime.
 - **Values**: An exact version, a version range, or an alias such as `22.23.1`, `22`, `^22.18.0`, `lts`, or `latest`. The installer resolves the value once to an exact version.
-- **Default**: Unset or empty (use the latest Node.js LTS). Project files, `VP_NODE_VERSION`, session overrides, and the user-level default do not change this default.
-- **Compatibility**: The resolved version must meet the Node.js requirements of both the global CLI and its pinned `pnpm`. Otherwise, the installer uses LTS. An invalid or unresolvable value causes an error.
-- **Scope**: Initial dependency installation only. This variable does not set a project pin, session override, or global default. `vp upgrade` and legacy installers continue to use LTS.
+- **Default**: Unset or empty. [Homebrew setup](/guide/homebrew#first-use) in system-first mode prefers a compatible system Node.js. Otherwise, the installer uses the embedded version. Project files, `VP_NODE_VERSION`, session overrides, and the user-level default do not affect this choice.
+- **Compatibility**: The resolved version must meet the Node.js requirements of both the global CLI and its pinned `pnpm`. Otherwise, the installer uses the embedded default. An invalid or unresolvable value causes an error.
+- **Scope**: Initial dependency installation only. This variable does not set a project pin, session override, or global default. [`vp upgrade`](/guide/upgrade#global-vp) does not use this variable.
 
 #### `VP_SETUP_NODE_VERSION_FILE`
 
 - **Purpose**: Optional output file for integrations that need the exact version resolved from `VP_SETUP_NODE_VERSION`.
-- **Contents**: The resolved version, such as `22.23.1`, written after successful dependency installation. If compatibility requires LTS for installation, the file still contains the requested version's resolution.
+- **Contents**: The resolved version, such as `22.23.1`, written after successful dependency installation. If compatibility requires the embedded default for installation, the file still contains the requested version's resolution.
 - **Default**: Unset (write no file). The installer also writes no file when `VP_SETUP_NODE_VERSION` is unset or empty, or when dependency installation is skipped.
 
 `setup-vp` manages this file automatically. Use its Node.js inputs to configure CI jobs.
@@ -213,6 +217,15 @@ Low-priority managed shims live in `<DATA>/fallback-bin`, where `<DATA>` is the 
   curl -fsSL https://vite.plus | NPM_CONFIG_REGISTRY=https://registry.npmmirror.com bash
   ```
 
+#### `VP_LEGACY_INSTALLER_URL`
+
+- **Purpose**: URL of the fallback script for older binaries that cannot run their own setup. The installer uses this URL only if the matching legacy script is missing from the installer's directory.
+- **Default**: `https://viteplus.dev/install-legacy.sh` on macOS and Linux, or `https://viteplus.dev/install-legacy.ps1` on Windows.
+- **Example**:
+  ```bash
+  VP_LEGACY_INSTALLER_URL=file:///opt/vite-plus/install-legacy.sh bash ./install.sh
+  ```
+
 #### `VP_NODE_MANAGER`
 
 - **Purpose**: Control Node.js version manager setup during installation.
@@ -254,7 +267,7 @@ These management variables are installation choices, saved in Vite+'s config. Th
 
 #### Development variables
 
-Use `VP_LOCAL_TGZ` and `VP_LOCAL_BINARY` when you develop Vite+ itself. `VP_LOCAL_TGZ` specifies a local `vite-plus.tgz` file. `VP_LOCAL_BINARY` specifies a local `vp` binary. The installers use these files for the local build.
+Use `VP_LOCAL_TGZ` and `VP_LOCAL_BINARY` when you develop Vite+ itself. They supply a local `vite-plus.tgz` and `vp` binary. For production installations without public internet access, [use private mirrors](#install-from-private-mirrors).
 
 ### Runtime Variables
 
@@ -263,7 +276,7 @@ These variables configure the installed Vite+ CLI. `VP_HOME` (above) also applie
 #### `VP_NODE_DIST_MIRROR`
 
 - **Purpose**: Node.js distribution mirror URL
-- **Default**: `https://nodejs.org/dist`
+- **Default**: `https://nodejs.org/dist` on macOS, Windows, and glibc Linux, or `https://unofficial-builds.nodejs.org/download/release` on musl Linux.
 - **Details**: [Custom Node.js Mirror](/guide/env#custom-node-js-mirror)
 
 #### `VP_NODE_VERSION`
@@ -328,6 +341,16 @@ These variables configure the installed Vite+ CLI. `VP_HOME` (above) also applie
 #### Internal variables
 
 Vite+ sets additional `VP_*` variables during shim dispatch and shell integration (recursion guards, active-version records, wrapper flags); do not set them manually.
+
+### Child Process Variables
+
+These variables are set by Vite+ for tools it starts.
+
+#### `VP_USER_AGENT`
+
+`vp`, `vpr`, and `vpx` set `VP_USER_AGENT=vp/<version>` for their child processes. This works with both the global CLI and the project-local `vite-plus` package. Each invocation reports its own version; when the global CLI delegates to a local CLI, the local version takes over.
+
+Use this variable to detect Vite+ even when an underlying package manager replaces `npm_config_user_agent`. Read the first space-separated product token (`vp/<version>`) so consumers can tolerate additional fields in future versions. The value identifies the CLI, not the command or its arguments. Ordinary tool shims, such as `node`, `npm`, and `npx`, preserve an inherited value without creating one.
 
 ### TLS/CA Configuration
 
@@ -424,9 +447,35 @@ For example, `VP_VERSION=1.0.0 vp-setup.exe --version 2.0.0` installs version 2.
 
 :::
 
+### Install from private mirrors
+
+To install the global CLI without public internet access, you need the URLs for a private npm registry and a Node.js mirror. Use a local copy of `install.ps1` or `vp-setup.exe` on Windows, or `install.sh` on macOS and Linux.
+
+On Windows, set `VP_VERSION` to the exact Vite+ version in your registry and replace the example URLs with your mirror URLs.
+
+```powershell
+$env:VP_VERSION = "<vite-plus-version>"
+$env:NPM_CONFIG_REGISTRY = "https://npm.corp.example/"
+$env:VP_NODE_DIST_MIRROR = "https://artifacts.corp.example/nodejs/dist"
+.\install.ps1
+```
+
+::: details Which files do the mirrors need?
+
+- **npm registry** (`NPM_CONFIG_REGISTRY`). The installer reads the global CLI package for your platform, such as `@voidzero-dev/vite-plus-cli-win32-x64-msvc` for Windows x64. The registry must preserve the published `dist.integrity` and `dist.attestations.provenance.predicateType` fields and serve the tarball at a URL your machine can reach. The bootstrap scripts need read access to this package without credentials from `.npmrc`. The registry must also serve the installer's pinned pnpm and the dependencies for your platform in the global CLI package's `vp-install-lock.yaml`.
+- **Node.js mirror** (`VP_NODE_DIST_MIRROR`). The installer expects the Node.js distribution layout, including `index.json`, the archive for your platform, and the checksum files. The `vpNodeVersion` field in the global CLI package specifies the default Node.js version. See [Custom Node.js Mirror](/guide/env#custom-node-js-mirror).
+
+You can also find `vp-install-lock.yaml` next to the `vp` binary in the [release archive](https://github.com/voidzero-dev/vite-plus/releases) for the version you plan to install. To find the installer's pnpm version, check `PINNED_PNPM_VERSION` in `crates/vp_setup/src/install.rs` at the same release tag.
+
+:::
+
+The development variables `VP_LOCAL_TGZ` and `VP_LOCAL_BINARY` supply only the local build. Setup still needs Node.js, pnpm, and the CLI's dependencies.
+
+If you only need the CLI in your project, you can [install `vite-plus` from a private registry](/guide/ci#offline-ci-with-a-private-registry).
+
 ### Homebrew
 
-For a Homebrew installation, the first `vp` command sets up your shell, shims, and environment-management preferences. It reuses Homebrew's binary and bundled JavaScript. Setup stores its completion state in your user directories and does not need write access to the Homebrew prefix.
+The [official Homebrew tap](/guide/homebrew) installs the native CLI. First-run setup installs matching JavaScript dependencies in your data directory and sets up your shell, shims, and environment-management preferences. Setup stores its state in your directories without writing to the Homebrew prefix.
 
 Later commands reuse that setup while the installed binary remains unchanged. Generated shims follow Homebrew's public `vp` entrypoint when Homebrew replaces a version. Setup preserves your saved management preferences during this replacement.
 
@@ -436,11 +485,46 @@ To prefer your existing Node.js and package managers during the first run, use:
 VP_NODE_MANAGER=no VP_PM_MANAGER=no vp help
 ```
 
-After setup, use `vp env off` to change this preference. Commands that need missing runtimes or project dependencies can still download them.
+You can also run `vp env off` or `vp env on` before installing CLI dependencies. When Node.js is in system-first mode, `vp --version` and `vp -V` skip setup.
+
+In this mode, [Homebrew setup](/guide/homebrew#first-use) uses a compatible system Node.js to run the pinned pnpm. If none is available, it uses the release's pinned Node.js. Other commands can still download missing runtimes or project dependencies.
 
 Use Homebrew to [upgrade](/guide/upgrade#homebrew) or [remove](/guide/implode#homebrew) its package.
 
-`vp env doctor` identifies the Homebrew installation and its binary path. It checks the `vp` command and the user shim directory on `PATH` separately. If only the shim directory is missing, follow its shell setup instructions to enable the shims.
+`vp env doctor` identifies the Homebrew source, formula name, and binary path. It checks the `vp` command and the user shim directory on `PATH` separately. If only the shim directory is missing, follow its shell setup instructions to enable the shims.
+
+See the [official tap guide](/guide/homebrew) for registry configuration and migration instructions.
+
+## Network Hosts
+
+On Linux, you can copy `install.sh` from a connected machine and run `bash ./install.sh`. For a stable release using npm or pnpm with public registry packages, allow outbound HTTPS to the npm registry and the Node.js host for your platform.
+
+### Setup and everyday use
+
+| Default host                                                                                                    | When you need it                                                                                                                                                   | Override                                                                                             |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `registry.npmjs.org`                                                                                            | Setup and `vp upgrade` fetch the CLI, pnpm, and dependencies. `vp env` downloads package managers. `vp install`, `vp dlx`, and `vp create` can fetch npm packages. | [`NPM_CONFIG_REGISTRY`](#npm-config-registry). Managed package-manager downloads also read `.npmrc`. |
+| `nodejs.org` on macOS, Windows, and glibc Linux. `unofficial-builds.nodejs.org` on musl Linux (such as Alpine). | Setup and `vp env` resolve versions such as `lts` and download Node.js.                                                                                            | [`VP_NODE_DIST_MIRROR`](#vp-node-dist-mirror)                                                        |
+
+`vp env list-remote` lists Node.js and package-manager versions. Use `vp env list-remote node` to query only the Node.js index. [Node.js signature verification](/guide/env#node-js-signature-verification) uses bundled keys and needs no keyserver.
+
+Interactive `vp` commands can check npm for updates even with all tools installed. Vite+ caches the result for 24 hours. Set `VP_NO_UPDATE_CHECK=1` to disable [automatic update checks](/guide/upgrade#automatic-update-checks).
+
+### Hosts for specific features
+
+| Feature                                | Additional hosts                                                           | When you need them                                                                                                                                                                         |
+| -------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| One-line installer                     | `vite.plus`, `viteplus.dev`                                                | `vite.plus` redirects to `install.sh` or `install.ps1` on `viteplus.dev`. A local copy skips this download. Older binaries may also need the [legacy installer](#vp-legacy-installer-url). |
+| Windows standalone installer           | `setup.viteplus.dev`, `github.com`, `release-assets.githubusercontent.com` | The setup page links to GitHub Releases, which redirects to the asset host. You can copy the executable from a connected machine.                                                          |
+| Stable [Homebrew tap](/guide/homebrew) | `github.com`, `release-assets.githubusercontent.com`                       | Homebrew fetches the tap and release archive on install or upgrade. CLI setup needs the npm registry and may also need the Node.js host.                                                   |
+| [Preview builds](#vp-pr-version)       | `registry-bridge.viteplus.dev`                                             | The bridge serves preview packages. Other dependencies can still come from `registry.npmjs.org`.                                                                                           |
+| GitHub templates for `vp create`       | `github.com`, `codeload.github.com`                                        | For templates such as `vite:library`, `degit` resolves the revision on GitHub and downloads the archive from codeload.                                                                     |
+| GitLab templates for `vp create`       | `gitlab.com`                                                               | `degit` resolves the revision and downloads the template.                                                                                                                                  |
+| Yarn projects                          | `registry.yarnpkg.com`                                                     | Yarn fetches project dependencies here by default. In modern Yarn, set [`npmRegistryServer`](https://yarnpkg.com/configuration/yarnrc#npmRegistryServer) in `.yarnrc.yml` to change it.    |
+
+Project dependencies, generators, and tasks can contact other hosts. Generators can call `api.github.com`. Vite+ disables these lookups for [workspace Bingo generators](/guide/create#run-a-generator) with `--skip-requests`. See [which commands can use the network](/guide/ci#which-commands-can-use-the-network).
+
+For machines without public internet access, see [Install from private mirrors](#install-from-private-mirrors).
 
 ## Use It Without a Local Package
 
@@ -481,7 +565,7 @@ To see which toolchain is selected for your current project, run `vp toolchain`.
 ## Next Steps
 
 - [Environment](/guide/env) covers Node.js and package-manager selection, pinning, shims, and managed installations.
-- [Package Management](/guide/package-management) covers pnpm, npm, Yarn, and Bun workflows.
+- [Package Management](/guide/package-management/) covers pnpm, npm, Yarn, and Bun workflows.
 - [Run](/guide/run) covers package scripts and cached workspace tasks.
 - [Upgrading Vite+](/guide/upgrade) explains global CLI upgrades. See [Update Vite+](/guide/upgrade-project) for project-local upgrades.
 - [Removing Vite+](/guide/implode) removes the global binary and its managed data.

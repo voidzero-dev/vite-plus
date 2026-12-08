@@ -1,11 +1,12 @@
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import lintStagedPackageJson from 'lint-staged/package.json' with { type: 'json' };
 import { defineConfig } from 'tsdown';
 
-const require = createRequire(import.meta.url);
-const lintStagedPackageJson = require('lint-staged/package.json') as { version: string };
+if (typeof lintStagedPackageJson?.version !== 'string') {
+  throw new Error('Expected lint-staged to have a package version');
+}
 
 const oxcNodeCli = fileURLToPath(new URL('../../oxc-node/packages/cli/', import.meta.url));
 
@@ -69,6 +70,7 @@ export default defineConfig([
       bin: './src/bin.ts',
       index: './src/index.ts',
       'define-config': './src/define-config.ts',
+      config: './src/load-user-config.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
@@ -90,6 +92,8 @@ export default defineConfig([
       // (the `--require` preload is built as CommonJS below).
       'script-register': './src/script-register.ts',
       'script-esm-hooks': './src/script-esm-hooks.ts',
+      // Public Node.js preload; reuses the emitted loader entries above/below.
+      register: './src/register.ts',
       // `vpx --watch`: oxc-node's watcher with that loader.
       'script-watch': './src/script-watch.ts',
       // Project-local `vpx` bin; kept apart from bin.js so it loads no binding.

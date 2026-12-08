@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 
 const mode = process.argv[2];
@@ -29,7 +29,9 @@ assert.ok(bindingExport, 'the emitted loader must export its binding initializer
 // No real /tmp files or package-manager processes are used by the loader.
 const baseDir = `/tmp/rolldown-${version}`;
 const bindingEntry = `${baseDir}/node_modules/@rolldown/binding-wasm32-wasi/rolldown-binding.wasi.cjs`;
-const wasmBinding = {};
+// The real `rolldown-binding.wasi.cjs` stamps its own target, and the Rolldown
+// 1.3.4 loader reports the target of the binding that it loads.
+const wasmBinding = { __napiBindingTarget: 'wasm32-wasi' };
 let cached = mode === 'cached';
 let downloads = 0;
 let cacheChecks = 0;
@@ -115,20 +117,38 @@ const context = createContext({
     arch: 'x64',
   },
 });
-const loader = new SourceTextModule(source, {
-  context,
-  identifier: bindingUrl,
-  initializeImportMeta(meta) {
-    meta.url = bindingUrl;
-  },
-});
-await loader.link((specifier) => {
+const modules = new Map();
+function loadModule(url) {
+  if (!modules.has(url)) {
+    modules.set(
+      url,
+      new SourceTextModule(readFileSync(new URL(url), 'utf8'), {
+        context,
+        identifier: url,
+        initializeImportMeta(meta) {
+          meta.url = url;
+        },
+      }),
+    );
+  }
+  return modules.get(url);
+}
+
+const loader = loadModule(bindingUrl);
+await loader.link((specifier, referencingModule) => {
+  // Rolldown can extract its CommonJS helpers into a shared runtime chunk.
+  // Evaluate that chunk in the same context so its require stays isolated.
+  if (specifier.startsWith('./')) {
+    const url = new URL(specifier, referencingModule.identifier);
+    assert.equal(dirname(fileURLToPath(url)), sharedDir);
+    return loadModule(url.href);
+  }
   assert.equal(specifier, 'node:module');
   return new SyntheticModule(
     ['createRequire'],
     function () {
       this.setExport('createRequire', (url) => {
-        assert.equal(url, bindingUrl);
+        assert.ok(modules.has(url), 'createRequire must belong to a loaded shared module');
         return isolatedRequire;
       });
     },

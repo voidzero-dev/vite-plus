@@ -2,7 +2,7 @@ import type { PluginOption } from 'vite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { withConfigMetadataResolution } from '../define-config.ts';
-import { defineConfig, lazyPlugins } from '../index.js';
+import { defineConfig, lazyPlugins } from '../index.ts';
 
 let originalMetadataEnv: string | undefined;
 
@@ -29,23 +29,18 @@ test('lazyPlugins executes the callback by default', () => {
   expect(result).toEqual([{ name: 'test' }]);
 });
 
-test('lazyPlugins returns undefined during a config-metadata resolution', () => {
+test('lazyPlugins returns an empty array during a config-metadata resolution', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
-  const cb = vi.fn(() => [{ name: 'my-plugin' }]);
+  const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
   const result = lazyPlugins(cb);
-  expect(result).toBeUndefined();
+  expect(result).toEqual([]);
   expect(cb).not.toHaveBeenCalled();
 });
 
 test('withConfigMetadataResolution skips plugins during the resolution and restores after', async () => {
-  const cb = vi.fn(() => [{ name: 'my-plugin' }]);
-  let during: ReturnType<typeof lazyPlugins>;
-  const returned = await withConfigMetadataResolution(async () => {
-    during = lazyPlugins(cb);
-    return 'result';
-  });
-  expect(returned).toBe('result');
-  expect(during).toBeUndefined();
+  const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
+  const during = await withConfigMetadataResolution(async () => lazyPlugins(cb));
+  expect(during).toEqual([]);
   expect(cb).not.toHaveBeenCalled();
   // marker cleared after → plugins load again
   expect(lazyPlugins(() => [{ name: 'after' }])).toEqual([{ name: 'after' }]);
@@ -73,7 +68,7 @@ test('withConfigMetadataResolution keeps the marker set across overlapping resol
   const second = withConfigMetadataResolution(async () => 'second');
   expect(await second).toBe('second');
   // first is still in flight → lazyPlugins must still skip
-  expect(lazyPlugins(() => [{ name: 'plugin' }])).toBeUndefined();
+  expect(lazyPlugins(() => [{ name: 'plugin' }])).toEqual([]);
   releaseFirst();
   expect(await first).toBe('first');
   // both done → marker cleared, plugins load again
@@ -86,21 +81,21 @@ test('lazyPlugins supports async callback', async () => {
     return [plugin];
   });
   // Async factory wraps the promise in an array for Vite's asyncFlatten
-  expect(await Promise.all(result!)).toEqual([[{ name: 'async-plugin' }]]);
+  expect(await Promise.all(result)).toEqual([[{ name: 'async-plugin' }]]);
 });
 
-test('lazyPlugins returns undefined for async callback during metadata resolution', () => {
+test('lazyPlugins returns an empty array for async callback during metadata resolution', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
   const result = lazyPlugins(async () => {
     return [{ name: 'async-plugin' }];
   });
-  expect(result).toBeUndefined();
+  expect(result).toEqual([]);
 });
 
 test('lazyPlugins wraps sync function returning a Promise into array', async () => {
   // A sync function that returns a Promise (not an async function) — same handling as async
   const result = lazyPlugins(() => Promise.resolve([{ name: 'sync-promise-plugin' }]));
-  expect(await Promise.all(result!)).toEqual([[{ name: 'sync-promise-plugin' }]]);
+  expect(await Promise.all(result)).toEqual([[{ name: 'sync-promise-plugin' }]]);
 });
 
 // defineConfig auto-injects four internal plugins before user-supplied
@@ -112,13 +107,16 @@ const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
 const AUTO_INLINE_PLUGIN_NAME = 'vite-plus:auto-inline-matcher-deps';
 const COVERAGE_GUARD_PLUGIN_NAME = 'vite-plus:coverage-version-guard';
 const CACHE_PATHS_PLUGIN_NAME = 'vite-plus:vitest-cache-paths';
-const userPlugins = (plugins: unknown): unknown[] => {
+const userPlugins = (plugins: unknown): Array<unknown> => {
   expect(Array.isArray(plugins)).toBe(true);
-  const arr = plugins as unknown[];
-  expect((arr[0] as { name?: string })?.name).toBe(RESOLVER_PLUGIN_NAME);
-  expect((arr[1] as { name?: string })?.name).toBe(AUTO_INLINE_PLUGIN_NAME);
-  expect((arr[2] as { name?: string })?.name).toBe(COVERAGE_GUARD_PLUGIN_NAME);
-  expect((arr[3] as { name?: string })?.name).toBe(CACHE_PATHS_PLUGIN_NAME);
+  if (!Array.isArray(plugins)) {
+    throw new TypeError('Expected a plugin array');
+  }
+  const arr: Array<unknown> = plugins;
+  expect(arr[0]).toHaveProperty('name', RESOLVER_PLUGIN_NAME);
+  expect(arr[1]).toHaveProperty('name', AUTO_INLINE_PLUGIN_NAME);
+  expect(arr[2]).toHaveProperty('name', COVERAGE_GUARD_PLUGIN_NAME);
+  expect(arr[3]).toHaveProperty('name', CACHE_PATHS_PLUGIN_NAME);
   return arr.slice(4);
 };
 
@@ -126,7 +124,6 @@ const userPlugins = (plugins: unknown): unknown[] => {
 // lazyPlugins return types satisfy Vite's plugins?: PluginOption[] field.
 
 test('lazyPlugins sync return type satisfies plugins field', () => {
-  // Must compile: plugins accepts PluginOption[] | undefined
   const config = defineConfig({
     plugins: lazyPlugins(() => [{ name: 'sync-type-test' }]),
   });
@@ -134,7 +131,6 @@ test('lazyPlugins sync return type satisfies plugins field', () => {
 });
 
 test('lazyPlugins async return type satisfies plugins field', async () => {
-  // Must compile: async overload returns PluginOption[] | undefined, not Promise
   const config = defineConfig({
     plugins: lazyPlugins(async () => {
       return [{ name: 'async-type-test' }];
@@ -143,13 +139,11 @@ test('lazyPlugins async return type satisfies plugins field', async () => {
   expect(await Promise.all(userPlugins(config.plugins))).toEqual([[{ name: 'async-type-test' }]]);
 });
 
-test('lazyPlugins undefined return satisfies plugins field', () => {
+test('lazyPlugins empty-array return during metadata resolution satisfies plugins field', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
-  // Must compile: undefined is accepted by plugins?: PluginOption[]
   const config = defineConfig({
     plugins: lazyPlugins(() => [{ name: 'skipped' }]),
   });
-  // lazyPlugins returns undefined, but defineConfig still injects its rewrite plugin.
   expect(userPlugins(config.plugins).length).toBe(0);
 });
 
@@ -164,13 +158,13 @@ test('lazyPlugins with vitest configureVitest plugin satisfies plugins field', (
   });
   const userOnly = userPlugins(config.plugins);
   expect(userOnly.length).toBe(1);
-  expect((userOnly[0] as { name: string })?.name).toBe('vitest-plugin');
+  expect(userOnly[0]).toHaveProperty('name', 'vitest-plugin');
 });
 
 // defineConfig compatibility tests
 
 test('defineConfig supports mixed PluginOption types in array', () => {
-  const plugins: PluginOption[] = [
+  const plugins: Array<PluginOption> = [
     { name: 'sync-plugin' },
     false,
     Promise.resolve({ name: 'promised-plugin' }),

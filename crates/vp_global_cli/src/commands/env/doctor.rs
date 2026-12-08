@@ -1,9 +1,12 @@
 //! Doctor command implementation for environment diagnostics.
 
-use std::process::ExitStatus;
+use std::{
+    process::ExitStatus,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use console::style;
-use vp_pm_cli::{package_manager_bin_path, package_manager_install_dir};
+use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
 use vp_shared::{env_vars, output};
 use vt_path::{AbsolutePathBuf, current_dir};
 
@@ -42,6 +45,9 @@ const KNOWN_VERSION_MANAGERS: &[(&str, &str)] = &[
 /// Column width for left-side keys in aligned output
 const KEY_WIDTH: usize = 18;
 
+// Warnings come from many checks that otherwise return nothing, so they are recorded as they print.
+static HAS_WARNINGS: AtomicBool = AtomicBool::new(false);
+
 /// Print a section header (bold, with blank line before).
 fn print_section(name: &str) {
     vp_shared::output::print_stdout_line(format_args!(""));
@@ -60,6 +66,12 @@ fn print_check(status: &str, key: &str, value: &str) {
     } else {
         vp_shared::output::print_stdout_line(format_args!("  {status} {key:<KEY_WIDTH$}{value}"));
     }
+}
+
+/// Print an aligned key-value line with a warning indicator, and record it for the summary.
+fn print_warning(key: &str, value: &str) {
+    HAS_WARNINGS.store(true, Ordering::Relaxed);
+    print_check(&style(output::WARN_SIGN).yellow().to_string(), key, value);
 }
 
 fn print_package_manager_mode(key: &str, mode: ShimMode) {
@@ -95,10 +107,33 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
 
     // Section: Installation
     vp_shared::output::print_stdout_line(format_args!("{}", style("Installation").bold()));
-    if crate::homebrew::owns_current_exe() {
-        print_check(" ", "CLI source", "Homebrew");
-        if let Ok(binary) = std::env::current_exe().and_then(std::fs::canonicalize) {
-            print_check(" ", "CLI binary", &abbreviate_home(&binary.display().to_string()));
+    if let Some(homebrew) = crate::homebrew::current() {
+        print_check(" ", "CLI source", homebrew.source_label());
+        print_check(" ", "CLI formula", &homebrew.formula);
+        print_check(" ", "CLI binary", &abbreviate_home(&homebrew.binary.to_string()));
+        if let Some(package) = crate::homebrew::user_package_dir()? {
+            let display = abbreviate_home(&package.to_string());
+            let problem =
+                match crate::self_setup::package_complete(&homebrew.binary, &package).await {
+                    Ok(true) => None,
+                    Ok(false) => Some("incomplete"),
+                    Err(_) => Some("could not verify"),
+                };
+            if let Some(problem) = problem {
+                has_errors = true;
+                print_check(
+                    &style(output::CROSS).red().to_string(),
+                    "CLI dependencies",
+                    &format!("{display} {}", style(format!("({problem})")).red()),
+                );
+                print_hint("Run 'vp --help' to retry CLI dependency setup.");
+            } else {
+                print_check(
+                    &style(output::CHECK).green().to_string(),
+                    "CLI dependencies",
+                    &display,
+                );
+            }
         }
     }
     has_errors |= !check_dirs().await;
@@ -168,6 +203,13 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
             style("\u{2717} Some issues found.").red().bold()
         ));
         Ok(super::exit_status(1))
+    } else if HAS_WARNINGS.load(Ordering::Relaxed) {
+        // Warnings describe setups that still work, so they keep the zero exit code.
+        vp_shared::output::print_stdout_line(format_args!(
+            "{}",
+            style("\u{26A0} Some warnings found.").yellow().bold()
+        ));
+        Ok(ExitStatus::default())
     } else {
         vp_shared::output::print_stdout_line(format_args!(
             "{}",
@@ -304,8 +346,7 @@ async fn check_shim_mode(scope: EnvScope) -> Option<(config::Config, Option<Abso
                     );
                     system_node_path = Some(system_node);
                 } else {
-                    print_check(
-                        &style(output::WARN_SIGN).yellow().to_string(),
+                    print_warning(
                         "System Node.js",
                         &style("not found (will fall back to managed)").yellow().to_string(),
                     );
@@ -320,7 +361,7 @@ async fn check_shim_mode(scope: EnvScope) -> Option<(config::Config, Option<Abso
                 config.package_manager_shim_mode_for(package_manager),
             );
         } else {
-            let modes = package_manager::ALL_PACKAGE_MANAGERS.map(|package_manager| {
+            let modes = vp_pm_cli::PackageManagerType::ALL.map(|package_manager| {
                 (package_manager, config.package_manager_shim_mode_for(package_manager))
             });
             let shared_mode = modes[0].1;
@@ -345,7 +386,7 @@ fn unreadable_config() -> String {
 }
 
 async fn check_package_manager_session_override() {
-    for kind in package_manager::ALL_PACKAGE_MANAGERS {
+    for kind in vp_pm_cli::PackageManagerType::ALL {
         let environment = package_manager::environment_version(kind);
         let session = config::read_session_package_manager(kind).await;
         if let Some(value) = environment.or(session) {
@@ -422,20 +463,25 @@ async fn check_package_manager_resolution(
                     .bright()
                     .to_string(),
             );
-            let installed =
-                package_manager_install_dir(resolution.package_manager_type, &resolution.version)
-                    .is_some_and(|directory| {
-                        resolution.package_manager_type.bin_names().iter().all(|name| {
-                            package_manager_bin_path(&directory, name).as_path().exists()
-                        })
-                    });
-            let status = if installed { "installed" } else { "not installed" };
-            let indicator = if installed {
-                style(output::CHECK).green().to_string()
+            // Report the directory the shim selects for this pin, so the check
+            // matches the executable the shim runs rather than another cached install.
+            let installed = resolve_package_manager_install_dir(
+                resolution.package_manager_type,
+                &resolution.version,
+                resolution.hash.as_deref(),
+            )
+            .is_ok_and(|directory| {
+                resolution
+                    .package_manager_type
+                    .bin_names()
+                    .iter()
+                    .all(|name| package_manager_bin_path(&directory, name).as_path().exists())
+            });
+            if installed {
+                print_check(&style(output::CHECK).green().to_string(), "PM binaries", "installed");
             } else {
-                style(output::WARN_SIGN).yellow().to_string()
-            };
-            print_check(&indicator, "PM binaries", status);
+                print_warning("PM binaries", "not installed");
+            }
             true
         }
         Ok(_) => {
@@ -459,19 +505,10 @@ async fn check_package_manager_resolution(
 /// Returns `EnvSourcingStatus` indicating where (if anywhere) the sourcing was found.
 fn check_env_sourcing() -> EnvSourcingStatus {
     let config = vp_shared::EnvConfig::get();
-    let env_path = config.dirs.config.as_path().display().to_string();
-    let env_path = if let Ok(home_dir) = std::env::var("HOME") {
-        if let Some(suffix) = env_path.strip_prefix(&home_dir) {
-            format!("$HOME{suffix}")
-        } else {
-            env_path
-        }
-    } else {
-        env_path
-    };
+    let env_dir = config.dirs.config.as_path();
 
     // First: check IDE-relevant profiles (login/environment files visible to GUI apps)
-    if let Some(file) = check_profile_files(&env_path, IDE_SHELL_PROFILES) {
+    if let Some(file) = check_profile_files(env_dir, IDE_SHELL_PROFILES) {
         print_check(
             &style(output::CHECK).green().to_string(),
             "IDE integration",
@@ -481,9 +518,8 @@ fn check_env_sourcing() -> EnvSourcingStatus {
     }
 
     // Second: check all shell profiles (interactive terminal sessions)
-    if let Some(file) = check_profile_files(&env_path, ALL_SHELL_PROFILES) {
-        print_check(
-            &style(output::WARN_SIGN).yellow().to_string(),
+    if let Some(file) = check_profile_files(env_dir, ALL_SHELL_PROFILES) {
+        print_warning(
             "IDE integration",
             &format!(
                 "{} {}",
@@ -502,8 +538,7 @@ fn check_session_override() {
     if let Ok(version) = std::env::var(config::VERSION_ENV_VAR) {
         let version = version.trim();
         if !version.is_empty() {
-            print_check(
-                &style(output::WARN_SIGN).yellow().to_string(),
+            print_warning(
                 "Session override",
                 &style(format!("{}={version}", env_vars::VP_NODE_VERSION)).yellow().to_string(),
             );
@@ -514,8 +549,7 @@ fn check_session_override() {
 
     // Also check session version file
     if let Some(version) = config::read_session_version_sync() {
-        print_check(
-            &style(output::WARN_SIGN).yellow().to_string(),
+        print_warning(
             "Session override (file)",
             &style(format!("{}={version}", config::SESSION_VERSION_FILE)).yellow().to_string(),
         );
@@ -601,8 +635,7 @@ async fn check_path(scope: EnvScope) -> bool {
                     &format!("{display} (system)"),
                 );
             } else {
-                print_check(
-                    &style(output::WARN_SIGN).yellow().to_string(),
+                print_warning(
                     tool,
                     &format!("{} {}", style(&display).yellow(), style("(not vp shim)").dim()),
                 );
@@ -687,30 +720,23 @@ fn print_path_fix(env_dir: &vt_path::AbsolutePath) {
     }
 }
 
-/// Search for vite-plus env sourcing line in the given profile files.
+/// Search the given profile files for a line that sources the vite-plus env file.
 ///
-/// Each entry in `profile_files` is `(filename, is_fish)`. When `is_fish` is true,
-/// searches for the `env.fish` pattern instead of `env`.
-///
-/// Returns `Some(display_path)` if any profile file contains a reference
-/// to the vite-plus env file, `None` otherwise.
-fn check_profile_files(env_dir: &str, profile_files: &[ShellProfile]) -> Option<String> {
+/// Returns `Some(display_path)` for the first profile that sources
+/// `<env_dir>/<profile.env_file>` in any spelling, `None` otherwise.
+fn check_profile_files(
+    env_dir: &std::path::Path,
+    profile_files: &[ShellProfile],
+) -> Option<String> {
     let config = vp_shared::EnvConfig::get();
     let user_home = &config.user_home;
-    let home_dir_display = user_home.as_path().display().to_string();
 
     for profile in profile_files {
         let full_path = resolve_profile_path(profile, user_home);
-        if let Ok(content) = std::fs::read_to_string(&full_path) {
-            let mut search_strings = vec![format!("{env_dir}/{}", profile.env_file)];
-            if let Some(suffix) = env_dir.strip_prefix("$HOME") {
-                search_strings.push(format!("{home_dir_display}{suffix}/{}", profile.env_file));
-                search_strings.push(format!("~{suffix}/{}", profile.env_file));
-            }
-
-            if search_strings.iter().any(|s| content.contains(s)) {
-                return Some(abbreviate_home(&full_path.as_path().display().to_string()));
-            }
+        if let Ok(content) = std::fs::read_to_string(&full_path)
+            && profile.sources_env(&content, env_dir, user_home.as_path())
+        {
+            return Some(abbreviate_home(&full_path.as_path().display().to_string()));
         }
     }
 
@@ -732,8 +758,7 @@ fn print_ide_setup_guidance(env_dir: &vt_path::AbsolutePath) {
     };
 
     print_section("IDE Setup");
-    print_check(
-        &style(output::WARN_SIGN).yellow().to_string(),
+    print_warning(
         "",
         &style("GUI applications may not see shell PATH changes.").yellow().to_string(),
     );
@@ -828,11 +853,7 @@ async fn check_current_resolution(
                 &system_node.as_path().display().to_string(),
             );
         } else {
-            print_check(
-                &style(output::WARN_SIGN).yellow().to_string(),
-                "System Node.js",
-                &style("not found in PATH").yellow().to_string(),
-            );
+            print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
             print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
         }
         return (true, None);
@@ -846,26 +867,16 @@ async fn check_current_resolution(
             print_check(" ", "Version", &style(&resolution.version).green().bright().to_string());
 
             // Check if Node.js is installed
-            let home_dir = vp_shared::EnvConfig::get()
-                .dirs
-                .data
-                .join("js_runtime")
-                .join("node")
-                .join(&resolution.version);
-
-            #[cfg(windows)]
-            let binary_path = home_dir.join("node.exe");
-            #[cfg(not(windows))]
-            let binary_path = home_dir.join("bin").join("node");
+            let binary_path = vp_js_runtime::JsRuntime::managed(
+                vp_js_runtime::JsRuntimeType::Node,
+                &resolution.version,
+            )
+            .get_binary_path();
 
             if tokio::fs::try_exists(&binary_path).await.unwrap_or(false) {
                 print_check(&style(output::CHECK).green().to_string(), "Node binary", "installed");
             } else {
-                print_check(
-                    &style(output::WARN_SIGN).yellow().to_string(),
-                    "Node binary",
-                    &style("not installed").yellow().to_string(),
-                );
+                print_warning("Node binary", &style("not installed").yellow().to_string());
                 print_hint("Version will be downloaded on first use.");
             }
             (true, Some(resolution))
@@ -963,11 +974,7 @@ async fn check_dev_engines(
     print_section("devEngines");
     for finding in findings {
         if finding.warn {
-            print_check(
-                &style(output::WARN_SIGN).yellow().to_string(),
-                finding.key,
-                &style(&finding.message).yellow().to_string(),
-            );
+            print_warning(finding.key, &style(&finding.message).yellow().to_string());
         } else {
             print_check(" ", finding.key, &finding.message);
         }
@@ -1295,8 +1302,7 @@ fn check_conflicts() {
     if !conflicts.is_empty() {
         print_section("Conflicts");
         for manager in &conflicts {
-            print_check(
-                &style(output::WARN_SIGN).yellow().to_string(),
+            print_warning(
                 manager,
                 &style(format!(
                     "detected ({} is set)",
@@ -1933,7 +1939,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Zsh,
                         path: ".zshenv",
@@ -1969,7 +1975,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Fish,
                         path: "fish/conf.d/vite-plus.fish",
@@ -2004,7 +2010,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::NushellData,
                         path: "nushell/vendor/autoload/vite-plus.nu",
@@ -2016,6 +2022,53 @@ mod tests {
                 assert!(result.unwrap().contains("vite-plus.nu"));
             },
         );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn test_check_profile_files_matches_alternate_quotes_and_skips_comments() {
+        let temp = TempDir::new().unwrap();
+        let fake_home = temp.path().join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        let profile = fake_home.join(".profile");
+
+        // (profile content, whether the env sourcing must be reported). The matcher tests in
+        // `commands::shell` cover the other spellings.
+        let cases = [
+            // Quotes that close around `$HOME` still source the env file.
+            ("[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env\n", true),
+            // A commented-out line does not configure the profile.
+            ("# . \"$HOME/.vite-plus/env\"\n", false),
+        ];
+
+        for (content, expected) in cases {
+            std::fs::write(&profile, content).unwrap();
+            temp_env::with_vars(
+                [
+                    ("HOME", Some(fake_home.as_os_str())),
+                    ("ZDOTDIR", None),
+                    ("XDG_CONFIG_HOME", None),
+                    ("XDG_DATA_HOME", None),
+                ],
+                || {
+                    let result = check_profile_files(
+                        &fake_home.join(".vite-plus"),
+                        &[ShellProfile {
+                            root: ShellProfileRoot::Home,
+                            path: ".profile",
+                            env_file: "env",
+                            kind: ShellProfileKind::Main,
+                        }],
+                    );
+                    assert_eq!(
+                        result.is_some(),
+                        expected,
+                        "content {content:?} reported {:?}",
+                        result
+                    );
+                },
+            );
+        }
     }
 
     #[test]
@@ -2037,7 +2090,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[
                         ShellProfile {
                             root: ShellProfileRoot::Home,
@@ -2079,7 +2132,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Fish,
                         path: "fish/config.fish",
@@ -2118,7 +2171,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::NushellData,
                         path: "nushell/vendor/autoload/vite-plus.nu",
@@ -2151,7 +2204,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[
                         ShellProfile {
                             root: ShellProfileRoot::Home,
@@ -2192,7 +2245,7 @@ mod tests {
             ],
             || {
                 let result = check_profile_files(
-                    "$HOME/.vite-plus",
+                    &fake_home.join(".vite-plus"),
                     &[ShellProfile {
                         root: ShellProfileRoot::Zsh,
                         path: ".zshenv",

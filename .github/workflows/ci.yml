@@ -27,9 +27,14 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Change the repository Actions variable to switch managed Node.js downloads.
+  VP_NODE_DIST_MIRROR: ${{ vars.VP_NODE_DIST_MIRROR || 'https://nodejs.org/dist' }}
+
 jobs:
   detect-changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
@@ -38,8 +43,19 @@ jobs:
       # as .md files (fixtures/**/snapshots/*.md), which the code filter's
       # markdown exclusion would otherwise classify as docs-only.
       code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      node-version: ${{ steps.node-version.outputs.version }}
+      homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - name: Read Node.js version
+        id: node-version
+        run: |
+          node_version=$(< .node-version)
+          if [[ ! "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::.node-version must contain an exact Node.js version'
+            exit 1
+          fi
+          echo "version=$node_version" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
@@ -50,9 +66,34 @@ jobs:
               - '!docs/**'
               - '!.github/workflows/deploy-docs-preview.yml'
               - '!.github/workflows/deploy-docs.yml'
-              - '!netlify.toml'
             snapshots:
               - 'crates/vp_cli_snapshots/**'
+            homebrew:
+              - 'HomebrewFormula/**'
+
+      - name: Check whether published Homebrew tests are required
+        id: homebrew
+        if: github.event_name == 'pull_request'
+        env:
+          RELEASE_PR: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
+          FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const formula = fs.readFileSync('HomebrewFormula/vp.rb', 'utf8');
+          const enabled = !/^\s*disable!\s/m.test(formula);
+          const required = process.env.RELEASE_PR === 'true' ||
+            (process.env.FORMULA_CHANGED === 'true' && enabled);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+          JS
+
+  homebrew-published:
+    name: Homebrew release
+    needs: detect-changes
+    if: needs.detect-changes.outputs.homebrew-published == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-homebrew-published.yml
 
   docs-fmt:
     name: Docs format check
@@ -61,7 +102,8 @@ jobs:
     # them (code changes get `vp check` in cli-e2e-test). The required `done`
     # job waits for this check and propagates failures.
     if: needs.detect-changes.outputs.code-changed == 'false'
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -93,18 +135,6 @@ jobs:
       - name: Run vp fmt --check
         run: pnpm vp fmt --check
 
-  download-previous-rolldown-binaries:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.code-changed == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-      - uses: ./.github/actions/download-rolldown-binaries
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
   test:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -113,11 +143,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: namespace-profile-linux-x64-default
             target: x86_64-unknown-linux-gnu
           - os: namespace-profile-mac-default
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -144,7 +175,8 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
     name: Build Windows tests
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     env:
       XWIN_ACCEPT_LICENSE: '1'
       # The MSVC STL from xwin's VS17 manifest static-asserts a minimum Clang
@@ -163,30 +195,14 @@ jobs:
           cache-key: windows-cross
           tools: cargo-nextest
 
-      # `cargo xwin env` resolves the rustflags configured in
-      # .cargo/config.toml (including the cfg-based Windows section), appends
-      # its -Lnative Windows SDK paths, and re-exports the result as
-      # CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, so plain cargo
-      # invocations cross-compile exactly like `cargo xwin` would. It renders
-      # its intended *removal* of RUSTFLAGS as `export RUSTFLAGS="";`, which
-      # must become a real unset: a set RUSTFLAGS takes precedence over the
-      # target-specific rustflags and would shadow them.
+      # Unset the empty RUSTFLAGS from `cargo xwin env` so Cargo merges
+      # xwin's target flags with the Windows flags in .cargo/config.toml.
       - name: Check Windows target
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
-          # Fail fast if cargo-xwin ever stops folding the repo's cfg-based
-          # Windows rustflags (--cfg tokio_unstable, /STACK:8388608) into the
-          # target env var; a dropped /STACK would be a silent runtime
-          # difference in the shipped test binaries.
-          case "$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS" in
-            *tokio_unstable*STACK:8388608*) ;;
-            *)
-              echo "::error::cargo-xwin dropped the .cargo/config.toml Windows rustflags: $CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
-              exit 1
-              ;;
-          esac
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
+          cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
           cargo check --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
@@ -220,6 +236,9 @@ jobs:
           unset RUSTFLAGS
           cargo nextest archive -p vp_cli_snapshots \
             --target x86_64-pc-windows-msvc --archive-file windows-snapshot-tests.tar.zst
+          # Verify that the linker applied /STACK:8388608 to the snapshot helper.
+          objdump -p "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-msvc/debug/vpt.exe" \
+            | grep -E '^SizeOfStackReserve[[:space:]]+0*800000$'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -231,6 +250,7 @@ jobs:
     needs: build-windows-tests
     name: Test (Windows)
     runs-on: namespace-profile-windows-4c-8g
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -239,7 +259,7 @@ jobs:
         with:
           name: windows-test-archive
 
-      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
 
@@ -269,10 +289,13 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
     name: Test (Linux x64 musl)
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     container:
-      image: node:26.12.1-alpine
+      image: node:${{ needs.detect-changes.outputs.node-version }}-alpine
     env:
+      # Mirrors of official Node.js releases do not provide musl archives.
+      VP_NODE_DIST_MIRROR: https://unofficial-builds.nodejs.org/download/release
       # GitHub Actions sets HOME=/github/home in containers, but the euid home is /root.
       # Pin Rust tooling paths to avoid $HOME mismatch issues.
       CARGO_HOME: /root/.cargo
@@ -283,7 +306,7 @@ jobs:
       # dynamically anyway, so matching here is correct.
       # Must mirror `.cargo/config.toml` rustflags — RUSTFLAGS env overrides
       # both [build] and [target.*] levels.
-      RUSTFLAGS: --cfg tokio_unstable -C link-args=-Wl,--warn-unresolved-symbols -C target-feature=-crt-static
+      RUSTFLAGS: --cfg tokio_unstable -C target-feature=-crt-static
     steps:
       - name: Install Alpine dependencies
         shell: sh {0}
@@ -325,7 +348,8 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -377,7 +401,8 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
     name: Build Windows CLI binaries
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -389,14 +414,13 @@ jobs:
   cli-e2e-test:
     name: CLI E2E test
     needs:
-      - download-previous-rolldown-binaries
       - build-windows-cli
       - build-cli-test-binaries
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: namespace-profile-linux-x64-default
             target: x86_64-unknown-linux-gnu
             test-node: 22.18.0
           - os: namespace-profile-mac-default
@@ -406,6 +430,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             test-node: 26.0.0
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -414,12 +439,6 @@ jobs:
 
       - name: Install docs dependencies
         run: pnpm -C docs install --frozen-lockfile
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
 
       # Prebuilt by build-windows-cli (Linux + cargo-xwin); the artifact
       # paths are workspace-relative, so this places the binding into
@@ -485,6 +504,13 @@ jobs:
       - name: Run unit tests
         run: vp env exec --node ${{ matrix.test-node }} node packages/cli/dist/bin.js test run
         env:
+          RUST_BACKTRACE: '1'
+          RUST_MIN_STACK: 8388608
+
+      - name: Test completion integration
+        run: vp env exec --node ${{ matrix.test-node }} node packages/tools/src/test-completion.ts
+        env:
+          VP_COMPLETION_CONSUMER_BIN: ${{ github.workspace }}/target/${{ matrix.target }}/release/vp${{ runner.os == 'Windows' && '.exe' || '' }}
           RUST_BACKTRACE: '1'
           RUST_MIN_STACK: 8388608
 
@@ -941,17 +967,18 @@ jobs:
   # them across the E2E job and snapshot shards. Tar preserves permissions.
   build-cli-test-binaries:
     name: Build CLI test binaries (${{ matrix.target }})
-    needs:
-      - download-previous-rolldown-binaries
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code-changed == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: namespace-profile-linux-x64-default
             target: x86_64-unknown-linux-gnu
           - os: namespace-profile-mac-default
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -962,12 +989,6 @@ jobs:
           cache-key: cli-snapshot-test-${{ matrix.target }}-ci
 
       - uses: ./.github/actions/setup-ci-node
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
 
       - name: Build with upstream
         uses: ./.github/actions/build-upstream
@@ -1032,14 +1053,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, namespace-profile-mac-default]
+        os: [namespace-profile-linux-x64-default, namespace-profile-mac-default]
         shard: [1, 2, 3]
         include:
-          - os: ubuntu-latest
+          - os: namespace-profile-linux-x64-default
             target: x86_64-unknown-linux-gnu
           - os: namespace-profile-mac-default
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1070,12 +1092,6 @@ jobs:
 
       - uses: ./.github/actions/setup-ci-node
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
-
       - uses: ./.github/actions/download-cli-test-binaries
         with:
           target: ${{ matrix.target }}
@@ -1096,12 +1112,12 @@ jobs:
       - name: Install Global CLI vp
         run: pnpm bootstrap-cli:ci
 
-      # Seed both the repository pin and the default LTS before command timers
-      # start. Fixtures without a version pin use LTS, not the repository pin.
+      # Seed the repository pin, aliases, and shared fixture selectors before
+      # command timers start. Keep the version list shared across platforms.
       - name: Prewarm managed runtimes
-        run: |
-          "$HOME/.vite-plus/bin/vp" node --version
-          VP_NODE_VERSION=lts "$HOME/.vite-plus/bin/vp" node --version
+        run: bash .github/scripts/prewarm-node.sh "$HOME/.vite-plus/bin/vp"
+        env:
+          VP_LOG: vp_js_runtime=info
 
       - wait: [snapshot-shells, playwright]
 
@@ -1110,10 +1126,27 @@ jobs:
           export VP_SNAP_SH_BIN="$(command -v sh)"
           export VP_SNAP_BASH_BIN="$(command -v bash)"
           export VP_SNAP_ZSH_BIN="$(command -v zsh)"
-          VP_SNAP_GLOBAL_VP="$HOME/.vite-plus/bin/vp" \
-          VP_SNAP_JS_RUNTIME_DIR="$HOME/.vite-plus/js_runtime" \
-          VP_SNAP_FISH_BIN="$(command -v fish)" \
-          VP_SNAP_NU_BIN="$(command -v nu)" \
+          export VP_SNAP_GLOBAL_VP="$HOME/.vite-plus/bin/vp"
+          export VP_SNAP_JS_RUNTIME_DIR="$HOME/.vite-plus/js_runtime"
+          # Missing optional shells must leave their overrides unset.
+          if VP_SNAP_FISH_BIN="$(command -v fish)"; then
+            export VP_SNAP_FISH_BIN
+          else
+            unset VP_SNAP_FISH_BIN
+          fi
+          if VP_SNAP_NU_BIN="$(command -v nu)"; then
+            export VP_SNAP_NU_BIN
+          else
+            unset VP_SNAP_NU_BIN
+          fi
+          # Fetch pinned package-manager archives before command timers start.
+          # Cases still download from the registry into their isolated homes.
+          VP_SNAP_PREWARM_MANIFEST="$RUNNER_TEMP/snapshot-prewarm.json" \
+            ./target/snapshot-tests/cli_snapshots --list > "$RUNNER_TEMP/snapshot-test-list.txt"
+          node packages/tools/src/local-npm-registry.ts \
+            --snapshot-cache "$VP_SNAP_REGISTRY_CACHE_DIR" \
+            --request-log "$VP_SNAP_ARTIFACTS_DIR/prewarm/registry.jsonl" \
+            --prewarm-manifest "$RUNNER_TEMP/snapshot-prewarm.json"
           ./target/snapshot-tests/cli_snapshots --test-threads 8
         env:
           RUST_BACKTRACE: '1'
@@ -1123,6 +1156,7 @@ jobs:
           CARGO_BIN_EXE_vpt: ${{ github.workspace }}/target/snapshot-tests/vpt
           VP_SNAP_SHARD: ${{ matrix.shard }}/3
           VP_SNAP_ARTIFACTS_DIR: ${{ runner.temp }}/snapshot-artifacts
+          VP_SNAP_REGISTRY_CACHE_DIR: ${{ runner.temp }}/snapshot-registry-cache
 
       - name: Upload snapshot diagnostics and timings
         if: ${{ !cancelled() }}
@@ -1141,7 +1175,6 @@ jobs:
   cli-snapshot-test-windows:
     name: CLI snapshot test (Windows, shard ${{ matrix.shard }}/3)
     needs:
-      - download-previous-rolldown-binaries
       - build-windows-cli
       - build-windows-tests
     strategy:
@@ -1155,6 +1188,7 @@ jobs:
     # ConPTY spawn blocked and every case timed out at 60s. #2126 (vite-task
     # bump) resolved that; revert to windows-latest if it recurs.
     runs-on: namespace-profile-windows-4c-8g
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1182,17 +1216,11 @@ jobs:
         with:
           name: windows-snapshot-test-archive
 
-      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
 
       - uses: ./.github/actions/setup-ci-node
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
 
       # See the cli-e2e-test job for details on the prebuilt binaries.
       - name: Download prebuilt Windows binaries
@@ -1217,13 +1245,13 @@ jobs:
         shell: bash
         run: pnpm bootstrap-cli:ci
 
-      # Seed both the repository pin and the default LTS before command timers
-      # start. Fixtures without a version pin use LTS, not the repository pin.
+      # Seed the repository pin, aliases, and shared fixture selectors before
+      # command timers start. Keep the version list shared across platforms.
       - name: Prewarm managed runtimes
         shell: bash
-        run: |
-          "$USERPROFILE/.vite-plus/bin/vp.exe" node --version
-          VP_NODE_VERSION=lts "$USERPROFILE/.vite-plus/bin/vp.exe" node --version
+        run: bash .github/scripts/prewarm-node.sh "$USERPROFILE/.vite-plus/bin/vp.exe"
+        env:
+          VP_LOG: vp_js_runtime=info
 
       # Keep fixtures outside runner.temp: setup-node writes an .npmrc there,
       # which Yarn Classic discovers when walking parent directories.
@@ -1263,7 +1291,7 @@ jobs:
             VP_SNAP_PREWARM_MANIFEST="$RUNNER_TEMP/snapshot-prewarm.json" \
             cargo-nextest nextest list --archive-file windows-snapshot-tests.tar.zst --workspace-remap . \
             > "$RUNNER_TEMP/snapshot-test-list.txt"
-          # Derive Bun archives from the same fixtures as the test list, so
+          # Derive package-manager archives from the same fixtures as the test list, so
           # version changes need no matching CI edit. Only response bytes are shared.
           node packages/tools/src/local-npm-registry.ts \
             --snapshot-cache "$VP_SNAP_REGISTRY_CACHE_DIR" \
@@ -1327,9 +1355,10 @@ jobs:
 
   cli-e2e-test-musl:
     name: CLI E2E test (Linux x64 musl)
-    needs:
-      - download-previous-rolldown-binaries
-    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code-changed == 'true'
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1341,12 +1370,6 @@ jobs:
 
       - uses: ./.github/actions/setup-ci-node
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
-
       # Cross-compile for musl on the glibc host
       - name: Build with upstream (musl)
         uses: ./.github/actions/build-upstream
@@ -1357,13 +1380,18 @@ jobs:
       # Run bootstrap-cli:ci and E2E tests inside an Alpine container where musl is native.
       # Can't run on the glibc host because NAPI .node files are musl-linked.
       - name: Run E2E in Alpine container
+        env:
+          # Mirrors of official Node.js releases do not provide musl archives.
+          VP_NODE_DIST_MIRROR: https://unofficial-builds.nodejs.org/download/release
         run: |
+          node_version=$(< .node-version)
           docker run --rm \
             -e CI=true \
             -e GITHUB_ACTIONS=true \
+            -e VP_NODE_DIST_MIRROR \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
-            node:22.23.4-alpine sh -ec "
+            "node:${node_version}-alpine" sh -ec "
               apk add --no-cache bash curl ca-certificates git zip unzip
 
               # Install pnpm and re-resolve optional dependencies for musl.
@@ -1412,7 +1440,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
     name: Cert-less image E2E test
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 30
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
@@ -1449,6 +1477,7 @@ jobs:
       - name: Run vp in node:24-bookworm-slim without a CA store
         run: |
           docker run --rm \
+            -e VP_NODE_DIST_MIRROR \
             -v "${{ github.workspace }}/target/debug/vp:/usr/local/bin/vp:ro" \
             node:24-bookworm-slim bash -c '
               set -ex
@@ -1458,7 +1487,7 @@ jobs:
               # Exercise commands on the mounted build without installing a published package.
               touch /usr/local/bin/.vp-setup-complete
               vp --version
-              # HTTPS to nodejs.org through the shared client; exits nonzero
+              # HTTPS to the Node.js mirror through the shared client; exits nonzero
               # without the bundled-roots fallback.
               vp env list-remote --lts --json > /tmp/vp-versions.json
               node -e "const versions = require(\"/tmp/vp-versions.json\"); if (!versions.node?.length) process.exit(1)"
@@ -1468,7 +1497,8 @@ jobs:
     name: Local CLI `vp install` E2E test
     needs:
       - build-cli-test-binaries
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
     # Run if: not a PR, OR PR has 'test: install-e2e' label
     if: >-
       github.event_name != 'pull_request' ||
@@ -1478,12 +1508,6 @@ jobs:
       - uses: ./.github/actions/clone
 
       - uses: ./.github/actions/setup-ci-node
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
 
       - uses: ./.github/actions/download-cli-test-binaries
         with:
@@ -1584,17 +1608,12 @@ jobs:
           #   vp_bin: vp.exe
           #   vp_insecure_tls: ''
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
 
       - uses: ./.github/actions/setup-ci-node
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rolldown-binaries
-          path: ./rolldown/packages/rolldown/src
-          merge-multiple: true
 
       - uses: ./.github/actions/download-cli-test-binaries
         with:
@@ -1671,8 +1690,11 @@ jobs:
 
   done:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     if: always()
     needs:
+      - detect-changes
+      - homebrew-published
       - docs-fmt
       - test
       - build-windows-tests
@@ -1691,6 +1713,11 @@ jobs:
       - install-e2e-test
       - install-e2e-test-sfw
     steps:
+      - name: Require published Homebrew checks for formula PRs
+        if: >-
+          needs.detect-changes.outputs.homebrew-published == 'true' &&
+          needs.homebrew-published.result != 'success'
+        run: exit 1
       - run: exit 1
         # Thank you, next https://github.com/vercel/next.js/blob/canary/.github/workflows/build_and_test.yml#L379
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}

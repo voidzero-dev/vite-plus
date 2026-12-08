@@ -2,20 +2,27 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { removeConfigKey } from '../../../binding/index.js';
-import { rewriteMonorepoProject } from '../../migration/migrator.ts';
-import { PackageManager, type WorkspaceInfo } from '../../types/index.ts';
-import { editJsonFile } from '../../utils/json.ts';
+import { rewriteMonorepoProject, supportsCatalog } from '../../migration/migrator.ts';
+import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
+import { VITE_PLUS_VERSION } from '../../utils/constants.ts';
+import type { JsonObject } from '../../utils/json-value.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { getScopeFromPackageName } from '../../utils/package.ts';
 import { templatesDir } from '../../utils/path.ts';
+import { isPreviewVitePlusVersion } from '../../utils/preview-registry.ts';
+import { widenTsconfigInclude } from '../../utils/tsconfig.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
 import { copyDir, formatDisplayTargetDir, renameFiles, setPackageName } from '../utils.ts';
 import { runRemoteTemplateCommand } from './remote.ts';
-import { type BuiltinTemplateInfo, LibraryTemplateRepo } from './types.ts';
+import type { BuiltinTemplateInfo } from './types.ts';
+import { LibraryTemplateRepo } from './types.ts';
 
 export const InitialMonorepoAppDir = 'apps/website';
 
@@ -32,8 +39,8 @@ export async function executeMonorepoTemplate(
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
 
   if (!options?.silent) {
-    prompts.log.info(`Target directory: ${formatDisplayTargetDir(templateInfo.targetDir)}`);
-    prompts.log.step('Creating Vite+ monorepo...');
+    log.info(`Target directory: ${formatDisplayTargetDir(templateInfo.targetDir)}`);
+    log.step('Creating Vite+ monorepo...');
   }
 
   // Copy template files
@@ -41,9 +48,15 @@ export async function executeMonorepoTemplate(
   copyDir(templateDir, fullPath);
   renameFiles(fullPath);
 
-  // set project name
   editJsonFile(path.join(fullPath, 'package.json'), (pkg) => {
     pkg.name = templateInfo.packageName;
+    if (
+      workspaceInfo.packageManager === PackageManager.npm &&
+      (VITE_PLUS_VERSION === '0.0.0' || isPreviewVitePlusVersion(VITE_PLUS_VERSION))
+    ) {
+      // npm checks the preset's optional Vite+ peer against the CI or preview version.
+      pkg.overrides = { '@cloudflare/oxlint-config': { 'vite-plus': '$vite-plus' } };
+    }
     return pkg;
   });
 
@@ -88,12 +101,12 @@ export async function executeMonorepoTemplate(
   }
 
   if (!options?.silent) {
-    prompts.log.success('Monorepo template created');
+    log.success('Monorepo template created');
   }
 
   // Automatically create a default application in apps/website
   if (!options?.silent) {
-    prompts.log.step('Creating default application in apps/website...');
+    log.step('Creating default application in apps/website...');
   }
 
   const appTemplateInfo = discoverTemplate(
@@ -110,7 +123,7 @@ export async function executeMonorepoTemplate(
   );
 
   if (appResult.exitCode !== 0) {
-    prompts.log.error(`Failed to create default application: ${appResult.exitCode}`);
+    log.error(`Failed to create default application: ${appResult.exitCode}`);
     return appResult;
   }
 
@@ -119,20 +132,19 @@ export async function executeMonorepoTemplate(
     : 'website';
   const appProjectPath = path.join(fullPath, InitialMonorepoAppDir);
   setPackageName(appProjectPath, appPackageName);
-  // Perform auto-migration on the created app
-  rewriteMonorepoProject(
-    appProjectPath,
-    workspaceInfo.packageManager,
-    undefined,
-    options?.silent ?? false,
-  );
+  const migrationOptions = {
+    packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+    silent: options?.silent,
+  };
+  rewriteMonorepoProject(appProjectPath, workspaceInfo.packageManager, migrationOptions);
+  widenTsconfigInclude(appProjectPath);
   // Drop the migrator's aliased vite/vitest devDeps for npm/yarn/bun (pnpm
   // keeps them so its workspace override stays effective; see the helper).
   dropAliasedRuntimeDevDeps(appProjectPath, workspaceInfo.packageManager);
 
   // Automatically create a default library in packages/utils
   if (!options?.silent) {
-    prompts.log.step('Creating default library in packages/utils...');
+    log.step('Creating default library in packages/utils...');
   }
   const libraryDir = 'packages/utils';
   const libraryTemplateInfo = discoverTemplate(LibraryTemplateRepo, [libraryDir], workspaceInfo);
@@ -144,7 +156,7 @@ export async function executeMonorepoTemplate(
     options?.silent ?? false,
   );
   if (libraryResult.exitCode !== 0) {
-    prompts.log.error(`Failed to create default library, exit code: ${libraryResult.exitCode}`);
+    log.error(`Failed to create default library, exit code: ${libraryResult.exitCode}`);
     return libraryResult;
   }
 
@@ -154,15 +166,15 @@ export async function executeMonorepoTemplate(
   const libraryProjectPath = path.join(fullPath, libraryDir);
   setPackageName(libraryProjectPath, libraryPackageName);
   removeNestedLibraryToolConfig(libraryProjectPath);
-  // Perform auto-migration on the created library
-  rewriteMonorepoProject(
+  rewriteMonorepoProject(libraryProjectPath, workspaceInfo.packageManager, migrationOptions);
+
+  alignMonorepoTypeScriptVersion(
+    fullPath,
+    appProjectPath,
     libraryProjectPath,
     workspaceInfo.packageManager,
-    undefined,
-    options?.silent ?? false,
+    workspaceInfo.downloadPackageManager.version,
   );
-
-  alignMonorepoTypeScriptVersion(fullPath, appProjectPath, libraryProjectPath);
 
   return { exitCode: 0, projectDir: templateInfo.targetDir };
 }
@@ -190,62 +202,124 @@ export function removeNestedLibraryToolConfig(projectPath: string): void {
 }
 
 /**
- * Keep every scaffolded workspace member on the same TypeScript version.
+ * Keep every scaffolded workspace member on the same toolchain versions and,
+ * where supported, point those dependencies at the workspace catalog.
  *
- * The app and library come from independently updated remote templates. If
- * their TypeScript ranges resolve to different versions, `typescript` — an
- * optional peer of vite-plus — resolves differently per member, so package
- * managers either create separate vite-plus peer instances (pnpm) or hoist a
- * compiler the other workspace member did not ask for (npm/Yarn). The library
- * template is the compatibility baseline because its declaration build may
- * require a newer compiler, so the app adopts its TypeScript range instead of
- * silently downgrading the library. The workspace catalog entry follows the
- * same baseline so members that reference `typescript: "catalog:"` (e.g. a
- * later `vite:generator` scaffold) stay on the workspace's compiler.
+ * The app and library come from independently updated remote templates. The
+ * library is the compatibility baseline for TypeScript, and its Node types and
+ * compiler declarations become the catalog versions for catalog-capable PMs.
  */
 export function alignMonorepoTypeScriptVersion(
   workspaceRootPath: string,
   appProjectPath: string,
   libraryProjectPath: string,
+  packageManager: PackageManager = PackageManager.pnpm,
+  packageManagerVersion = '12.0.0',
 ): void {
-  const libraryPackage = JSON.parse(
-    fs.readFileSync(path.join(libraryProjectPath, 'package.json'), 'utf8'),
-  ) as {
-    devDependencies?: Record<string, string>;
-  };
-  const typescriptVersion = libraryPackage.devDependencies?.typescript;
-  if (!typescriptVersion) {
+  const appPackagePath = path.join(appProjectPath, 'package.json');
+  const libraryPackagePath = path.join(libraryProjectPath, 'package.json');
+  const libraryPackage = readJsonFile(libraryPackagePath);
+  const devDependencies = libraryPackage.devDependencies;
+  const typescriptVersion =
+    isObjectValue(devDependencies) && typeof devDependencies.typescript === 'string'
+      ? devDependencies.typescript
+      : undefined;
+  const catalogCapable = supportsCatalog(packageManager, packageManagerVersion, true);
+
+  let nodeTypesVersion: string | undefined;
+  for (const field of [
+    'devDependencies',
+    'dependencies',
+    'optionalDependencies',
+    'peerDependencies',
+  ] as const) {
+    const deps = libraryPackage[field];
+    const version = isObjectValue(deps) ? deps['@types/node'] : undefined;
+    if (typeof version === 'string' && version) {
+      nodeTypesVersion = version;
+      break;
+    }
+  }
+
+  if (typescriptVersion) {
+    editJsonFile<{ devDependencies?: Record<string, string> }>(appPackagePath, (pkg) => {
+      if (pkg.devDependencies?.typescript && pkg.devDependencies.typescript !== typescriptVersion) {
+        pkg.devDependencies.typescript = typescriptVersion;
+        return pkg;
+      }
+      return undefined;
+    });
+  }
+
+  const catalogVersions: Record<string, string> = {};
+  if (typescriptVersion) {
+    catalogVersions.typescript = typescriptVersion;
+  }
+  if (nodeTypesVersion) {
+    catalogVersions['@types/node'] = nodeTypesVersion;
+  }
+
+  const catalogNames = new Set<string>();
+  const catalogFile =
+    packageManager === PackageManager.pnpm
+      ? 'pnpm-workspace.yaml'
+      : packageManager === PackageManager.yarn
+        ? '.yarnrc.yml'
+        : undefined;
+  if (catalogCapable && catalogFile) {
+    const catalogPath = path.join(workspaceRootPath, catalogFile);
+    if (fs.existsSync(catalogPath)) {
+      const workspaceConfig = readYamlFile(catalogPath) as {
+        catalog?: JsonObject;
+      } | null;
+      for (const [name, version] of Object.entries(catalogVersions)) {
+        if (workspaceConfig?.catalog?.[name] !== undefined) {
+          catalogNames.add(name);
+          editYamlFile(catalogPath, (doc) => {
+            doc.setIn(['catalog', name], version);
+          });
+        }
+      }
+      if (!typescriptVersion && workspaceConfig?.catalog?.typescript !== undefined) {
+        editYamlFile(catalogPath, (doc) => {
+          doc.deleteIn(['catalog', 'typescript']);
+        });
+      }
+      if (!nodeTypesVersion && workspaceConfig?.catalog?.['@types/node'] !== undefined) {
+        editYamlFile(catalogPath, (doc) => {
+          doc.deleteIn(['catalog', '@types/node']);
+        });
+      }
+    }
+  }
+
+  if (!catalogCapable) {
     return;
   }
 
-  editJsonFile<{ devDependencies?: Record<string, string> }>(
-    path.join(appProjectPath, 'package.json'),
-    (pkg) => {
-      if (
-        !pkg.devDependencies?.typescript ||
-        pkg.devDependencies.typescript === typescriptVersion
-      ) {
-        return undefined;
+  const packagePaths = [appPackagePath, libraryPackagePath];
+  for (const packagePath of packagePaths) {
+    editJsonFile<{
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+    }>(packagePath, (pkg) => {
+      let changed = false;
+      for (const field of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+        'peerDependencies',
+      ] as const) {
+        for (const name of catalogNames) {
+          if (pkg[field]?.[name] !== undefined && pkg[field][name] !== 'catalog:') {
+            pkg[field][name] = 'catalog:';
+            changed = true;
+          }
+        }
       }
-      pkg.devDependencies.typescript = typescriptVersion;
-      return pkg;
-    },
-  );
-
-  for (const catalogFile of ['pnpm-workspace.yaml', '.yarnrc.yml']) {
-    const catalogPath = path.join(workspaceRootPath, catalogFile);
-    if (!fs.existsSync(catalogPath)) {
-      continue;
-    }
-    const workspaceConfig = readYamlFile(catalogPath) as {
-      catalog?: Record<string, unknown>;
-    } | null;
-    const catalogEntry = workspaceConfig?.catalog?.typescript;
-    if (catalogEntry === undefined || catalogEntry === typescriptVersion) {
-      continue;
-    }
-    editYamlFile(catalogPath, (doc) => {
-      doc.setIn(['catalog', 'typescript'], typescriptVersion);
+      return changed ? pkg : undefined;
     });
   }
 }

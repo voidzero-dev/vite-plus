@@ -1,0 +1,7 @@
+{
+  "name": "vitest-browser-helpers-example",
+  "private": true,
+  "optionalDependencies": {
+    "@vitest/browser": "^4.1.0"
+  }
+}

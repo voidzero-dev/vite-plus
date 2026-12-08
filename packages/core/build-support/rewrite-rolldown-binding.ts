@@ -21,7 +21,7 @@ export interface RewriteRolldownBindingOptions {
    * are left on `@rolldown/binding-*` and keep their upstream version guards.
    */
   platformSuffixes: ReadonlySet<string>;
-  /** Version the platform packages are published as (core's own version). */
+  /** Version the platform packages are published as (the CLI version). */
   version: string;
 }
 
@@ -45,11 +45,12 @@ const SPECIFIER_RE = /@rolldown\/binding-([a-z0-9-]+)/g;
 // Anchoring on the rewritten specifier scopes the version replacement to
 // branches this build actually redirects; guards of platforms left on
 // `@rolldown/binding-*` keep comparing against the Rolldown version. Matching
-// bare `require(` also covers the bundled chunks' `__require(` calls.
+// bare `require(` also covers the bundled chunks' `__require(` calls, and the
+// optional `)` pair covers Rolldown 1.3.4's lazy `(__require())(` calls.
 function buildGuardRe(packageName: string): RegExp {
-  const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = packageName.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
   return new RegExp(
-    `(require\\(["']${escaped}-[a-z0-9-]+\\/package\\.json["']\\)\\.version;\\s*if \\(bindingPackageVersion !== )(["'])[^"']+\\2([\\s\\S]{0,400}?expected )\\S+( but got)`,
+    `(require(?:\\(\\)\\))?\\(["']${escaped}-[a-z0-9-]+\\/package\\.json["']\\)\\.version;\\s*if \\(bindingPackageVersion !== )(["'])[^"']+\\2([\\s\\S]{0,400}?expected )\\S+( but got)`,
     'g',
   );
 }
@@ -60,7 +61,7 @@ export function rewriteRolldownBindingRequires(
 ): RewriteRolldownBindingResult {
   const rewrittenSuffixes = new Set<string>();
   let specifierRewrites = 0;
-  let rewritten = source.replace(SPECIFIER_RE, (specifier, suffix: string) => {
+  let rewritten = source.replaceAll(SPECIFIER_RE, (specifier, suffix: string) => {
     if (!platformSuffixes.has(suffix)) {
       return specifier;
     }

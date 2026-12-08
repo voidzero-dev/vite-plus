@@ -44,6 +44,18 @@ static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(||
     ))
     .unwrap()
 });
+// Rolldown prints this advisory when JavaScript callbacks take most of the
+// measured build time, as the declaration plugin's compiler startup can on a
+// loaded runner. Remove the complete known block, not other diagnostics.
+static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?m)^\[PLUGIN_TIMINGS\] JavaScript callbacks ran for <duration> of the <duration> build \(\d+%\)\.\n",
+        r"\n[ \t]*total[ \t]+%build[^\n]*\n",
+        r"(?:[ \t]*<duration>[^\n]*\n)+",
+        r"\nLearn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
+    ))
+    .unwrap()
+});
 // Only v-prefixed versions are masked: tool and runtime banners all print
 // that form (`vite v7.3.2`, `vp v0.2.2`, `Node.js v24.18.0`) and churn on
 // every dep bump, while bare semver literals (`app-1.0.0.tgz`,
@@ -71,7 +83,7 @@ static THREAD_RE: LazyLock<regex::Regex> =
 // thread counts.
 static CLEANING_COUNT_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"Cleaning \d+ files").unwrap());
-const TS7_WARNING: &str = "warn: TypeScript 7.0 does not yet have a stable API and is experimental. Some options will be unavailable.";
+const TS7_WARNING: &str = "warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.";
 // Task-cache replay merges stdout and stderr. Only the known compiler warning
 // can move within pack's startup messages; other diagnostics delimit the block.
 static PACK_STARTUP_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -130,6 +142,29 @@ static WINDOWS_MANAGED_NODE_PATH_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 static WINDOWS_MANAGED_PM_BIN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"(<home>/.vite-plus/package_manager/[^"\r\n]+/bin/[A-Za-z0-9._-]+)\.cmd\b"#)
         .unwrap()
+});
+// A pinned managed install is addressed by a content key under the verified
+// namespace: `.verified-v1/<version>/<32-hex>`. The fingerprint folds in the
+// verified pin (and, for a platform-binary manager, the registry origin, whose
+// ephemeral port varies per run), so normalize the key segment to <key>. An
+// unpinned install has no verified namespace and no key segment. The version
+// before the key is already masked to <version> by the path redactions, but also
+// accept a bare semver so ordering stays robust.
+static PM_INSTALL_KEY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(/package_manager/[^/]+/\.verified-v1/(?:<version>|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/)[0-9a-f]{32}(/)",
+    )
+    .unwrap()
+});
+// The verified namespace places the version after `.verified-v1/`, where the
+// tool-name version mask does not reach it. Mask it to <version> so a pinned
+// install path reads like the unpinned one. In output the version is followed by
+// `/` (the key segment) or `:` (a stat result).
+static PM_VERIFIED_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(/package_manager/[^/]+/\.verified-v1/)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?([/:])",
+    )
+    .unwrap()
 });
 static COMMAND_NOT_FOUND_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -533,6 +568,11 @@ pub fn redact_output(
     paths: &[(&str, &'static str)],
     normalize_separators: bool,
 ) -> String {
+    // Keep installation guidance snapshots portable while matching the full platform command.
+    output = output.replace(
+        "powershell -c \"irm https://vite.plus/ps1 | iex\"",
+        "curl -fsSL https://vite.plus | bash",
+    );
     // Piped Windows commands retain CRLF, unlike the rendered PTY output.
     {
         use cow_utils::CowUtils as _;
@@ -566,6 +606,11 @@ pub fn redact_output(
     output = WINDOWS_MANAGED_NODE_BIN_RE.replace_all(&output, "${1}/bin/${2}").into_owned();
     output = WINDOWS_MANAGED_NODE_PATH_RE.replace_all(&output, "${1}/bin${2}").into_owned();
     output = WINDOWS_MANAGED_PM_BIN_RE.replace_all(&output, "${1}").into_owned();
+    // Normalize the managed install's content-key directory segment to <key>.
+    output = PM_INSTALL_KEY_RE.replace_all(&output, "${1}<key>${2}").into_owned();
+    // The verified namespace's version segment is not reached by the tool-name
+    // version mask; normalize it to <version> here.
+    output = PM_VERIFIED_VERSION_RE.replace_all(&output, "${1}<version>${2}").into_owned();
     output = COMMAND_NOT_FOUND_RE.replace_all(&output, "${1}program not found").into_owned();
 
     // Redact UUIDs to "<uuid>"
@@ -577,6 +622,7 @@ pub fn redact_output(
     output = DURATION_RE.replace_all(&output, "<duration>").into_owned();
     output = VITEST_TIMING_RE.replace_all(&output, "$1 (<timing>)").into_owned();
     output = VITEST_TRANSFORM_CACHE_HINT_RE.replace_all(&output, "").into_owned();
+    output = ROLLDOWN_BUNDLER_TIMINGS_RE.replace_all(&output, "").into_owned();
 
     // Redact semver-shaped versions (bundled tool versions, Node versions).
     output = VERSION_RE.replace_all(&output, "<version>").into_owned();

@@ -22,8 +22,11 @@ use vt_path::{AbsolutePath, AbsolutePathBuf, RelativePathBuf};
 mod external_tool;
 mod ps1_shim;
 
-pub use external_tool::{ExternalToolQuery, find_external_tool, is_managed_install};
-pub use ps1_shim::rewrite_cmd_to_powershell;
+pub use external_tool::{
+    ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
+    is_global_package, is_managed_install,
+};
+pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
 
 bitflags! {
     /// File-system operations observed for one path.
@@ -196,11 +199,12 @@ where
     let cwd = cwd.as_ref();
     let (program, prefix_args) = resolve_program(bin_name, envs, cwd)?;
     let args: Vec<OsString> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    // User args can carry tokens or one-time passwords, so log only their count.
     tracing::debug!(
         target: "vp_command::spawn",
         program = %program.as_path().display(),
         prefix_args = ?prefix_args,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn",
     );
@@ -240,7 +244,7 @@ where
     tracing::debug!(
         target: "vp_command::spawn",
         bin_name,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn (fspy)",
     );
@@ -283,6 +287,10 @@ where
             fspy::PathAccess::Write(path) => (path, AccessMode::WRITE),
             fspy::PathAccess::ReadWrite(path) => (path, AccessMode::READ | AccessMode::WRITE),
             fspy::PathAccess::ReadDir(path) => (path, AccessMode::READ_DIR),
+            // fspy records rename destinations and `mkdir` calls for vite-task's
+            // cache. They aren't reads or writes of the path itself, so they stay
+            // out of this map, as before fspy reported them.
+            fspy::PathAccess::RenameTarget(_) | fspy::PathAccess::Mkdir(_) => continue,
         };
         let relative_path = ipc_path
             .strip_path_prefix(cwd, |strip_result| {
@@ -393,8 +401,11 @@ impl Drop for TerminalStateGuard {
         // SAFETY: fd comes from stdin/stdout/stderr and the guard does not outlive the process
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(self.fd) };
 
-        // Best effort: ignore errors during cleanup
-        let _ = tcsetattr(borrowed_fd, SetArg::TCSANOW, &self.original);
+        // Best effort: ignore errors during cleanup. A background job would be stopped by
+        // SIGTTOU, and the shell restored its own modes when it moved this job there.
+        if !vp_shared::is_background_job(self.fd) {
+            let _ = tcsetattr(borrowed_fd, SetArg::TCSANOW, &self.original);
+        }
 
         // SAFETY: restores the signal disposition captured by save().
         if let Some(original_sigint) = self.original_sigint.take() {
@@ -737,5 +748,56 @@ mod tests {
                     .contains("could not resolve the full path of program 'npm-not-exists'")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_guard_leaves_a_background_terminal_alone() {
+        use std::os::fd::AsRawFd;
+
+        use nix::{libc, pty::openpty};
+
+        let pty = openpty(None, None).unwrap();
+        let slave = pty.slave.as_raw_fd();
+
+        // Only a new session can make the pty its controlling terminal, so fork.
+        // SAFETY: the children neither allocate nor take locks before `_exit`.
+        let status = unsafe {
+            let session = libc::fork();
+            assert!(session >= 0, "fork failed");
+            if session == 0 {
+                // A new session on the pty as stdin, whose group is the foreground job.
+                if libc::login_tty(slave) == -1 {
+                    libc::_exit(3);
+                }
+                let job = libc::fork();
+                if job == 0 {
+                    // Another group in the session is a background job.
+                    libc::setpgid(0, 0);
+                    let guard = TerminalStateGuard::save(libc::STDIN_FILENO);
+                    let saved = guard.is_some();
+                    drop(guard);
+                    libc::_exit(i32::from(!saved));
+                }
+                let mut status = 0;
+                libc::waitpid(job, &raw mut status, libc::WUNTRACED);
+                if libc::WIFSTOPPED(status) {
+                    libc::kill(job, libc::SIGKILL);
+                    libc::_exit(2);
+                }
+                libc::_exit(if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 4 });
+            }
+            let mut status = 0;
+            libc::waitpid(session, &raw mut status, 0);
+            status
+        };
+
+        // A session that died from a signal also reports exit status 0.
+        assert!(libc::WIFEXITED(status), "session ended abnormally: {status:#x}");
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "1: guard not saved, 2: stopped by SIGTTOU, 3: no session, 4: job ended abnormally"
+        );
     }
 }

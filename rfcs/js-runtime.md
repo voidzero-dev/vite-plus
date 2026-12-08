@@ -20,7 +20,7 @@ The PackageManager implementation in `vp_pm_cli` successfully handles automatic 
 
 ## Non-Goals (Initial Version)
 
-- ~~Configuration auto-detection (no reading from package.json, .nvmrc, etc.)~~ **Now supported via `.node-version`, `devEngines.runtime`, and `engines.node`**
+- ~~Configuration auto-detection (no reading from package.json, .nvmrc, etc.)~~ **Now supported via `.node-version`, `devEngines.runtime`, `engines.node`, and `.nvmrc`**
 - Managing multiple runtime versions simultaneously
 - Providing a version manager CLI (like nvm/fnm)
 - Supporting custom/unofficial Node.js builds
@@ -104,8 +104,9 @@ pub enum HashVerification {
 
 /// PGP signature verification details for a SHASUMS file.
 pub struct ShasumsSignature {
-    pub url: Str,       // clearsigned SHASUMS256.txt.asc
-    pub required: bool, // mandatory for the official source; best-effort for mirrors
+    pub url: Str,          // clearsigned SHASUMS256.txt.asc
+    pub detached_url: Str, // SHASUMS256.txt.sig, tried when the .asc download fails
+    pub required: bool,    // mandatory for the official source; best-effort for mirrors
 }
 
 /// Information needed to download a runtime
@@ -250,6 +251,7 @@ Cache structure:
 {
   "expires_at": 1706400000,
   "etag": null,
+  "source_fingerprint": "sha256.93357b432f3b010b9e30b7a2533eb52a59314c96240585b6cafe8d386482bc90",
   "versions": [
     {"version": "v25.5.0", "lts": false},
     {"version": "v24.4.0", "lts": "Jod"},
@@ -261,6 +263,7 @@ Cache structure:
 - Default TTL: 1 hour (3600 seconds)
 - Cache is refreshed when expired
 - Falls back to full fetch if cache is corrupted
+- `source_fingerprint` records a SHA-256 hash of the distribution URL that served the index. The URL itself is not stored, because a private mirror URL can carry credentials or an access token. A cache from another mirror, or one without `source_fingerprint`, is fetched again, because each mirror can publish a different set of versions. If that fetch fails, the cached list is still used, so installed runtimes keep resolving offline.
 
 ### Platform Detection
 
@@ -472,7 +475,9 @@ The implementation verifies both authenticity and integrity automatically:
 3. After downloading the archive, verify it against the expected hash
 4. Fail with error if the signature is invalid or the hash doesn't match
 
-Signature verification is mandatory for the official `nodejs.org` source. The
+Signature verification is mandatory for the official `nodejs.org` source. If
+the `.asc` download fails there, the implementation verifies the detached
+`SHASUMS256.txt.sig` over `SHASUMS256.txt` instead. The
 unofficial musl builds and custom mirrors that publish only `SHASUMS256.txt`
 fall back to hash-only verification (`signature: None`, or best-effort when the
 `.asc` is absent).

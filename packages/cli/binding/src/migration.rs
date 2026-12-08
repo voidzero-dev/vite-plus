@@ -2,6 +2,70 @@ use std::path::Path;
 
 use napi::{anyhow, bindgen_prelude::*};
 use napi_derive::napi;
+use vp_migration::ImportRuleConfig;
+
+/// Classify the declaration compiler used by a Vite or standalone tsdown config.
+#[napi(ts_return_type = "'tsgo' | 'standalone' | 'manual' | 'classic' | 'none'")]
+pub fn classify_native_preview_pack_config(
+    source: String,
+    standalone: bool,
+    tsdown_config: Option<String>,
+) -> String {
+    vp_migration::classify_native_preview_pack_config(&source, standalone, tsdown_config.as_deref())
+        .to_owned()
+}
+
+/// Select the classic `tsc` declaration generator where a config selects `tsgo`.
+/// Returns undefined unless every selection changes.
+#[napi]
+pub fn rewrite_native_preview_pack_config_to_tsc(
+    source: String,
+    standalone: bool,
+    tsdown_config: Option<String>,
+) -> Option<String> {
+    vp_migration::rewrite_native_preview_pack_config_to_tsc(
+        &source,
+        standalone,
+        tsdown_config.as_deref(),
+    )
+}
+
+/// JSON for a static lint block; undefined requests normal config resolution.
+#[napi]
+pub fn read_static_lint_config(root: String) -> Result<Option<String>> {
+    let root = vt_path::AbsolutePathBuf::new(root.into())
+        .ok_or_else(|| Error::from_reason("Migration root must be absolute"))?;
+    Ok(match vp_static_config::resolve_static_config(&root).get("lint") {
+        Some(vp_static_config::FieldValue::Json(value)) => Some(value.to_string()),
+        Some(vp_static_config::FieldValue::NonStatic) => None,
+        None => Some("null".to_string()),
+    })
+}
+
+#[napi(object)]
+pub struct RetainedVitestPackage {
+    pub package_dir: String,
+    pub dependencies: Vec<String>,
+}
+
+/// Upstream Vitest and browser imports preserved in files under each manifest.
+#[napi]
+pub fn find_retained_vitest_packages(
+    root: String,
+    import_rule_config: String,
+) -> Result<Vec<RetainedVitestPackage>> {
+    let import_rule =
+        ImportRuleConfig::from_json(&import_rule_config).map_err(anyhow::Error::from)?;
+    let owners = vp_migration::find_retained_vitest_packages(Path::new(&root), &import_rule)
+        .map_err(anyhow::Error::from)?;
+    Ok(owners
+        .into_iter()
+        .map(|(dir, dependencies)| RetainedVitestPackage {
+            package_dir: dir.to_string_lossy().into_owned(),
+            dependencies: dependencies.into_iter().map(str::to_owned).collect(),
+        })
+        .collect())
+}
 
 /// A literal argument with its original JavaScript UTF-16 source range.
 #[napi(object)]
@@ -57,6 +121,31 @@ pub fn analyze_migration_source(filename: String, source: String) -> Result<Stri
 pub fn is_directory_gitignored(root: String, directory: String) -> Result<bool> {
     Ok(vp_migration::is_directory_gitignored(Path::new(&root), Path::new(&directory))
         .map_err(anyhow::Error::from)?)
+}
+
+/// Inherited `.gitignore` rules under `root`, compiled once per traversal.
+#[napi]
+pub struct GitignoreMatcher(vp_migration::GitignoreMatcher);
+
+#[napi]
+impl GitignoreMatcher {
+    #[napi(constructor)]
+    pub fn new(root: String) -> Self {
+        Self(vp_migration::GitignoreMatcher::new(root))
+    }
+
+    /// Return the child directory names of `parent` that inherited `.gitignore` rules keep.
+    #[napi]
+    pub fn unignored_child_directories(
+        &mut self,
+        parent: String,
+        names: Vec<String>,
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .0
+            .unignored_child_directories(Path::new(&parent), names)
+            .map_err(anyhow::Error::from)?)
+    }
 }
 
 /// Rewrite scripts json content using rules from rules_yaml
@@ -126,6 +215,13 @@ pub struct MergeJsonConfigResult {
     pub content: String,
     /// Whether any changes were made
     pub updated: bool,
+}
+
+/// Append a generator to `create.templates` without evaluating other config properties.
+#[napi]
+pub fn append_create_template(source: String, entry_json: String) -> MergeJsonConfigResult {
+    let result = vp_migration::append_create_template(&source, &entry_json);
+    MergeJsonConfigResult { content: result.content, updated: result.updated }
 }
 
 /// Merge JSON configuration file into vite config file
@@ -367,10 +463,16 @@ pub fn rewrite_imports_in_directory(
     root: String,
     preserve_vitest_in_nuxt_packages: Option<bool>,
     oxlint_owner_dirs: Option<Vec<String>>,
+    import_rule_config: Option<String>,
 ) -> Result<BatchRewriteResult> {
+    let import_rule = match import_rule_config.as_deref() {
+        Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
+        None => ImportRuleConfig::default(),
+    };
     let result = vp_migration::rewrite_imports_in_directory_with_options(
         Path::new(&root),
         vp_migration::RewriteImportsOptions {
+            import_rule,
             preserve_vitest_in_nuxt_packages: preserve_vitest_in_nuxt_packages.unwrap_or(false),
             oxlint_owner_dirs: oxlint_owner_dirs
                 .unwrap_or_default()

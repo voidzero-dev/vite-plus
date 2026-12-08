@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import url from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
@@ -8,12 +7,8 @@ import cliPkgJson from '../../cli/package.json' with { type: 'json' };
 import { rewriteRolldownBindingRequires } from '../build-support/rewrite-rolldown-binding.ts';
 import corePkgJson from '../package.json' with { type: 'json' };
 
-const fixturePath = path.join(
-  path.dirname(url.fileURLToPath(import.meta.url)),
-  'fixtures',
-  'rolldown-binding-loader.txt',
-);
-const loaderFixture = fs.readFileSync(fixturePath, 'utf-8');
+const fixturePath = path.join(import.meta.dirname, 'fixtures', 'rolldown-binding-loader.txt');
+const loaderFixture = fs.readFileSync(fixturePath, 'utf8');
 
 const PACKAGE_NAME = '@voidzero-dev/vite-plus';
 
@@ -113,6 +108,22 @@ describe('rewriteRolldownBindingRequires', () => {
     expect(rewritten.source).toContain('expected 9.9.9 but got');
     expect(rewritten.specifierRewrites).toBe(2);
     expect(rewritten.guardRewrites).toBe(1);
+  });
+
+  it("handles Rolldown 1.3.4's lazy __require() calls", () => {
+    // Rolldown 1.3.4 builds its loader with a lazy `(__require())` helper.
+    const lazyFixture = loaderFixture.replaceAll('__require(', '(/* @__PURE__ */ __require())(');
+    const lazy = rewriteRolldownBindingRequires(lazyFixture, {
+      packageName: PACKAGE_NAME,
+      platformSuffixes,
+      version: VERSION,
+    });
+    expect(lazy.specifierRewrites).toBe(result.specifierRewrites);
+    expect(lazy.guardRewrites).toBe(result.guardRewrites);
+    expect(lazy.source).toContain(
+      '(/* @__PURE__ */ __require())("@voidzero-dev/vite-plus-darwin-arm64/package.json").version',
+    );
+    expect(lazy.source.match(/bindingPackageVersion !== "9\.9\.9"/g)).toHaveLength(3);
   });
 
   it('is stable when applied twice', () => {

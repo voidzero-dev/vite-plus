@@ -1,37 +1,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import spawn from 'cross-spawn';
+import { coerce } from 'verkit';
 
-import {
-  type LiteralCommandToken,
-  parseConfigArgs,
-  parseLiteralCommands,
-  rewriteScripts,
-} from '../../../binding/index.js';
+import type { LiteralCommandToken } from '../../../binding/index.js';
+import { parseConfigArgs, parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
 import {
   findUnsafeHookInstallPath,
   HOOK_STUB_SCRIPT,
   hookScript,
   SUPPORTED_GIT_HOOK_NAMES,
 } from '../../config/hooks.ts';
-import type { PackageManager, WorkspacePackage } from '../../types/index.ts';
+import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import { getVpCommand } from '../../utils/command.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import { findGitRoot } from '../../utils/git.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
-  readRulesYaml,
   removeLintStagedFromPackageJson,
+  scriptRulesYamlForPackage,
 } from '../migrator.ts';
-import { type MigrationReport } from '../report.ts';
+import type { MigrationReport } from '../report.ts';
+import type { DependencyBag } from './shared.ts';
+import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   LINT_STAGED_ALL_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  removeReplacedDevDependency,
   SHELL_STATE_COMMANDS,
   warnMigration,
 } from './shared.ts';
@@ -40,18 +42,9 @@ const OTHER_HOOK_TOOLS = ['simple-git-hooks', 'lefthook', 'yorkie'] as const;
 const SUPPORTED_GIT_HOOK_NAME_SET = new Set<string>(SUPPORTED_GIT_HOOK_NAMES);
 
 function removeReplacedStagedPackage(packageJsonPath: string): void {
-  editJsonFile<{
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-  }>(packageJsonPath, (pkg) => {
-    if (pkg.devDependencies?.['lint-staged']) {
-      delete pkg.devDependencies['lint-staged'];
-    }
-    if (pkg.dependencies?.['lint-staged']) {
-      delete pkg.dependencies['lint-staged'];
-    }
-    return pkg;
-  });
+  editJsonFile<DependencyBag>(packageJsonPath, (pkg) =>
+    removeReplacedDevDependency(pkg, 'lint-staged') ? pkg : undefined,
+  );
 }
 
 export function detectLegacyGitHooksMigrationCandidate(projectPath: string): boolean {
@@ -102,7 +95,7 @@ export function hasExistingViteHooksPolicy(projectPath: string): boolean {
 /**
  * List the supported hook files present in `.vite-hooks/`, in canonical order.
  */
-export function listExistingViteHookNames(projectPath: string): string[] {
+export function listExistingViteHookNames(projectPath: string): Array<string> {
   const hooksDir = path.join(projectPath, '.vite-hooks');
   return SUPPORTED_GIT_HOOK_NAMES.filter((hookName) =>
     fs.lstatSync(path.join(hooksDir, hookName), { throwIfNoEntry: false })?.isFile(),
@@ -160,28 +153,30 @@ function hasVpConfigLifecycleScript(scripts: Record<string, string> | undefined)
 }
 
 interface VpConfigHookCommand {
-  args: LiteralCommandToken[];
+  args: Array<LiteralCommandToken>;
   hooksEnabled: boolean;
 }
 
 /** Only recognize literal invocations in the project directory. Text passed
  * to echo, node, or another command must not count as a dispatcher refresh. */
-function vpConfigHookCommands(script: string | undefined): VpConfigHookCommand[] {
+function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCommand> {
   if (!script) {
     return [];
   }
   let commands = parseLiteralCommands(script, true);
   // Preserve a leading refresh even when later commands need shell evaluation.
-  // installGitHooks prepends this form when it cannot rewrite an existing script.
+  // installGitHooks prepends this form, with `|| true` for Yarn 2+ postinstall,
+  // when it cannot rewrite an existing script.
   const separator = script.indexOf('&&');
   if (!commands && separator !== -1) {
-    const first = parseLiteralCommands(script.slice(0, separator), false)?.[0];
+    const head = script.slice(0, separator).replace(/\s*\|\|\s*true\s*$/, '');
+    const first = parseLiteralCommands(head, false)?.[0];
     commands = first?.length ? [first] : null;
   }
   if (!commands) {
     return [];
   }
-  const result: VpConfigHookCommand[] = [];
+  const result: Array<VpConfigHookCommand> = [];
   for (const tokens of commands) {
     const values = tokens.map(({ value }) => value);
     if (/^[A-Za-z_]\w*=/.test(values[0] ?? '')) {
@@ -243,7 +238,7 @@ function findNonRegularViteHookPath(projectPath: string): string | null {
 
 function findWorkspacePackageHookPolicy(
   workspaceRoot: string,
-  packages: readonly WorkspacePackage[],
+  packages: ReadonlyArray<WorkspacePackage>,
 ): string | null {
   for (const pkg of packages) {
     const packagePath = path.join(workspaceRoot, pkg.path);
@@ -256,8 +251,8 @@ function findWorkspacePackageHookPolicy(
     if (hasHuskySetup(packagePath, pkgContent)) {
       return `Detected Husky in workspace package "${pkg.path}" — leaving its hooks, configuration, and dependencies unchanged.`;
     }
-    const deps = pkgContent.devDependencies as Record<string, string> | undefined;
-    const prodDeps = pkgContent.dependencies as Record<string, string> | undefined;
+    const deps = isObjectValue(pkgContent.devDependencies) ? pkgContent.devDependencies : undefined;
+    const prodDeps = isObjectValue(pkgContent.dependencies) ? pkgContent.dependencies : undefined;
     for (const tool of OTHER_HOOK_TOOLS) {
       if (deps?.[tool] || prodDeps?.[tool] || pkgContent[tool]) {
         return `Detected ${tool} in workspace package "${pkg.path}" — leaving the existing hook setup unchanged.`;
@@ -303,7 +298,7 @@ function normalizeGitHooksPath(hooksPath: string): string {
 export function preflightGitHooksSetup(
   projectPath: string,
   _packageManager?: PackageManager,
-  packages: readonly WorkspacePackage[] = [],
+  packages: ReadonlyArray<WorkspacePackage> = [],
 ): string | null {
   const gitRoot = findGitRoot(projectPath);
   if (gitRoot && path.resolve(projectPath) !== path.resolve(gitRoot)) {
@@ -314,8 +309,8 @@ export function preflightGitHooksSetup(
     return null; // silently skip
   }
   const pkgContent = readJsonFile(packageJsonPath);
-  const deps = pkgContent.devDependencies as Record<string, string> | undefined;
-  const prodDeps = pkgContent.dependencies as Record<string, string> | undefined;
+  const deps = isObjectValue(pkgContent.devDependencies) ? pkgContent.devDependencies : undefined;
+  const prodDeps = isObjectValue(pkgContent.dependencies) ? pkgContent.dependencies : undefined;
   const configuredHooksPath = gitRoot ? getConfiguredHooksPath(projectPath) : '';
   const normalizedHooksPath = normalizeGitHooksPath(configuredHooksPath);
   if (
@@ -366,7 +361,7 @@ export function shouldSkipStagedMigrationForHooks(
   projectPath: string,
   shouldSetupHooks: boolean,
   packageManager?: PackageManager,
-  packages: readonly WorkspacePackage[] = [],
+  packages: ReadonlyArray<WorkspacePackage> = [],
 ): boolean {
   return (
     !shouldSetupHooks ||
@@ -384,10 +379,10 @@ export function installGitHooks(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
-  packageManager?: PackageManager,
-  packages: readonly WorkspacePackage[] = [],
+  manager?: Pick<WorkspaceInfo, 'packageManager' | 'packageManagerVersion'>,
+  packages: ReadonlyArray<WorkspacePackage> = [],
 ): boolean {
-  const reason = preflightGitHooksSetup(projectPath, packageManager, packages);
+  const reason = preflightGitHooksSetup(projectPath, manager?.packageManager, packages);
   if (reason) {
     warnMigration(reason, report);
     return false;
@@ -404,6 +399,7 @@ export function installGitHooks(
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
   editJsonFile<{
+    private?: boolean;
     scripts?: Record<string, string>;
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
@@ -413,12 +409,20 @@ export function installGitHooks(
       pkg.scripts = {};
     }
     if (!hasVpConfigLifecycleScript(pkg.scripts)) {
-      const prepare = pkg.scripts.prepare;
-      if (prepare) {
-        pkg.scripts.prepare = enableVpConfigHooks(prepare) ?? `vp config && ${prepare}`;
-      } else {
-        pkg.scripts.prepare = 'vp config';
-      }
+      // Yarn 2+ does not run prepare on install. Consumers can run a published
+      // package's postinstall, so only private packages get it. Production
+      // installs run postinstall without vite-plus, so a missing vp must not fail.
+      const lifecycle =
+        pkg.private === true &&
+        manager?.packageManager === PackageManager.yarn &&
+        (coerce(manager.packageManagerVersion)?.major ?? 0) >= 2
+          ? 'postinstall'
+          : 'prepare';
+      const command = lifecycle === 'postinstall' ? 'vp config || true' : 'vp config';
+      const script = pkg.scripts[lifecycle];
+      pkg.scripts[lifecycle] = script
+        ? (enableVpConfigHooks(script) ?? `${command} && ${script}`)
+        : command;
     }
 
     return pkg;
@@ -429,14 +433,15 @@ export function installGitHooks(
   const hasStandaloneConfig = hasStandaloneLintStagedConfig(projectPath);
   if (!hasExistingHookPolicy && !stagedMerged && !hasStandaloneConfig) {
     // Use lint-staged config from package.json if available, otherwise use default
-    const pkgData = readJsonFile(packageJsonPath) as {
-      'lint-staged'?: Record<string, string | string[]>;
+    const pkgData = readJsonFile(packageJsonPath) as DependencyBag & {
+      'lint-staged'?: Record<string, string | Array<string>>;
     };
     const stagedConfig = pkgData?.['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
-    const updated = rewriteScripts(JSON.stringify(stagedConfig), readRulesYaml());
-    const finalConfig: Record<string, string | string[]> = updated
-      ? JSON.parse(updated)
-      : stagedConfig;
+    // Keep the commands of tools the package still declares at runtime, as in its scripts.
+    const updated = rewriteScriptMap(stagedConfig, (serialized) =>
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkgData ?? {})),
+    );
+    const finalConfig = updated ?? stagedConfig;
     stagedMerged = mergeStagedConfigToViteConfig(projectPath, finalConfig, silent, report);
   }
 
@@ -484,7 +489,7 @@ export function installGitHooks(
       report.gitHooksConfigured = true;
     }
     if (!silent) {
-      prompts.log.success('✔ Git hooks configured');
+      promptLog.success('✔ Git hooks configured');
     }
     return true;
   }
@@ -517,7 +522,7 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
   return false;
 }
 
-const DEFAULT_STAGED_CONFIG: Record<string, string> = { '*': 'vp check --fix' };
+const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
   const huskyDir = path.join(projectPath, dir);

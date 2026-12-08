@@ -8,7 +8,7 @@
  * loader, where the hooks decide each file's module format.
  */
 
-import * as NodeModule from 'node:module';
+import NodeModule from 'node:module';
 
 import { canRegisterSyncHooks, createRelay, loadOxcNode, threadWatchSink } from './script-hooks.ts';
 
@@ -17,12 +17,22 @@ import { canRegisterSyncHooks, createRelay, loadOxcNode, threadWatchSink } from 
 const { register } = NodeModule as Partial<typeof NodeModule>;
 
 if (!canRegisterSyncHooks(process.versions.node)) {
+  const oxcNode = loadOxcNode();
   // The hooks thread has no IPC channel, so under watch mode its reports come back
   // through this port, and this thread passes them on.
   const watch = threadWatchSink();
-  const watchPort = watch ? createRelay(watch, loadOxcNode().takeWatchDependencies) : undefined;
-  register!(new URL('./script-esm-hooks.js', import.meta.url), {
-    data: { watchPort },
+  const watchPort = watch ? createRelay(watch, oxcNode.takeWatchDependencies) : undefined;
+  // The native loader context is thread-local. Freeze both choices here so ESM
+  // uses the same tsconfig and dependency policy as the CommonJS preload.
+  if (!register) {
+    throw new Error('This Node.js version does not support module.register().');
+  }
+  register(new URL('./script-esm-hooks.js', import.meta.url), {
+    data: {
+      tsconfig: oxcNode.freezeTsconfig(process.cwd()),
+      transformDeps: oxcNode.freezeTransformDeps(),
+      watchPort,
+    },
     transferList: watchPort ? [watchPort] : [],
   });
 }

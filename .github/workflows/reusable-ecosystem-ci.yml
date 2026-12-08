@@ -22,6 +22,9 @@ defaults:
   run:
     shell: bash
 
+env:
+  VP_NODE_DIST_MIRROR: ${{ vars.VP_NODE_DIST_MIRROR || 'https://nodejs.org/dist' }}
+
 jobs:
   build:
     name: Build vite-plus packages (${{ inputs.build-runner || inputs.runner }})
@@ -65,6 +68,15 @@ jobs:
         with:
           name: windows-cli-binaries
 
+      # Stamp the local core version (release counter 999, for example
+      # 8.3.5999) before the build, so the CLI build, its toolchain manifest,
+      # and the packed `vite` alias all read it from packages/core/package.json
+      # (rfcs/core-version-alignment.md). The native build cache key does not
+      # include that file. The local version still encodes the bundled Vite,
+      # so peer checks run as they do for a release.
+      - name: Set local core version
+        run: (cd packages/core && npm pkg set version="$(node ../tools/src/core-version.ts local)")
+
       - name: Build with upstream
         uses: ./.github/actions/build-upstream
         with:
@@ -82,11 +94,11 @@ jobs:
           # and installs them like a real release, with every package manager
           # (including bun) resolving the standard
           # `vite -> npm:@voidzero-dev/vite-plus-core@<version>` alias. Pin
-          # both packages to 0.0.0 so a correctly installed local build is
+          # the CLI to 0.0.0 (core already has its local version, see "Set
+          # local core version") so a correctly installed local build is
           # always distinguishable from any published version
           # (verify-install.ts asserts it), even on a release commit that
           # leaves packages/{core,cli} at a published version.
-          (cd packages/core && npm pkg set version=0.0.0)
           (cd packages/cli && npm pkg set version=0.0.0)
           cd packages/core && pnpm pack --pack-destination ../../tmp/tgz && cd ../..
           cd packages/cli && pnpm pack --pack-destination ../../tmp/tgz && cd ../..
@@ -111,6 +123,10 @@ jobs:
       # Avoid Windows dynamic port reservations around the default 63315.
       # https://github.com/vitest-dev/vitest/issues/9035
       ECOSYSTEM_VITEST_PORT: '7357'
+      # Without a project pin, vp runs project commands on the latest LTS.
+      # `node-version` only selects the bootstrap Node.js for actions/setup-node.
+      # vp ignores an empty value.
+      VP_NODE_VERSION: ${{ matrix.project.vp-node-version || '' }}
     permissions:
       contents: read
       packages: read
@@ -216,7 +232,7 @@ jobs:
               vp run build
               vp run lint
               vp run test:run
-              npx tsc --noEmit
+              vp exec tsc --noEmit
           - name: decoders
             node-version: 24
             command: |
@@ -248,17 +264,15 @@ jobs:
               vp test
           - name: vinext
             node-version: 24
+            vp-node-version: 24.22.1
             # The full vinext suite (~7000 tests) outgrew a 15-minute budget
             # on 4-core runners, so run one shard of the unit project here;
             # the rest of the suite is covered by vinext's own CI.
             timeout: 20
             command: |
-              # vp migrate's auto-install passes --ignore-scripts on pnpm v11
-              # (vinext pins pnpm 11), which skips vinext's approved
-              # better-sqlite3 build, and the follow-up `vp install` never
-              # re-runs it. Rebuild it so the better-auth fixture works.
-              vp rebuild -- -r better-sqlite3
-              vp run build
+              # Migration skips postinstall on pnpm 11. Run it to build vinext
+              # and generate the workspace types for the check below.
+              vp run postinstall
               vp check --fix
               vp run check
               vp test run --project unit --shard=1/3
@@ -340,6 +354,8 @@ jobs:
               vp run verify
           - name: varlet
             node-version: 22
+            # Installing libvips-dev from a slow Ubuntu mirror can take over 10 minutes.
+            timeout: 20
             command: |
               node scripts/bootstrap.mjs
               # Report-only: oxlint 1.68.0 surfaces ts1038 ("A 'declare' modifier
@@ -372,11 +388,15 @@ jobs:
               vp test run --project browser --browser.name=chrome --api.port="$ECOSYSTEM_VITEST_PORT"
           - name: sqlocal
             node-version: 24
+            # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
+            vp-node-version: 24.22.1
             command: |
               # OPFS setup can exceed the upstream 1-second hook timeout on CI.
               vp test run --browser.name=chrome --hookTimeout=5000 --api.port="$ECOSYSTEM_VITEST_PORT"
           - name: brazilian-utils
             node-version: 24
+            # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
+            vp-node-version: 24.22.1
             command: |
               vp test run --browser.enabled --browser.name=chrome --browser.headless --api.port="$ECOSYSTEM_VITEST_PORT"
           - name: solid-vite-plugin
@@ -470,6 +490,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes libx11-dev libxkbfile-dev
 
+      - name: Install Varlet's libvips development files
+        if: matrix.project.name == 'varlet'
+        # sharp 0.31.1 builds against system libvips, avoiding GitHub release downloads.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libvips-dev
+
       - name: Install vp CLI
         run: |
           # Place vp binary where install-global-cli.ts expects it (target/release/)
@@ -507,7 +534,7 @@ jobs:
       - name: Install Playwright chromium
         if: steps.pw.outputs.needs == 'true'
         working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}
-        run: npx playwright install chromium
+        run: vp exec playwright install chromium
 
       - name: Run vite-plus commands in ${{ matrix.project.name }}
         working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}

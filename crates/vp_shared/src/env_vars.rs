@@ -11,6 +11,20 @@
 //! excluded — they're well-known and benefit less from constant definitions.
 //! The `XDG_*_HOME` base-directory variables are the exception: they
 //! participate in `VpDirs` path resolution, so they get constants too.
+//!
+//! # Adding a new variable
+//!
+//! `vp run` hides `VP_*` variables from cached tasks unless they are listed in
+//! `vp_untracked_env_vars()` in `packages/cli/binding/src/cli/mod.rs`. When
+//! you add a variable here, decide whether it belongs in that list:
+//!
+//! - **Add it** if a `vp`/`vpx` process spawned inside a task needs the same
+//!   value to behave consistently, such as runtime or layout configuration
+//!   (`VP_HOME`, `VP_NODE_VERSION`). Listed variables are passed through
+//!   without affecting the cache key.
+//! - **Leave it out** if it carries secrets, controls the task runner itself
+//!   (`VP_REMOTE_CACHE*`, `VP_RUN*`), or is a one-shot handoff marker meant only
+//!   for the next process (`VP_RAW_SUBCOMMAND`, `VP_DUMP_DIRS`).
 
 // ── Config: read once at startup via EnvConfig ──────────────────────────
 
@@ -78,20 +92,24 @@ pub const NPM_CONFIG_REGISTRY_UPPER: &str = "NPM_CONFIG_REGISTRY";
 /// Node.js distribution mirror URL for downloads.
 pub const VP_NODE_DIST_MIRROR: &str = "VP_NODE_DIST_MIRROR";
 
-/// Skip PGP signature verification of `SHASUMS256.txt` when set (escape hatch).
+/// Skip PGP signature verification of `SHASUMS256.txt` when non-empty (escape hatch).
 /// The SHA-256 checksum is still verified.
 pub const VP_NODE_SKIP_SIGNATURE_VERIFY: &str = "VP_NODE_SKIP_SIGNATURE_VERIFY";
 
 /// Override Node.js version (takes highest priority in version resolution).
 pub const VP_NODE_VERSION: &str = "VP_NODE_VERSION";
 
-/// Opt-in Node.js selector for first-start installation; defaults to LTS when unset.
+/// Opt-in Node.js selector for first-start installation.
+/// Defaults to the pinned Node.js release when unset.
 pub const VP_SETUP_NODE_VERSION: &str = "VP_SETUP_NODE_VERSION";
 /// File used to return the exact project Node.js version to a CI installer.
 pub const VP_SETUP_NODE_VERSION_FILE: &str = "VP_SETUP_NODE_VERSION_FILE";
 
 /// Resolve global CLI dependencies without the installation lockfile when set to `1`.
 pub const VP_SETUP_SKIP_INSTALL_LOCKFILE: &str = "VP_SETUP_SKIP_INSTALL_LOCKFILE";
+
+/// Load the Vite config through Vite instead of reading it statically when set to `1`.
+pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
 
 /// Override package manager and version for vp commands (for example, `pnpm@10.18.0`).
 /// Direct package-manager shims use their own version overrides instead.
@@ -127,6 +145,11 @@ pub const VP_YARN_MANAGER: &str = "VP_YARN_MANAGER";
 
 /// Bun management preference; takes precedence over `VP_PM_MANAGER`.
 pub const VP_BUN_MANAGER: &str = "VP_BUN_MANAGER";
+
+/// `1` (exactly) stops Vite+ from managing Node.js and every package manager:
+/// at run time it neither downloads nor uses a managed installation,
+/// regardless of `config.json` and the `VP_*_MANAGER` variables.
+pub const VP_ENV_FORBIDDEN: &str = "VP_ENV_FORBIDDEN";
 
 /// Enable debug output for shim dispatch.
 pub const VP_DEBUG_SHIM: &str = "VP_DEBUG_SHIM";
@@ -184,24 +207,44 @@ pub const VP_EMIT_MILESTONES: &str = "VP_EMIT_MILESTONES";
 /// before forwarding to the actual tool.
 pub const VP_SHIM_WRAPPER: &str = "VP_SHIM_WRAPPER";
 
+/// Vite Task sets this on the tasks that it spawns (`vt::MARKER_ENV_NAME`).
+pub const VP_RUN: &str = "VP_RUN";
+
 /// The subcommand as the user wrote it, passed from the global CLI to the local
 /// one.
 ///
 /// A command runs under its canonical name (`vp format` runs `fmt`), which loses
-/// the spelling. This carries the original alongside it.
+/// the spelling. This carries the original alongside it. An empty value means
+/// that the global CLI already printed the note about a script with the same
+/// name.
 pub const VP_RAW_SUBCOMMAND: &str = "VP_RAW_SUBCOMMAND";
 
-/// Set (to `1`) when the global CLI delegates a command that used `-C`.
+/// Set (to `1`) when `-C` or the global CLI's app target selection fixed the
+/// working directory before the global CLI delegates a command.
 ///
-/// The local CLI uses this marker to keep the explicit target after the global
-/// CLI changes the child process directory and removes `-C` from its arguments.
+/// The local CLI uses this marker to skip its own app target selection after
+/// the global CLI changes the child process directory and removes `-C` from
+/// its arguments.
 pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.
 pub const VP_CLI_BIN: &str = "VP_CLI_BIN";
 
+/// Path to the external `vp` binary that ran the installation it set up, as
+/// `VP_CLI_BIN` names. A `vp run` task that finds this binary on `PATH` runs
+/// the global CLI.
+pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
+
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
+
+/// Advertises that the process tree is running under Vite+ (value: `vp/<version>`).
+///
+/// Each global or local `vp`, `vpr`, or `vpx` invocation sets its own version.
+/// Ordinary tool shims preserve an inherited value without creating one.
+/// Tools we invoke (e.g. `vp dlx create-vite`) use this instead of
+/// `npm_config_user_agent`, which the underlying package manager overwrites.
+pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 
 // ── HTTP client configuration ───────────────────────────────────────────
 

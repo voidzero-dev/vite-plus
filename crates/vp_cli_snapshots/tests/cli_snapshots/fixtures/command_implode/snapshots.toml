@@ -2,6 +2,7 @@
 name = "implode_confirmation"
 vp = "global"
 seed-runtime = false
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
 steps = [
   { argv = ["vp", "implode"], comment = "The old confirmation word leaves the installation intact", interactions = [
     { expect-milestone = "text:implode:ready" },
@@ -24,4 +25,118 @@ steps = [
     { write-line = "boom" },
   ] },
   ["vpt", "stat-file", "$VP_HOME", "--assert", "missing"],
+]
+
+[[case]]
+name = "implode_unowned_directory"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+env = { VP_SKIP_DEPS_INSTALL = "1", VP_VERSION = "0.0.0-test", VP_NODE_MANAGER = "no", VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "mkdir", "external"], snapshot = false },
+  { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "external/vp"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
+  { argv = ["vpt", "write-file", "$HOME/Documents/personal.txt", "keep my documents\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$HOME/.bashrc", "# personal config\n# Vite+ bin\n. \"$HOME/Documents/env\"\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], envs = [["VP_HOME", "${HOME}/Documents"]], comment = "An unrelated override fails before touching files or profiles", continue-on-failure = true },
+  ["vpt", "print-file", "$HOME/.bashrc"],
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${HOME}/Documents"]], comment = "Setup succeeds without claiming a nonempty personal directory", snapshot = false },
+  ["vpt", "stat-file", "$HOME/Documents/current/bin/.vp-setup-complete", "--assert", "file"],
+  { argv = ["vp", "implode", "--yes"], envs = [["VP_HOME", "${HOME}/Documents"]], comment = "Only the newly owned cache is removed; the unmarked parent is preserved" },
+  ["vpt", "stat-file", "$HOME/Documents/cache", "--assert", "missing"],
+  ["vpt", "stat-file", "$HOME/Documents/.vp-owned", "--assert", "missing"],
+  ["vpt", "print-file", "$HOME/Documents/personal.txt"],
+  ["vpt", "print-file", "$HOME/.bashrc"],
+]
+
+[[case]]
+name = "implode_nested_unowned_cache"
+vp = "global"
+seed-runtime = false
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "rm", "$VP_HOME/cache/.vp-owned"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/cache/personal.txt", "keep\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], comment = "A marked ancestor cannot authorize removal of an unmarked category", snapshot = false },
+  ["vpt", "stat-file", "$VP_HOME", "--assert", "dir"],
+  ["vpt", "print-file", "$VP_HOME/cache/personal.txt"],
+  ["vpt", "stat-file", "$VP_HOME/bin", "--assert", "dir"],
+]
+
+[[case]]
+name = "implode_symlink_parent_override"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [["node", "unsafe-root.mjs"]]
+
+[[case]]
+name = "implode_legacy_upgrade"
+vp = "global"
+steps = [["node", "legacy-upgrade.mjs"]]
+
+[[case]]
+name = "implode_legacy_upgrade_split"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [["node", "legacy-upgrade.mjs", "--split"]]
+
+[[case]]
+name = "implode_interactive_branch_bash"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["bash"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.bashrc", "if [[ $- == *i* ]]; then\n  export EDITOR=vim\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.bashrc"],
+  { argv = ["bash", "--norc", "-i", "-c", ". \"$HOME/.bashrc\"; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_interactive_branch_zsh"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["zsh"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.zshrc", "if [[ -o interactive ]]; then\n  export EDITOR=vim\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.zshrc"],
+  { argv = ["zsh", "-f", "-i", "-c", ". \"$HOME/.zshrc\"; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_interactive_branch_fish"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["fish"]
+comment = "Cleanup removes the source line from an interactive branch and keeps the other command in it."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.config/fish/config.fish", "if status is-interactive\n  set -gx EDITOR vim\n  source \"$HOME/.vite-plus/env.fish\"\nend\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.config/fish/config.fish"],
+  { argv = ["fish", "--no-config", "-i", "-c", "source ~/.config/fish/config.fish; echo EDITOR=$EDITOR"], comment = "An interactive shell without system startup files loads the profile without errors and sets EDITOR" },
+]
+
+[[case]]
+name = "implode_zsh_empty_interactive_branch"
+vp = "global"
+seed-runtime = false
+skip-platforms = ["windows"]
+requires = ["zsh"]
+comment = "Zsh accepts an empty branch, so cleanup removes the only source line of an interactive branch."
+env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.zshenv", "if [[ -o interactive ]]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n"], snapshot = false },
+  { argv = ["vp", "implode", "--yes"], snapshot = false },
+  ["vpt", "print-file", "$HOME/.zshenv"],
+  { argv = ["zsh", "-f", "-i", "-c", ". \"$HOME/.zshenv\"; print ok"], comment = "An interactive shell without system startup files loads the profile without errors" },
 ]

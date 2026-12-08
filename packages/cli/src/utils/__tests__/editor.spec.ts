@@ -1,20 +1,28 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// oxlint-disable-next-line import/no-namespace -- The spies replace individual exports on the prompt module.
 import * as prompts from '@voidzero-dev/vite-plus-prompts';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { getVpDirs } from '../../../binding/index.js';
 import {
   detectExistingEditors,
   selectEditor,
   selectEditors,
   writeEditorConfigs,
-} from '../editor.js';
+} from '../editor.ts';
+import { isJsonObject } from '../json-value.ts';
+import { readJsonFile } from '../json.ts';
 
-const tempDirs: string[] = [];
+function asSettings(value: unknown) {
+  assert(isJsonObject(value));
+  return value;
+}
+
+const tempDirs: Array<string> = [];
 
 function createTempDir() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-editor-config-'));
@@ -36,7 +44,7 @@ describe('selectEditors', () => {
     await expect(
       selectEditors({
         interactive: true,
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['vscode', 'zed']);
 
@@ -67,7 +75,7 @@ describe('selectEditors', () => {
     await expect(
       selectEditors({
         interactive: true,
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toBeUndefined();
   });
@@ -77,7 +85,7 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'zed',
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['zed']);
   });
@@ -89,7 +97,7 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'intellij',
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['jetbrains']);
 
@@ -107,7 +115,7 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'webstorm',
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['jetbrains']);
 
@@ -123,7 +131,7 @@ describe('selectEditors', () => {
 
     await selectEditors({
       interactive: true,
-      onCancel: vi.fn(),
+      onCancel: vi.fn<() => void>(),
     });
 
     expect(multiselectSpy).toHaveBeenCalledWith(
@@ -145,7 +153,7 @@ describe('selectEditor', () => {
       selectEditor({
         interactive: false,
         editor: 'intellij',
-        onCancel: vi.fn(),
+        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toBe('jetbrains');
 
@@ -192,9 +200,7 @@ describe('writeEditorConfigs', () => {
       silent: true,
     });
 
-    const settings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
+    const settings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'));
 
     expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
     expect(settings['oxc.disableNestedConfig']).toBe(true);
@@ -206,25 +212,6 @@ describe('writeEditorConfigs', () => {
     }
   });
 
-  it('includes additionalSettings in vscode settings.json when provided', async () => {
-    const projectRoot = createTempDir();
-
-    await writeEditorConfigs({
-      projectRoot,
-      editorId: 'vscode',
-      interactive: false,
-      silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
-    });
-
-    const settings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
-
-    expect(settings['npm.scriptRunner']).toBe('vp');
-    expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
-  });
-
   it('merges existing vscode JSONC settings (comments, trailing commas)', async () => {
     const projectRoot = createTempDir();
 
@@ -234,6 +221,7 @@ describe('writeEditorConfigs', () => {
       path.join(vscodeDir, 'settings.json'),
       `{
   // JSONC comment
+  "npm.scriptRunner": "pnpm",
   "editor.formatOnSave": false,
   "[typescript]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
@@ -252,7 +240,6 @@ describe('writeEditorConfigs', () => {
       editorId: 'vscode',
       interactive: false,
       silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
     });
 
     const resultText = fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8');
@@ -261,9 +248,10 @@ describe('writeEditorConfigs', () => {
     expect(resultText).toContain('// JSONC comment');
     expect(resultText).toContain('// preserve existing key');
 
-    const settings = parseJsonc(resultText) as Record<string, unknown>;
+    const settings = asSettings(parseJsonc(resultText));
 
     // Existing key is preserved (merge never overwrites)
+    expect(settings['npm.scriptRunner']).toBe('pnpm');
     expect(settings['editor.formatOnSave']).toBe(false);
     expect(settings['[typescript]']).toEqual({
       'editor.defaultFormatter': 'esbenp.prettier-vscode',
@@ -273,12 +261,11 @@ describe('writeEditorConfigs', () => {
     expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
     expect(settings['oxc.disableNestedConfig']).toBe(true);
     expect(settings['oxc.fmt.disableNestedConfig']).toBe(true);
-    expect(settings['npm.scriptRunner']).toBe('vp');
     for (const lang of ['[javascript]', '[javascriptreact]', '[typescriptreact]']) {
       expect(settings[lang]).toEqual({ 'editor.defaultFormatter': 'oxc.oxc-vscode' });
     }
 
-    const codeActions = settings['editor.codeActionsOnSave'] as Record<string, unknown>;
+    const codeActions = asSettings(settings['editor.codeActionsOnSave']);
     expect(codeActions['source.organizeImports']).toBe('explicit');
     expect(codeActions['source.fixAll.oxc']).toBe('explicit');
   });
@@ -309,7 +296,7 @@ describe('writeEditorConfigs', () => {
 
     expect(resultText).toContain("// Use the project's typescript version");
 
-    const settings = parseJsonc(resultText) as Record<string, unknown>;
+    const settings = asSettings(parseJsonc(resultText));
     expect(settings['typescript.tsdk']).toBe('node_modules/typescript/lib');
     expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
   });
@@ -342,8 +329,8 @@ describe('writeEditorConfigs', () => {
 
     expect(resultText).toContain('// keep my organize imports');
 
-    const settings = parseJsonc(resultText) as Record<string, unknown>;
-    const codeActions = settings['editor.codeActionsOnSave'] as Record<string, unknown>;
+    const settings = asSettings(parseJsonc(resultText));
+    const codeActions = asSettings(settings['editor.codeActionsOnSave']);
     expect(codeActions['source.organizeImports']).toBe('explicit');
     expect(codeActions['source.fixAll.oxc']).toBe('explicit');
   });
@@ -372,9 +359,7 @@ describe('writeEditorConfigs', () => {
       silent: true,
     });
 
-    const settings = parseJsonc(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
+    const settings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'), true);
 
     expect(settings['editor.formatOnSave']).toBe(false);
     expect(settings['[typescript]']).toEqual({
@@ -405,12 +390,10 @@ describe('writeEditorConfigs', () => {
       silent: true,
     });
 
-    const settings = parseJsonc(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
+    const settings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'), true);
 
     expect(settings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
-    const codeActions = settings['editor.codeActionsOnSave'] as Record<string, unknown>;
+    const codeActions = asSettings(settings['editor.codeActionsOnSave']);
     expect(codeActions['source.organizeImports']).toBe('explicit');
     expect(codeActions['source.fixAll.oxc']).toBe('explicit');
   });
@@ -446,7 +429,8 @@ describe('writeEditorConfigs', () => {
 
     expect(resultText).toContain('// keep my favorite extension');
 
-    const extensions = parseJsonc(resultText) as { recommendations: string[] };
+    const extensions = asSettings(parseJsonc(resultText));
+    assert(Array.isArray(extensions.recommendations));
     expect(extensions.recommendations).toContain('dbaeumer.vscode-eslint');
     expect(
       extensions.recommendations.filter((r) => r === 'VoidZero.vite-plus-extension-pack'),
@@ -521,42 +505,14 @@ describe('writeEditorConfigs', () => {
     expect(resultText).toContain('// my zed settings');
     expect(resultText).toContain('// keep this comment');
 
-    const settings = parseJsonc(resultText) as {
-      lsp?: { oxfmt?: { initialization_options?: { settings?: Record<string, unknown> } } };
-    };
-    expect(settings.lsp?.oxfmt?.initialization_options?.settings?.['fmt.configPath']).toBe(
+    const settings = asSettings(parseJsonc(resultText));
+    expect(settings).toHaveProperty(
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
       './vite.config.ts',
     );
   });
 
-  it('preserves existing npm.scriptRunner during merge with extraVsCodeSettings', async () => {
-    const projectRoot = createTempDir();
-
-    const vscodeDir = path.join(projectRoot, '.vscode');
-    fs.mkdirSync(vscodeDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(vscodeDir, 'settings.json'),
-      JSON.stringify({ 'npm.scriptRunner': 'npm' }),
-      'utf8',
-    );
-
-    await writeEditorConfigs({
-      projectRoot,
-      editorId: 'vscode',
-      interactive: false,
-      silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
-    });
-
-    const settings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
-
-    // deepMerge preserves existing keys — 'npm' is not overwritten by 'vp'
-    expect(settings['npm.scriptRunner']).toBe('npm');
-  });
-
-  it('writes zed settings that align formatter config with vite.config.ts', async () => {
+  it('writes zed settings that use the lint and formatter config from vite.config.ts', async () => {
     const projectRoot = createTempDir();
 
     await writeEditorConfigs({
@@ -566,21 +522,14 @@ describe('writeEditorConfigs', () => {
       silent: true,
     });
 
-    const settings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.zed', 'settings.json'), 'utf8'),
-    ) as {
-      lsp?: {
-        oxfmt?: {
-          initialization_options?: {
-            settings?: {
-              'fmt.configPath'?: string;
-            };
-          };
-        };
-      };
-    };
+    const settings = readJsonFile(path.join(projectRoot, '.zed', 'settings.json'));
 
-    expect(settings.lsp?.oxfmt?.initialization_options?.settings?.['fmt.configPath']).toBe(
+    const lintPath = ['lsp', 'oxlint', 'initialization_options', 'settings'];
+    expect(settings).toHaveProperty(lintPath);
+    expect(settings).not.toHaveProperty([...lintPath, 'typeAware']);
+    expect(settings).not.toHaveProperty([...lintPath, 'unusedDisableDirectives']);
+    expect(settings).toHaveProperty(
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
       './vite.config.ts',
     );
   });
@@ -593,22 +542,14 @@ describe('writeEditorConfigs', () => {
       editorId: ['vscode', 'zed'],
       interactive: false,
       silent: true,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
     });
 
-    const vscodeSettings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
-    const vscodeExtensions = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.vscode', 'extensions.json'), 'utf8'),
-    ) as Record<string, unknown>;
-    const zedSettings = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, '.zed', 'settings.json'), 'utf8'),
-    ) as Record<string, unknown>;
+    const vscodeSettings = readJsonFile(path.join(projectRoot, '.vscode', 'settings.json'));
+    const vscodeExtensions = readJsonFile(path.join(projectRoot, '.vscode', 'extensions.json'));
+    const zedSettings = readJsonFile(path.join(projectRoot, '.zed', 'settings.json'));
 
-    expect(vscodeSettings['npm.scriptRunner']).toBe('vp');
+    expect(vscodeSettings['editor.defaultFormatter']).toBe('oxc.oxc-vscode');
     expect(vscodeExtensions.recommendations).toContain('VoidZero.vite-plus-extension-pack');
-    expect(zedSettings['npm.scriptRunner']).toBeUndefined();
     expect(zedSettings.lsp).toBeDefined();
   });
 
@@ -634,8 +575,7 @@ describe('writeEditorConfigs', () => {
     const workspaceXml = fs.readFileSync(path.join(projectRoot, '.idea', 'workspace.xml'), 'utf8');
     expect(workspaceXml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(workspaceXml).toContain('"javascript.preferred.runtime.type.id": "node"');
-    const nodeShim = path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
-    expect(workspaceXml).toContain(`"nodejs_interpreter_path": ${JSON.stringify(nodeShim)}`);
+    expect(workspaceXml).not.toContain('nodejs_interpreter_path');
     expect(workspaceXml).toContain('"nodejs_package_manager_path": "pnpm"');
 
     const oxfmtSettingsXml = fs.readFileSync(

@@ -1,0 +1,9 @@
+[[case]]
+name = "lazy_plugins_exact_optional_property_types"
+vp = "global"
+local-registry = true
+comment = "The config from #3597 must compile with exactOptionalPropertyTypes enabled."
+steps = [
+  { argv = ["pnpm", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  ["pnpm", "exec", "tsc", "-p", "tsconfig.json"],
+]

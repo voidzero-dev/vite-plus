@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -6,10 +7,13 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+
+import { readJsonFile } from '../utils/json.ts';
 
 export const SUPPORTED_GIT_HOOK_NAMES = [
   'pre-commit',
@@ -49,6 +53,13 @@ function nestedDirname(depth: number): string {
 
 // The shell script that dispatches to user-defined hooks in <dir>/
 // `depth` = number of path segments in `dir` + 2 (for `_` subdir + hook filename)
+//
+// A hook can run `vp config` (for example `pnpm install` with `prepare: vp config`
+// in post-checkout), and vite-plus 1.8.0 and earlier rewrite this file in place.
+// dash and BusyBox ash read a sourced file in blocks of 1–8 KiB and read the next
+// block only when they need it, so they can parse bytes of the new file after the
+// hook (#3567). The brace group makes the shell parse the whole script before the
+// hook runs.
 export function hookScript(dir: string): string {
   // Count segments: ".vite-hooks" → 1, ".config/husky" → 2
   // Git accepts forward slashes on every platform; Windows also accepts its
@@ -58,12 +69,19 @@ export function hookScript(dir: string): string {
   const depth = segments + 2; // +2 for _ subdir and hook filename
   const rootExpr = nestedDirname(depth);
   return `#!/usr/bin/env sh
+# Read the whole file before the hook runs. A hook that runs vp config can rewrite it.
+{
 { [ "$HUSKY" = "2" ] || [ "$VP_GIT_HOOKS" = "2" ] || [ "$VITE_GIT_HOOKS" = "2" ]; } && set -x
 n=$(basename "$0")
 s=$(dirname "$(dirname "$0")")/$n
 
 [ ! -f "$s" ] && exit 0
 
+# A checkout path containing ':' cannot be part of a PATH entry.
+case "$PWD" in
+  *:*) __vp_hook_prefix= ;;
+  *) __vp_hook_prefix="$PWD/" ;;
+esac
 i="\${XDG_CONFIG_HOME:-$HOME/.config}/vite-plus/hooks-init.sh"
 [ ! -f "$i" ] && i="\${XDG_CONFIG_HOME:-$HOME/.config}/husky/init.sh"
 [ -f "$i" ] && . "$i"
@@ -71,6 +89,15 @@ i="\${XDG_CONFIG_HOME:-$HOME/.config}/vite-plus/hooks-init.sh"
 { [ "\${HUSKY-}" = "0" ] || [ "\${VP_GIT_HOOKS-}" = "0" ] || [ "\${VITE_GIT_HOOKS-}" = "0" ]; } && exit 0
 
 d=${rootExpr}
+# Root hooks follow cd. Only prefix relative subdirectories that fit in PATH.
+case "$d" in
+  [A-Za-z]:*)
+    # Git for Windows can pass a drive-letter hook path. Its colon would split PATH.
+    d=$(CDPATH= cd "$d" && pwd -P) || exit 1
+    ;;
+  .|/*|*:*) ;;
+  *) d="$__vp_hook_prefix$d" ;;
+esac
 __vp_shell=/bin/sh
 [ -x "$__vp_shell" ] || __vp_shell=$(command -v sh)
 
@@ -80,11 +107,13 @@ c=$?
 
 [ $c != 0 ] && echo "VITE+ - $n script failed (code $c)"
 [ $c = 127 ] && echo "VITE+ - command not found in PATH=$PATH"
-exit $c`;
+exit $c
+}
+`;
 }
 
 /** The per-hook stub written to `<dir>/_/<hook>`; it sources the `h` dispatcher. */
-export const HOOK_STUB_SCRIPT = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"';
+export const HOOK_STUB_SCRIPT = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n';
 
 export interface InstallResult {
   message: string;
@@ -102,8 +131,8 @@ export interface HooksStatus {
   hooksPath: string | null;
   ownsHooksPath: boolean;
   dispatcherInstalled: boolean;
-  projectHooks: string[];
-  lines: string[];
+  projectHooks: Array<string>;
+  lines: Array<string>;
 }
 
 export function normalizeHooksPath(hooksPath: string): string {
@@ -114,30 +143,34 @@ export function normalizeHooksPath(hooksPath: string): string {
   return normalized;
 }
 
-function getGitToplevel(): string | InstallResult {
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel']);
-  if (result.status == null) {
+function gitRevParse(...flags: Array<string>): string | InstallResult {
+  const result = spawnSync('git', ['rev-parse', ...flags]);
+  if (result.status === null || result.status === undefined) {
     return { message: 'git command not found', isError: true };
   }
   if (result.status !== 0) {
     return { message: ".git can't be found", isError: false };
   }
-  const toplevel = result.stdout.toString().trim();
+  return result.stdout.toString();
+}
+
+function getGitToplevel(): string | InstallResult {
+  const output = gitRevParse('--show-toplevel');
+  return typeof output === 'string' ? realpathOrSelf(output.trim()) : output;
+}
+
+function realpathOrSelf(path: string): string {
   try {
-    return realpathSync(toplevel);
+    return realpathSync(path);
   } catch {
-    return toplevel;
+    return path;
   }
 }
 
 /** Resolve a core.hooksPath value against the worktree root for ownership checks. */
 function resolveHooksPath(hooksPath: string, gitRoot: string): string {
   const resolved = isAbsolute(hooksPath) ? hooksPath : resolve(gitRoot, hooksPath);
-  try {
-    return normalizeHooksPath(realpathSync(resolved));
-  } catch {
-    return normalizeHooksPath(resolved);
-  }
+  return normalizeHooksPath(realpathOrSelf(resolved));
 }
 
 function hooksPathsEqual(a: string, b: string, gitRoot: string): boolean {
@@ -196,6 +229,36 @@ function describeUnsafeHookInstallPath(unsafePath: UnsafeHookInstallPath): strin
   return `hook path "${unsafePath.relativePath}" is not a file`;
 }
 
+/**
+ * Replace a generated hook file with a new file. A hook shell that sourced an
+ * older dispatcher keeps that file open and can read more of it after the hook
+ * runs `vp config` (#3567). An in-place write would give that shell bytes of the
+ * new file. A rename leaves the shell on the old file. Fall back to an in-place
+ * write when the temp file or the rename fails, for example when Windows locks
+ * the target.
+ */
+function writeGeneratedHookFile(filePath: string, content: string): void {
+  // A random name cannot match a temp file from a crashed run, or from a run in
+  // another container that has the same pid.
+  const tempPath = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    // `wx` refuses an existing path, so the write never follows a link at the
+    // temp path. `findUnsafeHookInstallPath` checks only the final names.
+    writeFileSync(tempPath, content, { flag: 'wx', mode: 0o755 });
+    chmodSync(tempPath, 0o755);
+    renameSync(tempPath, filePath);
+    return;
+  } catch {
+    try {
+      rmSync(tempPath, { force: true });
+    } catch {
+      // A temp file that Windows still locks stays behind. The fallback still runs.
+    }
+  }
+  writeFileSync(filePath, content, { mode: 0o755 });
+  chmodSync(filePath, 0o755);
+}
+
 function gitConfigGet(key: string, options?: { local?: boolean; bool?: boolean }): string | null {
   const args = ['config'];
   if (options?.local) {
@@ -229,7 +292,7 @@ function gitConfigLocalMissing(key: string): boolean {
 // Git 2.37+ keeps the low 8 bits on every platform, so -1 becomes 255. Older Git for
 // Windows can keep the full 32-bit value.
 // https://github.com/git/git/blob/47fdf2208c5b94c8cc01c106b8f7c85efb91c926/common-exit.c#L14-L20
-const GIT_CONFIG_LOCK_STATUSES: ReadonlySet<number | null> = new Set([255, 0xffffffff]);
+const GIT_CONFIG_LOCK_STATUSES: ReadonlySet<number | null> = new Set([255, 0xff_ff_ff_ff]);
 
 // Git 2.56+ retries the lock for `core.configLockTimeout` (1s by default) and older Git
 // does not retry. Turn off the Git retry so the wait below is the same on every version.
@@ -247,10 +310,7 @@ function sleepSync(ms: number): void {
 
 // First runs in linked worktrees race for the shared lock. Every worktree writes
 // the same values, so wait and stop as soon as another run has applied ours.
-function writeGitConfig(
-  args: string[],
-  isApplied: () => boolean,
-): { status: number | null; stderr: string } {
+function writeGitConfig(args: Array<string>, isApplied: () => boolean) {
   const gitArgs = [...GIT_CONFIG_NO_LOCK_RETRY, ...args];
   let result = spawnSync('git', gitArgs);
   for (const delay of GIT_CONFIG_LOCK_RETRY_DELAYS_MS) {
@@ -266,14 +326,14 @@ function writeGitConfig(
   return { status: result.status, stderr: result.stderr?.toString().trim() ?? '' };
 }
 
-function gitConfigSet(key: string, value: string): { ok: boolean; error?: string } {
+function gitConfigSet(key: string, value: string) {
   if (gitConfigLocalHas(key, value)) {
     return { ok: true };
   }
   const result = writeGitConfig(['config', '--local', key, value], () =>
     gitConfigLocalHas(key, value),
   );
-  if (result.status == null) {
+  if (result.status === null || result.status === undefined) {
     return { ok: false, error: 'git command not found' };
   }
   if (result.status !== 0) {
@@ -282,14 +342,14 @@ function gitConfigSet(key: string, value: string): { ok: boolean; error?: string
   return { ok: true };
 }
 
-function gitConfigUnset(key: string): { ok: boolean; error?: string } {
+function gitConfigUnset(key: string) {
   if (gitConfigLocalMissing(key)) {
     return { ok: true };
   }
   const result = writeGitConfig(['config', '--local', '--unset-all', key], () =>
     gitConfigLocalMissing(key),
   );
-  if (result.status == null) {
+  if (result.status === null || result.status === undefined) {
     return { ok: false, error: 'git command not found' };
   }
   // status 5 = key not found
@@ -317,7 +377,7 @@ export function getStoredHooksDir(): string | null {
 
 function getStoredHooksPrefix(): string | null {
   const value = gitConfigGet(PREFERENCE_PREFIX_KEY, { local: true });
-  if (value == null) {
+  if (value === null || value === undefined) {
     return null;
   }
   if (value === ROOT_PREFIX_TOKEN) {
@@ -361,19 +421,16 @@ function displayHooksDir(location: HooksLocation): string {
 }
 
 function getGitWorktree(): { toplevel: string; prefix: string } | InstallResult {
-  const toplevel = getGitToplevel();
-  if (typeof toplevel !== 'string') {
-    return toplevel;
+  // One git process prints both lines; the prefix line is empty at the worktree root.
+  const output = gitRevParse('--show-toplevel', '--show-prefix');
+  if (typeof output !== 'string') {
+    return output;
   }
-  const prefixResult = spawnSync('git', ['rev-parse', '--show-prefix']);
-  if (prefixResult.status == null) {
-    return { message: 'git command not found', isError: true };
-  }
-  if (prefixResult.status !== 0) {
-    return { message: ".git can't be found", isError: false };
-  }
-  const prefix = prefixResult.stdout.toString().trim().replace(/\/$/, '');
-  return { toplevel, prefix };
+  const [toplevel = '', prefix = ''] = output.split('\n');
+  return {
+    toplevel: realpathOrSelf(toplevel.trim()),
+    prefix: prefix.trim().replace(/\/$/, ''),
+  };
 }
 
 export type ResolveHooksLocationOptions = {
@@ -507,9 +564,125 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
   return result.status === 0 ? result.stdout?.toString().trim() : '';
 }
 
+type HuskyReplacement = 'automatic' | 'explicit' | 'non-empty' | null;
+
+/** Only reclaim a repository-local Husky setup after hooks were moved. */
+function getHuskyReplacement(
+  hooksPath: string,
+  location: HooksLocation,
+  replaceHusky: boolean,
+): HuskyReplacement {
+  const normalized = normalizeHooksPath(hooksPath);
+  if (normalized !== '.husky' && normalized !== join('.husky', '_')) {
+    return null;
+  }
+  // Never override a global, worktree, or command-scoped hook policy.
+  const scoped = spawnSync('git', ['config', '--show-scope', '--get', 'core.hooksPath']);
+  if (scoped.status !== 0 || !scoped.stdout.toString().startsWith('local\t')) {
+    return null;
+  }
+  // Local config is shared by linked worktrees. Inspecting only this checkout
+  // cannot establish whether the others have also migrated away from Husky.
+  const worktrees = spawnSync('git', ['worktree', 'list', '--porcelain', '-z']);
+  if (
+    worktrees.status !== 0 ||
+    worktrees.stdout
+      .toString()
+      .split('\0')
+      .filter((field) => field.startsWith('worktree ')).length !== 1
+  ) {
+    return null;
+  }
+  let hasEntries = false;
+  try {
+    const huskyDir = join(location.toplevel, '.husky');
+    const activeHooksDir = resolve(location.toplevel, normalized);
+    // Never inspect script contents or infer that leftover files are generated.
+    // An explicit replacement may stop custom checks, but must not bypass the
+    // path/link protections or write through any of the old files.
+    for (const directory of [huskyDir, join(huskyDir, '_')]) {
+      const stats = lstatSync(directory, { throwIfNoEntry: false });
+      if (!stats) {
+        continue;
+      }
+      if (!stats.isDirectory() || stats.isSymbolicLink()) {
+        return null;
+      }
+      const names = readdirSync(directory);
+      if (directory === activeHooksDir && names.length > 0) {
+        hasEntries = true;
+      }
+      for (const name of names) {
+        if (directory === huskyDir && name === '_') {
+          continue;
+        }
+        hasEntries = true;
+        const entry = lstatSync(join(directory, name));
+        if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink > 1) {
+          return null;
+        }
+      }
+    }
+    // A dispatcher alone is not evidence of a completed migration.
+    if (
+      !SUPPORTED_GIT_HOOK_NAMES.some((hook) =>
+        lstatSync(join(location.baseDir, location.dir, hook), { throwIfNoEntry: false })?.isFile(),
+      ) ||
+      !existsSync(join(location.toplevel, 'package.json'))
+    ) {
+      return null;
+    }
+    // Include ancestor manifests when hooks are configured from a workspace package.
+    const relativeBase = relative(location.toplevel, location.baseDir);
+    let currentDirectory = location.toplevel;
+    const directories = [currentDirectory];
+    for (const segment of relativeBase.split(sep).filter(Boolean)) {
+      currentDirectory = join(currentDirectory, segment);
+      directories.push(currentDirectory);
+    }
+    for (const directory of directories) {
+      const manifest = join(directory, 'package.json');
+      if (!existsSync(manifest)) {
+        continue;
+      }
+      const pkg = readJsonFile(manifest);
+      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg) || 'husky' in pkg) {
+        return null;
+      }
+      for (const key of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+        'peerDependencies',
+      ]) {
+        const dependencies = pkg[key];
+        if (dependencies && typeof dependencies === 'object' && 'husky' in dependencies) {
+          return null;
+        }
+      }
+      if (
+        pkg.scripts &&
+        typeof pkg.scripts === 'object' &&
+        Object.values(pkg.scripts).some(
+          (script) => typeof script === 'string' && /\bhusky\b/.test(script),
+        )
+      ) {
+        return null;
+      }
+    }
+  } catch {
+    // Unreadable or invalid manifests are not evidence that Husky was removed.
+    return null;
+  }
+  if (replaceHusky) {
+    return 'explicit';
+  }
+  return hasEntries ? 'non-empty' : 'automatic';
+}
+
 function unsetScopedHooksPath(scope: 'local' | 'worktree'): InstallResult | null {
   const result = spawnSync('git', ['config', `--${scope}`, '--unset-all', 'core.hooksPath']);
-  if (result.status == null) {
+  if (result.status === null || result.status === undefined) {
     return { message: 'git command not found', isError: true };
   }
   // status 5 = key not found at that scope
@@ -558,10 +731,15 @@ function unsetOwnedHooksPath(target: string): InstallResult | null {
 
 export interface InstallOptions {
   /**
-   * When true, ignore a user-disabled preference (used by `vp hooks enable`).
+   * When true, ignore a user-disabled preference (used by `vp hooks enable`,
+   * and by `vp config` after it has checked the preference itself).
    * Still honors `VP_GIT_HOOKS=0` / `HUSKY=0`.
    */
   ignoreUserPreference?: boolean;
+  /** Location the caller already resolved for the same `dir`, to skip repeating the git lookups. */
+  location?: HooksLocation;
+  /** Explicitly replace a local Husky path after migrating project checks. */
+  replaceHusky?: boolean;
 }
 
 export function isGitHooksEnvDisabled(): boolean {
@@ -583,7 +761,7 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
       isError: false,
     };
   }
-  const location = resolveHooksLocation(dir);
+  const location = options.location ?? resolveHooksLocation(dir);
   if ('isError' in location) {
     return location;
   }
@@ -592,28 +770,51 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     return { message: describeUnsafeHookInstallPath(unsafeInstallPath), isError: false };
   }
 
+  if (options.replaceHusky) {
+    const oldRoot = resolveHooksPath('.husky', location.toplevel);
+    const targetRoot = resolveHooksPath(location.dir, location.baseDir);
+    const relativeTarget = relative(oldRoot, targetRoot);
+    if (
+      !isAbsolute(relativeTarget) &&
+      relativeTarget !== '..' &&
+      !relativeTarget.startsWith(`..${sep}`)
+    ) {
+      return {
+        message:
+          'Husky replacement requires a hooks directory outside .husky to preserve old files',
+        isError: true,
+      };
+    }
+  }
+
   const internal = (x = '') => join(location.baseDir, location.dir, '_', x);
   // Read the effective value so a worktree-scoped setting cannot silently
   // override the local value we are about to write.
   const existingHooksPath = getEffectiveHooksPath();
+  let replacement: HuskyReplacement = null;
   if (
     existingHooksPath &&
     !hooksPathsEqual(existingHooksPath, location.target, location.toplevel)
   ) {
-    return {
-      message: `core.hooksPath is already set to "${existingHooksPath}", skipping`,
-      isError: false,
-    };
+    replacement = getHuskyReplacement(existingHooksPath, location, options.replaceHusky === true);
+    if (replacement === null || replacement === 'non-empty') {
+      const guidance =
+        replacement === 'non-empty'
+          ? `. Vite+ hooks at ${displayHooksDir(location)} are not active. Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`
+          : '';
+      return {
+        message: `core.hooksPath is already set to "${existingHooksPath}", skipping${guidance}`,
+        isError: false,
+      };
+    }
   }
 
   rmSync(internal('husky.sh'), { force: true });
   mkdirSync(internal(), { recursive: true });
   writeFileSync(internal('.gitignore'), '*');
-  writeFileSync(internal('h'), hookScript(location.dir), { mode: 0o755 });
-  chmodSync(internal('h'), 0o755);
+  writeGeneratedHookFile(internal('h'), hookScript(location.dir));
   for (const hook of SUPPORTED_GIT_HOOK_NAMES) {
-    writeFileSync(internal(hook), HOOK_STUB_SCRIPT, { mode: 0o755 });
-    chmodSync(internal(hook), 0o755);
+    writeGeneratedHookFile(internal(hook), HOOK_STUB_SCRIPT);
   }
   const storeHooksPath = gitConfigSet('core.hooksPath', location.target);
   if (!storeHooksPath.ok) {
@@ -633,6 +834,12 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     return { message: storeDir.error || 'failed to store hooks directory', isError: true };
   }
 
+  if (replacement === 'explicit') {
+    return {
+      message: `Git hook dispatcher installed at ${displayHooksDir(location)}/_. Replaced core.hooksPath "${existingHooksPath}". Old Husky files were preserved, but hooks from "${existingHooksPath}" no longer run. Custom checks must be migrated to ${displayHooksDir(location)}.`,
+      isError: false,
+    };
+  }
   return { message: '', isError: false };
 }
 
@@ -640,17 +847,18 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
  * Install (or refresh) the Vite+ hook dispatcher and mark hooks as enabled.
  * Clears a previous `vp hooks disable` preference.
  */
-export function enable(dir?: string): InstallResult {
+export function enable(dir?: string, options: { replaceHusky?: boolean } = {}): InstallResult {
   const location = resolveHooksLocation(dir);
   if ('isError' in location) {
     return location;
   }
-  const result = install(dir, { ignoreUserPreference: true });
-  if (result.isError) {
-    return result;
-  }
-  if (result.message) {
-    // Non-error skip messages (env disabled, foreign hooksPath, unsafe path, etc.)
+  const result = install(dir, {
+    ignoreUserPreference: true,
+    replaceHusky: options.replaceHusky,
+    location,
+  });
+  // Preserve errors, skip messages, and the explicit Husky replacement notice.
+  if (result.isError || result.message) {
     return result;
   }
   return {
@@ -697,8 +905,8 @@ export function disable(dir?: string): InstallResult {
   const foreignHooksPath =
     !!existingHooksPath && !hooksPathsEqual(existingHooksPath, location.target, location.toplevel);
 
-  const actions: string[] = [];
-  const notes: string[] = [];
+  const actions: Array<string> = [];
+  const notes: Array<string> = [];
 
   // Persist preference *before* teardown so a later unset/rm failure still
   // blocks prepare / `vp config` from reinstalling the dispatcher.
@@ -760,7 +968,7 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
   const ownsHooksPath =
     !!existingHooksPath && hooksPathsEqual(existingHooksPath, location.target, location.toplevel);
 
-  let projectHooks: string[] = [];
+  let projectHooks: Array<string> = [];
   const hooksDirPath = join(location.baseDir, location.dir);
   if (existsSync(hooksDirPath)) {
     try {

@@ -1,21 +1,90 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { type WorkspacePackage } from '../../types/index.ts';
+import {
+  findRetainedVitestPackages,
+  GitignoreMatcher,
+  isDirectoryGitignored,
+} from '../../../binding/index.js';
+import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
+import { findGitRoot } from '../../utils/git.ts';
+import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { hasVitestTypesInTsconfig } from '../../utils/tsconfig.ts';
 import { projectUsesVitestDirectly } from '../migrator.ts';
+import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
+  DISABLED_IMPORT_RULE_CONFIG,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
   packageOwnsOxlintApi,
   PLAYWRIGHT_PROVIDER,
   readPackageJsonIfExists,
   RETENTION_SCAN_SKIP_DIRS,
-  type DependencyBag,
 } from './shared.ts';
+
+type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<WorkspacePackage> };
+
+export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
+  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+}
+
+/** Find the managed packages that supply imports preserved by the lint rule. */
+export function collectRetainedImportDependencies(
+  workspace: WorkspaceProjects,
+  importRuleConfig: string | null | undefined,
+): RetainedImportDependencies {
+  const retained = { vitest: new Set<string>(), browser: new Map<string, Set<string>>() };
+  if (importRuleConfig === undefined) {
+    return retained;
+  }
+  const imports = findRetainedVitestPackages(
+    workspace.rootDir,
+    importRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
+  );
+  if (imports.length === 0) {
+    return retained;
+  }
+
+  const declarations = new Map(
+    getWorkspaceProjectPaths(workspace).map((dir) => {
+      const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+      return [dir, { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies }];
+    }),
+  );
+
+  function retainSuppliers(packageDir: string, name: string): void {
+    // Unmanaged templates resolve imports through their workspace ancestors.
+    // Keep browser peer contracts on the way to the nearest install declaration.
+    for (let dir = packageDir; ; dir = path.dirname(dir)) {
+      const pkg = declarations.get(dir);
+      const installed = pkg?.installed.has(name);
+      if (name === 'vitest') {
+        // A known rule can also repair a missing install in the importing package.
+        if (installed || (dir === packageDir && pkg && importRuleConfig !== null)) {
+          retained.vitest.add(dir);
+          return;
+        }
+      } else if (installed || pkg?.peers?.[name] !== undefined) {
+        const names = retained.browser.get(dir) ?? new Set<string>();
+        names.add(name);
+        retained.browser.set(dir, names);
+      }
+      if (installed || dir === workspace.rootDir || dir === path.dirname(dir)) {
+        return;
+      }
+    }
+  }
+
+  for (const { packageDir, dependencies } of imports) {
+    for (const name of dependencies) {
+      retainSuppliers(packageDir, name);
+    }
+  }
+  return retained;
+}
 
 // Workspace-wide direct-vitest signal for the SHARED sinks a monorepo root
 // owns (pnpm-workspace.yaml catalog/overrides/peer rules, .yarnrc.yml catalog,
@@ -24,24 +93,17 @@ import {
 // `projectUsesVitestDirectly`.
 export function workspaceUsesVitestDirectly(
   rootDir: string,
-  packages: WorkspacePackage[] | undefined,
+  packages: Array<WorkspacePackage> | undefined,
   preserveNuxtVitestImports = true,
+  protectedVitestImportOwners?: ReadonlySet<string>,
 ): boolean {
-  const rootPkg = readPackageJsonIfExists(path.join(rootDir, 'package.json')) ?? {};
-  if (projectUsesVitestDirectly(rootDir, rootPkg, undefined, preserveNuxtVitestImports)) {
+  if (protectedVitestImportOwners?.size) {
     return true;
   }
-  if (!packages) {
-    return false;
-  }
-  for (const pkg of packages) {
-    const packageDir = path.join(rootDir, pkg.path);
-    const subPkg = readPackageJsonIfExists(path.join(packageDir, 'package.json')) ?? {};
-    if (projectUsesVitestDirectly(packageDir, subPkg, undefined, preserveNuxtVitestImports)) {
-      return true;
-    }
-  }
-  return false;
+  return getWorkspaceProjectPaths({ rootDir, packages }).some((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) ?? {};
+    return projectUsesVitestDirectly(dir, pkg, undefined, preserveNuxtVitestImports);
+  });
 }
 
 // Specifier fragments that signal vitest browser mode. Matched as substrings
@@ -136,7 +198,7 @@ const PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS = [
 
 // Per-provider source-scan hint lists, used to build the `providerSourceModes`
 // map passed to `rewritePackageJson`.
-const BROWSER_PROVIDER_SPECIFIER_HINTS: Record<string, readonly string[]> = {
+const BROWSER_PROVIDER_SPECIFIER_HINTS = {
   [PLAYWRIGHT_PROVIDER]: PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS,
 };
 
@@ -170,6 +232,34 @@ const VITEST_SCAN_SKIP_DIRS = new Set([
 ]);
 
 /**
+ * Match the `.gitignore` rules that apply under `directory`, rooted at the Git root
+ * so that a workspace package inherits the repository's rules. Returns undefined
+ * when the rules ignore `directory` itself: a workspace can include an ignored
+ * package explicitly, and then all of its files count.
+ */
+export function createGitignoreMatcher(directory: string): GitignoreMatcher | undefined {
+  const ignoreRoot = findGitRoot(directory) ?? directory;
+  return isDirectoryGitignored(ignoreRoot, directory)
+    ? undefined
+    : new GitignoreMatcher(ignoreRoot);
+}
+
+/** Return the child directories of `dir` that a scan enters. */
+export function scannedChildDirectories(
+  dir: string,
+  entries: ReadonlyArray<fs.Dirent>,
+  skipDirs: ReadonlySet<string>,
+  gitignore: GitignoreMatcher | undefined,
+): Set<string> {
+  const names = entries.flatMap((entry) =>
+    entry.isDirectory() && !skipDirs.has(entry.name) ? [entry.name] : [],
+  );
+  return new Set(
+    gitignore && names.length > 0 ? gitignore.unignoredChildDirectories(dir, names) : names,
+  );
+}
+
+/**
  * Detect whether a package uses vitest's browser mode.
  *
  * Upstream `@vitest/browser` injects `optimizeDeps.include` entries of the form
@@ -201,16 +291,21 @@ export function sourceTreeMatches(
     // package imports/scripts, even when they are not workspace members.
     crossPackageBoundaries?: boolean;
     extensions?: ReadonlySet<string>;
+    /** Additional text files whose names do not have a known source extension. */
+    fileNamePattern?: RegExp;
     includePackageReferences?: boolean;
     includeExtensionless?: boolean;
     matchesPackage?: (projectPath: string, pkg: DependencyBag) => boolean;
     skipDirs?: ReadonlySet<string>;
+    /** Skip directories that `.gitignore` files exclude. */
+    skipGitignoredDirs?: boolean;
   } = {},
 ): boolean {
   const skipDirs = options.skipDirs ?? VITEST_SCAN_SKIP_DIRS;
   const extensions = options.extensions ?? VITEST_SCAN_EXTENSIONS;
+  const gitignore = options.skipGitignoredDirs ? createGitignoreMatcher(projectPath) : undefined;
   function scanDir(dir: string, isRoot: boolean): boolean {
-    let entries: fs.Dirent[];
+    let entries: Array<fs.Dirent>;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -225,19 +320,18 @@ export function sourceTreeMatches(
     ) {
       return false;
     }
+    const directories = scannedChildDirectories(dir, entries, skipDirs, gitignore);
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) {
-          continue;
-        }
-        if (scanDir(entryPath, false)) {
+        if (directories.has(entry.name) && scanDir(entryPath, false)) {
           return true;
         }
       } else if (
         entry.isFile() &&
         !['.pnp.cjs', '.pnp.loader.mjs'].includes(entry.name) &&
         (extensions.has(path.extname(entry.name)) ||
+          options.fileNamePattern?.test(entry.name) ||
           (options.includeExtensionless && path.extname(entry.name) === '') ||
           (options.includePackageReferences && entry.name === 'package.json'))
       ) {
@@ -246,10 +340,7 @@ export function sourceTreeMatches(
           if (entry.name === 'package.json') {
             // Check alias targets and inline scripts without counting dependency
             // declarations as uses. Serialization includes conditional targets.
-            const pkg = JSON.parse(content) as DependencyBag & {
-              imports?: unknown;
-              scripts?: unknown;
-            };
+            const pkg = parseJsonObject(content);
             if (options.matchesPackage?.(dir, pkg)) {
               return true;
             }
@@ -269,14 +360,14 @@ export function sourceTreeMatches(
   return scanDir(projectPath, true);
 }
 
-function sourceTreeReferencesAny(projectPath: string, hints: readonly string[]): boolean {
+function sourceTreeReferencesAny(projectPath: string, hints: ReadonlyArray<string>): boolean {
   return sourceTreeMatches(projectPath, (content) => hints.some((hint) => content.includes(hint)));
 }
 
-function findPackageTsconfigFiles(projectPath: string): string[] {
-  const files: string[] = [];
+function findPackageTsconfigFiles(projectPath: string): Array<string> {
+  const files: Array<string> = [];
   const scanDir = (dir: string, isRoot: boolean): void => {
-    let entries: fs.Dirent[];
+    let entries: Array<fs.Dirent>;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -306,11 +397,8 @@ export function hasNuxtTestUtilsDependency(pkg: DependencyBag): boolean {
   );
 }
 
-// Normal imports and triple-slash type directives from `vitest` are rewritten
-// to `vite-plus/test` later in the same migration and therefore do not justify
-// a lasting direct dependency. Module augmentations, `vitest/package.json`, and
-// compilerOptions.types entries deliberately retain the upstream package
-// identity, so keep Vitest package-local for those surfaces.
+// These references keep their upstream package identity even when import
+// rewriting is enabled. They need a package-local Vitest dependency.
 export function sourceTreeReferencesRetainedVitestModule(projectPath: string): boolean {
   return (
     findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig) ||
@@ -342,7 +430,7 @@ export function usesWebdriverioProvider(projectPath: string): boolean {
 // no-longer-bundled) provider + its framework peer even when no dep is declared
 // yet (e.g. a `vite.config.ts` importing the provider via a `vite-plus/test`
 // shim). Mirrors `usesWebdriverioProvider`'s scan for each provider.
-export function collectProviderSourceModes(projectPath: string): Record<string, boolean> {
+export function collectProviderSourceModes(projectPath: string) {
   const modes: Record<string, boolean> = {};
   for (const provider of OPT_IN_BROWSER_PROVIDERS) {
     modes[provider] = sourceTreeReferencesAny(
@@ -443,7 +531,7 @@ export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> 
 // newly injected packages are not installed until after source cleanup.
 export function collectOxlintDependencyNames(
   rootDir: string,
-  packages?: readonly { path: string }[],
+  packages?: ReadonlyArray<{ path: string }>,
 ): Map<string, ReadonlySet<string>> {
   const names = new Map<string, ReadonlySet<string>>();
   for (const dir of [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))]) {
@@ -462,7 +550,7 @@ export function collectOxlintDependencyNames(
  */
 export function dropDeadOxlintPluginsDependency(
   rootDir: string,
-  packages?: readonly { path: string }[],
+  packages?: ReadonlyArray<{ path: string }>,
   originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectOxlintDependencyNames(
     rootDir,
     packages,

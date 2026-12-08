@@ -2,7 +2,8 @@ import { resolve } from 'node:path';
 
 import type { VoidZeroThemeConfig } from '@voidzero-dev/vitepress-theme';
 import { extendConfig } from '@voidzero-dev/vitepress-theme/config';
-import { defineConfig, type HeadConfig } from 'vitepress';
+import type { HeadConfig } from 'vitepress';
+import { defineConfig } from 'vitepress';
 import { groupIconMdPlugin, groupIconVitePlugin } from 'vitepress-plugin-group-icons';
 import llmstxt from 'vitepress-plugin-llms';
 import { withMermaid } from 'vitepress-plugin-mermaid';
@@ -52,7 +53,6 @@ const guideSidebar = [
         ],
       },
       { text: 'Update Vite+', link: '/guide/upgrade-project' },
-      { text: 'Package Management', link: '/guide/package-management' },
     ],
   },
   {
@@ -79,20 +79,115 @@ const guideSidebar = [
         link: '/guide/cache',
         items: [
           { text: 'Automatic Data Tracking', link: '/guide/automatic-data-tracking' },
+          { text: 'Remote Caching', link: '/guide/remote-caching' },
           { text: 'GitHub Actions Cache', link: '/guide/github-actions-cache' },
         ],
       },
       {
         text: 'Running Binaries',
-        link: '/guide/vpx',
+        items: [
+          { text: 'Overview', link: '/guide/vpx' },
+          { text: 'vp dlx', link: '/guide/package-management/dlx' },
+        ],
       },
       { text: 'Commit Hooks', link: '/guide/commit-hooks' },
       { text: 'Monorepo Guide', link: '/guide/monorepo' },
     ],
   },
   {
+    text: 'Package Management',
+    items: [
+      { text: 'Overview', link: '/guide/package-management/' },
+      {
+        text: 'Package Manager Selection',
+        link: '/guide/package-management/package-manager-selection',
+      },
+      { text: 'Global Packages', link: '/guide/package-management/global-packages' },
+      {
+        text: 'Core Commands',
+        items: [
+          { text: 'install', link: '/guide/package-management/install' },
+          { text: 'add', link: '/guide/package-management/add' },
+          { text: 'remove', link: '/guide/package-management/remove' },
+          { text: 'update', link: '/guide/package-management/update' },
+          { text: 'dedupe', link: '/guide/package-management/dedupe' },
+          { text: 'outdated', link: '/guide/package-management/outdated' },
+          { text: 'list', link: '/guide/package-management/list' },
+          { text: 'why', link: '/guide/package-management/why' },
+          { text: 'info', link: '/guide/package-management/info' },
+          { text: 'link', link: '/guide/package-management/link' },
+          { text: 'unlink', link: '/guide/package-management/unlink' },
+          { text: 'rebuild', link: '/guide/package-management/rebuild' },
+          { text: 'dlx', link: '/guide/package-management/dlx#' },
+        ],
+      },
+      {
+        text: 'Forwarded Commands',
+        collapsed: true,
+        items: [
+          {
+            text: 'Install and Cleanup',
+            items: [
+              { text: 'pm ci', link: '/guide/package-management/ci' },
+              { text: 'pm prune', link: '/guide/package-management/prune' },
+            ],
+          },
+          {
+            text: 'Inspection and Diagnostics',
+            items: [
+              { text: 'pm licenses', link: '/guide/package-management/licenses' },
+              { text: 'pm search', link: '/guide/package-management/search' },
+              { text: 'pm audit', link: '/guide/package-management/audit' },
+              { text: 'pm fund', link: '/guide/package-management/fund' },
+              { text: 'pm ping', link: '/guide/package-management/ping' },
+            ],
+          },
+          {
+            text: 'Local Development',
+            items: [
+              { text: 'pm approve-builds', link: '/guide/package-management/approve-builds' },
+              { text: 'pm patch', link: '/guide/package-management/patch' },
+              { text: 'pm patch-commit', link: '/guide/package-management/patch-commit' },
+            ],
+          },
+          {
+            text: 'Publishing',
+            items: [
+              { text: 'pm pack', link: '/guide/package-management/pack' },
+              { text: 'pm version', link: '/guide/package-management/version' },
+              { text: 'pm publish', link: '/guide/package-management/publish' },
+              { text: 'pm stage', link: '/guide/package-management/stage' },
+              { text: 'pm dist-tag', link: '/guide/package-management/dist-tag' },
+              { text: 'pm deprecate', link: '/guide/package-management/deprecate' },
+            ],
+          },
+          {
+            text: 'Registry and Accounts',
+            items: [
+              { text: 'pm login', link: '/guide/package-management/login' },
+              { text: 'pm logout', link: '/guide/package-management/logout' },
+              { text: 'pm whoami', link: '/guide/package-management/whoami' },
+              { text: 'pm token', link: '/guide/package-management/token' },
+              { text: 'pm owner', link: '/guide/package-management/owner' },
+              { text: 'pm team', link: '/guide/package-management/team' },
+            ],
+          },
+          {
+            text: 'Configuration and Maintenance',
+            items: [
+              { text: 'pm config', link: '/guide/package-management/config' },
+              { text: 'pm pkg', link: '/guide/package-management/pkg' },
+              { text: 'pm cache', link: '/guide/package-management/cache' },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
     text: 'Global CLI',
     items: [
+      { text: 'Homebrew', link: '/guide/homebrew' },
       { text: 'Environment', link: '/guide/env' },
       { text: 'Upgrading Vite+', link: '/guide/upgrade' },
       { text: 'Removing Vite+', link: '/guide/implode' },
@@ -146,8 +241,8 @@ export default extendConfig(
         },
         resolve: {
           alias: [
-            { find: '@local-assets', replacement: resolve(__dirname, 'theme/assets') },
-            { find: '@layouts', replacement: resolve(__dirname, 'theme/layouts') },
+            { find: '@local-assets', replacement: resolve(import.meta.dirname, 'theme/assets') },
+            { find: '@layouts', replacement: resolve(import.meta.dirname, 'theme/layouts') },
             // dayjs ships CJS by default; redirect to its ESM build so
             // mermaid (imported via vitepress-plugin-mermaid) works in dev
             { find: /^dayjs$/, replacement: 'dayjs/esm' },
@@ -251,37 +346,26 @@ export default extendConfig(
           ],
         },
       },
-      transformHead({ page, pageData }) {
+      transformHead({ page, pageData: { frontmatter } }): Array<HeadConfig> {
         const url = 'https://viteplus.dev/' + page.replace(/\.md$/, '').replace(/index$/, '');
-
-        const canonicalUrlEntry: HeadConfig = [
-          'link',
-          {
-            rel: 'canonical',
-            href: url,
-          },
-        ];
-
-        const ogInfo: HeadConfig[] = [
-          ['meta', { property: 'og:title', content: pageData.frontmatter.title ?? 'Vite+' }],
+        const title = typeof frontmatter.title === 'string' ? frontmatter.title : 'Vite+';
+        const description =
+          typeof frontmatter.description === 'string'
+            ? frontmatter.description
+            : 'The Unified Toolchain for the Web';
+        return [
+          ['meta', { property: 'og:title', content: title }],
           [
             'meta',
             {
               property: 'og:image',
-              content: `https://viteplus.dev/${pageData.frontmatter.cover ?? 'og.jpg'}`,
+              content: `https://viteplus.dev/${frontmatter.cover ?? 'og.jpg'}`,
             },
           ],
           ['meta', { property: 'og:url', content: url }],
-          [
-            'meta',
-            {
-              property: 'og:description',
-              content: pageData.frontmatter.description ?? 'The Unified Toolchain for the Web',
-            },
-          ],
+          ['meta', { property: 'og:description', content: description }],
+          ['link', { rel: 'canonical', href: url }],
         ];
-
-        return [...ogInfo, canonicalUrlEntry];
       },
       markdown: {
         config(md) {

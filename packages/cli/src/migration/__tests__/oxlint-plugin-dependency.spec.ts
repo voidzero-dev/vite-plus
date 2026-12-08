@@ -4,11 +4,15 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PackageManager, type WorkspaceInfo } from '../../types/index.ts';
+import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
+import type { DependencyBag } from '../migrator.ts';
 import {
   collectOxlintOwnerDirs,
+  detectVitePlusBootstrapPending,
   dropDeadOxlintPluginsDependency,
+  ensureVitePlusBootstrap,
   finalizeCoreMigrationForExistingVitePlus,
   packageOwnsOxlintApi,
   resolveOxlintMigrateVersion,
@@ -17,7 +21,6 @@ import {
   rewriteStandaloneProject,
   sourceTreeReferencesOxlintPluginsPackage,
   usesVitestBrowserMode,
-  type DependencyBag,
 } from '../migrator.ts';
 
 describe('Oxlint plugin dependency cleanup', () => {
@@ -108,6 +111,7 @@ describe('Oxlint plugin dependency cleanup', () => {
           version: '10.33.0',
           installDir: projectPath,
           binPrefix: projectPath,
+          binPaths: {},
         },
       };
 
@@ -551,15 +555,65 @@ describe('Oxlint plugin dependency cleanup', () => {
     expect(JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'))).toEqual(pkg);
   });
 
-  it('keeps optional oxlint on the existing tool-migration path', () => {
+  it('keeps a published plugin runtime dependency when the project migrates again', () => {
+    const packageJsonPath = path.join(projectPath, 'package.json');
+    const workspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
+    writeJsonFile(packageJsonPath, {
+      name: 'oxlint-plugin-example',
+      dependencies: { oxlint: '^1.0.0' },
+    });
+    const workspace: WorkspaceInfo = {
+      rootDir: projectPath,
+      isMonorepo: false,
+      monorepoScope: '',
+      workspacePatterns: [],
+      parentDirs: [],
+      packages: [],
+      packageManager: PackageManager.pnpm,
+      packageManagerVersion: '10.33.0',
+      downloadPackageManager: {
+        name: PackageManager.pnpm,
+        packageName: 'pnpm',
+        version: '10.33.0',
+        installDir: projectPath,
+        binPrefix: projectPath,
+        binPaths: {},
+      },
+    };
+    const pending = () =>
+      detectVitePlusBootstrapPending(projectPath, PackageManager.pnpm, [], '10.33.0');
+
+    rewriteStandaloneProject(projectPath, workspace, true, true);
+
+    expect(pending()).toBe(false);
+    expect(ensureVitePlusBootstrap(workspace).changed).toBe(false);
+    expect(readJsonFile(packageJsonPath).dependencies).toEqual({ oxlint: '^1.0.0' });
+
+    // A kept `catalog:` reference keeps the catalog entry it points at.
+    const pkg = readJsonFile(packageJsonPath);
+    writeJsonFile(packageJsonPath, { ...pkg, dependencies: { oxlint: 'catalog:' } });
+    fs.writeFileSync(
+      workspaceYamlPath,
+      fs
+        .readFileSync(workspaceYamlPath, 'utf8')
+        .replace('catalog:\n', 'catalog:\n  oxlint: ^1.0.0\n'),
+    );
+
+    expect(pending()).toBe(false);
+    expect(ensureVitePlusBootstrap(workspace).changed).toBe(false);
+    expect(readJsonFile(packageJsonPath).dependencies).toEqual({ oxlint: 'catalog:' });
+    expect(fs.readFileSync(workspaceYamlPath, 'utf8')).toContain('oxlint: ^1.0.0');
+  });
+
+  it('keeps optional oxlint as a runtime dependency', () => {
     const pkg = { optionalDependencies: { oxlint: '^1.79.0' } };
-    expect(packageOwnsOxlintApi(pkg)).toBe(false);
+    expect(packageOwnsOxlintApi(pkg)).toBe(true);
     rewritePackageJson(pkg, PackageManager.pnpm);
-    expect(pkg.optionalDependencies).toEqual({});
+    expect(pkg.optionalDependencies).toEqual({ oxlint: '^1.79.0' });
   });
 });
 
-function packument(versions: string[]): Response {
+function packument(versions: Array<string>): Response {
   return new Response(
     JSON.stringify({ versions: Object.fromEntries(versions.map((v) => [v, {}])) }),
     { status: 200, headers: { 'content-type': 'application/json' } },

@@ -1,18 +1,14 @@
-import type * as t from '@oxc-project/types';
+import type { Node, ObjectExpression } from '@oxc-project/types';
 
-import {
-  CONFIG_SOURCES,
-  SourceEditor,
-  importedName,
-  isModuleExports,
-  propertyName,
-} from './ast.ts';
+import { propertyName } from '../ast-utils.ts';
+import type { SourceEditor } from './ast.ts';
+import { CONFIG_SOURCES, importedName, isModuleExports } from './ast.ts';
 
 const CONFIG_KEYS = new Set(['root', 'test', 'extends']);
 
 // A conditional spread of build/server options cannot change test ownership.
 // Unknown spreads (including imported objects) must still be reviewed.
-function unrelatedSpread(node: t.Node): boolean {
+function unrelatedSpread(node: Node): boolean {
   if (node.type === 'ConditionalExpression') {
     return unrelatedSpread(node.consequent) && unrelatedSpread(node.alternate);
   }
@@ -26,13 +22,15 @@ function unrelatedSpread(node: t.Node): boolean {
   );
 }
 
-/** Read a config without evaluating user code. Only a single unconditional
- * return is supported; nested callback returns and conditional exits are not
- * alternative configs. Return the original object so edits keep its spans. */
-export function resolveConfigObject(
+/** Find the object literal that a config export evaluates to, without
+ * evaluating user code. Only a single unconditional return is supported;
+ * nested callback returns and conditional exits are not alternative configs.
+ * Return the original object so edits keep its spans. The caller checks how
+ * spreads and duplicate keys in the object affect the keys it reads. */
+export function resolveConfigExpression(
   editor: SourceEditor,
-  node: t.Node | null | undefined,
-): t.ObjectExpression | undefined {
+  node: Node | null | undefined,
+): ObjectExpression | undefined {
   if (node?.type === 'Identifier') {
     const binding = editor.binding(node);
     if (
@@ -92,11 +90,21 @@ export function resolveConfigObject(
       node = body;
     }
   }
-  if (node?.type !== 'ObjectExpression') {
+  return node?.type === 'ObjectExpression' ? node : undefined;
+}
+
+/** Read a Vitest config object. Reject spreads that can set `root`, `test`,
+ * or `extends`, and computed or duplicate keys. */
+export function resolveConfigObject(
+  editor: SourceEditor,
+  node: Node | null | undefined,
+): ObjectExpression | undefined {
+  const object = resolveConfigExpression(editor, node);
+  if (!object) {
     return undefined;
   }
   const names = new Set<string>();
-  for (const property of node.properties) {
+  for (const property of object.properties) {
     if (property.type === 'SpreadElement') {
       if (!unrelatedSpread(property.argument)) {
         return undefined;
@@ -109,5 +117,5 @@ export function resolveConfigObject(
     }
     names.add(name);
   }
-  return node;
+  return object;
 }

@@ -28,11 +28,11 @@ Options:
   -P, --prod                   Update dependencies (production)
   -i, --interactive            Interactive mode
   --no-optional                Exclude optionalDependencies
-  --no-save                    Update lockfile only, don't modify package.json
+  --no-save                    Don't update dependency ranges in package.json
   --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                   Print help
 
-Documentation: https://viteplus.dev/guide/package-management
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp update testnpm2 --workspace-root`

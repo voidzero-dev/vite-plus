@@ -1,12 +1,15 @@
-//! `vp implode` — completely remove vp and all its data from this system.
+//! `vp implode` removes verified Vite+ artifacts and preserves unverified data.
 
-use std::{
-    io::Write,
-    path::{Component, Path, PathBuf},
-    process::ExitStatus,
-};
+#![warn(clippy::print_stdout)]
+
+mod plan;
+
+#[cfg(any(windows, test))]
+use std::path::{Path, PathBuf};
+use std::{io::Write, process::ExitStatus};
 
 use console::style;
+use plan::RemovalPlan;
 use rustc_hash::FxHashSet;
 use vp_shared::output;
 use vt_path::AbsolutePathBuf;
@@ -16,10 +19,13 @@ use crate::{
     cli::exit_status,
     commands::{
         env::setup::shim_filename,
-        global::install::is_vp_shim_target,
-        shell::{ALL_SHELL_PROFILES, ShellProfileKind, abbreviate_home_path, resolve_profile_path},
+        shell::{
+            ALL_SHELL_PROFILES, ShellProfile, ShellProfileKind, abbreviate_home_path,
+            resolve_profile_path,
+        },
     },
     error::Error,
+    install_dirs::{self, lexical_path},
     shim::DEFAULT_SHIM_TOOLS,
 };
 
@@ -36,18 +42,31 @@ const DEFERRED_DELETE_ATTEMPTS: usize = 100;
 #[cfg(windows)]
 const DEFERRED_DELETE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
-fn lexical_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            _ => normalized.push(component.as_os_str()),
+fn validate_delete_roots(
+    roots: &[AbsolutePathBuf],
+    user_home: &AbsolutePathBuf,
+) -> Result<(), Error> {
+    let home = lexical_path(user_home.as_path());
+    let canonical_home = dunce::canonicalize(user_home)?;
+    for root in roots {
+        let path = root.as_path();
+        let canonical = match dunce::canonicalize(path) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+            Err(error) => return Err(error.into()),
+        };
+        if path.parent().is_none()
+            || home.starts_with(path)
+            || canonical.parent().is_none()
+            || canonical_home.starts_with(&canonical)
+        {
+            return Err(Error::Other(vt_str::format!(
+                "Refusing to remove protected directory {}: it is a filesystem root, the user home, or an ancestor of the user home. Check your Vite+ directory overrides.",
+                path.display()
+            )));
         }
     }
-    normalized
+    Ok(())
 }
 
 pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
@@ -55,30 +74,15 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     let dirs = &env_config.dirs;
     let homebrew = crate::homebrew::owns_current_exe();
 
-    // Build a unique set of Vite+-owned roots. In a single-root layout, data,
-    // config, and state use the same directory. Cache is inside that directory.
-    // Removing each category separately could remove the same path twice.
+    // In a single-root layout, data, config, and state share a directory.
+    // Keep the nested cache root until its ownership has been checked separately.
     //
     // The default Unix `<BIN>` is under `<DATA>`, so removal of `<DATA>` also
     // removes it. Never remove a separately resolved `<BIN>` because a bin from
     // an explicit override group can be shared. Remove only Vite+-owned shims.
-    let mut roots: Vec<AbsolutePathBuf> = [&dirs.data, &dirs.cache, &dirs.config, &dirs.state]
-        .into_iter()
-        .map(|root| {
-            AbsolutePathBuf::new(lexical_path(root.as_path()))
-                .expect("resolved Vite+ roots remain absolute after lexical normalization")
-        })
-        .collect();
-    roots.sort_by(|a, b| a.as_path().cmp(b.as_path()));
-    roots.dedup();
-    let mut delete_set: Vec<AbsolutePathBuf> = Vec::new();
-    for root in roots {
-        if !delete_set.iter().any(|kept| root.as_path().starts_with(kept.as_path())) {
-            delete_set.push(root);
-        }
-    }
+    let roots = install_dirs::roots(dirs);
 
-    if !delete_set.iter().any(|root| root.as_path().exists()) {
+    if !roots.iter().any(|root| root.as_path().exists()) {
         if homebrew {
             output::info("No Vite+-managed data directories exist.");
             print_homebrew_uninstall_notice();
@@ -88,8 +92,23 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
         return Ok(exit_status(0));
     }
 
-    // Use the user home to resolve shell-profile paths.
+    // Validate every deletion target before changing profiles, PATH, or files, even with --yes.
     let user_home = &env_config.user_home;
+    // Resolving symlinks before `..` can differ from lexical normalization.
+    validate_delete_roots(
+        &[dirs.data.clone(), dirs.cache.clone(), dirs.config.clone(), dirs.state.clone()],
+        user_home,
+    )?;
+    validate_delete_roots(&roots, user_home)?;
+    let plan = RemovalPlan::new(dirs, &roots)?;
+    validate_delete_roots(&plan.directories, user_home)?;
+    let shims = collect_shim_files(dirs, &plan.binary_targets);
+    if plan.directories.is_empty() && shims.is_empty() {
+        return Err(Error::Other(vt_str::format!(
+            "Refusing to remove {}: Vite+ could not verify that it manages this directory. Check your directory overrides and inspect the directory before removing it manually.",
+            dirs.data.as_path().display()
+        )));
+    }
 
     let source_matcher = VitePlusSourceMatcher::new(&dirs.config, user_home);
 
@@ -97,7 +116,7 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     let affected_profiles = collect_affected_profiles(user_home, &source_matcher);
 
     // Confirmation
-    if !yes && !confirm_implode(&delete_set, &dirs.bin, &affected_profiles)? {
+    if !yes && !confirm_implode(&plan, dirs, &affected_profiles)? {
         return Ok(exit_status(0));
     }
 
@@ -105,7 +124,7 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     // running executable before changing any path because the data root can
     // contain that executable.
     #[cfg(windows)]
-    let cleanup_source = match prepare_deferred_delete_source(&delete_set) {
+    let cleanup_source = match prepare_deferred_delete_source(&plan.directories) {
         Ok(source) => source,
         Err(e) => {
             output::error(&vt_str::format!("Failed to prepare the removal helper: {e}"));
@@ -114,11 +133,11 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     };
 
     // Clean shell profiles with the stored content. Do not read them again.
-    clean_affected_profiles(&affected_profiles, &source_matcher);
+    clean_affected_profiles(&affected_profiles);
 
-    // Remove Windows PATH entry
+    // Honor the installer's PATH opt-out during isolated installation and removal tests.
     #[cfg(windows)]
-    {
+    if std::env::var(vp_shared::env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
         if let Err(e) = remove_windows_path_entry(&dirs.bin) {
             output::warn(&vt_str::format!("Vite+ could not clean the Windows PATH: {e}"));
         } else {
@@ -126,10 +145,15 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
         }
     }
 
-    // Remove vp-owned shim files from the (potentially shared) bin directory,
-    // then the owned roots.
-    remove_shim_files(dirs);
-    for root in &delete_set {
+    remove_shim_files(dirs, &shims);
+    if let Some(current) = &plan.current_link {
+        #[cfg(unix)]
+        std::fs::remove_file(current)?;
+        #[cfg(windows)]
+        std::fs::remove_dir(current)?;
+        output::success(&vt_str::format!("Removed {}", current.as_path().display()));
+    }
+    for root in &plan.directories {
         if root.as_path().exists() {
             #[cfg(unix)]
             remove_vite_plus_dir(root)?;
@@ -139,7 +163,16 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     }
 
     output::raw("");
-    output::success("Vite+ removed its managed files and shell entries from your system.");
+    output::success("Vite+ removed its verified files and shell entries from your system.");
+    report_preserved_paths(&plan.preserved_roots);
+    if dirs.bin.as_path().exists()
+        && !plan.preserved_roots.iter().any(|root| dirs.bin.as_path().starts_with(root.as_path()))
+    {
+        output::note(&vt_str::format!(
+            "Shared bin directory preserved: {}",
+            dirs.bin.as_path().display()
+        ));
+    }
     if homebrew {
         print_homebrew_uninstall_notice();
     }
@@ -148,56 +181,110 @@ pub fn execute(yes: bool) -> Result<ExitStatus, Error> {
     Ok(exit_status(0))
 }
 
-fn print_homebrew_uninstall_notice() {
+fn report_preserved_paths(roots: &[AbsolutePathBuf]) {
+    let mut paths = Vec::new();
+    for root in roots {
+        if !root.as_path().exists() {
+            continue;
+        }
+        match std::fs::read_dir(root).and_then(|entries| {
+            entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()
+        }) {
+            Ok(entries) if !entries.is_empty() => paths.extend(entries),
+            _ => paths.push(root.as_path().to_path_buf()),
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        return;
+    }
     output::note(
-        "The Homebrew package remains installed. Run `brew uninstall vite-plus` to remove it.",
+        "Some paths were preserved to protect unverified data. Inspect them before removing anything:",
     );
+    for path in paths {
+        output::raw(&vt_str::format!("  {}", path.display()));
+    }
+}
+
+fn print_homebrew_uninstall_notice() {
+    let Some(homebrew) = crate::homebrew::current() else { return };
+    output::note(&format!(
+        "The {} package remains installed. Run `brew uninstall {}` to remove it.",
+        homebrew.source_label(),
+        homebrew.formula,
+    ));
     output::note(
         "To run `vp` again, restart your terminal or run `hash -r` in Bash. The remaining Homebrew package will start setup again.",
     );
 }
 
-/// Remove the shim files vite-plus owns from the bin directory.
-///
-/// Do not remove the bin directory directly because a bin from an explicit
-/// override group can be shared with other tools. Removal of the default Unix
-/// `<DATA>` root also removes its bin directory.
-///
-/// Get package-shim names from `<DATA>/bins/*.json`. Also check `vp` and the
-/// default environment shims because those files are not in the metadata.
-/// Remove a Unix candidate only if it links to this install's `vp`. Remove a
-/// Windows candidate only if Vite+ created the trampoline.
-fn remove_shim_files(dirs: &vp_shared::VpDirs) {
+/// Shared bin directories are never removal units. Identify each shim separately.
+fn collect_shim_files(
+    dirs: &vp_shared::VpDirs,
+    binary_targets: &[AbsolutePathBuf],
+) -> Vec<AbsolutePathBuf> {
     let mut names = recorded_bin_shim_names(dirs);
     names.insert(shim_filename("vp"));
     names.extend(DEFAULT_SHIM_TOOLS.iter().map(|tool| shim_filename(tool)));
     #[cfg(windows)]
     names.insert("vp-use.cmd".to_string());
 
+    let mut paths = Vec::new();
+    for bin in [&dirs.bin, &dirs.fallback_bin()] {
+        for name in &names {
+            let path = bin.join(name);
+            let owned = match std::fs::read_link(&path) {
+                Ok(target) => {
+                    let target = lexical_path(&bin.as_path().join(target));
+                    binary_targets.iter().any(|binary| {
+                        target == lexical_path(binary.as_path())
+                            || same_file::is_same_file(&path, binary).unwrap_or(false)
+                    })
+                }
+                Err(_) => {
+                    #[cfg(windows)]
+                    {
+                        dirs.owns_windows_trampoline(path.as_path())
+                            || (name == "vp-use.cmd"
+                                && std::fs::read_to_string(&path).is_ok_and(|content| {
+                                    content
+                                        == crate::commands::env::setup::vp_use_cmd_content(
+                                            &vp_shared::EnvConfig::get(),
+                                        )
+                                }))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                }
+            };
+            if owned {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn remove_shim_files(dirs: &vp_shared::VpDirs, paths: &[AbsolutePathBuf]) {
     let mut removed = 0;
     #[cfg(windows)]
     let mut scheduled = 0;
-    for name in names {
-        let path = dirs.bin.join(&name);
-        if !is_vp_shim_target(&path) {
-            continue;
-        }
-        let pointer = std::path::Path::new(&name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(|stem| dirs.bin.join(vp_shared::shim_pointer_file_name(stem)));
+    for path in paths {
+        let name = path.as_path().file_name().unwrap().to_string_lossy();
+        let pointer = (cfg!(windows) && dirs.owns_windows_trampoline(path.as_path())).then(|| {
+            AbsolutePathBuf::new(path.as_path().with_extension(vp_shared::SHIM_POINTER_EXTENSION))
+                .unwrap()
+        });
         match std::fs::remove_file(path.as_path()) {
             Ok(()) => {
                 removed += 1;
-                if let Some(pointer) = pointer.as_ref() {
-                    remove_shim_pointer(pointer, &name);
-                }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(pointer) = pointer.as_ref() {
-                    remove_shim_pointer(pointer, &name);
-                }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 #[cfg(windows)]
                 if let Some(pointer) = pointer.as_ref() {
@@ -214,22 +301,24 @@ fn remove_shim_files(dirs: &vp_shared::VpDirs) {
                     }
                 }
                 output::warn(&vt_str::format!("Vite+ could not remove shim {name}: {e}"));
+                continue;
             }
+        }
+        if let Some(pointer) = pointer.as_ref() {
+            remove_shim_pointer(pointer, &name);
         }
     }
     if removed > 0 {
         output::success(&vt_str::format!(
-            "Vite+ removed {removed} shim{} from {}",
-            if removed == 1 { "" } else { "s" },
-            dirs.bin.as_path().display()
+            "Vite+ removed {removed} shim{}.",
+            if removed == 1 { "" } else { "s" }
         ));
     }
     #[cfg(windows)]
     if scheduled > 0 {
         output::success(&vt_str::format!(
-            "Vite+ scheduled removal of {scheduled} locked shim{} from {}",
-            if scheduled == 1 { "" } else { "s" },
-            dirs.bin.as_path().display()
+            "Vite+ scheduled removal of {scheduled} locked shim{}.",
+            if scheduled == 1 { "" } else { "s" }
         ));
     }
 }
@@ -274,15 +363,15 @@ struct AffectedProfile {
 enum AffectedProfileKind {
     // Remove a snippet file during uninstall.
     Snippet,
+    // Write the cleaned content of a main profile.
     Main {
-        /// File content read during detection (reused for cleaning).
-        content: Str,
-        env_file: &'static str,
+        /// The content without the Vite+ lines, built during detection.
+        cleaned: Str,
     },
 }
 
-/// Find shell profiles that contain Vite+ source lines. Store their content so
-/// cleanup does not read the files again.
+/// Find shell profiles that contain Vite+ source lines. Store the cleaned
+/// content so cleanup does not read or scan the files again.
 fn collect_affected_profiles(
     user_home: &AbsolutePathBuf,
     source_matcher: &VitePlusSourceMatcher,
@@ -293,24 +382,27 @@ fn collect_affected_profiles(
         let path = resolve_profile_path(profile, user_home);
         let name = abbreviate_home_path(&path, user_home);
 
-        // Read directly — if the file doesn't exist, read_to_string returns Err
-        // which .ok().filter() handles gracefully (no redundant exists() check).
-        if let Some(content) = std::fs::read_to_string(&path).ok().filter(|c| {
-            c.lines().any(|line| source_matcher.is_vite_plus_source_line(line, profile.env_file))
-        }) {
-            if matches!(profile.kind, ShellProfileKind::Snippet) {
-                affected.push(AffectedProfile { name, path, kind: AffectedProfileKind::Snippet });
-                continue;
+        // Read directly: a missing file gives an error, so no exists() check.
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let kind = match profile.kind {
+            ShellProfileKind::Snippet => {
+                if source_matcher.source_lines(profile, &content).is_empty() {
+                    continue;
+                }
+                AffectedProfileKind::Snippet
             }
-            affected.push(AffectedProfile {
-                name,
-                path,
-                kind: AffectedProfileKind::Main {
-                    content: Str::from(content),
-                    env_file: profile.env_file,
-                },
-            });
-        }
+            ShellProfileKind::Main => {
+                let cleaned = remove_vite_plus_lines(&content, source_matcher, profile);
+                // Cleanup returns the content unchanged when no line goes.
+                if cleaned == content.as_str() {
+                    continue;
+                }
+                AffectedProfileKind::Main { cleaned }
+            }
+        };
+        affected.push(AffectedProfile { name, path, kind });
     }
     affected
 }
@@ -318,8 +410,8 @@ fn collect_affected_profiles(
 /// Show confirmation prompt and require the user to type "boom".
 /// Returns `Ok(true)` if confirmed, `Ok(false)` if aborted.
 fn confirm_implode(
-    delete_set: &[AbsolutePathBuf],
-    bin_dir: &vt_path::AbsolutePath,
+    plan: &RemovalPlan,
+    dirs: &vp_shared::VpDirs,
     affected_profiles: &[AffectedProfile],
 ) -> Result<bool, Error> {
     if !vp_shared::is_stdin_terminal() {
@@ -329,19 +421,37 @@ fn confirm_implode(
         ));
     }
 
-    if crate::homebrew::owns_current_exe() {
+    if let Some(homebrew) = crate::homebrew::current() {
+        output::warn(&format!(
+            "This will remove Vite+-managed data, shims, and shell entries. The {} package will remain installed.",
+            homebrew.source_label(),
+        ));
+    } else if plan.preserved_roots.iter().any(|root| root.as_path().exists()) {
         output::warn(
-            "This will remove Vite+-managed data, shims, and shell entries. The Homebrew package will remain installed.",
+            "This will remove verified Vite+ files and shell entries. Unverified data will be preserved.",
         );
     } else {
         output::warn("This will completely remove vite-plus from your system!");
     }
     output::raw("");
     output::raw("  Directories to remove:");
-    for root in delete_set {
+    for root in &plan.directories {
         output::raw(&vt_str::format!("    - {}", root.as_path().display()));
     }
-    output::raw(&vt_str::format!("  Shim files to remove from: {}", bin_dir.as_path().display()));
+    if let Some(current) = &plan.current_link {
+        output::raw(&vt_str::format!("  Current link to remove: {}", current.as_path().display()));
+    }
+    for bin in [&dirs.bin, &dirs.fallback_bin()] {
+        output::raw(&vt_str::format!(
+            "  Verified shims to remove from: {}",
+            bin.as_path().display()
+        ));
+    }
+    for root in &plan.preserved_roots {
+        if root.as_path().exists() {
+            output::raw(&vt_str::format!("  Root to preserve: {}", root.as_path().display()));
+        }
+    }
     if !affected_profiles.is_empty() {
         output::raw("  Shell profiles to clean:");
         for profile in affected_profiles {
@@ -369,15 +479,11 @@ fn confirm_implode(
     Ok(true)
 }
 
-/// Clean all affected shell profiles using cached content (no re-read).
-fn clean_affected_profiles(
-    affected_profiles: &[AffectedProfile],
-    source_matcher: &VitePlusSourceMatcher,
-) {
+/// Clean all affected shell profiles with the content built during detection.
+fn clean_affected_profiles(affected_profiles: &[AffectedProfile]) {
     for profile in affected_profiles {
         match &profile.kind {
-            AffectedProfileKind::Main { content, env_file } => {
-                let cleaned = remove_vite_plus_lines(content, source_matcher, env_file);
+            AffectedProfileKind::Main { cleaned } => {
                 match std::fs::write(&profile.path, cleaned.as_bytes()) {
                     Ok(()) => output::success(&vt_str::format!("Cleaned {}", profile.name)),
                     Err(e) => {
@@ -800,94 +906,46 @@ fn spawn_deferred_shim_delete(paths: &DeferredShimPaths) -> std::io::Result<std:
         .spawn()
 }
 
-/// Matches shell-profile `source` lines that reference *this* install's env
-/// files, so a second Vite+ install's lines are left untouched.
+/// Finds the shell-profile lines that source *this* install's env files, so
+/// that the lines of a second Vite+ install stay.
 ///
-/// The recognized spellings must mirror what the writers emit:
-/// `install.sh`/`install.ps1` (shell PATH setup) and `render_env_content` in
-/// `env/setup.rs`. `env/doctor.rs::check_profile_files` derives the same
-/// variants for its profile scan; keep them in sync.
+/// `ShellProfile::env_source_lines` reads profiles with the shell-word matcher
+/// of `vp env doctor` and first-use setup (`ShellProfile::sources_env`), so
+/// removal takes the spellings that they accept. It takes only lines that hold no other command,
+/// so a removal never drops other commands or breaks a multi-line command.
 struct VitePlusSourceMatcher {
-    /// Env-dir spellings with forward-slash separators: the absolute path,
-    /// plus `$HOME`- and `~`-relative forms when the dir is under `$HOME`.
-    roots: Vec<Str>,
+    env_dir: AbsolutePathBuf,
+    user_home: AbsolutePathBuf,
 }
 
 impl VitePlusSourceMatcher {
     fn new(env_dir: &AbsolutePathBuf, user_home: &AbsolutePathBuf) -> Self {
-        let mut roots = vec![normalize_path_separators(&env_dir.as_path().display().to_string())];
-
-        if let Ok(Some(suffix)) = env_dir.strip_prefix(user_home) {
-            // `RelativePathBuf` guarantees forward-slash separators.
-            let suffix = vt_str::format!("{suffix}");
-            if suffix.is_empty() {
-                roots.push(Str::from("$HOME"));
-                roots.push(Str::from("~"));
-            } else {
-                roots.push(vt_str::format!("$HOME/{suffix}"));
-                roots.push(vt_str::format!("~/{suffix}"));
-            }
-        }
-
-        Self { roots }
+        Self { env_dir: env_dir.clone(), user_home: user_home.clone() }
     }
 
-    fn is_vite_plus_source_line(&self, line: &str, env_file: &str) -> bool {
-        let Some(arg) = source_line_arg(line) else {
-            return false;
-        };
-
-        // Windows profiles may spell the path with backslashes (e.g. Nushell's
-        // `source '~\.vite-plus\env.nu'`); compare in forward-slash form.
-        let arg = normalize_path_separators(arg);
-        self.roots.iter().any(|root| arg == join_path_ref(root, env_file))
+    /// The indexes of the lines in `content` that source the env file of `profile`.
+    fn source_lines(&self, profile: &ShellProfile, content: &str) -> Vec<usize> {
+        profile.env_source_lines(content, self.env_dir.as_path(), self.user_home.as_path())
     }
-}
-
-fn join_path_ref(root: &str, env_file: &str) -> Str {
-    let separator = if root.ends_with('/') { "" } else { "/" };
-    vt_str::format!("{root}{separator}{env_file}")
-}
-
-fn normalize_path_separators(path: &str) -> Str {
-    Str::from(path.replace('\\', "/"))
-}
-
-fn source_line_arg(line: &str) -> Option<&str> {
-    let rest = source_command_remainder(line)?.trim_start();
-    if let Some(rest) = rest.strip_prefix('"') {
-        return rest.find('"').map(|end| &rest[..end]);
-    }
-    if let Some(rest) = rest.strip_prefix('\'') {
-        return rest.find('\'').map(|end| &rest[..end]);
-    }
-    rest.split_whitespace().next()
-}
-
-fn source_command_remainder(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    trimmed.strip_prefix(". ").or_else(|| trimmed.strip_prefix("source "))
 }
 
 /// Remove Vite+ lines from content, returning the cleaned string.
 fn remove_vite_plus_lines(
     content: &str,
     source_matcher: &VitePlusSourceMatcher,
-    env_file: &str,
+    profile: &ShellProfile,
 ) -> Str {
     let lines: Vec<&str> = content.lines().collect();
     let mut remove_indices = Vec::new();
 
-    for (i, line) in lines.iter().enumerate() {
-        if source_matcher.is_vite_plus_source_line(line, env_file) {
-            remove_indices.push(i);
-            // Also remove the comment line above
-            if i > 0 && lines[i - 1].contains(VITE_PLUS_COMMENT) {
-                remove_indices.push(i - 1);
-                // Also remove the blank line before the comment
-                if i > 1 && lines[i - 2].trim().is_empty() {
-                    remove_indices.push(i - 2);
-                }
+    for i in source_matcher.source_lines(profile, content) {
+        remove_indices.push(i);
+        // Also remove the comment line above
+        if i > 0 && lines[i - 1].contains(VITE_PLUS_COMMENT) {
+            remove_indices.push(i - 1);
+            // Also remove the blank line before the comment
+            if i > 1 && lines[i - 2].trim().is_empty() {
+                remove_indices.push(i - 2);
             }
         }
     }
@@ -940,6 +998,35 @@ mod tests {
     use vp_shared::env_vars;
 
     use super::*;
+    use crate::commands::shell::ShellProfileRoot;
+
+    const POSIX: ShellProfile = ShellProfile {
+        root: ShellProfileRoot::Home,
+        path: ".bashrc",
+        env_file: "env",
+        kind: ShellProfileKind::Main,
+    };
+
+    const FISH: ShellProfile = ShellProfile {
+        root: ShellProfileRoot::Fish,
+        path: "fish/config.fish",
+        env_file: "env.fish",
+        kind: ShellProfileKind::Main,
+    };
+
+    const NUSHELL: ShellProfile = ShellProfile {
+        root: ShellProfileRoot::NushellConfig,
+        path: "nushell/config.nu",
+        env_file: "env.nu",
+        kind: ShellProfileKind::Main,
+    };
+
+    const ZSH: ShellProfile = ShellProfile {
+        root: ShellProfileRoot::Zsh,
+        path: ".zshrc",
+        env_file: "env",
+        kind: ShellProfileKind::Main,
+    };
 
     fn test_absolute_path(posix: &str, windows: &str) -> AbsolutePathBuf {
         let path = if cfg!(windows) { windows } else { posix };
@@ -955,7 +1042,7 @@ mod tests {
     }
 
     fn shell_path(path: &AbsolutePathBuf) -> Str {
-        normalize_path_separators(&path.as_path().display().to_string())
+        Str::from(path.as_path().display().to_string().replace('\\', "/"))
     }
 
     fn default_source_matcher() -> VitePlusSourceMatcher {
@@ -964,11 +1051,24 @@ mod tests {
         VitePlusSourceMatcher::new(&home_dir, &user_home)
     }
 
+    /// Check that a removal takes the source line that `%` marks in `template`
+    /// and keeps the other lines.
+    fn assert_removes_marked_line(profile: &ShellProfile, template: &str) {
+        let line = match profile.env_file {
+            "env.fish" => "source ~/.vite-plus/env.fish\n",
+            "env.nu" => "source '~/.vite-plus/env.nu'\n",
+            _ => ". \"$HOME/.vite-plus/env\"\n",
+        };
+        let content = template.replace('%', line);
+        let result = remove_vite_plus_lines(&content, &default_source_matcher(), profile);
+        assert_eq!(&*result, template.replace('%', ""), "kept: {content:?}");
+    }
+
     #[test]
     fn test_remove_vite_plus_lines_posix() {
         let matcher = default_source_matcher();
         let content = "# existing config\nexport FOO=bar\n\n# Vite+ bin (https://viteplus.dev)\n. \"$HOME/.vite-plus/env\"\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, "# existing config\nexport FOO=bar\n");
     }
 
@@ -976,7 +1076,7 @@ mod tests {
     fn test_remove_vite_plus_lines_no_match() {
         let matcher = default_source_matcher();
         let content = "# just a normal config\nexport PATH=/usr/bin\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, content);
     }
 
@@ -987,7 +1087,7 @@ mod tests {
         let matcher = VitePlusSourceMatcher::new(&home_dir, &user_home);
         let env_path = shell_path(&home_dir.join("env"));
         let content = vt_str::format!("# existing\n. \"{env_path}\"\n");
-        let result = remove_vite_plus_lines(&content, &matcher, "env");
+        let result = remove_vite_plus_lines(&content, &matcher, &POSIX);
         assert_eq!(&*result, "# existing\n");
     }
 
@@ -998,7 +1098,7 @@ mod tests {
         let matcher = VitePlusSourceMatcher::new(&home_dir, &user_home);
         let env_path = shell_path(&home_dir.join("env"));
         let content = vt_str::format!("# existing\n. \"{env_path}\"\n");
-        let result = remove_vite_plus_lines(&content, &matcher, "env");
+        let result = remove_vite_plus_lines(&content, &matcher, &POSIX);
         assert_eq!(&*result, "# existing\n");
     }
 
@@ -1008,7 +1108,7 @@ mod tests {
         let home_dir = user_home.join("tools").join("vp");
         let matcher = VitePlusSourceMatcher::new(&home_dir, &user_home);
         let content = "# existing\n. \"$HOME/tools/vp/env\"\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, "# existing\n");
     }
 
@@ -1018,7 +1118,7 @@ mod tests {
         let home_dir = user_home.join("tools").join("vp");
         let matcher = VitePlusSourceMatcher::new(&home_dir, &user_home);
         let content = "# existing\nsource '~/tools/vp/env.nu'\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env.nu");
+        let result = remove_vite_plus_lines(content, &matcher, &NUSHELL);
         assert_eq!(&*result, "# existing\n");
     }
 
@@ -1026,7 +1126,7 @@ mod tests {
     fn test_remove_vite_plus_lines_ignores_marker_with_unmatched_path() {
         let matcher = default_source_matcher();
         let content = "# existing\n\n# Vite+ bin (https://viteplus.dev)\n. \"/opt/old-vp/env\"\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, content);
     }
 
@@ -1034,7 +1134,7 @@ mod tests {
     fn test_remove_vite_plus_lines_env_does_not_match_env_fish() {
         let matcher = default_source_matcher();
         let content = "# existing\nsource \"$HOME/.vite-plus/env.fish\"\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, content);
     }
 
@@ -1042,7 +1142,7 @@ mod tests {
     fn test_remove_vite_plus_lines_fish() {
         let matcher = default_source_matcher();
         let content = "# existing config\n\n# Vite+ bin (https://viteplus.dev)\nsource \"$HOME/.vite-plus/env.fish\"\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env.fish");
+        let result = remove_vite_plus_lines(content, &matcher, &FISH);
         assert_eq!(&*result, "# existing config\n");
     }
 
@@ -1050,15 +1150,18 @@ mod tests {
     fn test_remove_vite_plus_lines_nushell() {
         let matcher = default_source_matcher();
         let content = "# existing config\n\n# Vite+ bin (https://viteplus.dev)\nsource '~/.vite-plus/env.nu'\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env.nu");
+        let result = remove_vite_plus_lines(content, &matcher, &NUSHELL);
         assert_eq!(&*result, "# existing config\n");
     }
 
+    // Only Windows reads `\` as a path separator, so only there does this line
+    // source the env file.
     #[test]
+    #[cfg(windows)]
     fn test_remove_vite_plus_lines_nushell_windows_path() {
         let matcher = default_source_matcher();
         let content = "# existing config\nsource '~\\.vite-plus\\env.nu'\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env.nu");
+        let result = remove_vite_plus_lines(content, &matcher, &NUSHELL);
         assert_eq!(&*result, "# existing config\n");
     }
 
@@ -1066,8 +1169,204 @@ mod tests {
     fn test_remove_vite_plus_lines_preserves_surrounding() {
         let matcher = default_source_matcher();
         let content = "# before\nexport A=1\n\n# Vite+ bin (https://viteplus.dev)\n. \"$HOME/.vite-plus/env\"\n# after\nexport B=2\n";
-        let result = remove_vite_plus_lines(content, &matcher, "env");
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
         assert_eq!(&*result, "# before\nexport A=1\n# after\nexport B=2\n");
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_matches_every_doctor_spelling() {
+        let matcher = default_source_matcher();
+        for line in [
+            "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
+            ". ${HOME}/.vite-plus/env",
+            "source -- \"$HOME/.vite-plus/env\"",
+            ". ~/.vite-plus/env # added by hand",
+            "if [ -f ~/.vite-plus/env ]; then . ~/.vite-plus/env; fi",
+            "{ . \"$HOME/.vite-plus/env\"; }",
+            // Redirections that duplicate file descriptors stay on the command.
+            ". \"$HOME/.vite-plus/env\" >/dev/null 2>&1",
+            ". \"$HOME/.vite-plus/env\" &>/dev/null",
+        ] {
+            let content = vt_str::format!("# existing\n{line}\nexport A=1\n");
+            let result = remove_vite_plus_lines(&content, &matcher, &POSIX);
+            assert_eq!(&*result, "# existing\nexport A=1\n", "kept: {line:?}");
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_matches_fish_guards() {
+        let matcher = default_source_matcher();
+        for line in [
+            "test -f ~/.vite-plus/env.fish; and source ~/.vite-plus/env.fish",
+            "if test -f \"$HOME/.vite-plus/env.fish\"; source \"$HOME/.vite-plus/env.fish\"; end",
+        ] {
+            let content = vt_str::format!("# existing\n{line}\n");
+            let result = remove_vite_plus_lines(&content, &matcher, &FISH);
+            assert_eq!(&*result, "# existing\n", "kept: {line:?}");
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_keeps_comments_and_mentions() {
+        let matcher = default_source_matcher();
+        let content = "# . \"$HOME/.vite-plus/env\"\n\
+                       echo \". $HOME/.vite-plus/env\"\n\
+                       export VP_ENV=\"$HOME/.vite-plus/env\"\n\
+                       [ -f \"$HOME/.vite-plus/env\" ]\n\
+                       alias vpenv='. $HOME/.vite-plus/env'\n\
+                       . '$HOME/.vite-plus/env'\n";
+        let result = remove_vite_plus_lines(content, &matcher, &POSIX);
+        assert_eq!(&*result, content);
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_keeps_lines_that_removal_would_break() {
+        let matcher = default_source_matcher();
+        for content in [
+            // Other commands on the line.
+            "export FOO=1; . \"$HOME/.vite-plus/env\"\n",
+            "[ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\" || echo missing\n",
+            ". \"$HOME/.vite-plus/env\" >/dev/null 2>&1 && echo loaded\n",
+            ". \"$HOME/.vite-plus/env\" 2>&1 & echo loaded\n",
+            // Part of a block that opens or closes on another line.
+            "if [ -f \"$HOME/.vite-plus/env\" ]\nthen . \"$HOME/.vite-plus/env\"\nfi\n",
+            "if [ -f \"$HOME/.vite-plus/env\" ]; then . \"$HOME/.vite-plus/env\"\nfi\n",
+            "if [ -f \"${HOME}/.vite-plus/env\" ]; then\n  . \"${HOME}/.vite-plus/env\"\nfi\n",
+            "load_vp() {\n  . \"$HOME/.vite-plus/env\"\n}\n",
+            // A command that continues on the next line.
+            "[ -f \"$HOME/.vite-plus/env\" ] &&\n  . \"$HOME/.vite-plus/env\"\n",
+            "[ -f \"$HOME/.vite-plus/env\" ] &&\n  # Load Vite+\n  . \"${HOME}/.vite-plus/env\"\n\
+             export EDITOR=vim\n",
+            "[ -f \"$HOME/.vite-plus/env\" ] ||\n\n  . \"$HOME/.vite-plus/env\"\n",
+            ". \"$HOME/.vite-plus/env\" \\\n  && echo loaded\n",
+            ". \\\n  \"$HOME/.vite-plus/env\"\n",
+            // A variable that an earlier line sets.
+            "vp_env=\"$HOME/.vite-plus/env\"\n. \"$vp_env\"\n",
+        ] {
+            let result = remove_vite_plus_lines(content, &matcher, &POSIX);
+            assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_keeps_the_only_command_of_a_branch() {
+        let matcher = default_source_matcher();
+        for (profile, content) in [
+            (&POSIX, "function load_vp {\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (&POSIX, "function load_vp\n{\n  . \"$HOME/.vite-plus/env\"\n}\n"),
+            (
+                &POSIX,
+                "if [ -n \"$PS1\" ]; then\n  . \"$HOME/.vite-plus/env\"\nelse\n  echo b\nfi\n",
+            ),
+            (
+                &POSIX,
+                "if [ -n a ]; then\n  echo a\nelif [ -n b ]; then\n  . \"$HOME/.vite-plus/env\"\nfi\n",
+            ),
+            // A short Zsh loop body: a removal would make the next line the body.
+            (&ZSH, "for f in a b\n  . \"$HOME/.vite-plus/env\"\nexport A=1\n"),
+        ] {
+            let result = remove_vite_plus_lines(content, &matcher, profile);
+            assert_eq!(&*result, content, "changed: {content:?}");
+        }
+    }
+
+    /// Interactive checks often hold other settings next to the source line.
+    #[test]
+    fn test_remove_vite_plus_lines_in_a_branch_with_other_commands() {
+        for (profile, template) in [
+            (&POSIX, "if [[ $- == *i* ]]; then\n  export EDITOR=vim\n%fi\n"),
+            (&POSIX, "case $- in\n  *i*)\n%    ;;\nesac\n"),
+            (&ZSH, "if [[ -o interactive ]]; then\n%  export EDITOR=vim\nfi\n"),
+            (&ZSH, "if [[ -o interactive ]] {\n  export EDITOR=vim\n%}\n"),
+            (&FISH, "if status is-interactive\n  set -gx EDITOR vim\n%end\n"),
+        ] {
+            assert_removes_marked_line(profile, template);
+        }
+    }
+
+    /// Zsh and Fish accept a block with an empty body, so the only source line
+    /// of a branch goes.
+    #[test]
+    fn test_remove_vite_plus_lines_leaves_an_empty_branch_in_zsh_and_fish() {
+        for (profile, template) in [
+            (&ZSH, "if [[ -o interactive ]]; then\n%fi\n"),
+            (&ZSH, "if [[ -o login ]]; then\n  :\nelse\n%fi\n"),
+            (&ZSH, "while read -r line; do\n%done\n"),
+            (&ZSH, "function {\n%}\n"),
+            (&ZSH, "if [[ -f ~/.vite-plus/env ]] {\n%}\n"),
+            (&ZSH, "for f (~/.vite-plus/env) {\n%}\n"),
+            (&ZSH, "repeat 1 {\n%}\n"),
+            (&FISH, "if test -f ~/.vite-plus/env.fish\n%end\n"),
+            (&FISH, "function vp_env\n%end\n"),
+        ] {
+            assert_removes_marked_line(profile, template);
+        }
+    }
+
+    /// Nushell reads a `source` file when it parses the profile, before a guard
+    /// runs, so an import in a block must go once the env file is gone.
+    #[test]
+    fn test_remove_vite_plus_lines_removes_nushell_imports_in_blocks() {
+        for template in [
+            "if ('~/.vite-plus/env.nu' | path exists) {\n%}\nprint 'profile loaded'\n",
+            "export-env {\n  $env.A = 1\n%  $env.B = 2\n}\n",
+        ] {
+            assert_removes_marked_line(&NUSHELL, template);
+        }
+    }
+
+    #[test]
+    fn test_remove_vite_plus_lines_after_a_closed_block() {
+        for (profile, template) in [
+            (&POSIX, "if [ -n \"$PS1\" ]; then\n  :\nfi\n%"),
+            (&POSIX, "for f in a b; do\n  echo \"$f\"\ndone\n%"),
+            (
+                &POSIX,
+                "function load_vp {\n\
+                 \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
+                 }\n%",
+            ),
+            (
+                &POSIX,
+                "load_vp() {\n\
+                 \x20 [ -f \"$HOME/.vite-plus/env\" ] && . \"$HOME/.vite-plus/env\"\n\
+                 }\n%",
+            ),
+            (&ZSH, "for f (~/.zsh/*.zsh) {\n  source \"$f\"\n}\n%"),
+            (&ZSH, "for f (~/.zsh/*.zsh(N)) source \"$f\"\n%"),
+            (&ZSH, "if [[ -n a ]] {\n  :\n} elif [[ -n b ]] {\n  :\n} else {\n  :\n}\n%"),
+            (&ZSH, "while (( 0 )) {\n  :\n}\n%"),
+            // Short conditionals end with their command.
+            (&ZSH, "if [[ -r ~/.fzf.zsh ]] source ~/.fzf.zsh\n%"),
+            (&ZSH, "if (( $+commands[fzf] )) eval \"$(fzf --zsh)\"\n%"),
+            (&ZSH, "if [[ $(uname) == Darwin ]]; then\n  :\nfi\n%"),
+            // The body of `case` and of a `for` loop can start on the next line.
+            (
+                &ZSH,
+                "case $OSTYPE {\n\
+                 \x20 darwin*) export OS=mac ;;\n\
+                 \x20 linux*) export OS=linux ;;\n\
+                 }\n%",
+            ),
+            (&ZSH, "for f (~/.zsh/*.zsh)\n{\n  source \"$f\"\n}\n%"),
+            (&ZSH, "for f (~/.zsh/*.zsh); source \"$f\"\n%"),
+            // A short Zsh loop after `in` ends with its command.
+            (&ZSH, "for f in ~/.zsh/*.zsh(N); source \"$f\"\n%"),
+            (&ZSH, "for f in ~/.zsh/*.zsh(N)\n  source \"$f\"\n%"),
+            (&ZSH, "for f in a b; do\n  echo \"$f\"\ndone\n%"),
+            (&FISH, "if test -n a\n  echo a\nelse if test -n b\n  echo b\nend\n%"),
+            (
+                &NUSHELL,
+                "$env.config = {\n\
+                 \x20 completions: {\n\
+                 \x20   case_sensitive: false\n\
+                 \x20 },\n\
+                 \x20 show_banner: false\n\
+                 }\n%",
+            ),
+        ] {
+            assert_removes_marked_line(profile, template);
+        }
     }
 
     #[test]
@@ -1083,9 +1382,11 @@ mod tests {
         let profiles = vec![AffectedProfile {
             name: Str::from(".zshrc"),
             path: profile_path.clone(),
-            kind: AffectedProfileKind::Main { content: Str::from(original), env_file: "env" },
+            kind: AffectedProfileKind::Main {
+                cleaned: remove_vite_plus_lines(original, &matcher, &POSIX),
+            },
         }];
-        clean_affected_profiles(&profiles, &matcher);
+        clean_affected_profiles(&profiles);
 
         let result = std::fs::read_to_string(&profile_path).unwrap();
         assert_eq!(result, "# my config\nexport FOO=bar\n");
@@ -1545,7 +1846,119 @@ mod tests {
     }
 
     #[test]
-    fn execute_normalizes_category_roots_before_deduplication() {
+    fn validate_delete_roots_rejects_home_ancestors_and_filesystem_roots() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let home = AbsolutePathBuf::new(temp_dir.path().join("home")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        for ancestor in home.as_path().ancestors() {
+            let root = AbsolutePathBuf::new(ancestor.to_path_buf()).unwrap();
+            let error = validate_delete_roots(std::slice::from_ref(&root), &home).unwrap_err();
+            assert!(error.to_string().contains("Refusing to remove protected directory"));
+        }
+    }
+
+    #[test]
+    fn validate_delete_roots_allows_dedicated_installations() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let home = AbsolutePathBuf::new(temp_dir.path().join("home")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = [home.join(".vite-plus"), home.join("../home-other"), home.join("../custom")];
+        for root in &roots {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        validate_delete_roots(&roots, &home).unwrap();
+        validate_delete_roots(&[home.join("missing")], &home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_delete_roots_checks_symlinked_roots_and_home() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let base = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let home = base.join("home");
+        let alias = base.join("alias");
+        std::fs::create_dir_all(home.join(".vite-plus")).unwrap();
+        std::os::unix::fs::symlink(&base, &alias).unwrap();
+        for root in [&alias, &alias.join("home")] {
+            assert!(validate_delete_roots(std::slice::from_ref(root), &home).is_err());
+        }
+        let aliased_home = alias.join("home");
+        assert!(validate_delete_roots(std::slice::from_ref(&home), &aliased_home).is_err());
+        validate_delete_roots(&[alias.join("home/.vite-plus")], &home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_rejects_user_home_before_modifying_files() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let home = temp_dir.path().join("home");
+        let xdg = temp_dir.path().join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("personal.txt"), "keep").unwrap();
+        let profile = "# Vite+ bin\n. \"$HOME/env\"\n";
+        std::fs::write(home.join(".bashrc"), profile).unwrap();
+
+        let elsewhere = temp_dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir(home.join("child")).unwrap();
+        std::os::unix::fs::symlink(home.join("child"), elsewhere.join("route")).unwrap();
+        for root in [&home, &home.join("child/.."), &home.join(".."), &elsewhere.join("route/..")] {
+            vp_shared::EnvConfig::with_vars(
+                [
+                    (env_vars::VP_HOME, root.as_os_str()),
+                    ("HOME", home.as_os_str()),
+                    ("USERPROFILE", home.as_os_str()),
+                    ("ZDOTDIR", home.as_os_str()),
+                    (env_vars::XDG_CONFIG_HOME, xdg.as_os_str()),
+                    (env_vars::XDG_DATA_HOME, xdg.as_os_str()),
+                ],
+                |_| {
+                    let error = execute(true).unwrap_err();
+                    assert!(error.to_string().contains("Refusing to remove protected directory"));
+                    assert_eq!(std::fs::read_to_string(home.join("personal.txt")).unwrap(), "keep");
+                    assert_eq!(std::fs::read_to_string(home.join(".bashrc")).unwrap(), profile);
+                },
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_validates_all_split_roots_before_deleting_any() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let home = temp_dir.path().join("z-home");
+        let data = temp_dir.path().join("a-data");
+        let bin = temp_dir.path().join("bin");
+        let xdg = temp_dir.path().join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(home.join("personal.txt"), "keep").unwrap();
+        std::fs::write(data.join("data.txt"), "keep").unwrap();
+        vp_shared::EnvConfig::with_vars(
+            [
+                (env_vars::VP_HOME, None),
+                (env_vars::VP_BIN_DIR, Some(bin.as_os_str())),
+                (env_vars::VP_DATA_DIR, Some(data.as_os_str())),
+                (env_vars::VP_CACHE_DIR, Some(home.as_os_str())),
+                (env_vars::XDG_CONFIG_HOME, Some(xdg.as_os_str())),
+                (env_vars::XDG_DATA_HOME, Some(xdg.as_os_str())),
+                (env_vars::XDG_STATE_HOME, Some(xdg.as_os_str())),
+                ("HOME", Some(home.as_os_str())),
+                ("USERPROFILE", Some(home.as_os_str())),
+                ("ZDOTDIR", Some(home.as_os_str())),
+            ],
+            |_| {
+                let error = execute(true).unwrap_err();
+                assert!(error.to_string().contains("Refusing to remove protected directory"));
+                assert_eq!(std::fs::read_to_string(home.join("personal.txt")).unwrap(), "keep");
+                assert_eq!(std::fs::read_to_string(data.join("data.txt")).unwrap(), "keep");
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_preserves_unowned_cache_while_removing_owned_split_roots() {
         let temp_dir = tempfile::tempdir().unwrap();
         let home = temp_dir.path().join("home");
         let bin = temp_dir.path().join("bin");
@@ -1557,8 +1970,6 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&normalized_cache).unwrap();
-        std::fs::write(data.join("data.txt"), b"data").unwrap();
-        std::fs::write(normalized_cache.join("cache.txt"), b"cache").unwrap();
 
         vp_shared::EnvConfig::with_vars(
             [
@@ -1567,18 +1978,34 @@ mod tests {
                 (env_vars::VP_DATA_DIR, Some(data.as_os_str())),
                 (env_vars::VP_CACHE_DIR, Some(cache.as_os_str())),
                 (env_vars::XDG_CONFIG_HOME, Some(xdg_config.as_os_str())),
+                (env_vars::XDG_DATA_HOME, Some(xdg_config.as_os_str())),
                 (env_vars::XDG_STATE_HOME, Some(xdg_state.as_os_str())),
                 ("HOME", Some(home.as_os_str())),
                 ("USERPROFILE", Some(home.as_os_str())),
+                ("ZDOTDIR", Some(home.as_os_str())),
             ],
-            |_| {
+            |config| {
+                install_dirs::prepare(&config.dirs).unwrap();
+                std::fs::write(data.join("data.txt"), b"data").unwrap();
+                std::fs::write(normalized_cache.join("cache.txt"), b"cache").unwrap();
+                let profile = vt_str::format!(
+                    "# personal config\n# Vite+ bin\n. \"{}/env\"\n",
+                    config.dirs.config.as_path().display()
+                );
+                std::fs::write(home.join(".bashrc"), profile.as_bytes()).unwrap();
+                let marker = normalized_cache.join(install_dirs::OWNERSHIP_MARKER);
+                std::fs::remove_file(&marker).unwrap();
                 let result = execute(true).unwrap();
                 assert!(result.success());
-                assert!(!data.exists(), "data root must be removed");
-                assert!(
-                    !normalized_cache.exists(),
-                    "lexically distinct cache root must be removed"
+                assert_eq!(
+                    std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+                    "# personal config\n"
                 );
+                assert!(!data.exists(), "owned data root must be removed");
+                assert_eq!(std::fs::read(normalized_cache.join("cache.txt")).unwrap(), b"cache");
+                std::fs::write(&marker, b"").unwrap();
+                assert!(execute(true).unwrap().success());
+                assert!(!normalized_cache.exists(), "marked cache root must be removed");
             },
         );
     }
@@ -1606,7 +2033,17 @@ mod tests {
             std::fs::write(bins_dir.join("eslint.json").as_path(), "{}").unwrap();
             std::os::unix::fs::symlink("/usr/bin/eslint", bin.join("eslint").as_path()).unwrap();
 
-            remove_shim_files(&config.dirs);
+            let other = config.dirs.data.join("other/bin/vp");
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(&other, b"another vp").unwrap();
+            std::os::unix::fs::symlink(&other, bin.join("pnpm")).unwrap();
+            std::fs::create_dir_all(config.dirs.fallback_bin()).unwrap();
+            let fallback = config.dirs.fallback_bin().join("node");
+            std::os::unix::fs::symlink(&vp_target, &fallback).unwrap();
+            let shims = collect_shim_files(&config.dirs, &[vp_target]);
+            remove_shim_files(&config.dirs, &shims);
+            assert!(!fallback.as_path().exists());
+            assert!(bin.join("pnpm").as_path().exists(), "another installation's shim must remain");
 
             assert!(bin.join("node").as_path().is_file(), "unrelated node binary must be kept");
             assert!(
@@ -1626,8 +2063,8 @@ mod tests {
                 "recorded package shim that points at vp must be removed"
             );
             assert!(
-                !bin.join("tsc.shim").as_path().exists(),
-                "sidecar next to a removed shim must be removed"
+                bin.join("tsc.shim").as_path().exists(),
+                "Unix symlinks do not grant ownership of neighboring files"
             );
         });
     }
@@ -1643,7 +2080,18 @@ mod tests {
             std::fs::write(bin.join("node.exe").as_path(), b"owned-node").unwrap();
             config.dirs.write_shim_pointer("node").unwrap();
 
-            remove_shim_files(&config.dirs);
+            std::fs::write(bin.join("vp-use.cmd"), b"foreign script").unwrap();
+            let shims = collect_shim_files(&config.dirs, &[]);
+            remove_shim_files(&config.dirs, &shims);
+            assert_eq!(std::fs::read(bin.join("vp-use.cmd")).unwrap(), b"foreign script");
+            std::fs::write(
+                bin.join("vp-use.cmd"),
+                crate::commands::env::setup::vp_use_cmd_content(&config),
+            )
+            .unwrap();
+            let shims = collect_shim_files(&config.dirs, &[]);
+            remove_shim_files(&config.dirs, &shims);
+            assert!(!bin.join("vp-use.cmd").as_path().exists());
 
             assert_eq!(std::fs::read(bin.join("vp.exe").as_path()).unwrap(), b"foreign-vp");
             assert_eq!(std::fs::read(bin.join("unrelated.txt").as_path()).unwrap(), b"keep");

@@ -1,18 +1,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
-import { coerce, satisfies } from 'verkit';
+import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
-import { VITEST_VERSION, VITE_PLUS_OVERRIDE_PACKAGES } from '../../utils/constants.ts';
+import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import {
+  VITEST_VERSION,
+  VITE_PLUS_OVERRIDE_PACKAGES,
+  coreAliasVersion,
+} from '../../utils/constants.ts';
+import { parseJsonObject } from '../../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { addManualStep, addMigrationWarning, type MigrationReport } from '../report.ts';
+import type { YamlMapping } from '../../utils/yaml.ts';
+import { isYamlMapping } from '../../utils/yaml.ts';
+import type { MigrationReport } from '../report.ts';
+import { addManualStep, addMigrationWarning } from '../report.ts';
+
+export interface RetainedImportDependencies {
+  /** Package directories that need a direct Vitest dependency. */
+  vitest: ReadonlySet<string>;
+  /** Declared browser dependencies and peers to keep in each package directory. */
+  browser: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });
 
 // Commands whose effects prevent literal analysis of later invocations.
-export const SHELL_STATE_COMMANDS: readonly string[] = [
+export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'cd',
   'pushd',
   'popd',
@@ -25,7 +44,7 @@ export const SHELL_STATE_COMMANDS: readonly string[] = [
 ];
 
 /** Locate the executable after a supported package-manager wrapper. */
-export function getCommandStartIndex(argv: readonly string[]): number {
+export function getCommandStartIndex(argv: ReadonlyArray<string>): number {
   if (!['pnpm', 'npm', 'yarn', 'bun', 'npx', 'bunx'].includes(argv[0])) {
     return 0;
   }
@@ -58,9 +77,9 @@ export const OXLINT_OWNER_CONFIG_KEYS = new Set(['env', 'globals', 'settings', '
 export interface OxlintConfigFile {
   filename: string;
   config: OxlintConfig;
-  extends: OxlintConfigFile[];
+  extends: Array<OxlintConfigFile>;
   // Keep declared paths as well as canonical sources for JSON fallback cleanup.
-  extendsPaths: string[];
+  extendsPaths: Array<string>;
   // A dependency must use the same generated module in its owning workspace.
   shared?: boolean;
   // A committed or previously generated module that workspace consumers can reuse.
@@ -77,7 +96,7 @@ export type PreparedOxlintConfigs = Map<string, OxlintConfigMigration | Error>;
 
 export interface OxlintModulePlan {
   configContent: string;
-  imports: string[];
+  imports: Array<string>;
   completionMarker?: string;
   modules: Map<string, { file: OxlintConfigFile; content: string }>;
 }
@@ -111,12 +130,17 @@ export const LINT_STAGED_ALL_CONFIG_FILES = [
 // packages that are replaced with vite-plus
 export const REMOVE_PACKAGES = [
   'oxlint',
-  'oxlint-tsgolint',
+  'oxlint-tsgolint', // Older projects may still declare the previous lint backend.
   'oxfmt',
   'tsdown',
   '@vitest/browser',
   '@vitest/browser-preview',
 ] as const;
+
+// A preserved browser import still needs its original dependency and catalog entry.
+export function bundledPackagesToRemove(retained?: ReadonlySet<string>): ReadonlyArray<string> {
+  return retained?.size ? REMOVE_PACKAGES.filter((name) => !retained.has(name)) : REMOVE_PACKAGES;
+}
 
 // WebDriverIO is community-maintained. The versioned v5 preflight ensures its
 // minimum version and framework peer; generic reconciliation must not repin it.
@@ -144,12 +168,12 @@ export const PROVIDER_OVERRIDE_DROP_NAMES = [
 
 // When a browser provider package is removed, its runtime peer dependency
 // must be preserved in devDependencies so browser tests continue to work.
-export const BROWSER_PROVIDER_PEER_DEPS: Record<string, string> = {
+export const BROWSER_PROVIDER_PEER_DEPS = {
   '@vitest/browser-playwright': 'playwright',
 };
 
 // Packages that include runtime peer as a dependency.
-const RUNTIME_PEER_INCLUDED_BY: Record<string, readonly string[]> = {
+const RUNTIME_PEER_INCLUDED_BY = {
   playwright: ['@playwright/test'],
 };
 
@@ -168,7 +192,7 @@ export function findDeclaredSpec(pkg: DependencyBag, name: string): string | und
 export function hasProviderPeerDependency(pkg: DependencyBag, runtimePeer: string): boolean {
   return (
     findDeclaredSpec(pkg, runtimePeer) !== undefined ||
-    (RUNTIME_PEER_INCLUDED_BY[runtimePeer] ?? []).some(
+    (lookupSetting(RUNTIME_PEER_INCLUDED_BY, runtimePeer) ?? []).some(
       (packageName) => findDeclaredSpec(pkg, packageName) !== undefined,
     )
   );
@@ -211,11 +235,59 @@ export const VITEST_BROWSER_DEP_NAMES = [
 // and must be left untouched.
 export const VITEST_IS_MANAGED_OVERRIDE = 'vitest' in VITE_PLUS_OVERRIDE_PACKAGES;
 
+/**
+ * pnpm before 10.2.0 applies the `vite@*` alias override to peer ranges too, so
+ * every `vite` peer reads `vite@npm:@voidzero-dev/vite-plus-core@<version>` and
+ * fails against the installed core. Those versions need the `vite` peer rule
+ * whatever the core version. An unknown version counts as a current pnpm.
+ */
+const PNPM_PEERS_USE_ALIAS_TARGET_VERSION = '10.2.0';
+
+function pnpmAppliesAliasOverrideToPeers(pnpmVersion: string | undefined): boolean {
+  const version = pnpmVersion ? coerce(pnpmVersion) : null;
+  return version !== null && isLessThan(version, PNPM_PEERS_USE_ALIAS_TARGET_VERSION);
+}
+
+/**
+ * Whether pnpm still needs the managed `vite` peer rule (`allowAny: [vite]`,
+ * `allowedVersions: { vite: '*' }`) for the given core alias.
+ *
+ * A stable core version encodes the bundled Vite version (`8.3.5000` bundles
+ * Vite `8.3.5`, see rfcs/core-version-alignment.md). Package managers check
+ * `vite` peer ranges against it correctly, so the rule would only hide real
+ * incompatibilities. Every other spec still needs the rule: a preview
+ * (`0.0.0-commit.<sha>`), a Vite+ prerelease (`8.4.0-vp.0` fails `^8.0.0`), a
+ * `1.x` core from before the alignment, a dist-tag, or a `file:` or URL spec
+ * whose version is unknown.
+ *
+ * Major 8 is the first aligned core major. `packages/tools/src/core-version.ts`
+ * owns the version scheme; the CLI cannot import it, so keep the two in sync.
+ */
+export function vitePeerDependencyRuleRequired(
+  viteSpec: string | undefined,
+  pnpmVersion: string | undefined,
+): boolean {
+  if (pnpmAppliesAliasOverrideToPeers(pnpmVersion)) {
+    return true;
+  }
+  const aliasVersion = coreAliasVersion(viteSpec);
+  if (aliasVersion === undefined) {
+    return true;
+  }
+  const version = tryParse(aliasVersion);
+  return (
+    !version ||
+    version.major < 8 ||
+    (version.prerelease?.length ?? 0) > 0 ||
+    (version.build?.length ?? 0) > 0
+  );
+}
+
 // Fallback specs used when normalizing a stale wrapper alias. Real user
 // ranges (e.g. `vitest: ^3.0.0`) are preserved — only the wrapper alias is
 // rewritten. For `vitest`, we substitute the vitest version vite-plus
 // bundles so any `catalog:` reference the user still has resolves cleanly.
-export const LEGACY_WRAPPER_FALLBACK_VERSIONS: Record<string, string> = {
+export const LEGACY_WRAPPER_FALLBACK_VERSIONS = {
   vitest: VITEST_VERSION,
 };
 
@@ -282,24 +354,17 @@ export type PackageJsonDependencyField =
   | 'peerDependencies'
   | 'optionalDependencies';
 
-export type CatalogDependencyResolver = ((
-  catalogSpec: string,
-  dependencyName: string,
-) => string | undefined) & {
-  preferredCatalogSpec: string;
-};
-
 export function warnMigration(message: string, report?: MigrationReport) {
   addMigrationWarning(report, message);
   if (!report) {
-    prompts.log.warn(message);
+    promptLog.warn(message);
   }
 }
 
 export function infoMigration(message: string, report?: MigrationReport) {
   addManualStep(report, message);
   if (!report) {
-    prompts.log.info(message);
+    promptLog.info(message);
   }
 }
 
@@ -323,33 +388,35 @@ function checkPackageVersion(projectPath: string, name: string, minVersion: stri
   if (!metadata || metadata.name !== name) {
     return true;
   }
-  if (satisfies(metadata.version, `<${minVersion}`)) {
+  if (metadata.version && satisfies(metadata.version, `<${minVersion}`)) {
     const packageJsonFilePath = path.join(projectPath, 'package.json');
-    prompts.log.error(
+    promptLog.error(
       `✘ ${name}@${metadata.version} in ${displayRelative(packageJsonFilePath)} is not supported by auto migration`,
     );
-    prompts.log.info(`Please upgrade ${name} to version >=${minVersion} first`);
+    promptLog.info(`Please upgrade ${name} to version >=${minVersion} first`);
     return false;
   }
   return true;
 }
 
-type PnpmPeerDependencyRules = {
-  allowAny?: string[];
+export type PnpmPeerDependencyRules = {
+  allowAny?: Array<string>;
   allowedVersions?: Record<string, string>;
-  [key: string]: unknown;
+  [key: string]: JsonValue | undefined;
 };
 
 export type PnpmPackageJsonSettings = {
   overrides?: Record<string, string>;
   peerDependencyRules?: PnpmPeerDependencyRules;
   allowBuilds?: Record<string, boolean>;
-  onlyBuiltDependencies?: string[];
-  [key: string]: unknown;
+  onlyBuiltDependencies?: Array<string>;
+  [key: string]: JsonValue | undefined;
 };
 
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+export function isPlainRecord(value: JsonValue | undefined): value is JsonObject;
+export function isPlainRecord(value: unknown): value is YamlMapping;
+export function isPlainRecord(value: unknown): value is YamlMapping {
+  return isYamlMapping(value);
 }
 
 export type DependencyBag = {
@@ -370,6 +437,29 @@ export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag 
   }
 }
 
+export function pinnedPackageManagerVersion(pkg: {
+  packageManager?: string;
+  devEngines?: { packageManager?: unknown };
+}): string | undefined {
+  if (typeof pkg.packageManager === 'string') {
+    const separator = pkg.packageManager.indexOf('@');
+    if (separator !== -1) {
+      return pkg.packageManager.slice(separator + 1);
+    }
+  }
+  const devEngine = pkg.devEngines?.packageManager;
+  if (
+    typeof devEngine === 'object' &&
+    devEngine !== null &&
+    !Array.isArray(devEngine) &&
+    'version' in devEngine &&
+    typeof devEngine.version === 'string'
+  ) {
+    return devEngine.version;
+  }
+  return undefined;
+}
+
 // pnpm v10 introduced the map-shaped `allowBuilds` and removed the implicit
 // "build everything" default; v9 (>= 9.5) gates builds via the list-shaped
 // `onlyBuiltDependencies`. Both live in pnpm-workspace.yaml or in
@@ -379,21 +469,69 @@ export function pnpmMajor(version: string | undefined): number | undefined {
   return version ? coerce(version)?.major : undefined;
 }
 
-// Packages that own the Oxlint JS-plugin authoring API as a published contract.
-// Optional `@oxlint/plugins` is also a runtime contract for consumers of a
-// published integration. Optional `oxlint` keeps the existing tool policy.
 export const OXLINT_PLUGINS_PACKAGE = '@oxlint/plugins';
 
-export const OXLINT_PLUGIN_API_PACKAGES = ['oxlint', OXLINT_PLUGINS_PACKAGE] as const;
+const OXLINT_PLUGIN_API_PACKAGES = ['oxlint', OXLINT_PLUGINS_PACKAGE] as const;
 
+// A package that declares either at runtime owns the Oxlint JS-plugin authoring API as a published contract.
 export function packageOwnsOxlintApi(pkg: DependencyBag): boolean {
+  return OXLINT_PLUGIN_API_PACKAGES.some((name) => declaresRuntimeDependency(pkg, name));
+}
+
+/**
+ * Vite+ replaces only a devDependency. A package that also lists it in
+ * `dependencies`, `optionalDependencies`, or `peerDependencies` publishes or
+ * runs it, and its consumers may not use Vite+.
+ */
+export function declaresRuntimeDependency(pkg: DependencyBag, name: string): boolean {
   return (
-    pkg.optionalDependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined ||
-    OXLINT_PLUGIN_API_PACKAGES.some(
-      (name) =>
-        pkg.dependencies?.[name] !== undefined || pkg.peerDependencies?.[name] !== undefined,
-    )
+    pkg.dependencies?.[name] !== undefined ||
+    pkg.optionalDependencies?.[name] !== undefined ||
+    pkg.peerDependencies?.[name] !== undefined
   );
+}
+
+/** Whether the package at `projectPath` declares `name` at runtime and so keeps that tool. */
+export function packageDeclaresRuntimeDependency(projectPath: string, name: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  return !!pkg && declaresRuntimeDependency(pkg, name);
+}
+
+/**
+ * Remove a devDependency that Vite+ replaces. Returns whether it was removed.
+ * `@types/<X>` is kept while `<X>` is declared at runtime, since the package
+ * still type-checks against it.
+ */
+export function removeReplacedDevDependency(pkg: DependencyBag, name: string): boolean {
+  const typedName = name.startsWith('@types/') ? name.slice('@types/'.length) : undefined;
+  if (
+    pkg.devDependencies?.[name] === undefined ||
+    declaresRuntimeDependency(pkg, name) ||
+    (typedName !== undefined && declaresRuntimeDependency(pkg, typedName))
+  ) {
+    return false;
+  }
+  delete pkg.devDependencies[name];
+  return true;
+}
+
+/**
+ * Remove the bundled packages that Vite+ replaces. Returns whether the package
+ * lists any of them as a devDependency, kept or not.
+ */
+export function removeBundledDevDependencies(
+  pkg: DependencyBag,
+  names: ReadonlyArray<string>,
+): boolean {
+  let declared = false;
+  for (const name of names) {
+    declared ||= pkg.devDependencies?.[name] !== undefined;
+    // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
+    if (!declaresRuntimeDependency(pkg, name)) {
+      delete pkg.devDependencies?.[name];
+    }
+  }
+  return declared;
 }
 
 /**
@@ -402,9 +540,9 @@ export function packageOwnsOxlintApi(pkg: DependencyBag): boolean {
  */
 export function collectOxlintOwnerDirs(
   rootDir: string,
-  packages?: readonly { path: string }[],
-): string[] {
-  const owners: string[] = [];
+  packages?: ReadonlyArray<{ path: string }>,
+): Array<string> {
+  const owners: Array<string> = [];
   const candidates = [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
   for (const dir of candidates) {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
@@ -413,4 +551,51 @@ export function collectOxlintOwnerDirs(
     }
   }
   return owners;
+}
+
+// String keys come from project files and need not name a supported tool.
+export function lookupSetting<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+type NativeScriptRewrite = (serialized: string) => string | null | undefined;
+type Scripts = Record<string, string>;
+type StagedCommands = Record<string, string | Array<string>>;
+
+// The native script rewriters change strings in place and preserve all other
+// JSON values, including non-command entries in user-authored configuration.
+export function rewriteScriptMap(
+  commands: Scripts,
+  rewrite: NativeScriptRewrite,
+): Scripts | undefined;
+export function rewriteScriptMap(
+  commands: StagedCommands,
+  rewrite: NativeScriptRewrite,
+): StagedCommands | undefined;
+export function rewriteScriptMap(
+  commands: JsonObject,
+  rewrite: NativeScriptRewrite,
+): JsonObject | undefined;
+export function rewriteScriptMap(
+  commands: JsonObject,
+  rewrite: NativeScriptRewrite,
+): JsonObject | undefined {
+  const updated = rewrite(JSON.stringify(commands));
+  return updated ? parseJsonObject(updated) : undefined;
+}
+
+/** Rewrite the command fields that both ESLint and Prettier can appear in. */
+export function rewritePackageScriptFields(
+  pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
+  rewrite: NativeScriptRewrite,
+): boolean {
+  const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
+  if (scripts) {
+    pkg.scripts = scripts;
+  }
+  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  if (staged) {
+    pkg['lint-staged'] = staged;
+  }
+  return Boolean(scripts || staged);
 }

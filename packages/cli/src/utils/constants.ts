@@ -1,9 +1,27 @@
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 
+import corePkg from '../../../core/package.json' with { type: 'json' };
 import cliPkg from '../../package.json' with { type: 'json' };
+import { parseJsonValue, isStringRecord } from './json-value.ts';
 
 export const VITE_PLUS_NAME = 'vite-plus';
 export const VITE_PLUS_VERSION = process.env.VP_VERSION || cliPkg.version;
+export const VITE_PLUS_CORE_NAME = '@voidzero-dev/vite-plus-core';
+// Projects and the CLI alias `vite` to the core: `vite: npm:@voidzero-dev/vite-plus-core@<version>`.
+export const VITE_PLUS_CORE_ALIAS_PREFIX = `npm:${VITE_PLUS_CORE_NAME}@`;
+
+/** Returns the version of a core alias spec, or `undefined` for any other spec. */
+export function coreAliasVersion(spec: string | undefined): string | undefined {
+  return spec?.startsWith(VITE_PLUS_CORE_ALIAS_PREFIX)
+    ? spec.slice(VITE_PLUS_CORE_ALIAS_PREFIX.length)
+    : undefined;
+}
+
+// The core version encodes the bundled Vite version (rfcs/core-version-alignment.md),
+// so it differs from the vite-plus version. Release, preview, and local CI builds
+// set the core manifest version before the build, so this is the packed version.
+export const VITE_PLUS_CORE_VERSION = corePkg.version;
 
 // Mirrors Vite's DEFAULT_CONFIG_FILES order so readers and writers target the same file.
 export const VITE_CONFIG_FILES = [
@@ -15,7 +33,12 @@ export const VITE_CONFIG_FILES = [
   'vite.config.cts',
 ] as const;
 
-export const VITEST_VERSION = '5.0.5';
+export const VITEST_VERSION = '5.1.2';
+
+// The TypeScript release that `vp migrate` installs for native declaration emit.
+// The dependency upgrade keeps it at the stable release that the bundled
+// rolldown-plugin-dts accepts, or else at the newest accepted rc or beta release.
+export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.0-beta';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
@@ -24,10 +47,18 @@ export const SETUP_VP_VERSION = 'v1.21.2';
 export const TSDOWN_MIGRATION_SKILL_URL =
   'https://github.com/rolldown/tsdown/blob/main/skills/tsdown-migrate/SKILL.md';
 
+function parseOverridePackages(text: string): Record<string, string> {
+  const value = parseJsonValue(text);
+  if (!isStringRecord(value)) {
+    throw new TypeError('VP_OVERRIDE_PACKAGES must map package names to version strings');
+  }
+  return value;
+}
+
 export const VITE_PLUS_OVERRIDE_PACKAGES: Record<string, string> = process.env.VP_OVERRIDE_PACKAGES
-  ? JSON.parse(process.env.VP_OVERRIDE_PACKAGES)
+  ? parseOverridePackages(process.env.VP_OVERRIDE_PACKAGES)
   : {
-      vite: `npm:@voidzero-dev/vite-plus-core@${VITE_PLUS_VERSION}`,
+      vite: `${VITE_PLUS_CORE_ALIAS_PREFIX}${VITE_PLUS_CORE_VERSION}`,
       // The runner inlines its assertion and runner state. Its remaining
       // official dependencies use exact versions; community providers and
       // Istanbul internals have their own version ranges.
@@ -66,27 +97,18 @@ export function isForceOverrideMode(): boolean {
 
 const require = createRequire(import.meta.url);
 
-export function resolve(path: string) {
-  return require.resolve(path, {
-    paths: [process.cwd(), import.meta.dirname],
-  });
+// Oxc loads config through the Vite+ API. Always use the CLI's own dependencies.
+export function resolveOxcBin(tool: 'oxlint' | 'oxfmt'): string {
+  const manifest = require.resolve(`${tool}/package.json`);
+  return join(dirname(manifest), 'bin', tool);
 }
 
 /**
- * Like {@link resolve}, but prefers the copy shipped with the CLI
- * (`import.meta.dirname`) over the project's (`process.cwd()`).
- *
- * Use this for runtime modules that MUST match what `vite-plus/test*`
- * imports resolve to — chiefly the Vitest runner binary. The `vite-plus/test`
- * shims `export * from 'vitest'`, which Node resolves to vite-plus's own
- * bundled (pinned) Vitest. If `vp test` instead spawned a project-local
- * Vitest (a different physical copy/version), the runner and the imported
- * `vi`/`expect`/runner internals would come from two distinct Vitest
- * modules — a classic source of Vitest internal-state and mock-hoisting
- * mismatches. `process.cwd()` stays as a fallback for layouts where the
- * bundled copy is somehow unreachable, so this is never worse than {@link resolve}.
+ * Prefer the CLI's dependency and allow a project fallback. In particular,
+ * `vp test` should run the same Vitest instance as the `vite-plus/test` shims
+ * so that the runner and the imported `vi` and `expect` share internal state.
  */
-export function resolveBundled(path: string) {
+export function resolveBundled(path: string): string {
   return require.resolve(path, {
     paths: [import.meta.dirname, process.cwd()],
   });

@@ -10,7 +10,7 @@ The `create` command is the fastest way to start with Vite+. It can be used in a
 - Create a new standalone application or library
 - Add a new app or library inside an existing project
 
-This command can be used with built-in templates, community templates, or remote GitHub templates.
+This command supports built-in templates, community templates, and remote templates from GitHub and GitLab.
 
 ## Usage
 
@@ -59,8 +59,8 @@ After creating the project, run `vp` through your package manager, for example `
 Vite+ ships with these built-in templates:
 
 - `vite:monorepo` creates a new monorepo
-- `vite:application` creates a new application
-- `vite:library` creates a new library
+- `vite:application` creates a new application with `create-vite`, which offers templates for frameworks such as React, Vue, and Svelte
+- `vite:library` creates a new TypeScript package that builds with [`vp pack`](/guide/pack). It does not set up a UI framework.
 - `vite:generator` creates a new code generator (monorepo only, see [Code Generators](#code-generators))
 
 ## Template Sources
@@ -70,9 +70,21 @@ Vite+ ships with these built-in templates:
 - Use shorthand templates like `vite`, `@tanstack/start`, `svelte`, `next-app`, `nuxt`, `react-router`, and `vue`
 - Use full package names like `create-vite` or `create-next-app`
 - Use local monorepo templates declared in [`create.templates`](#code-generators) (for example an internal component or service generator)
-- Use remote templates such as `github:user/repo` or `https://github.com/user/template-repo`
+- Use remote templates from GitHub (`github:user/repo`) or GitLab (`gitlab:group/repo`)
+
+GitLab templates must come from public repositories on `gitlab.com`.
 
 Run `vp create --list` to see the built-in templates and the common shorthand templates Vite+ recognizes.
+
+After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
+
+::: tip Svelte without SvelteKit
+The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
+:::
+
+::: tip When no template fits
+If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
+:::
 
 ## Options
 
@@ -95,7 +107,7 @@ Run `vp create --list` to see the built-in templates and the common shorthand te
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
 :::
 
-After create, manage the dispatcher with `vp hooks status`, `vp hooks disable`, and `vp hooks enable`. See the [Commit hooks guide](/guide/commit-hooks).
+After create, manage the dispatcher with `vp hooks status`, `vp hooks disable`, and `vp hooks enable`. See the [Commit Hooks](/guide/commit-hooks).
 
 ### Dependency build scripts
 
@@ -109,12 +121,16 @@ Approval is recorded the way each package manager expects: pnpm's `allowBuilds`,
 
 ## Template Options
 
-Arguments after `--` are passed directly to the selected template.
-
-This matters when the template itself accepts flags. For example, you can forward Vite template selection like this:
+Put `vp create` options before `--` and the selected template's options after it. For example, `--template` belongs to `create-vite`, not `vp create`. Omitting the separator produces an `unexpected argument '--template'` error.
 
 ```bash
 vp create vite -- --template react-ts
+```
+
+When using `npm create`, the first `--` passes arguments to `vp create`; the second passes `--template react-ts` to `create-vite`:
+
+```bash
+npm create vite-plus@latest -- vite -- --template react-ts
 ```
 
 ## Examples
@@ -141,6 +157,8 @@ vp create create-next-app
 # Use remote templates
 vp create github:user/repo
 vp create https://github.com/user/template-repo
+vp create gitlab:group/repo
+vp create https://gitlab.com/group/subgroup/repo
 ```
 
 ## Code Generators
@@ -160,7 +178,7 @@ This requires a monorepo workspace. If you don't have one yet, create it first w
 The scaffolded generator package contains:
 
 - `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/) and a `produce()` function that returns the files to generate
-- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCLI`
+- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCli`
 
 If the monorepo has a parent directory matching `generators` or `tools`, the new package is placed there by default.
 
@@ -281,7 +299,7 @@ There are two common layouts. Pick the one that matches the org's template count
 └── README.md
 ```
 
-**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts them on GitHub), `@org/create` stays a thin index.
+**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts its templates on GitHub or GitLab), `@org/create` stays a thin index.
 
 ```
 @your-org/create/
@@ -326,12 +344,12 @@ The manifest lives at `createConfig.templates` in `@org/create`'s `package.json`
 
 Each entry supports:
 
-| Field         | Required | Notes                                                                                                                                                                                                                                      |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                              |
-| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                                  |
-| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub URL (`github:user/repo`), a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
-| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                      |
+| Field         | Required | Notes                                                                                                                                                                                                                                  |
+| ------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                          |
+| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                              |
+| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub or GitLab repository, a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
+| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                  |
 
 An invalid manifest is a hard error, not a silent fall-through — a maintainer who shipped a manifest should hear about the offending field, e.g. `@your-org/create: createConfig.templates[2].template must be a non-empty string`.
 

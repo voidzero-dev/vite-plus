@@ -25,7 +25,7 @@ Options:
   --debug [feat]                Show debug logs
   --target <target>             Bundle target, e.g "es2015", "esnext"
   -l, --logLevel <level>        Set log level: info, warn, error, silent
-  --fail-on-warn                Fail on warnings (default: true)
+  --fail-on-warn                Fail on warnings
   --no-write                    Disable writing files to disk, incompatible with watch mode (default: true)
   -d, --out-dir <dir>           Output directory (default: dist)
   --treeshake                   Tree-shake bundle (default: true)
@@ -41,7 +41,7 @@ Options:
   --from-vite [vitest]          Reuse config from Vite or Vitest
   --report                      Size report (default: true)
   --env.* <value>               Define compile-time env variables
-  --env-file <file>             Load environment variables from a file, when used together with --env, variables in --env take precedence
+  --env-file <file>             Load environment variables from a file, can be repeated
   --env-prefix <prefix>         Prefix for env variables to inject into the bundle (default: VITE_PACK_, TSDOWN_)
   --on-success <command>        Command to run on success
   --copy <dir>                  Copy files to output dir

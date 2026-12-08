@@ -16,6 +16,7 @@
     "test": "vp test && just snapshot-test",
     "snapshot-test": "just snapshot-test",
     "test:unit": "vp test",
+    "test:completion": "node packages/tools/src/test-completion.ts",
     "fmt": "vp fmt",
     "docs:dev": "pnpm -C docs dev",
     "docs:build": "pnpm -C docs build",
@@ -23,6 +24,7 @@
     "prepare": "vp config"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "catalog:",
     "@e18e/eslint-plugin": "catalog:",
     "@emnapi/core": "catalog:",
     "@emnapi/runtime": "catalog:",
@@ -32,7 +34,9 @@
     "@typescript/native-preview": "catalog:",
     "@voidzero-dev/vite-plus-tools": "workspace:*",
     "playwright": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
+    "verkit": "catalog:",
     "vite": "catalog:",
     "vite-plus": "workspace:*",
     "vitest": "catalog:"

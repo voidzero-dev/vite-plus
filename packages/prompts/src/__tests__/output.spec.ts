@@ -5,13 +5,13 @@ import stringWidth from 'fast-string-width';
 import color from 'picocolors';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { box } from '../box.js';
-import { settings, updateSettings } from '../index.js';
-import { log } from '../log.js';
-import { note } from '../note.js';
-import { spinner } from '../spinner.js';
-import { stream } from '../stream.js';
-import { taskLog } from '../task-log.js';
+import { box } from '../box.ts';
+import { settings, updateSettings } from '../index.ts';
+import { log } from '../log.ts';
+import { note } from '../note.ts';
+import { spinner } from '../spinner.ts';
+import { stream } from '../stream.ts';
+import { taskLog } from '../task-log.ts';
 
 // common.ts selects symbols at module load, before test hooks run.
 vi.mock('is-unicode-supported', () => ({ default: () => true }));
@@ -20,7 +20,7 @@ function capture(columns = 52, isTTY = false) {
   let content = '';
   const output = Object.assign(
     new Writable({
-      write(chunk, _, done) {
+      write(chunk: Buffer, _, done) {
         content += chunk.toString();
         done();
       },
@@ -30,11 +30,27 @@ function capture(columns = 52, isTTY = false) {
   return { output, raw: () => content, text: () => stripVTControlCharacters(content) };
 }
 
+function press(name: string, sequence: string, ctrl = false) {
+  process.stdin.emit('keypress', sequence, { name, sequence, ctrl });
+}
+
+function spinInTerminal(platform: NodeJS.Platform = 'linux') {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+  vi.stubEnv('CI', '');
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The exit spy must return to keep the test process alive.
+  const exit = vi.spyOn(process, 'exit').mockReturnValue(undefined as never);
+  const c = capture(52, true);
+  const s = spinner({ output: c.output });
+  s.start('Building');
+  return { c, s, kill, exit };
+}
+
 function expectNoTerminalControls(output: string) {
   // Forced colors are valid in CI and pipes; cursor movement and erasure are not.
   // oxlint-disable-next-line no-control-regex
-  const withoutColors = output.replace(/\x1b\[[\d;]*m/g, '');
-  expect(withoutColors).not.toContain('\x1b');
+  const withoutColors = output.replaceAll(/\u001b\[[\d;]*m/g, '');
+  expect(withoutColors).not.toContain('\u001b');
   expect(withoutColors).not.toContain('\r');
 }
 
@@ -42,6 +58,7 @@ afterEach(() => {
   updateSettings({ withGuide: false });
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('output identity', () => {
@@ -99,6 +116,26 @@ describe('output identity', () => {
     }
   });
 
+  it('writes the whole streamed message using the selected output and its width', async () => {
+    const c = capture(10);
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await stream.message(['first', 'second'], { output: c.output, symbol: '!' });
+    expect(c.text()).toBe('! first\n  second\n');
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('keeps streamed chunks together when the output has no columns', async () => {
+    let content = '';
+    const output = new Writable({
+      write(chunk: Buffer, _, done) {
+        content += chunk.toString();
+        done();
+      },
+    });
+    await stream.message(['some', 'thing', ' else'], { output, symbol: '!' });
+    expect(content).toBe('! something else\n');
+  });
+
   it('uses one space in animated spinner frames', () => {
     vi.stubEnv('CI', '');
     vi.useFakeTimers();
@@ -124,7 +161,7 @@ describe('output identity', () => {
     ).toBe(true);
     expect(new Set(lines.map((line) => stringWidth(line))).size).toBe(1);
     expect(lines.every((line) => stringWidth(line) <= 24)).toBe(true);
-    expect(c.raw()).not.toContain('\x1b[2m');
+    expect(c.raw()).not.toContain('\u001b[2m');
   });
 
   it.each([8, 12, 24, 52])(
@@ -177,7 +214,7 @@ describe('spinner', () => {
     s.start('Building');
     vi.advanceTimersByTime(2000);
     s.pause();
-    vi.advanceTimersByTime(10000);
+    vi.advanceTimersByTime(10_000);
     s.resume();
     vi.advanceTimersByTime(1000);
     s.stop('Built');
@@ -195,5 +232,43 @@ describe('spinner', () => {
     expect(s.isCancelled).toBe(true);
     expect(c.text()).toContain('■ Canceled');
     expect(process.listenerCount('SIGINT')).toBe(before);
+  });
+
+  describe('keys while spinning in a terminal', () => {
+    it('interrupts the foreground process group on Ctrl+C instead of exiting with 0', () => {
+      const { c, s, kill, exit } = spinInTerminal();
+      press('c', '\u0003', true);
+      expect(s.isCancelled).toBe(true);
+      expect(c.text()).toContain('■ Canceled');
+      expect(kill).toHaveBeenCalledWith(0, 'SIGINT');
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    it('exits with 130 on Ctrl+C on Windows, which has no signals', () => {
+      const { c, kill, exit } = spinInTerminal('win32');
+      press('c', '\u0003', true);
+      expect(c.text()).toContain('■ Canceled');
+      expect(exit).toHaveBeenCalledWith(130);
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it('ignores Escape and handles a Ctrl+C that follows in the same chunk', () => {
+      const { c, s, kill, exit } = spinInTerminal();
+      press('escape', '\u001b');
+      expect(s.isCancelled).toBe(false);
+      expect(c.text()).not.toContain('Canceled');
+      expect(kill).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+      press('c', '\u0003', true);
+      expect(kill).toHaveBeenCalledWith(0, 'SIGINT');
+    });
+
+    it('stops listening for keys once the spinner stops', () => {
+      const { s, kill } = spinInTerminal();
+      press('a', 'a');
+      s.stop('Built');
+      press('c', '\u0003', true);
+      expect(kill).not.toHaveBeenCalled();
+    });
   });
 });

@@ -5,7 +5,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 
-import { PackageManager, type WorkspaceInfo } from '../../types/index.ts';
+import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
+import { isStringRecord } from '../../utils/json-value.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { templatesDir } from '../../utils/path.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
@@ -33,7 +35,8 @@ async function scaffold(
     JSON.stringify({
       private: true,
       workspaces: ['tools/*'],
-      ...(packageManager === PackageManager.bun ? catalogs : {}),
+      catalog: packageManager === PackageManager.bun ? catalogs.catalog : undefined,
+      catalogs: packageManager === PackageManager.bun ? catalogs.catalogs : undefined,
     }),
   );
   if (packageManager === PackageManager.pnpm) {
@@ -58,6 +61,7 @@ async function scaffold(
       version,
       installDir: '',
       binPrefix: '',
+      binPaths: {},
     },
     packages: [],
   };
@@ -87,7 +91,7 @@ describe('generator scaffold dependencies', () => {
     [PackageManager.bun, '1.3.0'],
   ])('uses installable versions for %s %s without catalog entries', async (manager, version) => {
     const pkg = await scaffold(manager, version);
-    const { catalog } = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml'));
+    const catalog = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml'))?.catalog;
     expect(pkg.devDependencies).toEqual(catalog);
     expect(pkg.name).toBe('my-generator');
     const templatePkg = readJsonFile(path.join(templatesDir, 'generator/package.json'));
@@ -111,9 +115,10 @@ describe('generator scaffold dependencies', () => {
     [PackageManager.bun, '1.3.0'],
   ])('fills only missing catalog dependencies for %s %s', async (manager, version) => {
     const pkg = await scaffold(manager, version, { catalog: { typescript: '^5' } });
-    const { catalog } = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml')) as {
-      catalog: Record<string, string>;
-    };
+    const catalog = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml'))?.catalog;
+    if (!isStringRecord(catalog)) {
+      throw new Error('Missing template catalog');
+    }
     expect(pkg.devDependencies).toEqual({
       '@types/node': catalog['@types/node'],
       typescript: 'catalog:',
@@ -121,13 +126,22 @@ describe('generator scaffold dependencies', () => {
   });
 
   it.each([
-    [PackageManager.pnpm, '10.0.0'],
-    [PackageManager.yarn, '4.10.0'],
-    [PackageManager.bun, '1.3.0'],
-  ])('resolves catalogs.default for %s %s', async (manager, version) => {
-    const pkg = await scaffold(manager, version, {
-      catalogs: { default: { '@types/node': '^22', typescript: '^5' } },
-    });
-    expect(pkg.devDependencies).toEqual({ '@types/node': 'catalog:', typescript: 'catalog:' });
-  });
+    [PackageManager.pnpm, '10.0.0', true],
+    [PackageManager.yarn, '4.10.0', false],
+    [PackageManager.bun, '1.3.0', false],
+    [PackageManager.bun, '1.4.0', true],
+  ] as const)(
+    'uses installable versions with catalogs.default for %s %s',
+    async (manager, version, sharedDefault) => {
+      const pkg = await scaffold(manager, version, {
+        catalogs: { default: { '@types/node': '^22', typescript: '^5' } },
+      });
+      const catalog = readYamlFile(
+        path.join(templatesDir, 'monorepo/pnpm-workspace.yaml'),
+      )?.catalog;
+      expect(pkg.devDependencies).toEqual(
+        sharedDefault ? { '@types/node': 'catalog:', typescript: 'catalog:' } : catalog,
+      );
+    },
+  );
 });

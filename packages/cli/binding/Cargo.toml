@@ -1,6 +1,6 @@
 [package]
 name = "vite-plus-cli"
-version = "1.4.0"
+version = "1.9.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,10 +14,12 @@ rolldown = ["dep:rolldown_binding"]
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-base64-simd = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 cow-utils = { workspace = true }
+dunce = { workspace = true }
 rustc-hash = { workspace = true }
+same-file = { workspace = true }
+pathdiff = { workspace = true }
 napi = { workspace = true }
 napi-derive = { workspace = true }
 petgraph = { workspace = true }
@@ -26,21 +28,21 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+vp_app_target = { workspace = true }
 vp_command = { workspace = true }
 vp_cli_help = { workspace = true }
 vp_error = { workspace = true }
 vp_migration = { workspace = true }
 vp_pm_cli = { workspace = true }
 vt_path = { workspace = true }
-vt_select = { workspace = true }
-vp_shared = { workspace = true }
+vp_shared = { workspace = true, features = ["local-vite-plus"] }
 vp_static_config = { workspace = true }
 vp_toolchain = { workspace = true }
 vt_str = { workspace = true }
 vt = { workspace = true }
 vt_casefold = { workspace = true }
 vt_workspace = { workspace = true }
+wax = { workspace = true }
 rolldown_binding = { workspace = true, optional = true, features = ["disable_panic_hook"] }
 oxc-node = { workspace = true, optional = true }
 
@@ -48,7 +50,10 @@ oxc-node = { workspace = true, optional = true }
 napi-build = { workspace = true }
 
 [dev-dependencies]
+flate2 = { workspace = true }
+httpmock = { workspace = true }
 pretty_assertions = { workspace = true }
+tar = { workspace = true }
 tempfile = { workspace = true }
 vp_shared = { workspace = true, features = ["test-utils"] }
 

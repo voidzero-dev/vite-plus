@@ -1,43 +1,33 @@
-import type * as t from '@oxc-project/types';
+import type {
+  ArrayExpression,
+  ArrowFunctionExpression,
+  Function,
+  Node,
+  ObjectExpression,
+  ObjectProperty,
+  Program,
+  Span,
+} from '@oxc-project/types';
 
-import { analyzeMigrationSource } from '../../../binding/index.js';
-
-interface SourceAnalysis {
-  ast: { node: t.Program };
-  comments: t.Span[];
-  bindings: Array<{ start: number; references: number[]; constant: boolean }>;
-}
+import { isString, memberName, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
 
 interface Binding {
-  declaration: t.Node;
-  references: t.Node[];
+  declaration: Node;
+  references: Array<Node>;
   constant: boolean;
 }
 
-interface ParsedSource {
-  program: t.Program;
-  bindings: SourceAnalysis['bindings'];
-  comments: t.Span[];
+interface Edit {
+  start: number;
+  end: number;
+  text: string;
 }
 
-type Visitors = {
-  [Type in t.Node['type']]?: (node: Extract<t.Node, { type: Type }>) => void;
-};
+type NodeByType = { [Variant in Node as Variant['type']]: Variant };
+type Visitors = { [Type in keyof NodeByType]?: (node: NodeByType[Type]) => void };
 
-function isNode(value: unknown): value is t.Node {
+export function isNode(value: unknown): value is Node {
   return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
-}
-
-export function isString(node: t.Node | null | undefined): node is t.StringLiteral {
-  return node?.type === 'Literal' && typeof node.value === 'string';
-}
-
-export function isBoolean(node: t.Node | null | undefined): node is t.BooleanLiteral {
-  return node?.type === 'Literal' && typeof node.value === 'boolean';
-}
-
-export function isRegExp(node: t.Node | null | undefined): node is t.RegExpLiteral {
-  return node?.type === 'Literal' && 'regex' in node;
 }
 
 export interface VitestV5Finding {
@@ -51,7 +41,7 @@ export interface VitestV5Finding {
 
 export interface RewriteResult {
   content: string;
-  findings: VitestV5Finding[];
+  findings: Array<VitestV5Finding>;
 }
 
 export interface SourceOptions {
@@ -65,27 +55,7 @@ export interface SourceOptions {
   temporalPolyfill?: boolean;
 }
 
-export function propertyName(node: t.Node | null | undefined): string | undefined {
-  if (node?.type === 'Identifier') {
-    return node.name;
-  }
-  if (isString(node)) {
-    return node.value;
-  }
-  return undefined;
-}
-
-export function memberName(node: t.Node | null | undefined): string | undefined {
-  if (node?.type !== 'MemberExpression') {
-    return undefined;
-  }
-  if (node.computed && !isString(node.property)) {
-    return undefined;
-  }
-  return propertyName(node.property);
-}
-
-export function isModuleExports(editor: SourceEditor, node: t.Node): boolean {
+export function isModuleExports(editor: SourceEditor, node: Node): boolean {
   return (
     node.type === 'MemberExpression' &&
     !node.computed &&
@@ -96,49 +66,10 @@ export function isModuleExports(editor: SourceEditor, node: t.Node): boolean {
   );
 }
 
-export function objectProperty(
-  object: t.ObjectExpression,
-  key: string,
-): t.ObjectProperty | undefined {
-  return object.properties.find(
-    (prop): prop is t.ObjectProperty =>
-      prop.type === 'Property' &&
-      prop.kind === 'init' &&
-      !prop.computed &&
-      propertyName(prop.key) === key,
-  );
-}
-
-export function staticObject(
-  node: t.Node | null | undefined,
-  allowMethods = false,
-): node is t.ObjectExpression {
-  if (node?.type !== 'ObjectExpression') {
-    return false;
-  }
-  const names = new Set<string>();
-  return node.properties.every((prop) => {
-    if (
-      prop.type !== 'Property' ||
-      (prop.method && !allowMethods) ||
-      prop.kind !== 'init' ||
-      prop.computed
-    ) {
-      return false;
-    }
-    const name = propertyName(prop.key);
-    if (name === undefined || names.has(name)) {
-      return false;
-    }
-    names.add(name);
-    return true;
-  });
-}
-
 /** Consider both possible project lists without evaluating environment-dependent
  * config code. Unknown spreads stay in the list for a localized review. */
-export function projectElements(node: t.ArrayExpression): Array<t.Node | null> {
-  const expand = (value: t.Node): Array<t.Node | null> | undefined => {
+export function projectElements(node: ArrayExpression): Array<Node | null> {
+  const expand = (value: Node): Array<Node | null> | undefined => {
     if (value.type === 'ArrayExpression') {
       return projectElements(value);
     }
@@ -164,49 +95,9 @@ export function projectElements(node: t.ArrayExpression): Array<t.Node | null> {
   );
 }
 
-/** Compare data literals without evaluating config code or invoking getters.
- * Property order and spelling do not change the value of a plain config object. */
-export function sameStaticValue(left: t.Node, right: t.Node): boolean {
-  if (left.type === 'Literal' && right.type === 'Literal') {
-    return (
-      !('regex' in left || 'regex' in right || 'bigint' in left || 'bigint' in right) &&
-      Object.is(left.value, right.value)
-    );
-  }
-  if (left.type === 'UnaryExpression' && right.type === 'UnaryExpression') {
-    return (
-      ['+', '-'].includes(left.operator) &&
-      left.operator === right.operator &&
-      left.argument.type === 'Literal' &&
-      typeof left.argument.value === 'number' &&
-      sameStaticValue(left.argument, right.argument)
-    );
-  }
-  if (left.type === 'ArrayExpression' && right.type === 'ArrayExpression') {
-    return (
-      left.elements.length === right.elements.length &&
-      left.elements.every((element, index) => {
-        const other = right.elements[index];
-        return !!element && !!other && sameStaticValue(element, other);
-      })
-    );
-  }
-  if (staticObject(left) && staticObject(right)) {
-    return (
-      left.properties.length === right.properties.length &&
-      left.properties.every((property) => {
-        const prop = property as t.ObjectProperty;
-        const other = objectProperty(right, propertyName(prop.key)!);
-        return !!other && sameStaticValue(prop.value, other.value);
-      })
-    );
-  }
-  return false;
-}
-
 export function importedName(
   editor: SourceEditor,
-  node: t.Node | null | undefined,
+  node: Node | null | undefined,
   sources: ReadonlySet<string>,
 ): string | undefined {
   if (
@@ -252,20 +143,9 @@ export const CONFIG_SOURCES = new Set([
 ]);
 export const NODE_SOURCES = new Set(['vitest/node', 'vite-plus/test/node']);
 
-export function parseSource(file: string, source: string): ParsedSource {
-  // Native errors (including unsupported Flow) reach the existing preflight
-  // diagnostic path, which preserves the original file for manual review.
-  const { ast, bindings, comments } = JSON.parse(
-    analyzeMigrationSource(file, source),
-  ) as SourceAnalysis;
-  // Migration uses source spelling and regex metadata, not the JS-only fixes
-  // that reconstruct RegExp/BigInt values in Oxc's serialized AST.
-  return { program: ast.node, bindings, comments };
-}
-
 export function testApiName(
   editor: SourceEditor,
-  node: t.Node | null | undefined,
+  node: Node | null | undefined,
   globals = false,
 ): string | undefined {
   const imported = importedName(editor, node, ROOT_TEST_SOURCES);
@@ -296,7 +176,7 @@ export function testApiName(
   return undefined;
 }
 
-export function isImportMetaVitest(node: t.Node | null | undefined): boolean {
+export function isImportMetaVitest(node: Node | null | undefined): boolean {
   return (
     node?.type === 'MemberExpression' &&
     !node.optional &&
@@ -309,7 +189,7 @@ export function isImportMetaVitest(node: t.Node | null | undefined): boolean {
 
 export interface AddedProperty {
   key: string;
-  value: string | AddedProperty[];
+  value: string | Array<AddedProperty>;
   comment?: string;
 }
 
@@ -325,7 +205,11 @@ function printAddedProperty(property: AddedProperty, indent: string, newline: st
 }
 
 /** Format generated objects without reindenting copied expressions or string literals. */
-export function printAddedObject(properties: AddedProperty[], indent = '', newline = '\n'): string {
+export function printAddedObject(
+  properties: Array<AddedProperty>,
+  indent = '',
+  newline = '\n',
+): string {
   const childIndent = `${indent}  `;
   return `{${newline}${properties
     .map((property) => `${childIndent}${printAddedProperty(property, childIndent, newline)}`)
@@ -334,15 +218,18 @@ export function printAddedObject(properties: AddedProperty[], indent = '', newli
 
 /** Offset edits retain comments and formatting outside the precise changed span. */
 export class SourceEditor {
-  readonly ast: t.Program;
-  readonly comments: t.Span[];
-  readonly findings: VitestV5Finding[] = [];
-  private readonly nodes: t.Node[] = [];
-  private readonly parents = new Map<t.Node, t.Node>();
+  readonly ast: Program;
+  readonly comments: Array<Span>;
+  readonly findings: Array<VitestV5Finding> = [];
+  private readonly nodes: Array<Node> = [];
+  private readonly parents = new Map<Node, Node>();
   private readonly bindings = new Map<number, Binding>();
   private readonly names = new Set<string>();
-  private readonly edits: Array<{ start: number; end: number; text: string }> = [];
-  private readonly additions = new Map<t.ObjectExpression, Map<string, AddedProperty>>();
+  private readonly edits: Array<Edit> = [];
+  private readonly firstEditBySpan = new Map<string, Edit>();
+  private readonly additions = new Map<ObjectExpression, Map<string, AddedProperty>>();
+  private readonly reported = new Set<string>();
+  private lineStarts?: Array<number>;
 
   constructor(
     readonly file: string,
@@ -351,8 +238,8 @@ export class SourceEditor {
     const parsed = parseSource(file, source);
     this.ast = parsed.program;
     this.comments = parsed.comments;
-    const identifiers = new Map<number, t.Node>();
-    const index = (node: t.Node, parent?: t.Node) => {
+    const identifiers = new Map<number, Node>();
+    const index = (node: Node, parent?: Node) => {
       this.nodes.push(node);
       if (parent) {
         this.parents.set(node, parent);
@@ -385,18 +272,19 @@ export class SourceEditor {
   }
 
   visit(visitors: Visitors): void {
+    function dispatch<Type extends keyof NodeByType>(type: Type, node: NodeByType[Type]) {
+      visitors[type]?.(node);
+    }
     for (const node of this.nodes) {
-      // Dispatch by the same discriminant that selects the visitor's node type.
-      const visitor = visitors[node.type] as ((node: t.Node) => void) | undefined;
-      visitor?.(node);
+      dispatch(node.type, node);
     }
   }
 
-  parent(node: t.Node): t.Node | undefined {
+  parent(node: Node): Node | undefined {
     return this.parents.get(node);
   }
 
-  functionParent(node: t.Node): t.Function | t.ArrowFunctionExpression | undefined {
+  functionParent(node: Node): Function | ArrowFunctionExpression | undefined {
     let parent = this.parent(node);
     while (parent) {
       if (
@@ -411,7 +299,7 @@ export class SourceEditor {
     return undefined;
   }
 
-  binding(node: t.Node): Binding | undefined {
+  binding(node: Node): Binding | undefined {
     return node.type === 'Identifier' ? this.bindings.get(node.start) : undefined;
   }
 
@@ -425,16 +313,17 @@ export class SourceEditor {
     return name;
   }
 
-  text(node: t.Node): string {
+  text(node: Node): string {
     return this.source.slice(node.start, node.end);
   }
 
-  replace(node: t.Node, text: string): void {
+  replace(node: Node, text: string): void {
     this.edit(node.start, node.end, text);
   }
 
   edit(start: number, end: number, text: string): void {
-    const same = this.edits.find((edit) => edit.start === start && edit.end === end);
+    const key = `${start}:${end}`;
+    const same = this.firstEditBySpan.get(key);
     if (same?.text === text) {
       return;
     }
@@ -442,11 +331,15 @@ export class SourceEditor {
       same.text += text;
       return;
     }
-    this.edits.push({ start, end, text });
+    const edit = { start, end, text };
+    this.edits.push(edit);
+    if (!same) {
+      this.firstEditBySpan.set(key, edit);
+    }
   }
 
   add(
-    object: t.ObjectExpression,
+    object: ObjectExpression,
     key: string,
     value: AddedProperty['value'],
     comment?: string,
@@ -462,7 +355,7 @@ export class SourceEditor {
     additions.set(key, { key, value, comment });
   }
 
-  remove(object: t.ObjectExpression, prop: t.ObjectProperty): void {
+  remove(object: ObjectExpression, prop: ObjectProperty): void {
     const index = object.properties.indexOf(prop);
     const nextStart = object.properties[index + 1]?.start ?? object.end - 1;
     const previousEnd = object.properties[index - 1]?.end ?? object.start + 1;
@@ -489,24 +382,34 @@ export class SourceEditor {
   }
 
   report(
-    node: t.Node | undefined,
+    node: Node | undefined,
     code: string,
     message: string,
     severity: VitestV5Finding['severity'] = 'review',
   ): void {
-    const prefix = this.source.slice(0, node?.start ?? 0);
-    const lines = prefix.split(/\r\n|[\r\n\u2028\u2029]/);
-    const line = lines.length;
-    const column = lines.at(-1)!.length + 1;
-    if (
-      !this.findings.some(
-        (item) =>
-          item.line === line &&
-          item.column === column &&
-          item.code === code &&
-          item.message === message,
-      )
-    ) {
+    const start = node?.start ?? 0;
+    const lineStarts = (this.lineStarts ??= [
+      0,
+      ...Array.from(
+        this.source.matchAll(/\r\n|[\r\n\u2028\u2029]/g),
+        (match) => match.index + match[0].length,
+      ),
+    ]);
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (lineStarts[mid] <= start) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    const line = low + 1;
+    const column = start - lineStarts[low] + 1;
+    const key = `${line}:${column}:${code}:${message}`;
+    if (!this.reported.has(key)) {
+      this.reported.add(key);
       this.findings.push({ file: this.file, line, column, code, severity, message });
     }
   }

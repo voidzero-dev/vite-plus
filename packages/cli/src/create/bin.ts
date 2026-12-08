@@ -2,9 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import {
+  intro,
+  isCancel,
+  log as promptLog,
+  multiselect,
+  select,
+  spinner,
+  text,
+} from '@voidzero-dev/vite-plus-prompts';
 
-import { parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
+import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
   addFrameworkShim,
   createCatalogDependencyResolver,
@@ -23,8 +31,11 @@ import {
   rewriteStandaloneProject,
   setPackageManager,
   shouldSkipStagedMigrationForHooks,
+  workspaceSupportsCatalog,
 } from '../migration/migrator.ts';
-import { DependencyType, PackageManager, type WorkspaceInfo } from '../types/index.ts';
+import type { WorkspaceInfo } from '../types/index.ts';
+import { DependencyType, PackageManager } from '../types/index.ts';
+import { isPackageManager } from '../types/package.ts';
 import {
   COPILOT_AGENT_ID,
   detectExistingAgentTargetPaths,
@@ -38,15 +49,19 @@ import {
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { isForceOverrideMode } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
+import { errorMessage } from '../utils/error.ts';
 import { findGitRoot, initGitRepository } from '../utils/git.ts';
 import { renderCliDoc } from '../utils/help.ts';
 import { readJsonFile } from '../utils/json.ts';
+import { hasOwnKey } from '../utils/object.ts';
+import { hasVitePlusDependency } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
+import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
   cancelAndExit,
-  type CommandRunSummary,
   defaultInteractive,
   downloadPackageManager,
   promptGitHooks,
@@ -56,6 +71,7 @@ import {
   selectPackageManager,
 } from '../utils/prompts.ts';
 import { accent, formatDuration, muted, log, printHeader, success } from '../utils/terminal.ts';
+import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
@@ -63,13 +79,14 @@ import {
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
 import type { ExecutionWithProjectDir } from './command.ts';
-import { discoverTemplate, inferGitHubRepoName, inferParentDir, isGitHubUrl } from './discovery.ts';
+import { discoverTemplate, inferParentDir, inferRemoteRepoName } from './discovery.ts';
 import { getInitialTemplateOptions } from './initial-template-options.ts';
-import { CreateConfigSchemaError, type CreateTemplateEntry } from './org-manifest.ts';
+import type { CreateTemplateEntry } from './org-manifest.ts';
+import { CreateConfigSchemaError } from './org-manifest.ts';
+import type { OrgResolution } from './org-resolve.ts';
 import {
   getConfiguredCreate,
   getConfiguredDefaultTemplate,
-  type OrgResolution,
   resolveOrgManifestForCreate,
 } from './org-resolve.ts';
 import {
@@ -90,7 +107,7 @@ import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 import {
   deriveDefaultPackageName,
   detectLauncherPackageManager,
-  ensurePnpmCreateCatalogEntries,
+  ensureCreateCatalogEntries,
   ensureDefaultGitignoreEntries,
   ensureGitignoreVsCodeEditorConfigs,
   formatLocalVpCommand,
@@ -148,7 +165,7 @@ export interface Options {
   interactive: boolean;
   list: boolean;
   verbose: boolean;
-  agent?: string | string[] | false;
+  agent?: string | Array<string> | false;
   editor?: string | false;
   git?: boolean;
   hooks?: boolean;
@@ -181,7 +198,7 @@ function parseArgs() {
   };
 }
 
-function describeScaffold(templateName: string, templateArgs: string[]) {
+function describeScaffold(templateName: string, templateArgs: Array<string>) {
   if (templateName === BuiltinTemplate.monorepo) {
     return 'Vite+ monorepo';
   }
@@ -204,7 +221,7 @@ function describeScaffold(templateName: string, templateArgs: string[]) {
   return undefined;
 }
 
-function getTemplateOption(args: string[]) {
+function getTemplateOption(args: Array<string>) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--template' || arg === '-t') {
@@ -217,12 +234,12 @@ function getTemplateOption(args: string[]) {
   return undefined;
 }
 
-function hasExplicitTargetDir(args: string[]) {
+function hasExplicitTargetDir(args: Array<string>) {
   return args[0] !== undefined && !args[0].startsWith('-');
 }
 
 function formatTemplateName(templateName: string) {
-  const templateAliases: Record<string, string> = {
+  const templateAliases = {
     lit: 'Lit',
     preact: 'Preact',
     react: 'React',
@@ -234,12 +251,12 @@ function formatTemplateName(templateName: string) {
   };
   const isTypeScript = templateName.endsWith('-ts');
   const baseName = isTypeScript ? templateName.slice(0, -3) : templateName;
-  const frameworkName =
-    templateAliases[baseName] ??
-    baseName
-      .split(/[-_]/)
-      .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-      .join(' ');
+  const frameworkName = hasOwnKey(templateAliases, baseName)
+    ? templateAliases[baseName]
+    : baseName
+        .split(/[-_]/)
+        .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+        .join(' ');
 
   return `${frameworkName} + ${isTypeScript ? 'TypeScript' : 'JavaScript'}`;
 }
@@ -319,7 +336,7 @@ async function main() {
 
   // #region Prepare Stage
   if (options.interactive) {
-    prompts.intro(vitePlusHeader());
+    intro(vitePlusHeader());
   }
 
   // check --directory option is valid
@@ -328,7 +345,7 @@ async function main() {
   if (options.directory) {
     const formatted = formatTargetDir(options.directory);
     if (formatted.error) {
-      prompts.log.error(formatted.error);
+      promptLog.error(formatted.error);
       cancelAndExit('The --directory option is invalid', 1);
     }
     targetDir = formatted.directory;
@@ -358,9 +375,9 @@ async function main() {
   const shouldOfferCwdOption = isInSubdirectory && !cwdUnderParentDir;
 
   // Interactive mode: prompt for template if not provided
-  let selectedTemplateName = templateName as string;
+  let selectedTemplateName = templateName ?? '';
   let selectedTemplateArgs = [...templateArgs];
-  let selectedAgentTargetPaths: string[] | undefined;
+  let selectedAgentTargetPaths: Array<string> | undefined;
   let shouldWriteCopilotSetupWorkflow = false;
   let selectedEditors: Awaited<ReturnType<typeof selectEditors>>;
   let selectedParentDir: string | undefined;
@@ -380,7 +397,7 @@ async function main() {
   // error is a real misconfiguration: exit cleanly with the message. An
   // unevaluable config only disables local templates: warn so a registered
   // name does not silently fall through to an npm package.
-  let localTemplates: CreateTemplateEntry[] = [];
+  let localTemplates: Array<CreateTemplateEntry> = [];
   if (isMonorepo) {
     try {
       const configuredCreate = await getConfiguredCreate(workspaceInfoOptional.rootDir, {
@@ -394,8 +411,8 @@ async function main() {
       if (error instanceof CreateConfigSchemaError) {
         cancelAndExit(error.message, 1);
       }
-      prompts.log.warn(
-        `Could not read \`create\` config from the workspace vite.config (${(error as Error).message}); local templates are unavailable`,
+      promptLog.warn(
+        `Could not read \`create\` config from the workspace vite.config (${errorMessage(error)}); local templates are unavailable`,
       );
     }
   } else if (!selectedTemplateName) {
@@ -457,12 +474,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   if (!selectedTemplateName) {
-    const template = await prompts.select({
+    const template = await select({
       message: '',
       options: getInitialTemplateOptions(isMonorepo, localTemplates),
     });
 
-    if (prompts.isCancel(template)) {
+    if (isCancel(template)) {
       cancelAndExit();
     }
 
@@ -501,13 +518,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     );
   }
   if (selectedTemplateName === BuiltinTemplate.monorepo && isMonorepo) {
-    prompts.log.info(
+    promptLog.info(
       'You are already in a monorepo workspace.\nUse a different template or run this command outside the monorepo',
     );
     cancelAndExit('Cannot create a monorepo inside an existing monorepo', 1);
   }
   if (selectedTemplateName === BuiltinTemplate.generator && !isMonorepo) {
-    prompts.log.info(
+    promptLog.info(
       'The vite:generator template requires a monorepo workspace.\nRun this command inside a Vite+ monorepo, or create one first with `vp create vite:monorepo`',
     );
     cancelAndExit('Cannot create a generator outside a monorepo', 1);
@@ -520,7 +537,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   if (isInSubdirectory && !compactOutput) {
-    prompts.log.info(`Detected monorepo root at ${accent(workspaceInfoOptional.rootDir)}`);
+    promptLog.info(`Detected monorepo root at ${accent(workspaceInfoOptional.rootDir)}`);
   }
 
   if (isMonorepo && options.interactive && !targetDir) {
@@ -528,7 +545,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const hasParentDirs = workspaceInfoOptional.parentDirs.length > 0;
 
     if (hasParentDirs || isInSubdirectory) {
-      const dirOptions: { label: string; value: string; hint: string }[] =
+      const dirOptions: Array<{ label: string; value: string; hint: string }> =
         workspaceInfoOptional.parentDirs.map((dir) => ({
           label: `${dir}/`,
           value: dir,
@@ -554,13 +571,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         : (inferParentDir(selectedTemplateName, workspaceInfoOptional, isLocalTemplate) ??
           workspaceInfoOptional.parentDirs[0]);
 
-      const selected = await prompts.select({
+      const selected = await select({
         message: 'Where should the new package be added to the monorepo:',
         options: dirOptions,
         initialValue: defaultParentDir,
       });
 
-      if (prompts.isCancel(selected)) {
+      if (isCancel(selected)) {
         cancelAndExit();
       }
 
@@ -570,7 +587,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
 
     if (!parentDir) {
-      const customTargetDir = await prompts.text({
+      const customTargetDir = await text({
         message: 'Where should the new package be added to the monorepo:',
         placeholder: 'e.g., packages/',
         validate: (value) => {
@@ -578,7 +595,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         },
       });
 
-      if (prompts.isCancel(customTargetDir)) {
+      if (isCancel(customTargetDir)) {
         cancelAndExit();
       }
 
@@ -589,7 +606,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
   if (isMonorepo && !options.interactive && !targetDir) {
     if (isInSubdirectory && !compactOutput) {
-      prompts.log.info(`Use ${accent('--directory')} to specify a different target location.`);
+      promptLog.info(`Use ${accent('--directory')} to specify a different target location.`);
     }
     const inferredParentDir =
       inferParentDir(selectedTemplateName, workspaceInfoOptional, isLocalTemplate) ??
@@ -597,18 +614,18 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     selectedParentDir = inferredParentDir;
   }
 
-  if (isGitHubUrl(selectedTemplateName)) {
+  const remoteRepoName = inferRemoteRepoName(selectedTemplateName);
+  if (remoteRepoName) {
     if (hasExplicitTargetDir(selectedTemplateArgs)) {
       remoteTargetDir = selectedTemplateArgs[0];
     } else {
-      const inferredTargetDir = inferGitHubRepoName(selectedTemplateName) ?? 'template';
       const remoteTargetBaseDir = selectedParentDir
         ? path.join(workspaceInfoOptional.rootDir, selectedParentDir)
         : workspaceInfoOptional.rootDir;
-      const defaultTargetDir = suggestAvailableTargetDir(inferredTargetDir, remoteTargetBaseDir);
-      if (defaultTargetDir !== inferredTargetDir && options.interactive) {
-        prompts.log.info(
-          `  Target directory "${inferredTargetDir}" already exists. Suggested: ${accent(defaultTargetDir)}`,
+      const defaultTargetDir = suggestAvailableTargetDir(remoteRepoName, remoteTargetBaseDir);
+      if (defaultTargetDir !== remoteRepoName && options.interactive) {
+        promptLog.info(
+          `  Target directory "${remoteRepoName}" already exists. Suggested: ${accent(defaultTargetDir)}`,
         );
       }
       remoteTargetDir = await promptTargetDir(defaultTargetDir, options.interactive, {
@@ -654,7 +671,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         // so that scaffolding happens in cwd, not at the workspace root
         targetDir = cwdRelativeToRoot;
       }
-      prompts.log.info(`Using package name: ${accent(packageName)}`);
+      promptLog.info(`Using package name: ${accent(packageName)}`);
     } else if (selectedTemplateName === BuiltinTemplate.monorepo) {
       const selected = await promptPackageNameAndTargetDir(
         getRandomProjectName({ fallbackName: 'vite-plus-monorepo' }),
@@ -675,83 +692,133 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   }
 
-  // Resolve package manager: existing monorepo > CLI flag > ambient detection > launcher > prompt/default
+  // The installer applies VP_PACKAGE_MANAGER before project pins or the create CLI flag.
+  const packageManagerOverride = getPackageManagerOverride();
+  // Otherwise: existing monorepo > CLI flag > ambient detection > launcher > prompt/default.
   const requestedPackageManager = options.packageManager;
   const detectedPackageManager = workspaceInfoOptional.packageManager;
+  const preferredPackageManager = isMonorepo
+    ? (detectedPackageManager ?? requestedPackageManager)
+    : (requestedPackageManager ?? detectedPackageManager);
   const launcherPackageManager = detectLauncherPackageManager();
-  const packageManager =
-    (isMonorepo
-      ? (detectedPackageManager ?? requestedPackageManager)
-      : (requestedPackageManager ?? detectedPackageManager)) ??
-    launcherPackageManager ??
-    (await selectPackageManager(options.interactive, compactOutput));
+  const chosenPackageManager =
+    (isPackageManager(packageManagerOverride?.name) ? packageManagerOverride.name : undefined) ??
+    preferredPackageManager ??
+    launcherPackageManager;
+  // Only the non-interactive default is Vite+'s own choice, so only it may become npm when pnpm is unavailable.
+  const fallbackToNpm = chosenPackageManager === undefined && !options.interactive;
+  const selectedPackageManager =
+    chosenPackageManager ??
+    (await selectPackageManager(options.interactive, compactOutput, workspaceInfoOptional.rootDir));
   const packageManagerVersion =
-    packageManager === detectedPackageManager
+    packageManagerOverride?.version ??
+    (selectedPackageManager === detectedPackageManager
       ? workspaceInfoOptional.packageManagerVersion
-      : 'latest';
+      : 'latest');
   const shouldSilencePackageManagerInstallLog =
     compactOutput || (isMonorepo && workspaceInfoOptional.packageManager !== undefined);
   // ensure the package manager is installed by vite-plus
   const downloadResult = await downloadPackageManager(
-    packageManager,
+    selectedPackageManager,
     packageManagerVersion,
     options.interactive,
     shouldSilencePackageManagerInstallLog,
     workspaceInfoOptional.rootDir,
+    packageManagerOverride?.expectedHash ?? undefined,
+    fallbackToNpm,
   );
+  const packageManager = downloadResult.name;
+  if (!isPackageManager(packageManager)) {
+    throw new Error(`Unsupported package manager: ${packageManager}`);
+  }
+  let resolvedPackageManagerOverride: string | undefined;
+  if (packageManagerOverride) {
+    resolvedPackageManagerOverride = `${packageManager}@${downloadResult.version}`;
+    if (packageManagerOverride.expectedHash) {
+      resolvedPackageManagerOverride += `+${packageManagerOverride.expectedHash}`;
+    }
+  }
   const workspaceInfo: WorkspaceInfo = {
     ...workspaceInfoOptional,
     packageManager,
+    packageManagerVersion: downloadResult.version,
     downloadPackageManager: downloadResult,
+    packageManagerOverride: resolvedPackageManagerOverride,
+  };
+  const installOptions = {
+    silent: compactOutput,
+    packageManager,
+    packageManagerVersion: downloadResult.version,
+    packageManagerOverride: resolvedPackageManagerOverride,
+    detectIgnoredBuilds: true,
   };
   // Only the global CLI puts `vp` on PATH; launches through a package manager reach it through the project's package manager.
   const vpRunCommand = launcherPackageManager
     ? formatLocalVpCommand(packageManager, 'vp run')
     : 'vp run';
 
-  const existingAgentTargetPaths =
-    options.agent !== undefined || !options.interactive
-      ? undefined
-      : detectExistingAgentTargetPaths(workspaceInfoOptional.rootDir);
-  if (existingAgentTargetPaths !== undefined) {
-    selectedAgentTargetPaths = existingAgentTargetPaths;
-  } else {
-    const agentSelection = await selectAgentTargets({
-      interactive: options.interactive,
-      agent: options.agent,
-      onCancel: () => cancelAndExit(),
-    });
-    selectedAgentTargetPaths = agentSelection.targetPaths;
-    shouldWriteCopilotSetupWorkflow = agentSelection.selectedAgents.some(
-      (agent) => agent.id === COPILOT_AGENT_ID,
-    );
-  }
-
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
     editor: options.editor,
     isMonorepo,
   });
-  if (shouldConfigureEditors) {
-    const existingEditors =
-      options.editor || !options.interactive
-        ? undefined
-        : detectExistingEditors(workspaceInfoOptional.rootDir);
-    selectedEditors =
-      existingEditors ??
-      (await selectEditors({
-        interactive: options.interactive,
-        editor: options.editor,
-        onCancel: () => cancelAndExit(),
-      }));
-  }
 
-  const shouldSetupGit = await resolveGitInit(options, isMonorepo);
-  if (!isMonorepo && (!options.interactive || shouldSetupGit || options.hooks === true)) {
-    shouldSetupHooks = await promptGitHooks(options);
+  // Agent, editor, git and hook choices. Direct scaffolds ask up front. A
+  // `create-xxx` CLI asks after it ran (`generatedProjectPath`), so its own
+  // prompts come first and the answers reflect the files it generated.
+  let shouldSetupGit = false;
+  const resolveProjectSetup = async (generatedProjectPath?: string) => {
+    const agentInstructionsRoot =
+      generatedProjectPath && !isMonorepo ? generatedProjectPath : workspaceInfoOptional.rootDir;
+    const existingAgentTargetPaths =
+      options.agent !== undefined || !options.interactive
+        ? undefined
+        : detectExistingAgentTargetPaths(agentInstructionsRoot);
+    if (existingAgentTargetPaths !== undefined) {
+      selectedAgentTargetPaths = existingAgentTargetPaths;
+    } else {
+      const agentSelection = await selectAgentTargets({
+        interactive: options.interactive,
+        agent: options.agent,
+        onCancel: () => cancelAndExit(),
+      });
+      selectedAgentTargetPaths = agentSelection.targetPaths;
+      shouldWriteCopilotSetupWorkflow = agentSelection.selectedAgents.some(
+        (agent) => agent.id === COPILOT_AGENT_ID,
+      );
+    }
+
+    if (shouldConfigureEditors) {
+      const existingEditors =
+        options.editor || !options.interactive
+          ? undefined
+          : detectExistingEditors(generatedProjectPath ?? workspaceInfoOptional.rootDir);
+      selectedEditors =
+        existingEditors ??
+        (await selectEditors({
+          interactive: options.interactive,
+          editor: options.editor,
+          onCancel: () => cancelAndExit(),
+        }));
+    }
+
+    // A `create-xxx` CLI may have initialized the repository itself.
+    const hasGitRepository =
+      generatedProjectPath !== undefined && fs.existsSync(path.join(generatedProjectPath, '.git'));
+    shouldSetupGit = !hasGitRepository && (await resolveGitInit(options, isMonorepo));
+    if (
+      !isMonorepo &&
+      (!options.interactive || hasGitRepository || shouldSetupGit || options.hooks === true)
+    ) {
+      shouldSetupHooks = await promptGitHooks(options);
+    }
+  };
+
+  if (isDirectScaffoldTemplate) {
+    await resolveProjectSetup();
   }
 
   const createProgress =
-    options.interactive && compactOutput ? prompts.spinner({ indicator: 'timer' }) : undefined;
+    options.interactive && compactOutput ? spinner({ indicator: 'timer' }) : undefined;
   let createProgressStarted = false;
   let createProgressMessage = 'Scaffolding project';
   const updateCreateProgress = (message: string) => {
@@ -799,7 +866,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // Gated builds reported by the ESLint/Prettier migration pre-install. yarn
   // only emits YN0004 on the first install, so the later main install won't
   // re-report them; carry them forward so detection still sees them.
-  let migratePendingBuilds: string[] = [];
+  let migratePendingBuilds: Array<string> = [];
 
   const handleIgnoredBuilds = async (
     projectPath: string,
@@ -934,7 +1001,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       editorId: selectedEditors,
       interactive: options.interactive,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {
@@ -961,21 +1027,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(fullPath, bundled.scope, compactOutput);
     }
     if (shouldSetupHooks) {
-      installGitHooks(
-        fullPath,
-        compactOutput,
-        undefined,
-        workspaceInfo.packageManager,
-        workspaceInfo.packages,
-      );
+      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, workspaceInfo.packages);
     }
     updateCreateProgress('Installing dependencies');
-    const installSummary = await runViteInstall(fullPath, options.interactive, installArgs, {
-      silent: compactOutput,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      detectIgnoredBuilds: true,
-    });
+    const installSummary = await runViteInstall(
+      fullPath,
+      options.interactive,
+      installArgs,
+      installOptions,
+    );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     updateCreateProgress('Formatting code');
     await runViteFmt(fullPath, options.interactive, undefined, { silent: compactOutput });
@@ -1056,6 +1116,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, projectDir);
+  if (!isDirectScaffoldTemplate) {
+    await resolveProjectSetup(fullPath);
+  }
 
   // Register a scaffolded generator in `create.templates` so it appears in the
   // `vp create` picker (and resolves by name) without a manual config edit.
@@ -1087,8 +1150,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         );
       }
     } catch (error) {
-      prompts.log.warn(
-        `Could not register the generator in create.templates (${(error as Error).message}).\n` +
+      promptLog.warn(
+        `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
           `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
       );
     }
@@ -1117,9 +1180,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await writeEditorConfigs({
       projectRoot: fullPath,
       editorId: selectedEditors,
-      interactive: options.interactive,
+      // Editor configs a `create-xxx` CLI generated are merged without asking per file.
+      interactive: options.interactive && isDirectScaffoldTemplate,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {
@@ -1128,6 +1191,22 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     resumeCreateProgress();
   }
 
+  // create-vite's `vanilla-ts` tsconfig includes only `src`, which leaves the
+  // `vite.config.ts` Vite+ adds, tests and scripts outside every tsconfig program.
+  const isApplicationTemplate = selectedTemplateName === BuiltinTemplate.application;
+
+  // A `create-xxx` CLI that already generates a Vite+ project made its own
+  // toolchain choices (e.g. keeping ESLint), so skip migration like `vp migrate`
+  // does for Vite+ projects. Monorepo packages still need the rewrite to align
+  // with the workspace catalog.
+  const packageJsonPath = path.join(fullPath, 'package.json');
+  const isVitePlusTemplate =
+    !isMonorepo &&
+    templateInfo.type === TemplateType.remote &&
+    !isForceOverrideMode() &&
+    fs.existsSync(packageJsonPath) &&
+    hasVitePlusDependency(readJsonFile(packageJsonPath));
+
   // The migrate-before-rewrite reorder is only needed when the template
   // actually ships ESLint or Prettier (e.g. `create-vite --template
   // react-ts`). Builtin templates (vite:library, vite:application,
@@ -1135,9 +1214,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // and relies on `rewrite*Project` to add tarball overrides BEFORE the
   // first install, so install-first would break CI's local-tarball resolve.
   const shouldMigrateLintFmtTools =
-    detectEslintProject(fullPath).hasDependency ||
-    detectPrettierProject(fullPath).hasDependency ||
-    detectTsupProject(fullPath).hasDependency;
+    !isVitePlusTemplate &&
+    (detectEslintProject(fullPath).hasDependency ||
+      detectPrettierProject(fullPath).hasDependency ||
+      detectTsupProject(fullPath).hasDependency);
 
   let installSummary: CommandRunSummary | undefined;
 
@@ -1163,12 +1243,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // re-detects and approves, so we only need this pre-install to skip
     // `--ignore-scripts` (detectIgnoredBuilds treats the gated-build error as
     // installed, so migration still proceeds).
-    installSummary = await runViteInstall(installCwd, options.interactive, installArgs, {
-      silent: compactOutput,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      detectIgnoredBuilds: true,
-    });
+    installSummary = await runViteInstall(
+      installCwd,
+      options.interactive,
+      installArgs,
+      installOptions,
+    );
     if (installSummary.status !== 'installed') {
       return;
     }
@@ -1187,13 +1267,21 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   if (isMonorepo) {
     if (!compactOutput) {
-      prompts.log.step('Monorepo integration...');
+      promptLog.step('Monorepo integration...');
     }
 
-    if (workspaceInfo.packages.length > 0) {
+    // The package list predates scaffolding, so an overwritten target can still appear in it.
+    const projectPackagePath = path
+      .relative(workspaceInfo.rootDir, fullPath)
+      .split(path.sep)
+      .join('/');
+    const dependencyCandidates = workspaceInfo.packages.filter(
+      (pkg) => pkg.path !== projectPackagePath,
+    );
+    if (dependencyCandidates.length > 0) {
       if (options.interactive) {
         pauseCreateProgress();
-        const selectedDepTypeOptions = await prompts.multiselect({
+        const selectedDepTypeOptions = await multiselect({
           message: `Add workspace dependencies to ${accent(projectDir)}?`,
           options: [
             {
@@ -1212,25 +1300,24 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
           required: false,
         });
 
-        let selectedDepTypes: DependencyType[] = [];
-        if (!prompts.isCancel(selectedDepTypeOptions)) {
+        let selectedDepTypes: Array<DependencyType> = [];
+        if (!isCancel(selectedDepTypeOptions)) {
           selectedDepTypes = selectedDepTypeOptions;
         }
 
         for (const selectedDepType of selectedDepTypes) {
-          const selected = await prompts.multiselect({
+          const selected = await multiselect({
             message: `Which packages should be added as ${selectedDepType} to ${success(
               projectDir,
             )}?`,
-            // FIXME: ignore itself as dependency
-            options: workspaceInfo.packages.map((pkg) => ({
+            options: dependencyCandidates.map((pkg) => ({
               value: pkg.name,
               label: pkg.path,
             })),
             required: false,
           });
-          let selectedDeps: string[] = [];
-          if (!prompts.isCancel(selected)) {
+          let selectedDeps: Array<string> = [];
+          if (!isCancel(selected)) {
             selectedDeps = selected;
           }
 
@@ -1258,25 +1345,39 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       shouldSetupHooks,
       workspaceInfo.packageManager,
     );
-    rewriteMonorepoProject(
-      fullPath,
+    const supportCatalog = workspaceSupportsCatalog(
+      workspaceInfo.rootDir,
       workspaceInfo.packageManager,
+      workspaceInfo.packageManagerVersion,
+    );
+    rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
+      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
-      compactOutput,
-      undefined,
-      workspaceInfo.packageManager === PackageManager.pnpm
-        ? createCatalogDependencyResolver(workspaceInfo.rootDir, workspaceInfo.packageManager)
-        : undefined,
-      {
+      silent: compactOutput,
+      catalogDependencyResolver: createCatalogDependencyResolver(
+        workspaceInfo.rootDir,
+        workspaceInfo.packageManager,
+        workspaceInfo.packageManagerVersion,
+      ),
+      workspaceContext: {
         rootDir: workspaceInfo.rootDir,
         packages: discoverWorkspacePackages(
           [...workspaceInfo.workspacePatterns, projectDir],
           workspaceInfo.rootDir,
         ),
       },
-    );
-    if (workspaceInfo.packageManager === PackageManager.pnpm) {
-      ensurePnpmCreateCatalogEntries(workspaceInfo.rootDir, fullPath);
+      supportCatalog,
+    });
+    if (isApplicationTemplate) {
+      widenTsconfigInclude(fullPath);
+    }
+    if (supportCatalog) {
+      ensureCreateCatalogEntries(
+        workspaceInfo.rootDir,
+        fullPath,
+        workspaceInfo.packageManager,
+        workspaceInfo.packageManagerVersion,
+      );
     }
     for (const framework of detectFramework(fullPath)) {
       if (!hasFrameworkShim(fullPath, framework)) {
@@ -1284,12 +1385,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       }
     }
     updateCreateProgress('Installing dependencies');
-    installSummary = await runViteInstall(workspaceInfo.rootDir, options.interactive, installArgs, {
-      silent: compactOutput,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      detectIgnoredBuilds: true,
-    });
+    installSummary = await runViteInstall(
+      workspaceInfo.rootDir,
+      options.interactive,
+      installArgs,
+      installOptions,
+    );
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
     updateCreateProgress('Formatting code');
     // Also format the root config when generator registration rewrote it (the
@@ -1317,12 +1418,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await installAndMigrate(fullPath);
     }
     updateCreateProgress('Applying Vite+ project setup');
-    const skipStagedMigration = shouldSkipStagedMigrationForHooks(
-      fullPath,
-      shouldSetupHooks,
-      workspaceInfo.packageManager,
-    );
-    rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
+    if (!isVitePlusTemplate) {
+      const skipStagedMigration = shouldSkipStagedMigrationForHooks(
+        fullPath,
+        shouldSetupHooks,
+        workspaceInfo.packageManager,
+      );
+      rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
+      if (isApplicationTemplate) {
+        widenTsconfigInclude(fullPath);
+      }
+    }
     setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
     for (const framework of detectFramework(fullPath)) {
       if (!hasFrameworkShim(fullPath, framework)) {
@@ -1330,15 +1436,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       }
     }
     if (shouldSetupHooks) {
-      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo.packageManager);
+      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo);
     }
     updateCreateProgress('Installing dependencies');
-    installSummary = await runViteInstall(fullPath, options.interactive, installArgs, {
-      silent: compactOutput,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      detectIgnoredBuilds: true,
-    });
+    installSummary = await runViteInstall(
+      fullPath,
+      options.interactive,
+      installArgs,
+      installOptions,
+    );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     updateCreateProgress('Formatting code');
     await runViteFmt(fullPath, options.interactive, undefined, { silent: compactOutput });
@@ -1362,8 +1468,8 @@ async function showAvailableTemplates() {
   log(listTemplatesMessage);
 }
 
-main().catch((err) => {
-  prompts.log.error(err.message);
-  console.error(err);
-  cancelAndExit(`Failed to generate code: ${err.message}`, 1);
+await main().catch((error: unknown) => {
+  promptLog.error(errorMessage(error));
+  console.error(error);
+  cancelAndExit(`Failed to generate code: ${errorMessage(error)}`, 1);
 });

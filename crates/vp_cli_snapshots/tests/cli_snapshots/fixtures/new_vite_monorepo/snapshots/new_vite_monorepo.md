@@ -36,6 +36,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {
@@ -56,6 +57,7 @@ check package.json
 check vite config has cache enabled
 
 ```
+import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
@@ -64,14 +66,38 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
+    extends: [cloudflare],
+    env: cloudflare.env,
+    ignorePatterns: cloudflare.ignorePatterns,
+    options: { typeCheck: true },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
-    rules: { "vite-plus/prefer-vite-plus-imports": "error" },
-    options: { typeAware: true, typeCheck: true },
+    rules: {
+      "no-console": ["error", { allow: ["error"] }],
+      "typescript/no-non-null-assertion": "off",
+      "vite-plus/prefer-vite-plus-imports": "error",
+    },
   },
   run: {
     cache: true,
   },
 });
+```
+
+## `vpt write-file vite-plus-monorepo/equality.js 'export const isMissing = (value) => value == null;'`
+
+
+## `cd vite-plus-monorepo && vp lint --format unix equality.js`
+
+the Cloudflare preset rejects loose equality with null
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+equality.js:1:43: Expected === and instead saw == [Error/eslint(eqeqeq)]
+
+1 problem
 ```
 
 ## `vpt print-file vite-plus-monorepo/pnpm-workspace.yaml`
@@ -87,17 +113,12 @@ packages:
 catalogMode: prefer
 
 catalog:
-  "@types/node": ^24
+  "@types/node": ^26.6.5
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
 overrides:
   vite@*: "catalog:"
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: "*"
 ```
 
 ## `vpt stat-file vite-plus-monorepo/.gitignore --assert file`
@@ -193,7 +214,7 @@ check website keeps aliased vite for pnpm (workspace override stays effective)
     "preview": "vp preview"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
+    "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }
@@ -238,9 +259,9 @@ check utils normalizes vite-plus to catalog:
     "prepublishOnly": "vp run build"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "catalog:",
     "bumpp": "^12.3.0",
-    "typescript": "^7.0.2",
+    "typescript": "catalog:",
     "vite-plus": "catalog:"
   }
 }
@@ -276,9 +297,9 @@ monorepo package create without --editor should not write VS Code config
 vite-plus-monorepo/apps/vite-plus-application/.vscode: missing
 ```
 
-## `cd vite-plus-monorepo && vp create --no-interactive vite:application --directory apps/no-editor --no-editor`
+## `cd vite-plus-monorepo && vp create --no-interactive vite:application --directory apps/no-editor --no-editor -- --template vanilla-ts`
 
-create application with explicit editor opt-out inside monorepo
+create a vanilla-ts application with explicit editor opt-out inside monorepo
 
 
 ## `vpt stat-file vite-plus-monorepo/apps/no-editor/.vscode --assert missing`
@@ -288,6 +309,11 @@ create application with explicit editor opt-out inside monorepo
 ```
 vite-plus-monorepo/apps/no-editor/.vscode: missing
 ```
+
+## `cd vite-plus-monorepo && vp lint --format unix apps/no-editor/src/main.ts`
+
+the additional vanilla-ts app passes the workspace lint rules
+
 
 ## `cd vite-plus-monorepo && vp create --no-interactive vite:application --directory apps/editor-opt-in --editor vscode`
 
@@ -364,7 +390,7 @@ check vite-plus-generator package.json
     "dev": "node bin/index.ts"
   },
   "dependencies": {
-    "bingo": "^0.13.2",
+    "bingo": "^0.17.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -413,6 +439,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {

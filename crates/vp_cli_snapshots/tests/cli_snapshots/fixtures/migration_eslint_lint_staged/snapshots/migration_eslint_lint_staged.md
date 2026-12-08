@@ -41,11 +41,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `vpt print-file vite.config.ts`
@@ -85,7 +80,7 @@ export default defineConfig({
     ]
   },
   staged: {
-    "*.ts": "vp lint --fix"
+    "*.ts": "vp lint --no-error-on-unmatched-pattern --fix"
   },
 });
 ```

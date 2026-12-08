@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { definePlugin, defineRule } from '@oxlint/plugins';
 import type { Context, ESTree } from '@oxlint/plugins';
+import { definePlugin, defineRule } from '@oxlint/plugins';
 
 import cliPackage from '../package.json' with { type: 'json' };
 import {
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_NAME,
 } from './oxlint-plugin-config.ts';
+import type { JsonObject } from './utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
+import { hasOwnKey } from './utils/object.ts';
 import viteConfigEntryBasenames from './vite-config-entry-basenames.json' with { type: 'json' };
 import vitestV5EntryPoints from './vitest-v5-entry-points.json' with { type: 'json' };
 
@@ -82,6 +85,11 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
     return 'vite-plus';
   }
 
+  // The two package manifests describe different packages and versions.
+  if (specifier === 'vite/package.json') {
+    return null;
+  }
+
   // `vite-plus` doesn't export `rolldown` subpaths; they keep resolving through
   // the core alias. Mirrors the migrate rewriter's exclusion in import_rewriter.rs.
   if (specifier === 'vite/rolldown' || specifier.startsWith('vite/rolldown/')) {
@@ -111,8 +119,8 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
     return null;
   }
 
-  if (specifier in vitestV5EntryPoints) {
-    return vitestV5EntryPoints[specifier as keyof typeof vitestV5EntryPoints];
+  if (hasOwnKey(vitestV5EntryPoints, specifier)) {
+    return vitestV5EntryPoints[specifier];
   }
 
   if (specifier.startsWith('vitest/')) {
@@ -127,14 +135,14 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
   // `@vitest/browser/context` keeps the nested path (vite-plus exports
   // `./test/browser/context`); the remaining subpaths are exposed only at the
   // bare `./test/<name>` surface, so the `/browser/` segment is dropped.
-  const browserSubpathRewrites: Record<string, string> = {
+  const browserSubpathRewrites = {
     '@vitest/browser/context': 'vite-plus/test/browser/context',
     '@vitest/browser/client': 'vite-plus/test/client',
     '@vitest/browser/locators': 'vite-plus/test/locators',
     '@vitest/browser/matchers': 'vite-plus/test/matchers',
     '@vitest/browser/utils': 'vite-plus/test/utils',
   };
-  if (specifier in browserSubpathRewrites) {
+  if (hasOwnKey(browserSubpathRewrites, specifier)) {
     return browserSubpathRewrites[specifier];
   }
 
@@ -190,27 +198,46 @@ function quoteSpecifier(literal: ESTree.StringLiteral, replacement: string): str
   return `${quote}${replacement}${quote}`;
 }
 
-type PackageDependencies = {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-};
-
 type PackageMatchCache = Map<string, { mtimeMs: number; matches: boolean }>;
 
 // Separate decisions share the same mtime-based invalidation in editor sessions.
 const nuxtTestUtilsPackageCache: PackageMatchCache = new Map();
 const oxlintOwnerPackageCache: PackageMatchCache = new Map();
+const viteKeeperPackageCache: PackageMatchCache = new Map();
+const vitestKeeperPackageCache: PackageMatchCache = new Map();
+const vitestBrowserKeeperPackageCache: PackageMatchCache = new Map();
+const vitestBrowserPreviewKeeperPackageCache: PackageMatchCache = new Map();
+
+const VITEST_BROWSER_PACKAGE = '@vitest/browser';
+const VITEST_BROWSER_PREVIEW_PACKAGE = '@vitest/browser-preview';
 
 function isUpstreamVitestSpecifier(specifier: string): boolean {
   return specifier === 'vitest' || specifier.startsWith('vitest/');
 }
 
+// Every specifier the migrator's vitest rules rewrite, including the legacy
+// `vite-plus/test/*` entries in the Vitest v5 entry-point map.
+function isVitestFamilySpecifier(specifier: string): boolean {
+  return (
+    isUpstreamVitestSpecifier(specifier) ||
+    specifier.startsWith('@vitest/') ||
+    hasOwnKey(vitestV5EntryPoints, specifier)
+  );
+}
+
+// Live entries of a kept browser package stay upstream. Removed provider subpaths and the
+// types-only `@vitest/browser-preview/context` still migrate, like `import_rewriter.rs`.
+const LIVE_VITEST_BROWSER_ENTRIES = new Set([
+  VITEST_BROWSER_PACKAGE,
+  ...['context', 'client', 'locators', 'matchers', 'utils'].map(
+    (subpath) => `${VITEST_BROWSER_PACKAGE}/${subpath}`,
+  ),
+]);
+
 function nearestPackageMatches(
   filename: string,
   cache: PackageMatchCache,
-  matchesPackage: (pkg: PackageDependencies) => boolean,
+  matchesPackage: (pkg: JsonObject) => boolean,
 ): boolean {
   if (!path.isAbsolute(filename)) {
     return false;
@@ -231,7 +258,7 @@ function nearestPackageMatches(
       }
       let matches = false;
       try {
-        const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as PackageDependencies;
+        const pkg = parseJsonObject(fs.readFileSync(packageJsonPath, 'utf8'));
         matches = matchesPackage(pkg);
       } catch {
         // Invalid or unreadable package metadata cannot opt into the exception.
@@ -252,24 +279,79 @@ function nearestPackageMatches(
 function nearestPackageUsesNuxtTestUtils(filename: string): boolean {
   return nearestPackageMatches(filename, nuxtTestUtilsPackageCache, (pkg) =>
     [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
-      (dependencies) => dependencies?.['@nuxt/test-utils'] !== undefined,
+      (dependencies) =>
+        isObjectValue(dependencies) && dependencies['@nuxt/test-utils'] !== undefined,
     ),
   );
 }
 
-// Match the migrator's published-plugin exemption. Development-only APIs do not
-// exempt a package; optional @oxlint/plugins is a consumer runtime dependency.
-function nearestPackageOwnsOxlintApi(filename: string): boolean {
+// Match the migrator's per-package skips (`get_package_rewrite_context` in
+// import_rewriter.rs). A package that depends on `vite` or `vitest` at runtime
+// or as a peer, or a published Vite plugin, runs in projects that may not use
+// Vite+, so its imports of that tool are kept. A devDependency alone does not
+// keep them.
+function dependsOnAtRuntime(pkg: JsonObject, name: string): boolean {
+  return [pkg.dependencies, pkg.peerDependencies].some(
+    (dependencies) => isObjectValue(dependencies) && dependencies[name] !== undefined,
+  );
+}
+
+// `vite-plugin-*` or `unplugin-*`, after any `@scope/`, like the migrator's
+// `package_name_is_plugin`.
+function isPublishedVitePluginName(name: string | undefined): boolean {
+  if (name === undefined) {
+    return false;
+  }
+  const unscoped = name.startsWith('@') ? name.split('/')[1] : name;
+  return unscoped !== undefined && /^(vite-plugin|unplugin)-/.test(unscoped);
+}
+
+function nearestPackageKeepsVite(filename: string): boolean {
   return nearestPackageMatches(
     filename,
-    oxlintOwnerPackageCache,
+    viteKeeperPackageCache,
     (pkg) =>
-      pkg.optionalDependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined ||
-      [pkg.dependencies, pkg.peerDependencies].some(
-        (dependencies) =>
-          dependencies?.[OXLINT_PACKAGE] !== undefined ||
-          dependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined,
-      ),
+      dependsOnAtRuntime(pkg, 'vite') ||
+      (typeof pkg.name === 'string' && isPublishedVitePluginName(pkg.name)),
+  );
+}
+
+function nearestPackageKeepsVitest(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestKeeperPackageCache, (pkg) =>
+    dependsOnAtRuntime(pkg, 'vitest'),
+  );
+}
+
+// Migration keeps a bundled browser package that the package declares at
+// runtime, including optional declarations, so its imports stay upstream too.
+function declaresAtRuntime(pkg: JsonObject, name: string): boolean {
+  return [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
+    (dependencies) => isObjectValue(dependencies) && dependencies[name] !== undefined,
+  );
+}
+
+function nearestPackageKeepsVitestBrowser(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestBrowserKeeperPackageCache, (pkg) =>
+    declaresAtRuntime(pkg, VITEST_BROWSER_PACKAGE),
+  );
+}
+
+function nearestPackageKeepsVitestBrowserPreview(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestBrowserPreviewKeeperPackageCache, (pkg) =>
+    declaresAtRuntime(pkg, VITEST_BROWSER_PREVIEW_PACKAGE),
+  );
+}
+
+// Match the migrator's published-plugin exemption. Development-only APIs do not
+// exempt a package; optional declarations are consumer runtime dependencies.
+function nearestPackageOwnsOxlintApi(filename: string): boolean {
+  return nearestPackageMatches(filename, oxlintOwnerPackageCache, (pkg) =>
+    [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
+      (dependencies) =>
+        isObjectValue(dependencies) &&
+        (dependencies[OXLINT_PACKAGE] !== undefined ||
+          dependencies[OXLINT_PLUGINS_PACKAGE] !== undefined),
+    ),
   );
 }
 
@@ -299,17 +381,41 @@ interface ImportRewriteOptions {
   preserveUpstreamVitest: boolean;
   fileIsViteConfig: boolean;
   ownsOxlintApi: boolean;
+  keepsVite: boolean;
+  keepsVitest: boolean;
+  keepsVitestBrowser: boolean;
+  keepsVitestBrowserPreview: boolean;
 }
 
 function maybeReportLiteral(
   context: Context,
   literal: ESTree.Expression | ESTree.TSModuleDeclaration['id'] | null | undefined,
-  { preserveUpstreamVitest, fileIsViteConfig, ownsOxlintApi }: ImportRewriteOptions,
+  {
+    preserveUpstreamVitest,
+    fileIsViteConfig,
+    ownsOxlintApi,
+    keepsVite,
+    keepsVitest,
+    keepsVitestBrowser,
+    keepsVitestBrowserPreview,
+  }: ImportRewriteOptions,
 ): void {
   if (!literal || literal.type !== 'Literal' || typeof literal.value !== 'string') {
     return;
   }
   if (preserveUpstreamVitest && isUpstreamVitestSpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVite && isViteSpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVitest && isVitestFamilySpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVitestBrowser && LIVE_VITEST_BROWSER_ENTRIES.has(literal.value)) {
+    return;
+  }
+  if (keepsVitestBrowserPreview && literal.value === VITEST_BROWSER_PREVIEW_PACKAGE) {
     return;
   }
   // Issue #2004: keep `vite`/`vite/*` imports outside config entry files.
@@ -380,12 +486,22 @@ export const preferVitePlusImportsRule = defineRule({
       preserveUpstreamVitest: false,
       fileIsViteConfig: false,
       ownsOxlintApi: false,
+      keepsVite: false,
+      keepsVitest: false,
+      keepsVitestBrowser: false,
+      keepsVitestBrowserPreview: false,
     };
     return {
       Program() {
         options.preserveUpstreamVitest = nearestPackageUsesNuxtTestUtils(context.filename);
         options.fileIsViteConfig = isViteConfigFile(context.filename);
         options.ownsOxlintApi = nearestPackageOwnsOxlintApi(context.filename);
+        options.keepsVite = nearestPackageKeepsVite(context.filename);
+        options.keepsVitest = nearestPackageKeepsVitest(context.filename);
+        options.keepsVitestBrowser = nearestPackageKeepsVitestBrowser(context.filename);
+        options.keepsVitestBrowserPreview = nearestPackageKeepsVitestBrowserPreview(
+          context.filename,
+        );
       },
       ImportDeclaration(node) {
         maybeReportLiteral(context, node.source, options);

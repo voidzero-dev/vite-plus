@@ -39,6 +39,11 @@ pub fn extract_tool_name(argv0: &str) -> String {
     // Handle Windows: strip .exe, .cmd extensions if present in stem
     // (file_stem already strips the extension)
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    // Shims created by `vp env setup` and `vp` itself are always lowercase,
+    // so their real file name needs no case-insensitive lookup.
+    if stem == "vp" || DEFAULT_SHIM_TOOLS.contains(&stem.as_str()) {
+        return stem;
+    }
     if cfg!(target_os = "linux") {
         stem
     } else {
@@ -146,16 +151,21 @@ const LEGACY_SHIM_TOOL_ENV_VAR: &str = "VITE_PLUS_SHIM_TOOL";
 /// IMPORTANT: This function clears both env vars after reading to
 /// prevent them from leaking to child processes.
 pub fn detect_shim_tool(argv0: &str) -> Option<String> {
+    let tool = peek_shim_tool(argv0);
     // Always clear both env vars to prevent them from leaking to child processes.
-    // We read them first, then clear immediately.
     // SAFETY: We're at program startup before any threads are spawned.
-    let env_tool = std::env::var(SHIM_TOOL_ENV_VAR)
-        .ok()
-        .or_else(|| std::env::var(LEGACY_SHIM_TOOL_ENV_VAR).ok());
     unsafe {
         std::env::remove_var(SHIM_TOOL_ENV_VAR);
         std::env::remove_var(LEGACY_SHIM_TOOL_ENV_VAR);
     }
+    tool
+}
+
+/// Inspect shim mode before setup without consuming an installer's re-exec environment.
+pub(crate) fn peek_shim_tool(argv0: &str) -> Option<String> {
+    let env_tool = std::env::var(SHIM_TOOL_ENV_VAR)
+        .ok()
+        .or_else(|| std::env::var(LEGACY_SHIM_TOOL_ENV_VAR).ok());
 
     // Check VP_SHIM_TOOL env var first (set by trampoline exe on Windows).
     // This takes priority over argv[0] because the trampoline spawns vp.exe
@@ -212,6 +222,19 @@ mod tests {
         }
     }
 
+    /// A package binary keeps its real file-name casing on case-insensitive
+    /// file systems, so dispatch can find it in the package metadata (#1963).
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn test_extract_tool_name_restores_package_binary_case() {
+        let temp = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path())], |config| {
+            std::fs::create_dir_all(&config.dirs.bin).unwrap();
+            std::fs::write(config.dirs.bin.join("vitePlus"), "").unwrap();
+            assert_eq!(extract_tool_name("viteplus"), "vitePlus");
+        });
+    }
+
     /// Test that is_potential_package_binary checks the configured bin directory.
     ///
     /// The function now checks if a shim exists in the configured bin directory
@@ -245,6 +268,8 @@ mod tests {
             std::env::set_var(SHIM_TOOL_ENV_VAR, "node");
             std::env::remove_var(LEGACY_SHIM_TOOL_ENV_VAR);
         }
+        assert_eq!(peek_shim_tool("vp"), Some("node".to_string()));
+        assert_eq!(std::env::var(SHIM_TOOL_ENV_VAR).as_deref(), Ok("node"));
         let result = detect_shim_tool("vp");
         assert_eq!(result, Some("node".to_string()));
         // Env var should be cleared after detection

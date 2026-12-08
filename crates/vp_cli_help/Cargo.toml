@@ -7,11 +7,17 @@ license.workspace = true
 publish = false
 rust-version.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 clap = { workspace = true }
 console = { workspace = true }
+serde_json = { workspace = true }
 terminal_size = { workspace = true }
 vp_shared = { workspace = true }
+vt_path = { workspace = true }
+vt_workspace = { workspace = true }
 
 [lints]
 workspace = true
