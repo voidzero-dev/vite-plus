@@ -56,5 +56,10 @@ tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # tested target).
 vp_shared = { path = ".", features = ["test-utils", "local-vite-plus"] }
 
+# Windows uses native-tls, so its test builds skip the rustls TLS test and the
+# aws-lc-sys build that rcgen brings in.
+[target.'cfg(not(target_os = "windows"))'.dev-dependencies]
+rcgen = { workspace = true }
+
 [lints]
 workspace = true
