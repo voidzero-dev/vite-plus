@@ -7,6 +7,7 @@ mod shell;
 use std::{path::Path, process::ExitCode};
 
 use dialoguer::{Confirm, theme::ColorfulTheme};
+use external::SetupStatus;
 pub(crate) use external::package_complete;
 use vp_pm_cli::PackageManagerType;
 use vp_setup::{SELF_SETUP_MARKER, VP_BINARY_NAME, install, is_commit_preview_version};
@@ -14,9 +15,32 @@ use vp_shared::{EnvConfig, ManagerPreference, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
-    commands::env::{config, setup},
+    commands::env::{EnvScope, config, setup},
     error::Error,
 };
+
+/// Reuse a completed external installation without ever starting or repairing setup.
+/// Missing, stale, unreadable or malformed receipts leave completion on its quiet fallback.
+pub(crate) async fn complete_from_existing_install() -> Option<ExitCode> {
+    let binary = std::env::current_exe().ok()?;
+    #[cfg(target_os = "macos")]
+    let binary = std::fs::canonicalize(binary).ok()?;
+    let bin = binary.parent()?;
+    if bin.join(SELF_SETUP_MARKER).try_exists().ok()? {
+        return None;
+    }
+    let data = normalize_target(&EnvConfig::get().dirs.data).ok()?;
+    if dunce::simplified(&binary).starts_with(dunce::simplified(data.as_path())) {
+        return None;
+    }
+    let state = external::SetupState::new(&binary, local_install_version().as_deref()).ok()?;
+    let installed = state.completed_binary(has_bundled_package(&binary)).await.ok()??;
+    let real_installed = std::fs::canonicalize(&installed).ok()?;
+    if real_installed == binary || !real_installed.parent()?.join(SELF_SETUP_MARKER).is_file() {
+        return None;
+    }
+    execute_installed(&binary, &installed, false).ok().flatten()
+}
 
 pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
     let shell = std::env::var(env_vars::VP_SELF_SETUP_SHELL).ok();
@@ -53,37 +77,36 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
     let bundled = external.is_some() && has_bundled_package(&binary);
     let user_package = crate::homebrew::user_package_dir()?;
     let retains_binary = bundled || user_package.is_some();
-    let reuse =
-        shell.is_none() && std::env::var_os(env_vars::VP_SELF_SETUP_REPLACE_EXISTING).is_none();
     // Installers explicitly request setup, including same-version reinstalls.
-    if reuse
-        && let Some(state) = &external
-        && let Some(installed_binary) =
-            completed_external(state, retains_binary, user_package.as_deref()).await?
-    {
-        if installed_binary.as_path() == binary {
-            return Ok(None);
+    let explicit_setup =
+        shell.is_some() || std::env::var_os(env_vars::VP_SELF_SETUP_REPLACE_EXISTING).is_some();
+    let setup_status = async || match &external {
+        Some(state) if !explicit_setup => {
+            state.status(retains_binary, user_package.as_deref()).await
         }
-        return execute_installed(&installed_binary, false);
+        _ => Ok(SetupStatus::Missing),
+    };
+    if let SetupStatus::Complete(installed) = setup_status().await? {
+        return reuse_installed(&binary, &installed);
     }
     // Claim fresh roots before the setup lock, preferences, or payload make them nonempty.
     crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
     let lock = if let Some(state) = &external { Some(state.lock().await?) } else { None };
-    // Another invocation may have finished while this one waited for setup.
-    if reuse
-        && let Some(state) = &external
-        && let Some(installed_binary) =
-            completed_external(state, retains_binary, user_package.as_deref()).await?
-    {
-        drop(lock);
-        if installed_binary.as_path() == binary {
-            return Ok(None);
+    // Another invocation may have completed setup or saved a mode change while we waited.
+    let reuse_preferences = match setup_status().await? {
+        SetupStatus::Complete(installed) => {
+            drop(lock);
+            return reuse_installed(&binary, &installed);
         }
-        return execute_installed(&installed_binary, false);
-    }
+        SetupStatus::PreferencesSaved => {
+            crate::homebrew::owns_current_exe() && !EnvConfig::get().env_forbidden
+        }
+        SetupStatus::Missing => false,
+    };
     // Setup diagnostics must not pollute the original command's machine-readable stdout.
     output::route_user_output_to_stderr();
-    let installed_binary = run(&binary, bundled, user_package.as_deref()).await?;
+    let installed_binary =
+        run(&binary, bundled, user_package.as_deref(), reuse_preferences).await?;
     if let Some(state) = external {
         state.save(&installed_binary).await?;
     }
@@ -93,26 +116,19 @@ pub(crate) async fn maybe_run() -> Result<Option<ExitCode>, Error> {
         print_shell_result(shell);
         return Ok(Some(ExitCode::SUCCESS));
     }
-    execute_installed(&installed_binary, true)
+    execute_installed(&binary, &installed_binary, true)
 }
 
-async fn completed_external(
-    state: &external::SetupState,
-    retains_binary: bool,
-    user_package: Option<&AbsolutePath>,
-) -> Result<Option<AbsolutePathBuf>, Error> {
-    let Some(binary) = state.completed_binary(retains_binary).await? else {
-        return Ok(None);
-    };
-    if let Some(package) = user_package
-        && !external::package_complete(&binary, package).await?
-    {
+fn reuse_installed(current: &Path, installed: &AbsolutePath) -> Result<Option<ExitCode>, Error> {
+    if installed.as_path() == current {
         return Ok(None);
     }
-    Ok(Some(binary))
+    execute_installed(current, installed, false)
 }
 
+/// Run the command in the installation at `binary`, which `launcher` set up.
 fn execute_installed(
+    launcher: &Path,
     binary: &AbsolutePath,
     just_installed: bool,
 ) -> Result<Option<ExitCode>, Error> {
@@ -127,9 +143,7 @@ fn execute_installed(
     {
         return Ok(Some(ExitCode::SUCCESS));
     }
-    // Re-enter through the marked installation, inheriting cwd, environment and stdio.
-    let mut command = std::process::Command::new(binary.as_path());
-    command.args(args);
+    let mut command = installed_command(launcher, binary, args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -147,6 +161,19 @@ fn execute_installed(
         let status = command.status()?;
         Ok(Some(ExitCode::from(vp_shared::exit_code_from_status(status) as u8)))
     }
+}
+
+/// Re-enter through the marked installation at `binary`, inheriting cwd, environment
+/// and stdio. `launcher` stays on the user's `PATH`, so `VP_CLI_LAUNCHER` lets a
+/// `vp run` task recognize it as this global CLI.
+fn installed_command(
+    launcher: &Path,
+    binary: &AbsolutePath,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(binary.as_path());
+    command.args(args).env(env_vars::VP_CLI_LAUNCHER, launcher);
+    command
 }
 
 pub(crate) fn has_bundled_package(binary: &Path) -> bool {
@@ -194,6 +221,7 @@ async fn run(
     source: &Path,
     bundled: bool,
     user_package: Option<&AbsolutePath>,
+    reuse_preferences: bool,
 ) -> Result<AbsolutePathBuf, Error> {
     let env = EnvConfig::get();
     let dirs = &env.dirs;
@@ -219,13 +247,11 @@ async fn run(
         ));
     }
     let previous_install = if deploy { previous_install()? } else { None };
-    // VP_ENV_FORBIDDEN=1 places every component after the system tools, whatever VP_*_MANAGER says.
-    let forbidden = env.env_forbidden.then_some(config::ShimMode::SystemFirst);
-    let node_override = forbidden.or_else(|| shim_mode(env.node_manager));
     // A package upgrade can change the executable path or expire its receipt.
     // Preferences belong to the user, not to that particular binary.
     let configured = externally_owned && config::get_config_path()?.as_path().is_file();
-    // A supplied Node choice skips the combined prompt; upgrades preserve all saved choices.
+    let reuse_preferences = reuse_preferences && configured;
+    let node_override = node_management_override();
     let default_mode = if in_place || configured || node_override.is_some() {
         None
     } else {
@@ -293,9 +319,18 @@ async fn run(
 
     // 1. Prepare the payload before activating it. Upgrade has already done this in the in-place case.
     let previous_version = install::read_current_version(&dirs.data).await;
+    // Homebrew saves preferences before network work so a retry does not ask again.
+    let install_node_mode = if user_package.is_some() {
+        let settings = if reuse_preferences {
+            config::load_config().await?
+        } else {
+            save_management_preferences(node_override, default_mode).await?
+        };
+        settings.node_shim_mode
+    } else {
+        config::ShimMode::Managed
+    };
     let version_dir = if let Some(package) = user_package {
-        // Save choices before network work so a failed install does not ask again.
-        save_management_preferences(node_override, default_mode).await?;
         tokio::fs::create_dir_all(package.join("bin")).await?;
         package.to_absolute_path_buf()
     } else if deploy {
@@ -344,34 +379,25 @@ async fn run(
     if needs_deps {
         output::info(&format!("installing vite-plus@{version}..."));
         install::generate_wrapper_package_json(&version_dir, version).await?;
-        if !skip_deps && env.env_forbidden {
-            // Normally checked above, before any change; check now if that was skipped.
+        if !skip_deps {
+            // Setup can discover an incomplete installation after the initial check.
             let tools = match system_tools {
-                Some(tools) => tools,
-                None => install::system_install_tools(Some(&runtime::cli_node_range())).await?,
+                None if env.env_forbidden => {
+                    Some(install::system_install_tools(Some(&runtime::cli_node_range())).await?)
+                }
+                tools => tools,
             };
-            install::install_production_deps(
-                &version_dir,
-                registry,
-                true,
-                Some(install::NodeVersion::System(&tools)),
-            )
-            .await?;
-        } else if !skip_deps {
-            let preferred =
-                node_version.as_deref().filter(|version| runtime::supports_cli(version));
-            if let Some(version) = node_version.as_deref().filter(|_| preferred.is_none()) {
-                output::info(&format!(
-                    "Requested Node.js {version} does not support this Vite+ release; using a separate installation runtime."
-                ));
-            }
-            install::install_production_deps(
-                &version_dir,
-                registry,
-                true,
-                preferred.map(install::NodeVersion::Preferred),
-            )
-            .await?;
+            let preferred = if let Some(tools) = &tools {
+                Some(install::NodeVersion::System(tools))
+            } else {
+                runtime::preferred_for_install(
+                    node_version.as_deref(),
+                    install_node_mode,
+                    &version_dir,
+                )
+                .await
+            };
+            install::install_production_deps(&version_dir, registry, true, preferred).await?;
         }
         if user_package.is_some() && !external::package_matches_binary(&version_dir) {
             return Err(Error::Other("Vite+ dependencies do not match this CLI version".into()));
@@ -420,15 +446,8 @@ async fn run(
         if deploy {
             remove_previous_install(previous_install.as_deref()).await?;
         }
-        if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
-            if let Err(error) = shell::configure().await {
-                output::warn(&format!(
-                    "Could not configure shell profiles: {error}. Add {} to PATH manually.",
-                    dirs.bin.as_path().display()
-                ));
-            }
-        }
-        if user_package.is_none() {
+        configure_shell().await;
+        if user_package.is_none() && !reuse_preferences {
             save_management_preferences(node_override, default_mode).await?;
         }
     }
@@ -478,10 +497,88 @@ async fn run(
     Ok(binary)
 }
 
+fn node_management_override() -> Option<config::ShimMode> {
+    let env = EnvConfig::get();
+    env.env_forbidden
+        .then_some(config::ShimMode::SystemFirst)
+        .or_else(|| shim_mode(env.node_manager))
+}
+
+async fn configure_shell() {
+    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1")
+        && let Err(error) = shell::configure().await
+    {
+        output::warn(&format!(
+            "Could not configure shell profiles: {error}. Add {} to PATH manually.",
+            EnvConfig::get().dirs.bin.as_path().display()
+        ));
+    }
+}
+
+/// Serialize Homebrew mode changes with first-start setup without installing dependencies.
+pub(crate) async fn change_mode(scope: EnvScope, mode: config::ShimMode) -> Result<(), Error> {
+    let binary = std::env::current_exe()?;
+    let Some(homebrew) = crate::homebrew::current() else {
+        return apply_mode_change(&binary, config::load_config().await?, scope, mode).await;
+    };
+
+    crate::install_dirs::prepare(&EnvConfig::get().dirs)?;
+    let state =
+        external::SetupState::new(homebrew.binary.as_path(), local_install_version().as_deref())?;
+    let _lock = state.lock().await?;
+    let settings = prepare_mode_change(scope, &binary).await?;
+    apply_mode_change(&binary, settings, scope, mode).await?;
+    state.save_preferences().await
+}
+
+async fn apply_mode_change(
+    binary: &Path,
+    mut settings: config::Config,
+    scope: EnvScope,
+    mode: config::ShimMode,
+) -> Result<(), Error> {
+    if let EnvScope::PackageManager(package_manager) = scope {
+        settings.set_package_manager_shim_mode(package_manager, mode);
+    } else {
+        settings.set_shim_modes(scope.includes_node(), scope.includes_package_managers(), mode);
+    }
+    setup::refresh_shims(binary, &settings, false, false).await?;
+    config::save_config(&settings).await?;
+    Ok(())
+}
+
+async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::Config, Error> {
+    let dirs = &EnvConfig::get().dirs;
+    #[cfg(unix)]
+    setup::ensure_vp_link(binary, &dirs.bin).await?;
+    if !dirs.config.join("env").as_path().try_exists()? {
+        setup::create_env_files().await?;
+        configure_shell().await;
+    }
+    // An unscoped command already specifies the mode for every tool.
+    if scope == EnvScope::All {
+        return Ok(config::load_config().await?);
+    }
+    let mut settings = if config::get_config_path()?.as_path().try_exists()? {
+        config::load_config().await?
+    } else {
+        // An explicit mode change skips the combined prompt. Detect other tools independently.
+        let node_mode = node_management_override().or_else(|| {
+            (!scope.includes_node()
+                && crate::shim::dispatch::find_tool_outside_vite_plus("node").is_some())
+            .then_some(config::ShimMode::SystemFirst)
+        });
+        save_management_preferences(node_mode, None).await?
+    };
+    // Detect existing system tools before creating shims for unconfigured families.
+    setup::initialize_package_manager_shim_modes(binary, &mut settings).await?;
+    Ok(settings)
+}
+
 async fn save_management_preferences(
     node_override: Option<config::ShimMode>,
     default_mode: Option<config::ShimMode>,
-) -> Result<(), Error> {
+) -> Result<config::Config, Error> {
     let env = EnvConfig::get();
     let mut settings = config::load_config().await?;
     if let Some(mode) = node_override.or(default_mode) {
@@ -501,7 +598,7 @@ async fn save_management_preferences(
         }
     }
     config::save_config(&settings).await?;
-    Ok(())
+    Ok(settings)
 }
 
 fn interactive() -> bool {
@@ -641,4 +738,27 @@ async fn remove_previous_install(previous: Option<&AbsolutePath>) -> Result<(), 
     }
     output::warn("The previous Vite+ installation is still present.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{OsStr, OsString};
+
+    use super::*;
+
+    #[test]
+    fn the_installed_binary_names_its_launcher() {
+        let launcher = Path::new("/ci/tools/vp");
+        let binary =
+            AbsolutePathBuf::new(std::env::temp_dir().join("vp-home/1.0.0/bin/vp")).unwrap();
+        let command = installed_command(launcher, &binary, [OsString::from("run"), "build".into()]);
+        assert_eq!(command.get_program(), binary.as_path());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["run", "build"]);
+        let launcher_env =
+            command.get_envs().find(|(name, _)| *name == OsStr::new(env_vars::VP_CLI_LAUNCHER));
+        assert_eq!(
+            launcher_env,
+            Some((OsStr::new(env_vars::VP_CLI_LAUNCHER), Some(launcher.as_os_str())))
+        );
+    }
 }

@@ -78,14 +78,10 @@ impl ResolveCache {
 
     /// Save cache to disk.
     pub fn save(&self, cache_path: &AbsolutePath) {
-        // Ensure parent directory exists
-        if let Some(parent) = cache_path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
-
-        if let Ok(content) = serde_json::to_string(self) {
-            std::fs::write(cache_path, content).ok();
-        }
+        let Some(parent) = cache_path.parent() else { return };
+        std::fs::create_dir_all(parent).ok();
+        let Ok(content) = serde_json::to_vec(self) else { return };
+        vp_shared::replace_file(cache_path, content.as_slice()).ok();
     }
 
     /// Get a cache entry if valid.
@@ -342,6 +338,45 @@ mod tests {
         // Range version cache should still be valid within TTL
         assert!(cached_entry.is_some(), "Range version cache should be valid within TTL");
         assert_eq!(cached_entry.unwrap().version, "20.20.0");
+    }
+
+    #[test]
+    fn test_save_atomically_replaces_cache_without_leaving_temp_files() {
+        let temp_dir = TempDir::new().unwrap();
+        let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let cache_file = temp_path.join("cache").join("resolve_cache.json");
+        let entry = |version: &str| ResolveCacheEntry {
+            version: version.to_string(),
+            source: ".node-version".to_string(),
+            project_root: None,
+            resolved_at: now_timestamp(),
+            version_file_mtime: 0,
+            source_path: None,
+            is_range: false,
+        };
+
+        let mut cache = ResolveCache::default();
+        cache.insert(&temp_path, entry("20.18.0"));
+        cache.save(&cache_file);
+
+        // Keep a reader open across the save to detect in-place writes without racing threads.
+        #[cfg(unix)]
+        let reader = std::fs::File::open(&cache_file).unwrap();
+
+        cache.insert(&temp_path, entry("22.12.0"));
+        cache.save(&cache_file);
+
+        #[cfg(unix)]
+        {
+            let previous: ResolveCache = serde_json::from_reader(reader).unwrap();
+            assert_eq!(previous.get(&temp_path).unwrap().version, "20.18.0");
+        }
+        assert_eq!(ResolveCache::load(&cache_file).get(&temp_path).unwrap().version, "22.12.0");
+        let files: Vec<_> = std::fs::read_dir(temp_path.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["resolve_cache.json"]);
     }
 
     #[test]

@@ -53,6 +53,10 @@ pub fn init() {
     vp_shared::ensure_blocking_stdio();
     vp_shared::ensure_windows_pathext();
     vp_shared::set_user_agent_version(env!("CARGO_PKG_VERSION"));
+    // The first rustls provider installed in a process wins. vt_remote_cache
+    // installs the aws-lc-rs default on first use; install ours before any vt
+    // code can run, so every request offers the same key exchange groups.
+    vp_shared::ensure_tls_provider();
     crate::cli::init_tracing();
 
     // Install a Vite+ panic hook so panics are correctly attributed to Vite+.
@@ -70,6 +74,14 @@ pub fn init() {
 #[napi]
 pub fn ensure_blocking_stdio() {
     vp_shared::ensure_blocking_stdio();
+}
+
+/// Return a JSON object containing the requested fields, or null for runtime resolution.
+#[napi]
+pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<String> {
+    let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    let fields: Vec<_> = fields.iter().map(String::as_str).collect();
+    vp_static_config::read_literal_config(&path, &fields).map(|config| config.to_string())
 }
 
 /// Configuration options passed from JavaScript to Rust.
@@ -98,7 +110,9 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     /// Root directory of this vite-plus package.
     pub vite_plus_package_path: String,
-    /// Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side
+    /// Read dynamic check settings without running Vite plugin hooks.
+    pub resolve_check_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
+    /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
 
@@ -247,6 +261,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let test_tsf = options.test;
     let pack_tsf = options.pack;
     let doc_tsf = options.doc;
+    let resolve_check_config_tsf = options.resolve_check_config;
     let resolve_universal_vite_config_tsf = options.resolve_universal_vite_config;
     let args = options.args;
     let node_version = options.node_version;
@@ -274,6 +289,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             doc: create_resolver(doc_tsf, "Failed to resolve doc command"),
             toolchain_manifest_path,
             vite_plus_package_path,
+            resolve_check_config: create_vite_config_resolver(resolve_check_config_tsf),
             resolve_universal_vite_config: create_vite_config_resolver(
                 resolve_universal_vite_config_tsf,
             ),

@@ -1,0 +1,182 @@
+diff --git a/tests/css-module-imports.test.ts b/tests/css-module-imports.test.ts
+index d7034cfe1..9ea3cb8f0 100644
+--- a/tests/css-module-imports.test.ts
++++ b/tests/css-module-imports.test.ts
+@@ -42,5 +42,11 @@ describe("CSS Module import compatibility", () => {
+     ].join("\n");
+
+-    expect(transform?.call({} as never, source, "/project/Page.TSX")).toMatchObject({
++    expect(
++      transform?.call({} as never, source, "/project/Page.TSX", {
++        moduleType: "tsx",
++        rawId: "/project/Page.TSX",
++        attributes: {},
++      }),
++    ).toMatchObject({
+       code: expect.stringContaining('import classes from "example/index.module.scss";'),
+     });
+@@ -115,4 +121,5 @@ describe("CSS Module import compatibility", () => {
+       typeof compiled === "string" ? compiled : compiled!.code,
+       "/project/page.mdx",
++      { moduleType: "js", rawId: "/project/page.mdx", attributes: {} },
+     );
+
+diff --git a/tests/dynamic-requests-build.test.ts b/tests/dynamic-requests-build.test.ts
+index e694cffe5..ffcc8f51c 100644
+--- a/tests/dynamic-requests-build.test.ts
++++ b/tests/dynamic-requests-build.test.ts
+@@ -288,5 +288,9 @@ describe("App Router dynamic requests", () => {
+     }
+     const runTransform = (consumer: "client" | "server", id: string, code = "import(request)") =>
+-      transform.handler.call({ environment: { config: { consumer } } } as never, code, id);
++      transform.handler.call({ environment: { config: { consumer } } } as never, code, id, {
++        moduleType: id.endsWith(".tsx") ? "tsx" : "js",
++        rawId: id,
++        attributes: {},
++      });
+
+     const cachedServerResult = runTransform("server", "/app/page.tsx");
+@@ -334,4 +338,5 @@ describe("App Router dynamic requests", () => {
+         "import(request)",
+         "/app/page.tsx",
++        { moduleType: "tsx", rawId: "/app/page.tsx", attributes: {} },
+       ) as never;
+
+diff --git a/tests/instrumentation.test.ts b/tests/instrumentation.test.ts
+index 66f21b88d..380ef9a64 100644
+--- a/tests/instrumentation.test.ts
++++ b/tests/instrumentation.test.ts
+@@ -67,7 +67,10 @@ function getTransformHandler(
+   plugin: ReturnType<typeof createInstrumentationClientTransformPlugin>,
+ ) {
+-  if (typeof plugin.transform === "function") return plugin.transform;
+-  if (plugin.transform?.handler) return plugin.transform.handler;
+-  throw new Error("transform hook missing");
++  const hook =
++    typeof plugin.transform === "function" ? plugin.transform : plugin.transform?.handler;
++  if (!hook) throw new Error("transform hook missing");
++  return function (this: ThisParameterType<typeof hook>, code: string, id: string) {
++    return hook.call(this, code, id, { moduleType: "ts", rawId: id, attributes: {} });
++  };
+ }
+
+diff --git a/tests/og-harfbuzz.test.ts b/tests/og-harfbuzz.test.ts
+index d2ab44ecc..31e8f6a98 100644
+--- a/tests/og-harfbuzz.test.ts
++++ b/tests/og-harfbuzz.test.ts
+@@ -35,9 +35,16 @@ function createTransform(command: "build" | "serve", root: string): TransformHan
+     command,
+   });
+-  const { handler } = plugin.transform as { handler: TransformHandler };
++  if (!plugin.transform || typeof plugin.transform === "function")
++    throw new Error("Expected transform handler");
++  const { handler } = plugin.transform;
+   const error = (message: string): never => {
+     throw new Error(message);
+   };
+-  return (code, id, environment) => handler.call({ environment, error }, code, id);
++  return (code, id, environment) =>
++    handler.call({ environment, error } as never, code, id, {
++      moduleType: "js",
++      rawId: id,
++      attributes: {},
++    }) as ReturnType<TransformHandler>;
+ }
+
+diff --git a/tests/require-condition-resolution.test.ts b/tests/require-condition-resolution.test.ts
+index 7288c55d0..507446754 100644
+--- a/tests/require-condition-resolution.test.ts
++++ b/tests/require-condition-resolution.test.ts
+@@ -239,4 +239,5 @@ describe("vinext:require-condition-resolution", () => {
+         `require("library");`,
+         path.join(root, "page.tsx"),
++        { moduleType: "tsx", rawId: path.join(root, "page.tsx"), attributes: {} },
+       );
+       const virtualId = `${target}.vinext-require.json`;
+@@ -273,4 +274,5 @@ describe("vinext:require-condition-resolution", () => {
+         `require("library");`,
+         path.join(root, "page.tsx"),
++        { moduleType: "tsx", rawId: path.join(root, "page.tsx"), attributes: {} },
+       );
+
+diff --git a/tests/rsc-reference-validation-normalizer.test.ts b/tests/rsc-reference-validation-normalizer.test.ts
+index 38d8c85b8..5e6028a56 100644
+--- a/tests/rsc-reference-validation-normalizer.test.ts
++++ b/tests/rsc-reference-validation-normalizer.test.ts
+@@ -29,5 +29,5 @@ async function load(plugin: Plugin, id: string): Promise<unknown> {
+   const hook = typeof plugin.load === "function" ? plugin.load : plugin.load?.handler;
+   if (typeof hook !== "function") throw new Error("Expected function load hook");
+-  return await hook.call({} as never, id);
++  return await hook.call({} as never, id, { rawId: id, attributes: {} });
+ }
+
+diff --git a/tests/tsconfig-paths-vite8.test.ts b/tests/tsconfig-paths-vite8.test.ts
+index 078247e20..2740a64fd 100644
+--- a/tests/tsconfig-paths-vite8.test.ts
++++ b/tests/tsconfig-paths-vite8.test.ts
+@@ -149,4 +149,5 @@ describe("Vite tsconfig paths support", () => {
+         `export const browser = typeof window !== "undefined"`,
+         path.join(root, "app.js"),
++        { moduleType: "js", rawId: path.join(root, "app.js"), attributes: {} },
+       ),
+     ).not.toBeNull();
+@@ -190,4 +191,5 @@ describe("Vite tsconfig paths support", () => {
+         `export const browser = typeof window !== "undefined"`,
+         path.join(root, "app.js"),
++        { moduleType: "js", rawId: path.join(root, "app.js"), attributes: {} },
+       ),
+     ).toBeNull();
+@@ -233,4 +235,5 @@ describe("Vite tsconfig paths support", () => {
+         `export const browser = typeof window !== "undefined"`,
+         path.join(root, "app.js"),
++        { moduleType: "js", rawId: path.join(root, "app.js"), attributes: {} },
+       ),
+     ).toBeNull();
+diff --git a/tests/type-of-window.test.ts b/tests/type-of-window.test.ts
+index af0ac1d95..e92cacbf4 100644
+--- a/tests/type-of-window.test.ts
++++ b/tests/type-of-window.test.ts
+@@ -30,4 +30,15 @@ vi.mock("../packages/vinext/src/utils/vite-version.js", async (importOriginal) =
+ const temporaryDirectories: string[] = [];
+
++function getScanTransform(plugins: readonly import("vite").Plugin[]) {
++  const plugin = plugins.find((candidate) => candidate.name === "vinext:typeof-window-scan");
++  if (!plugin?.transform || typeof plugin.transform === "function") {
++    throw new Error("vinext:typeof-window-scan transform hook not found");
++  }
++  const { handler } = plugin.transform;
++  return function (this: ThisParameterType<typeof handler>, code: string, id: string) {
++    return handler.call(this, code, id, { moduleType: "js", rawId: id, attributes: {} });
++  };
++}
++
+ // Models plugin-rsc's scan-strip, which reduces a module to its static imports,
+ // dynamic imports with a static specifier, and import.meta.glob calls.
+@@ -173,12 +184,5 @@ describe("typeof window compilation", () => {
+       plugins: [vinext({ react: false, rsc: false })],
+     });
+-    const plugin = builder.config.plugins.find(
+-      (candidate) => candidate.name === "vinext:typeof-window-scan",
+-    );
+-    if (!plugin?.transform || typeof plugin.transform === "function") {
+-      throw new Error("vinext:typeof-window-scan transform hook not found");
+-    }
+-
+-    const transform = plugin.transform.handler;
++    const transform = getScanTransform(builder.config.plugins);
+     const context = {
+       environment: {
+@@ -231,12 +235,5 @@ describe("typeof window compilation", () => {
+         plugins: [vinext({ react: false, rsc: false })],
+       });
+-      const plugin = builder.config.plugins.find(
+-        (candidate) => candidate.name === "vinext:typeof-window-scan",
+-      );
+-      if (!plugin?.transform || typeof plugin.transform === "function") {
+-        throw new Error("vinext:typeof-window-scan transform hook not found");
+-      }
+-
+-      const transform = plugin.transform.handler;
++      const transform = getScanTransform(builder.config.plugins);
+       const environmentConfig = {
+         build: { write: false },

@@ -727,34 +727,9 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    // Report a spec error after the prepend, as before. For an invalid
-    // package.json, the runtime selection there gives the parse position.
-    let spec = commands::env::package_manager::resolve_current_spec(&cwd).await;
-    let system_first = if let Ok(Some(selected)) = &spec
-        && commands::env::config::load_config()
-            .await?
-            .package_manager_shim_mode_for(selected.package_manager_type)
-            == commands::env::config::ShimMode::SystemFirst
-    {
-        Some(selected.package_manager_type)
-    } else {
-        None
-    };
-    // The managed Node.js bin directory also contains npm. Look up the system
-    // package manager before that directory is prepended, so its npm does not
-    // replace the system one.
-    let system_path_before_prepend = system_first
-        .and_then(|kind| crate::shim::dispatch::find_tool_outside_vite_plus(&kind.to_string()));
-    // Read the version after the prepend, so a JS-based manager runs on the selected Node.js.
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    spec?;
-    // Without a system package manager, keep the one that the prepended
-    // directory supplies, such as the npm of the managed Node.js.
-    let result = if let Some(kind) = system_first
-        && let Some(system_path) = system_path_before_prepend
-            .or_else(|| crate::shim::dispatch::find_system_tool(&kind.to_string()))
-        && let Some(manager) =
-            vp_pm_cli::PackageManager::from_system_executable(kind, &system_path, &cwd).await
+    let system_first = commands::prepend_js_runtime_to_path_env(&cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(&cwd).await
     {
         vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
     } else {
@@ -786,12 +761,11 @@ fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
 }
 
 fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain::Manifest> {
-    let manifest_path =
-        if let Some(bin_js) = crate::js_executor::JsExecutor::resolve_local_vite_plus(cwd) {
-            bin_js.parent()?.join("toolchain.json")
-        } else {
-            crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
-        };
+    let manifest_path = if let Some(bin_js) = vp_shared::resolve_local_vite_plus(cwd) {
+        bin_js.parent()?.join("toolchain.json")
+    } else {
+        crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
+    };
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 
@@ -1134,7 +1108,7 @@ pub async fn run_command_with_options(
             crate::apply_chdir(&cwd, dir).map_err(|message| Error::UserMessage(message.into()))?;
     }
 
-    // Handle --version flag (Category B: delegates to JS)
+    // Version reporting runs in Rust even before Homebrew installs the JS package.
     if args.version {
         return commands::version::execute(cwd).await;
     }
@@ -1333,6 +1307,19 @@ pub fn command_for_completion() -> clap::Command {
     let mut cmd = Args::command();
     sanitize_subcommand_aliases_for_completion(&mut cmd);
     cmd
+}
+
+/// Build the completion command for a request whose `-C` directory does not
+/// exist. The task completer would list the tasks of the invocation directory,
+/// where the completed command never runs, so it offers none.
+pub fn command_for_completion_without_tasks() -> clap::Command {
+    command_for_completion().mut_subcommand("run", |run| {
+        run.mut_arg("args", |args| args.add(ArgValueCompleter::new(no_task_completions)))
+    })
+}
+
+fn no_task_completions(_current: &OsStr) -> Vec<clap_complete::CompletionCandidate> {
+    Vec::new()
 }
 
 /// Build a clap Command with custom help formatting matching the JS CLI output.

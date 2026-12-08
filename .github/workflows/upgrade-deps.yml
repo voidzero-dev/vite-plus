@@ -176,6 +176,11 @@ jobs:
               `vp migrate` installs for native declaration emit. It must satisfy the
               `peerDependencies.typescript` range of the plugin bundled through tsdown.
               If a fixup changes that plugin, check the constant against its new range.
+            - `tsrs` is the type-aware backend of `vp lint` and `vp check` and the
+              declaration generator that `vp pack` ships. Core and `vite-plus` depend on
+              it through one catalog entry. If a `tsrs` update breaks declaration emit,
+              keep the previous catalog version for both packages. Do not pin a separate
+              core version or declare `tsrs` as a core peer.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}
@@ -255,7 +260,7 @@ jobs:
 
             ### Validation during fixups
             Rebuild the affected packages and run focused tests for each fix. For
-            tsdown or declaration-generator changes, run `just snapshot-test
+            changes to tsdown, rolldown-plugin-dts, or `tsrs`, run `just snapshot-test
             command_pack_dts_compat`, `just snapshot-test command_pack_monorepo`,
             and `just snapshot-test migration_from_tsup_monorepo_success`.
             A successful internal build does

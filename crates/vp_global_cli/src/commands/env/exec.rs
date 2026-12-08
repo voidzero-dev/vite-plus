@@ -15,7 +15,7 @@ use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
 use super::{
-    config, package_manager as package_manager_resolution,
+    config, package_manager as package_manager_resolution, read_tool_version,
     spec::parse_package_manager_spec_with_hash,
 };
 use crate::{
@@ -180,7 +180,7 @@ async fn execute_with_version(
         Some((kind, version, hash))
     } else {
         let selected = package_manager_resolution::resolve_current_spec(cwd).await?;
-        if let Some(selected) = selected
+        if let Some(selected) = &selected
             && modes.package_manager_shim_mode_for(selected.package_manager_type)
                 == config::ShimMode::SystemFirst
             && let Some(path) =
@@ -205,13 +205,15 @@ async fn execute_with_version(
                 Some(format!("{}@{system_version}", selected.package_manager_type));
             None
         } else {
-            package_manager_resolution::resolve_current(cwd).await?.map(|resolution| {
-                (
-                    resolution.package_manager_type,
-                    resolution.version.to_string(),
-                    resolution.hash.map(|hash| hash.to_string()),
-                )
-            })
+            package_manager_resolution::resolve_selection(cwd, selected, None).await?.map(
+                |resolution| {
+                    (
+                        resolution.package_manager_type,
+                        resolution.version.to_string(),
+                        resolution.hash.map(|hash| hash.to_string()),
+                    )
+                },
+            )
         }
     };
     let resolved_package_manager = if system_package_manager.is_some() {
@@ -275,15 +277,6 @@ async fn execute_with_version(
     let status = child.status().await?;
 
     Ok(status)
-}
-
-async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
 }
 
 #[cfg(test)]

@@ -57,3 +57,27 @@ steps = [
   ["vp", "pack", "--fail-on-warn"],
   ["vpt", "print-file", "dist/index.d.mts"],
 ]
+
+[[case]]
+name = "command_pack_dts_tsrs_programmatic"
+vp = "global"
+local-registry = true
+comment = "The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that core depends on. pnpm hoist:false keeps undeclared packages out of reach of core."
+steps = [
+  { argv = ["vpt", "write-file", "build.mjs", "import { build } from 'vite-plus/pack';\n\nawait build({\n  config: false,\n  entry: ['src/index.ts'],\n  dts: { generator: 'tsrs' },\n});\n"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["node", "build.mjs"],
+  ["vpt", "print-file", "dist/index.d.mts"],
+]
+
+[[case]]
+name = "command_pack_dts_only_extension"
+vp = "global"
+local-registry = true
+comment = "A declaration-only build keeps the declaration extension that outExtensions sets."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  pack: {\n    entry: ['src/index.ts'],\n    dts: { dtsOnly: true },\n    outExtensions: () => ({ dts: '.d.ts' }),\n  },\n});\n"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "pack"],
+  ["vpt", "list-dir", "dist"],
+]

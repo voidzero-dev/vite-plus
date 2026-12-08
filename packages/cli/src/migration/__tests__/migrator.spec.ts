@@ -5015,6 +5015,42 @@ describe('ensureVitePlusBootstrap', () => {
   });
 
   it.each([
+    { value: '0', exempted: false },
+    { value: "'0'", exempted: false },
+    { value: 'null', exempted: false },
+    // pnpm expands these with the install environment.
+    { value: '${MIN_AGE:-1440}', exempted: true },
+    { value: '${MIN_AGE:-0}', exempted: true },
+    { value: '${MIN_AGE}', exempted: true },
+  ])(
+    'adds minimumReleaseAgeExclude for minimumReleaseAge: $value: $exempted',
+    ({ value, exempted }) => {
+      writePkgAt(tmpDir, {
+        name: 'test',
+        devDependencies: { 'vite-plus': 'catalog:' },
+        devEngines: {
+          packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
+        },
+      });
+      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
+      fs.writeFileSync(
+        workspacePath,
+        [
+          'catalog:',
+          '  vite: npm:@voidzero-dev/vite-plus-core@latest',
+          '  vitest: npm:@voidzero-dev/vite-plus-test@latest',
+          `minimumReleaseAge: ${value}`,
+          '',
+        ].join('\n'),
+      );
+
+      ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.pnpm));
+
+      expect('minimumReleaseAgeExclude' in readYamlObject(workspacePath)).toBe(exempted);
+    },
+  );
+
+  it.each([
     { name: 'no exceptions', excludes: undefined },
     { name: 'existing exceptions', excludes: ['example@1.0.0', 'tsrs@7.1.0-beta.tsrs5'] },
   ])('preserves pnpm no-downgrade with $name', ({ excludes }) => {
@@ -5219,6 +5255,35 @@ describe('ensureVitePlusBootstrap', () => {
     expect(workspace.minimumReleaseAgeExclude).toContain('vite-plus');
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.pnpm)).toBe(false);
   });
+
+  // Issue #3601: with the gate off, a workspace without the exemptions is
+  // current, so a second `vp migrate` must not add them back.
+  it.each([
+    { value: '0', pending: false },
+    { value: '${MIN_AGE:-1440}', pending: true },
+  ])(
+    'reports pending=$pending without the exemptions for minimumReleaseAge: $value',
+    ({ value, pending }) => {
+      writePkgAt(tmpDir, {
+        name: 'test',
+        devDependencies: { 'vite-plus': 'catalog:' },
+        devEngines: {
+          packageManager: { name: 'pnpm', version: '10.33.0', onFail: 'download' },
+        },
+      });
+      const workspacePath = path.join(tmpDir, 'pnpm-workspace.yaml');
+      fs.writeFileSync(workspacePath, `minimumReleaseAge: ${value}\n`);
+      const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+      ensureVitePlusBootstrap(workspaceInfo);
+
+      const workspace = readYamlObject(workspacePath);
+      delete workspace.minimumReleaseAgeExclude;
+      fs.writeFileSync(workspacePath, stringifyYaml(workspace));
+
+      checkBootstrapPass(workspaceInfo, pending);
+      expect('minimumReleaseAgeExclude' in readYamlObject(workspacePath)).toBe(pending);
+    },
+  );
 
   // Finding 4: the bun reconcile injected a direct `vite` devDependency into EVERY
   // workspace package lacking one (for oven-sh/bun#8406), dirtying unrelated
@@ -9629,6 +9694,44 @@ describe('existing Vite+ core migration finalization', () => {
     });
   });
 
+  it('migrates types in referenced projects and their package-local base configs', () => {
+    const app = path.join(tmpDir, 'app');
+    const legacy = { compilerOptions: { types: ['tsdown/client', 'vite/client'] } };
+    const untouched = [
+      'config/unreferenced.json',
+      'config/node_modules/preset/tsconfig.json',
+      'nested/tsconfig.json',
+      '../outside.json',
+    ];
+    const files = {
+      'package.json': { name: 'app', devDependencies: { 'vite-plus': 'latest' } },
+      'tsconfig.json': {
+        references: [{ path: 'config' }, { path: 'nested' }, { path: '../outside.json' }],
+      },
+      'config/tsconfig.json': { references: [{ path: 'client.json' }] },
+      'config/client.json': { extends: ['./node_modules/preset/tsconfig.json', './base'] },
+      'config/base.json': { ...legacy, references: [{ path: 'unreferenced.json' }] },
+      'nested/package.json': { name: 'nested', peerDependencies: { tsdown: '*' } },
+      ...Object.fromEntries(untouched.map((file) => [file, legacy] as const)),
+    };
+    for (const [file, contents] of Object.entries(files)) {
+      const target = path.join(app, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(contents));
+    }
+
+    const workspace = makeWorkspaceInfo(app, PackageManager.npm);
+    expect(detectPendingCoreMigration(workspace).tsconfigTypes).toBe(true);
+    expect(finalizeCoreMigrationForExistingVitePlus(workspace, true).tsconfigTypes).toBe(true);
+    expect(readJson(path.join(app, 'config/base.json')).compilerOptions).toEqual({
+      types: ['vite-plus/pack/client', 'vite/client'],
+    });
+    for (const file of untouched) {
+      expect(readJson(path.join(app, file)), file).toEqual(legacy);
+    }
+    expect(detectPendingCoreMigration(workspace).tsconfigTypes).toBe(false);
+  });
+
   it('keeps tsdown scripts and types in a package that declares tsdown at runtime', () => {
     writePkgAt(tmpDir, {
       name: 'test',
@@ -10447,15 +10550,9 @@ describe('Git hook setup policy', () => {
     expect(fs.readFileSync(path.join(appDir, '.husky', 'pre-commit'), 'utf8')).toBe(
       'npx lint-staged\n',
     );
-    expect(
-      installGitHooks(
-        tmpDir,
-        true,
-        undefined,
-        workspaceInfo.packageManager,
-        workspaceInfo.packages,
-      ),
-    ).toBe(false);
+    expect(installGitHooks(tmpDir, true, undefined, workspaceInfo, workspaceInfo.packages)).toBe(
+      false,
+    );
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
   });
 

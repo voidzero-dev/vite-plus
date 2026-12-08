@@ -12,11 +12,15 @@ rust-version.workspace = true
 # `scoped`/`scoped_async`). Downstream crates enable this through
 # `[dev-dependencies]` so the helpers exist for their test builds but stay out
 # of release binaries.
-test-utils = ["dep:temp-env", "dep:tempfile"]
+test-utils = ["dep:temp-env"]
+# Resolution of the `vite-plus` package that a project directory resolves, for
+# the global CLI and the `vite-plus` binding. Other crates skip `oxc_resolver`.
+local-vite-plus = ["dep:oxc_resolver"]
 
 [dependencies]
 directories = { workspace = true }
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }
+oxc_resolver = { workspace = true, optional = true }
 console = { workspace = true }
 indicatif = { workspace = true }
 cow-utils = { workspace = true }
@@ -25,7 +29,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 supports-color = "3"
 temp-env = { workspace = true, optional = true, features = ["async_closure"] }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
@@ -43,13 +47,19 @@ rustls = { workspace = true }
 webpki-root-certs = { workspace = true }
 
 [dev-dependencies]
+dunce = { workspace = true }
 indicatif = { workspace = true, features = ["in_memory"] }
 serial_test = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
-# Enables the `test-utils` feature for this crate's own tests and doctests
-# (a package's dev-dependencies are active when it is the tested target).
-vp_shared = { path = ".", features = ["test-utils"] }
+# Enables the `test-utils` and `local-vite-plus` features for this crate's own
+# tests and doctests (a package's dev-dependencies are active when it is the
+# tested target).
+vp_shared = { path = ".", features = ["test-utils", "local-vite-plus"] }
+
+# Windows uses native-tls, so its test builds skip the rustls TLS test and the
+# aws-lc-sys build that rcgen brings in.
+[target.'cfg(not(target_os = "windows"))'.dev-dependencies]
+rcgen = { workspace = true }
 
 [lints]
 workspace = true

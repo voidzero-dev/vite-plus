@@ -72,7 +72,6 @@ import {
   pinnedPackageManagerVersion,
   pnpmOverrideKey,
   readPackageJsonIfExists,
-  vitePeerDependencyRuleRequired,
 } from './shared.ts';
 
 // Transitive packages with postinstall scripts that vite-plus's deps drag in
@@ -104,6 +103,18 @@ const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
   '@oxfmt/*',
   ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
 ] as const;
+
+// `0` (also quoted) turns pnpm's gate off and an empty value leaves it unset,
+// so neither needs an exemption. pnpm expands `${VAR:-fallback}` with the
+// install environment, which the migrator cannot know, so a value that is not
+// a number keeps the exemptions.
+function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const minutes = Number(value);
+  return Number.isNaN(minutes) || minutes > 0;
+}
 
 // The packages field became optional in pnpm 10.5.0.
 // https://github.com/pnpm/pnpm/releases/tag/v10.5.0
@@ -448,8 +459,8 @@ export function rewritePnpmWorkspaceYaml(
         allowAny.add(scalarString(allowAnyNode));
       }
     }
-    // Drop lingering managed `vitest` and stale `vite` entries.
-    const peerRuleKeys = pnpmPeerDependencyRuleKeys(usesVitest, pnpmVersion);
+    // Drop the stale `vite` and `vitest` entries.
+    const peerRuleKeys = pnpmPeerDependencyRuleKeys(pnpmVersion);
     const stalePeerRuleKeys = peerRuleKeys.stale;
     allowAny.items = allowAny.items.filter(
       (n) => !(isScalar(n) && typeof n.value === 'string' && stalePeerRuleKeys.includes(n.value)),
@@ -473,7 +484,7 @@ export function rewritePnpmWorkspaceYaml(
       allowedVersions = new YAMLMap<Scalar<string>, Scalar<string>>();
     }
     for (const key of stalePeerRuleKeys) {
-      if (isManagedAllowedVersion(key, allowedVersions.get(key))) {
+      if (isManagedAllowedVersion(allowedVersions.get(key))) {
         allowedVersions.delete(key);
       }
     }
@@ -485,7 +496,7 @@ export function rewritePnpmWorkspaceYaml(
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
     // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (doc.has('minimumReleaseAge')) {
+    if (pnpmMinimumReleaseAgeEnabled(doc.get('minimumReleaseAge'))) {
       const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
       if (existingExclude && !isSeq(existingExclude)) {
         throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
@@ -1298,7 +1309,6 @@ export function rewriteRootWorkspacePackageJson(
         // overrides into the new pnpm config.
         dropRemovePackageOverrideKeys(pkg.pnpm?.overrides);
         // Common case: drop a lingering managed `vitest` override before merging.
-        // `mergeManagedPnpmPeerDependencyRules` drops its peer rule.
         if (!workspaceUsesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }
@@ -1307,7 +1317,7 @@ export function rewriteRootWorkspacePackageJson(
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
           peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(workspaceUsesVitest, pnpmVersion),
+            pnpmPeerDependencyRuleKeys(pnpmVersion),
           ),
         };
       } else {
@@ -1400,13 +1410,12 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml configures `minimumReleaseAge` but its
+// True when pnpm-workspace.yaml enables the `minimumReleaseAge` gate but its
 // `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
 // `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
 // otherwise-current workspace is not reported "already using Vite+" while the
-// freshly pinned versions would still be quarantined by the age gate. Gated on
-// `minimumReleaseAge` being present, mirroring the writer (no gate -> nothing to
-// exempt).
+// freshly pinned versions would still be quarantined by the age gate. Uses the
+// same gate check as the writer.
 export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: string): boolean {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
@@ -1416,7 +1425,7 @@ export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: str
     minimumReleaseAge?: unknown;
     minimumReleaseAgeExclude?: Array<string>;
   } | null;
-  if (!doc || doc.minimumReleaseAge === undefined) {
+  if (!doc || !pnpmMinimumReleaseAgeEnabled(doc.minimumReleaseAge)) {
     return false;
   }
   const existing = new Set(
@@ -1458,40 +1467,54 @@ export function readPnpmWorkspacePeerDependencyRules(
   return doc?.peerDependencyRules;
 }
 
-// Whether the root pnpm config (the package.json `pnpm` field or
-// pnpm-workspace.yaml) holds a `vite` peer rule.
-function hasVitePeerDependencyRule(projectPath: string): boolean {
-  if (
-    peerDependencyRulesHaveStaleEntry(readPnpmWorkspacePeerDependencyRules(projectPath), ['vite'])
-  ) {
-    return true;
-  }
+// The `keys` whose stale peer rule the root pnpm config (the package.json
+// `pnpm` field or pnpm-workspace.yaml) holds. Reads each file once.
+function stalePeerDependencyRuleKeysPresent(
+  projectPath: string,
+  keys: ReadonlyArray<string>,
+): Array<string> {
+  const workspaceRules = readPnpmWorkspacePeerDependencyRules(projectPath);
   const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
   const pnpm = pkg && 'pnpm' in pkg && isJsonObject(pkg.pnpm) ? pkg.pnpm : undefined;
   const rules = pnpm?.peerDependencyRules;
-  return peerDependencyRulesHaveStaleEntry(isObjectValue(rules) ? rules : undefined, ['vite']);
+  const packageJsonRules = isObjectValue(rules) ? rules : undefined;
+  return keys.filter(
+    (key) =>
+      peerDependencyRulesHaveStaleEntry(workspaceRules, [key]) ||
+      peerDependencyRulesHaveStaleEntry(packageJsonRules, [key]),
+  );
 }
 
-// Capture the `vite` peer rule before a migration step. Call the returned
-// function after the step: it records the rule's removal in the report, so the
-// migrate summary names it (see `vitePeerDependencyRuleRequired`).
-export function trackVitePeerDependencyRuleRemoval(
+// Capture the stale `vite` and `vitest` peer rules before a migration step.
+// Call the returned function after the step: it records each rule's removal in
+// the report, so the migrate summary names it (see `pnpmPeerDependencyRuleKeys`).
+export function trackPeerDependencyRuleRemoval(
   projectPath: string,
   packageManager: PackageManager,
   report: MigrationReport | undefined,
   pnpmVersion: string | undefined,
 ): () => void {
-  if (
-    !report ||
-    packageManager !== PackageManager.pnpm ||
-    vitePeerDependencyRuleRequired(VITE_PLUS_OVERRIDE_PACKAGES.vite, pnpmVersion) ||
-    !hasVitePeerDependencyRule(projectPath)
-  ) {
+  if (!report || packageManager !== PackageManager.pnpm) {
+    return () => {};
+  }
+  const tracked = stalePeerDependencyRuleKeysPresent(
+    projectPath,
+    pnpmPeerDependencyRuleKeys(pnpmVersion).stale,
+  );
+  if (tracked.length === 0) {
     return () => {};
   }
   return () => {
-    if (!hasVitePeerDependencyRule(projectPath)) {
-      report.vitePeerDependencyRuleRemoved = true;
+    const remaining = stalePeerDependencyRuleKeysPresent(projectPath, tracked);
+    for (const key of tracked) {
+      if (remaining.includes(key)) {
+        continue;
+      }
+      if (key === 'vite') {
+        report.vitePeerDependencyRuleRemoved = true;
+      } else if (key === 'vitest') {
+        report.vitestPeerDependencyRuleRemoved = true;
+      }
     }
   };
 }

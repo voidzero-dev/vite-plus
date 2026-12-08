@@ -60,7 +60,7 @@ import {
   setDirectViteEdge,
   sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
-  trackVitePeerDependencyRuleRemoval,
+  trackPeerDependencyRuleRemoval,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
@@ -92,7 +92,7 @@ export function rewriteStandaloneProject(
   }
 
   const packageManager = workspaceInfo.packageManager;
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
     packageManager,
     report,
@@ -219,7 +219,7 @@ export function rewriteStandaloneProject(
         // overrides into the new pnpm config.
         dropRemovePackageOverrideKeys(pkg.pnpm?.overrides);
         // Common case: drop a lingering managed `vitest` override before
-        // re-merging. `mergeManagedPnpmPeerDependencyRules` drops its peer rule.
+        // re-merging.
         if (!usesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }
@@ -232,7 +232,7 @@ export function rewriteStandaloneProject(
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
           peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+            pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
           ),
         };
       } else {
@@ -358,7 +358,7 @@ export function rewriteStandaloneProject(
     rewriteLintStagedConfigFile(projectPath, report);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
-  rewriteTsconfigTypes(projectPath, silent, report);
+  rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
   injectFmtDefaults(projectPath, silent, report);
@@ -368,7 +368,7 @@ export function rewriteStandaloneProject(
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalOxlintDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
 }
 
 /**
@@ -382,7 +382,7 @@ export function rewriteMonorepo(
   report?: MigrationReport,
   importRuleConfig?: string,
 ): void {
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
     report,
@@ -533,7 +533,7 @@ export function rewriteMonorepo(
     rewriteLintStagedConfigFile(workspaceInfo.rootDir, report);
   }
   cleanupDeprecatedTsconfigOptions(workspaceInfo.rootDir, silent, report);
-  rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report);
+  rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report, workspaceInfo);
   mergeViteConfigFiles(
     workspaceInfo.rootDir,
     silent,
@@ -560,7 +560,7 @@ export function rewriteMonorepo(
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
 }
 
 interface MonorepoProjectOptions {

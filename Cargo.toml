@@ -172,7 +172,7 @@ base-encode = "0.3.1"
 base64-simd = "0.8.0"
 bstr = { version = "1.12.0", default-features = false, features = ["alloc", "std"] }
 bitflags = "2.13.0"
-brush-parser = "0.4.0"
+brush-parser = "0.5.0"
 blake3 = "1.8.5"
 clap = "4.5.40"
 clap_complete = "4.6.0"
@@ -193,11 +193,11 @@ event-listener = "5.4.2"
 fast-glob = "1.1.0"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
-fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
+fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
 futures = "0.3.32"
 futures-util = "0.3.31"
 glob = "0.3.3"
-globstar = "0.0.6"
+globstar = "0.0.7"
 heck = "0.5.0"
 hex = "0.4.3"
 html5gum = "0.9.0"
@@ -261,6 +261,7 @@ prettyplease = "0.3.0"
 proc-macro2 = "1"
 quote = "1"
 rayon = "1.12.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 regex = "1.13.0"
 regress = "0.12.0"
 reqwest = { version = "0.13", default-features = false }
@@ -268,7 +269,7 @@ rolldown-notify = "11.0.1"
 rolldown-notify-debouncer-full = "0.8.1"
 rolldown-notify-napi = "0.0.3"
 rustc-hash = "2.1.3"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 same-file = "1.0.6"
 saphyr = { version = "0.4.0", default-features = false }
 schemars = "1.2.1"
@@ -276,6 +277,7 @@ self_cell = "1.2.2"
 semver = "1.0.26"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+serde_norway = "0.9.42"
 serial_test = "4.0.0"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
@@ -317,16 +319,16 @@ vp_setup = { path = "crates/vp_setup" }
 vp_shared = { path = "crates/vp_shared" }
 vp_static_config = { path = "crates/vp_static_config" }
 vp_toolchain = { path = "crates/vp_toolchain" }
-vt = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
-vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "6a23096aa2f04eb59225c6467b15c2965ee6ae33" }
+vt = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
+vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96266d7a682f0c12852e917bf9fe61901" }
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"
@@ -337,7 +339,7 @@ xxhash-rust = "0.8.16"
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # oxc crates with the same version
-oxc = { version = "0.160.0", features = [
+oxc = { version = "0.161.0", features = [
   "ast_visit",
   "transformer",
   "minifier",
@@ -349,19 +351,19 @@ oxc = { version = "0.160.0", features = [
   "regular_expression",
   "cfg",
 ] }
-oxc_allocator = { version = "0.160.0", features = ["pool"] }
-oxc_ast = "0.160.0"
-oxc_ecmascript = "0.160.0"
+oxc_allocator = { version = "0.161.0", features = ["pool"] }
+oxc_ast = "0.161.0"
+oxc_ecmascript = "0.161.0"
 # Only `vp_static_config` uses the parser directly. It reads plain config values, so the
 # global `vp` skips the regular expression parser. The `oxc` crate enables it for the binding.
-oxc_parser = { version = "0.160.0", default-features = false }
-oxc_span = "0.160.0"
-oxc_napi = "0.160.0"
-oxc_str = "0.160.0"
-oxc_minify_napi = "0.160.0"
-oxc_parser_napi = "0.160.0"
-oxc_transform_napi = "0.160.0"
-oxc_traverse = "0.160.0"
+oxc_parser = { version = "0.161.0", default-features = false }
+oxc_span = "0.161.0"
+oxc_napi = "0.161.0"
+oxc_str = "0.161.0"
+oxc_minify_napi = "0.161.0"
+oxc_parser_napi = "0.161.0"
+oxc_transform_napi = "0.161.0"
+oxc_traverse = "0.161.0"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
@@ -379,6 +381,7 @@ oxc-node = { path = "./oxc-node", default-features = false, features = ["yarn_pn
 # rolldown crates
 rolldown = { path = "./rolldown/crates/rolldown" }
 rolldown_binding = { path = "./rolldown/crates/rolldown_binding" }
+rolldown_cache_store = { path = "./rolldown/crates/rolldown_cache_store" }
 rolldown_common = { path = "./rolldown/crates/rolldown_common" }
 rolldown_dev = { path = "./rolldown/crates/rolldown_dev" }
 rolldown_dev_common = { path = "./rolldown/crates/rolldown_dev_common" }

@@ -71,16 +71,12 @@ pub(super) async fn configure() -> Result<(), Error> {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
                     Err(error) => return Err(error.into()),
                 };
-                let relative = config
-                    .dirs
-                    .config
-                    .as_path()
-                    .strip_prefix(config.user_home.as_path())
-                    .ok()
-                    .map(|suffix| format!("$HOME/{}/{}", suffix.display(), profile.env_file));
-                if existing.contains(&env)
-                    || relative.is_some_and(|reference| existing.contains(&reference))
-                {
+                // Skip a profile that already sources the env file.
+                if profile.sources_env(
+                    &existing,
+                    config.dirs.config.as_path(),
+                    config.user_home.as_path(),
+                ) {
                     continue;
                 }
                 let parent = path.parent().ok_or(Error::CliBinaryNotFound)?;

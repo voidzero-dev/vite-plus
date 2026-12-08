@@ -1,0 +1,50 @@
+{
+  "team-a/@your-org/create": {
+    "name": "@your-org/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "version": "1.0.0",
+        "dist": {
+          "tarball": "{REGISTRY}/team-a/@your-org/create/-/create-team-a-1.0.0.tgz",
+          "integrity": "sha512-iBNadOz/K/8Vt3vdbj665fIh0FO5IGxIrRvPZkTf9fv458naPiFfOQhu3KxOmbMWy4hHdqaMpRvOqiYlcGJ6dA=="
+        },
+        "createConfig": {
+          "templates": [
+            {
+              "name": "demo",
+              "description": "Bundled demo template",
+              "template": "./templates/demo"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "team-b/@your-org/create": {
+    "name": "@your-org/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "version": "1.0.0",
+        "dist": {
+          "tarball": "{REGISTRY}/team-b/@your-org/create/-/create-team-b-1.0.0.tgz",
+          "integrity": "sha512-6ehoiNnQBRh/GznIrOjply89iTs0IV2u2QxBqvTHWCRS7h3dCxFv+bsdy6VCYpsiESGcH4dHbhfwxDAcxne/oQ=="
+        },
+        "createConfig": {
+          "templates": [
+            {
+              "name": "demo",
+              "description": "Bundled demo template",
+              "template": "./templates/demo"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

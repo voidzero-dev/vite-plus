@@ -180,15 +180,7 @@ fn resolve_cache_key(
     expected_hash: Option<&str>,
 ) -> Result<Option<Str>, Error> {
     let platform_origin = if package_manager_type.uses_platform_binary(version) {
-        let platform_package = match package_manager_type {
-            PackageManagerType::Bun => get_bun_platform_package_name()?,
-            PackageManagerType::Pnpm => get_pnpm_platform_package_name()?.to_string(),
-            other => {
-                return Err(Error::UnsupportedPackageManager(
-                    format!("{other} has no platform package").into(),
-                ));
-            }
-        };
+        let platform_package = get_platform_package_name(package_manager_type)?;
         let npm_config = NpmConfig::load();
         Some(origin_fingerprint(&npm_config.registry_for_package(&platform_package)))
     } else {
@@ -471,40 +463,133 @@ impl PackageManagerBuilder {
     }
 }
 
-/// Reads npm's version from the `package.json` of the npm package that `npm` resolves into.
-///
-/// `npm --version` prints this field, but it starts Node.js and loads npm first. That cost is a
-/// large share of short commands such as `vp run`. Only npm reads its manifest:
-///
-/// - In an npm project without a pinned version, `vp` uses the npm on PATH and must ask for
-///   its version. For pnpm, yarn, and bun, `vp` resolves the version itself; they run
-///   `--version` only in system-first mode.
-/// - pnpm and yarn can switch to the version that the project selects (`packageManager`,
-///   `yarnPath`) before they answer, so their manifest on disk can disagree with `--version`.
-///   npm does not switch.
-///
-/// The PATH entry is normally a symlink into the package (`bin/npm` ->
-/// `lib/node_modules/npm/bin/npm-cli.js`). Returns `None` when the nearest `package.json`
-/// within four parents is not npm's, for example for a version-manager shim, Corepack, or
-/// Windows `npm.cmd`; the caller then runs `npm --version`.
+/// Read npm's version without starting Node.js for short commands such as `vp run`.
+/// npm does not switch versions on startup, so its manifest agrees with `npm --version`.
+/// Launchers such as Corepack may have no npm manifest. The caller then runs `npm --version`.
 pub fn npm_version_from_package_json(npm: &AbsolutePath) -> Option<Version> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        #[serde(default)]
-        name: Str,
-        #[serde(default)]
-        version: Str,
+    version_from_package_json(PackageManagerType::Npm, npm, None)
+}
+
+/// Only report a launcher's version when it identifies the manager that runs.
+/// Otherwise keep the project declaration without executing project code.
+pub fn system_version_for_project(
+    client: PackageManagerType,
+    executable: &AbsolutePath,
+    cwd: &AbsolutePath,
+    root: &WorkspaceRoot,
+    source: PackageManagerSource,
+    node_version: Option<&str>,
+) -> Option<Version> {
+    use PackageManagerSource::{DevEnginesPackageManager, PackageManagerField};
+    use PackageManagerType::{Pnpm, Yarn};
+
+    let version = version_from_package_json(client, executable, node_version)?;
+    match (client, source) {
+        (Yarn, PackageManagerField) => None,
+        (Yarn, _) if crate::yarn_path::project_may_delegate(cwd) => None,
+        (Pnpm, PackageManagerField) => {
+            let keep_launcher = version.major >= 11
+                && matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn));
+            keep_launcher.then_some(version)
+        }
+        (Pnpm, DevEnginesPackageManager)
+            if version.major >= 11 && pnpm_prefers_project_version(root, &version) =>
+        {
+            None
+        }
+        _ => Some(version),
+    }
+}
+
+/// pnpm applies environment settings after workspace settings. Only valid
+/// values override the project's policy.
+fn pnpm_policy_override(root: &WorkspaceRoot) -> Option<OnFail> {
+    if let Some(policy) = env::vars_os()
+        .filter_map(|(key, value)| match key.to_str()? {
+            "PNPM_CONFIG_PM_ON_FAIL" | "pnpm_config_pm_on_fail" => OnFail::parse(value.to_str()?),
+            _ => None,
+        })
+        .last()
+    {
+        return Some(policy);
     }
 
-    let executable = fs::canonicalize(npm.as_path()).ok()?;
-    let manifest = executable
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Settings {
+        pm_on_fail: Option<Str>,
+    }
+    let WorkspaceFile::PnpmWorkspaceYaml(file) = &root.workspace_file else { return None };
+    let settings = serde_norway::from_slice::<Settings>(file.content()).ok()?;
+    OnFail::parse(settings.pm_on_fail.as_deref()?)
+}
+
+fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
+    let Some(field) = read_dev_engines_package_manager(root) else { return false };
+    let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
+    let Some(required) = &entry.version else { return false };
+    let Ok(range) = js_semver::Range::parse(required) else { return false };
+    // pnpm defaults a single declaration to download and uses positional defaults for arrays.
+    let project_policy = match &field {
+        vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
+        vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
+    };
+    match pnpm_policy_override(root).unwrap_or(project_policy) {
+        // Even a matching launcher may switch to a different version locked within the range.
+        OnFail::Download => true,
+        // A rejected launcher fails the version probe, so vp falls back to the project selection.
+        OnFail::Error => {
+            !js_semver::Version::parse(&launcher.to_string()).is_ok_and(|v| range.satisfies(&v))
+        }
+        OnFail::Ignore | OnFail::Warn => false,
+    }
+}
+
+/// Read the nearest manifest within four parents of the resolved executable.
+/// A shim's manifest can belong to a different package, such as Corepack.
+fn version_from_package_json(
+    client: PackageManagerType,
+    executable: &AbsolutePath,
+    node_version: Option<&str>,
+) -> Option<Version> {
+    #[derive(Deserialize)]
+    struct Engines {
+        node: Option<Str>,
+    }
+
+    #[derive(Deserialize)]
+    struct Manifest {
+        name: Str,
+        version: Str,
+        engines: Option<Engines>,
+    }
+
+    let executable = fs::canonicalize(executable.as_path()).ok()?;
+    let contents = executable
         .ancestors()
         .skip(1)
         .take(4)
         .find_map(|dir| fs::read(dir.join("package.json")).ok())?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
-    if manifest.name != "npm" {
+    let manifest: Manifest = serde_json::from_slice(&contents).ok()?;
+    let manager = match manifest.name.as_str() {
+        "@pnpm/exe" => PackageManagerType::Pnpm,
+        "@yarnpkg/cli-dist" => PackageManagerType::Yarn,
+        name => PackageManagerType::from_name(name)?,
+    };
+    if manager != client {
         return None;
+    }
+    // The JS launcher must start before it can apply the project's policy.
+    // @pnpm/exe bundles Node.js and pnpm 12+ uses a platform binary.
+    if manifest.name == "pnpm"
+        && !client.uses_platform_binary(&manifest.version)
+        && let Some(required) = manifest.engines.and_then(|engines| engines.node)
+    {
+        let node = js_semver::Version::parse(node_version?).ok()?;
+        let range = js_semver::Range::parse(&required).ok()?;
+        if !range.satisfies(&node) {
+            return None;
+        }
     }
     Version::parse(&manifest.version).ok()
 }
@@ -680,6 +765,14 @@ pub fn get_package_manager_type_and_version(
         ));
     }
 
+    get_package_manager_from_workspace_files(workspace_root, default)
+}
+
+/// Detect the package manager from workspace files after both `package.json` fields are absent.
+fn get_package_manager_from_workspace_files(
+    workspace_root: &WorkspaceRoot,
+    default: Option<PackageManagerType>,
+) -> Result<(PackageManagerType, Str, Option<Str>, PackageManagerSource), Error> {
     let version = Str::from("default");
     let source = PackageManagerSource::LockfileOrConfig;
     // if pnpm-workspace.yaml exists, select pnpm
@@ -850,7 +943,7 @@ pub fn resolve_environment_package_manager_spec(
         }));
     }
 
-    match get_package_manager_type_and_version(&workspace_root, None) {
+    match get_package_manager_from_workspace_files(&workspace_root, None) {
         Ok((package_manager_type, version_req, hash, source)) => {
             Ok(Some(EnvironmentPackageManagerResolution {
                 package_manager_type,
@@ -1376,7 +1469,7 @@ async fn fetch_dist_tag_version(
         name: package_manager_type.to_string().into(),
         version: tag.into(),
         // SAFETY: every package manager has at least one dist-tag package.
-        url: urls.last().unwrap().clone(),
+        url: vp_shared::RedactedUrl::new(urls.last().unwrap()),
     })
 }
 
@@ -1535,11 +1628,18 @@ async fn fetch_package_manager_versions_with_config(
     npm_config: &NpmConfig,
 ) -> Result<Vec<js_semver::Version>, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let mut versions =
-        fetch_registry_versions(&package_manager_type.to_string(), npm_config).await?;
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let package_name = package_manager_type.to_string();
+    let mut versions = if matches!(package_manager_type, PackageManagerType::Yarn) {
+        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
+        let (mut versions, cli_dist_versions) = tokio::try_join!(
+            fetch_registry_versions(&package_name, npm_config),
+            fetch_registry_versions("@yarnpkg/cli-dist", npm_config),
+        )?;
+        versions.extend(cli_dist_versions);
+        versions
+    } else {
+        fetch_registry_versions(&package_name, npm_config).await?
+    };
     versions.sort();
     versions.dedup();
     Ok(versions)
@@ -1567,13 +1667,9 @@ async fn resolve_latest_satisfying_version(
     version_req: &str,
     npm_config: &NpmConfig,
 ) -> Result<Str, Error> {
-    ensure_managed_package_manager_allowed(package_manager_type)?;
     let package_name = package_manager_type.to_string();
-    let mut versions = fetch_registry_versions(&package_name, npm_config).await?;
-    // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
-    if matches!(package_manager_type, PackageManagerType::Yarn) {
-        versions.extend(fetch_registry_versions("@yarnpkg/cli-dist", npm_config).await?);
-    }
+    let versions =
+        fetch_package_manager_versions_with_config(package_manager_type, npm_config).await?;
 
     let best = versions
         .iter()
@@ -1593,7 +1689,7 @@ async fn resolve_latest_satisfying_version(
         Error::PackageManagerVersionNotFound {
             name: package_name.clone().into(),
             version: version_req.into(),
-            url: npm_config.package_metadata_url(&package_name).into(),
+            url: vp_shared::RedactedUrl::new(&npm_config.package_metadata_url(&package_name)),
         }
     })
 }
@@ -1808,17 +1904,17 @@ async fn download_package_manager_inner(
 
     let bin_name = package_manager_type.to_string();
 
-    // Bun pins cover the main tarball, so verify its platform binary separately.
-    if matches!(package_manager_type, PackageManagerType::Bun) {
-        return download_bun_package_manager(&version, expected_hash, npm_config).await;
-    }
-
-    // pnpm >= 12 is a native binary; download the @pnpm/exe.* platform package
-    // directly (the main package only ships preinstall-replaced placeholders).
-    // A declared hash names the main tarball and is verified against it; the
-    // platform tarball is verified against the registry's `dist.integrity`.
-    if matches!(package_manager_type, PackageManagerType::Pnpm) && parsed_version.major >= 12 {
-        return download_pnpm_native_package_manager(&version, expected_hash, npm_config).await;
+    // Bun and pnpm >= 12 ship a native binary in a platform package. A declared
+    // hash names the main tarball and is verified against it; the platform
+    // tarball is verified against the registry's `dist.integrity`.
+    if package_manager_type.uses_platform_binary(&version) {
+        return download_native_package_manager(
+            package_manager_type,
+            &version,
+            expected_hash,
+            npm_config,
+        )
+        .await;
     }
 
     let tgz_url = tarball_url
@@ -1892,7 +1988,7 @@ async fn download_package_manager_inner(
             Error::PackageManagerVersionNotFound {
                 name: package_manager_type.to_string().into(),
                 version: version.clone(),
-                url: tgz_url.into(),
+                url: vp_shared::RedactedUrl::new(&tgz_url),
             }
         } else if expected_hash.is_some() {
             name_hashed_artifact(err, package_manager_type, &version)
@@ -1919,9 +2015,7 @@ async fn download_package_manager_inner(
     // The lock is automatically skipped on NFS filesystems where locking is unreliable.
     let lock_path = manager_dir.join(format!("{version}.lock"));
     tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let lock_file = open_lock_file(lock_path.as_path())?;
-    // Acquire exclusive lock (blocks until available)
-    lock_file.lock()?;
+    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
     tracing::debug!("Lock acquired: {:?}", lock_path);
 
     // Publish the staged install, or reuse the directory if another process won
@@ -1954,13 +2048,6 @@ fn name_hashed_artifact(
         actual,
         basis,
     }))
-}
-
-/// Open a lock file without truncating it. This is required on Windows
-/// where `File::create` implies truncation, which is forbidden when another
-/// process holds an exclusive lock on the file.
-fn open_lock_file(lock_path: &Path) -> io::Result<File> {
-    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)
 }
 
 fn get_bun_platform_package_name() -> Result<String, Error> {
@@ -2000,43 +2087,45 @@ fn bun_requires_baseline() -> bool {
     false
 }
 
-/// Download bun package manager (native binary) from npm.
+/// Download a native package manager (bun, or pnpm >= 12) from its
+/// platform-specific npm package (`@oven/bun-*` or `@pnpm/exe.*`).
 ///
-/// Unlike JS-based package managers (pnpm/npm/yarn), bun is a native binary
-/// distributed via platform-specific npm packages (`@oven/bun-{os}-{arch}`).
+/// Unlike JS-based package managers, these ship a native binary. The main
+/// package holds no executable, so the platform package is downloaded directly.
 ///
-/// Layout: `<DATA>/package_manager/bun/{version}/bun/bin/bun.native`
-async fn download_bun_package_manager(
+/// Layout: `<DATA>/package_manager/{name}/{version}/[{key}/]{name}/bin/{name}.native`
+async fn download_native_package_manager(
+    package_manager_type: PackageManagerType,
     version: &Str,
     expected_hash: Option<&str>,
     npm_config: &NpmConfig,
 ) -> Result<(AbsolutePathBuf, Str, Str), Error> {
-    let package_name: Str = "bun".into();
+    let bin_name = package_manager_type.to_string();
+    let package_name: Str = bin_name.as_str().into();
 
     // The executed binary comes from the platform package, so bind cache reuse
     // to the registry that serves it, not only to the main-tarball pin. Store a
     // fingerprint of the origin, never the raw URL, which can carry credentials.
-    let platform_package_name = get_bun_platform_package_name()?;
+    let platform_package_name = get_platform_package_name(package_manager_type)?;
     let platform_origin =
         origin_fingerprint(&npm_config.registry_for_package(&platform_package_name));
 
     // Key-address a pinned install by the pin and the platform origin, so a
     // different pin or origin resolves to a different, immutable directory. An
     // unpinned install has no out-of-band anchor and stays on the version dir.
-    // <DATA>/package_manager/bun/{version}/[{key}/]bun/bin/bun.native
     let cache_key = install_cache_key(expected_hash, Some(platform_origin.as_str()));
-    let version_dir = package_manager_version_dir(PackageManagerType::Bun, version);
+    let version_dir = package_manager_version_dir(package_manager_type, version);
     let install_dir =
-        package_manager_install_dir(PackageManagerType::Bun, version, cache_key.as_deref());
+        package_manager_install_dir(package_manager_type, version, cache_key.as_deref());
 
     // A complete install holds the content for this pin and origin (or the current
     // unpinned install); reuse it.
-    if is_package_manager_install_complete(&install_dir, "bun")? {
+    if is_package_manager_install_complete(&install_dir, &bin_name)? {
         return Ok((install_dir, package_name, version.clone()));
     }
 
     let platform_hash = verify_pin_and_fetch_platform_integrity(
-        PackageManagerType::Bun,
+        package_manager_type,
         &platform_package_name,
         version,
         expected_hash,
@@ -2057,7 +2146,7 @@ async fn download_bun_package_manager(
     let tmp_dir = tempfile::tempdir_in(manager_dir)?;
     let target_dir_tmp = tmp_dir.path().to_path_buf();
 
-    let download_message = format!("Downloading bun v{version}...");
+    let download_message = format!("Downloading {bin_name} v{version}...");
     download_and_extract_tgz(
         TgzDownload {
             url: &platform_tgz_url,
@@ -2072,33 +2161,30 @@ async fn download_bun_package_manager(
     .map_err(|err| {
         if is_not_found(&err) {
             Error::PackageManagerVersionNotFound {
-                name: PackageManagerType::Bun.to_string().into(),
+                name: package_name.clone(),
                 version: version.clone(),
-                url: platform_tgz_url.into(),
+                url: vp_shared::RedactedUrl::new(&platform_tgz_url),
             }
         } else {
             err
         }
     })?;
 
-    // Create the expected directory structure: bun/bin/
-    let tmp_bun_dir = target_dir_tmp.join("bun");
-    let tmp_bin_dir = tmp_bun_dir.join("bin");
+    // Create the expected directory structure: {name}/bin/
+    let tmp_bin_dir = target_dir_tmp.join(&bin_name).join("bin");
     tokio::fs::create_dir_all(&tmp_bin_dir).await?;
 
-    // The platform package extracts to `package/bin/` with the bun binary inside
-    // Find the native binary in the extracted package
+    // The platform package extracts to `package/`. Bun keeps its binary in
+    // `package/bin/`, while pnpm keeps it at the package root.
     let package_dir = target_dir_tmp.join("package");
-    let package_bin_dir = package_dir.join("bin");
-    let native_bin_src =
-        if cfg!(windows) { package_bin_dir.join("bun.exe") } else { package_bin_dir.join("bun") };
+    let native_bin_src = match package_manager_type {
+        PackageManagerType::Bun => package_dir.join("bin"),
+        _ => package_dir.clone(),
+    }
+    .join(format!("{bin_name}{}", env::consts::EXE_SUFFIX));
 
-    // Move native binary to bin/bun.native
-    let native_bin_dest = if cfg!(windows) {
-        tmp_bin_dir.join("bun.native.exe")
-    } else {
-        tmp_bin_dir.join("bun.native")
-    };
+    // Move native binary to bin/{name}.native
+    let native_bin_dest = tmp_bin_dir.join(format!("{bin_name}.native{}", env::consts::EXE_SUFFIX));
     tokio::fs::rename(&native_bin_src, &native_bin_dest).await?;
 
     // Set executable permission on the native binary
@@ -2112,17 +2198,31 @@ async fn download_bun_package_manager(
     remove_dir_all_force(&package_dir).await?;
 
     // Finish shims before publishing the directory to lock-free cache readers.
-    tracing::debug!("Create shim files for bun");
-    create_shim_files(PackageManagerType::Bun, AbsolutePath::new(&tmp_bin_dir).unwrap()).await?;
+    tracing::debug!("Create native shim files for {bin_name}");
+    let tmp_bin_dir = AbsolutePath::new(&tmp_bin_dir).unwrap();
+    match package_manager_type {
+        PackageManagerType::Pnpm => create_pnpm_native_shim_files(tmp_bin_dir).await?,
+        _ => create_bun_shim_files(tmp_bin_dir).await?,
+    }
 
     // Acquire lock for atomic rename
     let lock_path = manager_dir.join(format!("{version}.lock"));
     tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let lock_file = open_lock_file(lock_path.as_path())?;
-    lock_file.lock()?;
+    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
     tracing::debug!("Lock acquired: {:?}", lock_path);
 
-    publish_install(install_dir, &target_dir_tmp, "bun", package_name, version.clone()).await
+    publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version.clone()).await
+}
+
+/// Platform package that holds the native binary of bun or pnpm >= 12.
+fn get_platform_package_name(package_manager_type: PackageManagerType) -> Result<String, Error> {
+    match package_manager_type {
+        PackageManagerType::Bun => get_bun_platform_package_name(),
+        PackageManagerType::Pnpm => Ok(get_pnpm_platform_package_name()?.to_string()),
+        other => {
+            Err(Error::UnsupportedPackageManager(format!("{other} has no platform package").into()))
+        }
+    }
 }
 
 /// Platform-specific `@pnpm/exe.{os}-{arch}` package name for pnpm >= 12.
@@ -2240,10 +2340,16 @@ async fn fetch_registry_integrity(
             if let Some(integrity) = metadata.dist.integrity() {
                 return Ok(integrity);
             }
-            tracing::debug!("{version_url} omits dist.integrity, read the package document");
+            tracing::debug!(
+                "{} omits dist.integrity, read the package document",
+                vp_shared::RedactedUrl::new(&version_url)
+            );
         }
         Err(err) if is_not_found(&err) => {
-            tracing::debug!("{version_url} not found, read the package document");
+            tracing::debug!(
+                "{} not found, read the package document",
+                vp_shared::RedactedUrl::new(&version_url)
+            );
         }
         Err(err) => return Err(err),
     }
@@ -2254,7 +2360,7 @@ async fn fetch_registry_integrity(
             name: package_manager_type.to_string().into(),
             version: version.clone(),
             package: package_name.into(),
-            url: package_url.clone(),
+            url: vp_shared::RedactedUrl::new(&package_url),
             hint: hint.into(),
         }))
     };
@@ -2267,129 +2373,10 @@ async fn fetch_registry_integrity(
         return Err(Error::PackageManagerVersionNotFound {
             name: package_manager_type.to_string().into(),
             version: version.clone(),
-            url: package_url.clone(),
+            url: vp_shared::RedactedUrl::new(&package_url),
         });
     };
     metadata.dist.integrity().ok_or_else(unavailable)
-}
-
-/// Download pnpm >= 12 (native binary) via its platform-specific npm package.
-///
-/// Layout: `<DATA>/package_manager/pnpm/{version}/pnpm/bin/pnpm.native`
-async fn download_pnpm_native_package_manager(
-    version: &Str,
-    expected_hash: Option<&str>,
-    npm_config: &NpmConfig,
-) -> Result<(AbsolutePathBuf, Str, Str), Error> {
-    let package_name: Str = "pnpm".into();
-    let platform_package_name = get_pnpm_platform_package_name()?;
-
-    // The executed binary comes from the platform package, so bind cache reuse
-    // to the registry that serves it, not only to the main-tarball pin. Store a
-    // fingerprint of the origin, never the raw URL, which can carry credentials.
-    let platform_origin =
-        origin_fingerprint(&npm_config.registry_for_package(platform_package_name));
-
-    // Key-address a pinned install by the pin and the platform origin, so a
-    // different pin or origin resolves to a different, immutable directory. An
-    // unpinned install has no out-of-band anchor and stays on the version dir.
-    // <DATA>/package_manager/pnpm/{version}/[{key}/]pnpm/bin/pnpm.native
-    let cache_key = install_cache_key(expected_hash, Some(platform_origin.as_str()));
-    let version_dir = package_manager_version_dir(PackageManagerType::Pnpm, version);
-    let install_dir =
-        package_manager_install_dir(PackageManagerType::Pnpm, version, cache_key.as_deref());
-
-    // A complete install holds the content for this pin and origin (or the current
-    // unpinned install); reuse it.
-    if is_package_manager_install_complete(&install_dir, "pnpm")? {
-        return Ok((install_dir, package_name, version.clone()));
-    }
-
-    let platform_hash = verify_pin_and_fetch_platform_integrity(
-        PackageManagerType::Pnpm,
-        platform_package_name,
-        version,
-        expected_hash,
-        npm_config,
-    )
-    .await?;
-
-    // Stage the download in a temp directory beside the version directory, not
-    // inside it, so a reader scanning key subdirectories never sees the staging
-    // copy. Only create the manager directory now, so a failed install leaves no
-    // empty version directory; the version directory is created at publish time.
-    let manager_dir = version_dir.parent().expect("a version directory has a parent");
-    tokio::fs::create_dir_all(manager_dir).await?;
-
-    // Download the platform-specific package directly
-    let platform_tgz_url = npm_config.package_tgz_url(platform_package_name, version);
-    // Keep the TempDir guard alive so a failure path cleans up the temp dir.
-    let tmp_dir = tempfile::tempdir_in(manager_dir)?;
-    let target_dir_tmp = tmp_dir.path().to_path_buf();
-
-    let download_message = format!("Downloading pnpm v{version}...");
-    download_and_extract_tgz(
-        TgzDownload {
-            url: &platform_tgz_url,
-            archive_digest: Some(&platform_hash),
-            unpack: Unpack::All,
-            message: Some(&download_message),
-        },
-        &target_dir_tmp,
-        npm_config,
-    )
-    .await
-    .map_err(|err| {
-        if is_not_found(&err) {
-            Error::PackageManagerVersionNotFound {
-                name: PackageManagerType::Pnpm.to_string().into(),
-                version: version.clone(),
-                url: platform_tgz_url.into(),
-            }
-        } else {
-            err
-        }
-    })?;
-
-    // Create the expected directory structure: pnpm/bin/
-    let tmp_bin_dir = target_dir_tmp.join("pnpm").join("bin");
-    tokio::fs::create_dir_all(&tmp_bin_dir).await?;
-
-    // The platform package extracts to `package/` with the native binary at its root
-    let package_dir = target_dir_tmp.join("package");
-    let native_bin_src =
-        if cfg!(windows) { package_dir.join("pnpm.exe") } else { package_dir.join("pnpm") };
-
-    // Move native binary to bin/pnpm.native
-    let native_bin_dest = if cfg!(windows) {
-        tmp_bin_dir.join("pnpm.native.exe")
-    } else {
-        tmp_bin_dir.join("pnpm.native")
-    };
-    tokio::fs::rename(&native_bin_src, &native_bin_dest).await?;
-
-    // Set executable permission on the native binary
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&native_bin_dest, fs::Permissions::from_mode(0o755)).await?;
-    }
-
-    // Clean up the extracted package directory
-    remove_dir_all_force(&package_dir).await?;
-
-    // Finish shims before publishing the directory to lock-free cache readers.
-    tracing::debug!("Create native shim files for pnpm");
-    create_pnpm_native_shim_files(AbsolutePath::new(&tmp_bin_dir).unwrap()).await?;
-
-    // Acquire lock for atomic rename
-    let lock_path = manager_dir.join(format!("{version}.lock"));
-    tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let lock_file = open_lock_file(lock_path.as_path())?;
-    lock_file.lock()?;
-    tracing::debug!("Lock acquired: {:?}", lock_path);
-
-    publish_install(install_dir, &target_dir_tmp, "pnpm", package_name, version.clone()).await
 }
 
 /// Create shims for pnpm's native binary (pnpm >= 12): `pnpm` execs it
@@ -2614,6 +2601,118 @@ mod tests {
         assert_eq!(npm_version_from_package_json(&shim), None);
     }
 
+    #[test]
+    fn only_js_pnpm_requires_a_compatible_node() {
+        let project = create_temp_dir();
+        let dir = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let executable = dir.join("pnpm");
+        fs::write(&executable, "").unwrap();
+        for (name, version, node, compatible) in [
+            ("pnpm", "11.29.0", Some("22.13.0"), true),
+            ("pnpm", "11.29.0", Some("22.12.0"), false),
+            ("pnpm", "11.29.0", Some("invalid"), false),
+            ("pnpm", "11.29.0", None, false),
+            ("@pnpm/exe", "11.29.0", Some("20.20.2"), true),
+            ("pnpm", "12.0.0", None, true),
+        ] {
+            let manifest = serde_json::json!({
+                "name": name, "version": version, "engines": { "node": ">=22.13" }
+            });
+            create_package_json(&dir, &manifest.to_string());
+            assert_eq!(
+                version_from_package_json(PackageManagerType::Pnpm, &executable, node),
+                compatible.then(|| Version::parse(version).unwrap()),
+                "{manifest}, node {node:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pnpm_version_reporting_respects_dev_engines_and_workspace_policy() {
+        const LAUNCHER: Option<Version> = Some(Version::new(11, 29, 0));
+        const PROJECT: Option<Version> = None;
+
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let dir = cwd.join("node_modules/pnpm");
+        fs::create_dir_all(&dir).unwrap();
+        create_package_json(&dir, r#"{"name":"pnpm","version":"11.29.0"}"#);
+        let executable = dir.join("pnpm");
+        fs::write(&executable, "").unwrap();
+
+        let clear_policy =
+            [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)];
+        for (requirement, policy, workspace, expected) in [
+            ("11.22.0", None, "", PROJECT),
+            ("11.22.0", Some("ignore"), "", LAUNCHER),
+            ("11.22.0", Some("error"), "", PROJECT),
+            ("11.29.0", Some("error"), "", LAUNCHER),
+            ("^11.0.0", Some("error"), "", LAUNCHER),
+            ("^12.0.0", Some("error"), "", PROJECT),
+            ("11.22.0", Some("error"), "pmOnFail: warn", LAUNCHER),
+            ("11.22.0", Some("ignore"), "pmOnFail: error", PROJECT),
+            ("^11.0.0", Some("download"), "pmOnFail: error", LAUNCHER),
+            ("11.22.0", Some("download"), "pmOnFail: ignore", LAUNCHER),
+            ("11.22.0", Some("warn"), "pmOnFail: download", PROJECT),
+            ("^11.0.0", Some("download"), "", PROJECT),
+            ("^12.0.0", Some("download"), "", PROJECT),
+        ] {
+            let manifest = serde_json::json!({
+                "devEngines": {"packageManager": {
+                    "name": "pnpm", "version": requirement, "onFail": policy
+                }}
+            });
+            create_package_json(&cwd, &manifest.to_string());
+            create_pnpm_workspace_yaml(&cwd, &format!("packages: []\n{workspace}\n"));
+            let (root, _) = find_workspace_root(&cwd).unwrap();
+            let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
+            let reported = EnvConfig::with_vars(clear_policy, |_| {
+                system_version_for_project(
+                    client,
+                    &executable,
+                    &cwd,
+                    &root,
+                    source,
+                    Some("24.23.0"),
+                )
+            });
+            assert_eq!(reported, expected, "{manifest}, {workspace}");
+        }
+    }
+
+    #[test]
+    fn package_manager_versions_are_read_from_their_own_packages() {
+        for (client, package, bin) in [
+            (PackageManagerType::Pnpm, "pnpm", "bin/pnpm.cjs"),
+            (PackageManagerType::Pnpm, "@pnpm/exe", "pnpm"),
+            (PackageManagerType::Yarn, "yarn", "bin/yarn.js"),
+            (PackageManagerType::Yarn, "@yarnpkg/cli-dist", "bin/yarn.js"),
+            (PackageManagerType::Bun, "bun", "bin/bun.exe"),
+        ] {
+            let dir = create_temp_dir();
+            let root = AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
+            let package_dir = root.join("node_modules").join(package);
+            let executable = package_dir.join(bin);
+            fs::create_dir_all(executable.as_path().parent().unwrap()).unwrap();
+            fs::write(&executable, "").unwrap();
+            create_package_json(
+                &package_dir,
+                &format!(r#"{{"name":"{package}","version":"9.15.9"}}"#),
+            );
+            assert_eq!(
+                version_from_package_json(client, &executable, None),
+                Some(Version::new(9, 15, 9)),
+                "{package}"
+            );
+            let other = if client == PackageManagerType::Yarn {
+                PackageManagerType::Pnpm
+            } else {
+                PackageManagerType::Yarn
+            };
+            assert_eq!(version_from_package_json(other, &executable, None), None, "{package}");
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn npm_default_reads_the_version_of_the_npm_on_path_without_running_it() {
@@ -2690,11 +2789,7 @@ mod tests {
     ) {
         use httpmock::prelude::*;
         let bin = package_manager_type.to_string();
-        let platform_package = match package_manager_type {
-            PackageManagerType::Bun => get_bun_platform_package_name().unwrap(),
-            PackageManagerType::Pnpm => get_pnpm_platform_package_name().unwrap().to_string(),
-            other => panic!("{other} is not a platform-binary manager"),
-        };
+        let platform_package = get_platform_package_name(package_manager_type).unwrap();
         server.mock(|when, then| {
             when.method(GET).path(format!("/{bin}/-/{bin}-{version}.tgz"));
             then.status(200).body(main_tgz);
@@ -3022,6 +3117,24 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "^10.0.0");
         assert_eq!(resolution.source, "devEngines.packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+    }
+
+    #[test]
+    fn environment_spec_reports_source_path_only_for_package_json_fields() {
+        let temp_dir = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"packageManager":"pnpm@10.18.0"}"#);
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.source, "packageManager");
+        assert_eq!(resolution.source_path, Some(cwd.join("package.json")));
+
+        create_package_json(&cwd, r#"{"name":"example"}"#);
+        fs::write(cwd.join("yarn.lock"), "").unwrap();
+        let resolution = resolve_environment_package_manager_spec(&cwd, None).unwrap().unwrap();
+        assert_eq!(resolution.package_manager_type, PackageManagerType::Yarn);
+        assert_eq!(resolution.source, "lockfile or config");
+        assert_eq!(resolution.source_path, None);
     }
 
     /// How fully a fake package manager install is written.
@@ -4652,7 +4765,42 @@ mod tests {
         };
         assert_eq!(name, "yarn");
         assert_eq!(version, "10000000000.0.0");
-        assert!(url.ends_with("/@yarnpkg/cli-dist"), "{url}");
+        assert!(url.to_string().ends_with("/@yarnpkg/cli-dist"), "{url}");
+    }
+
+    #[tokio::test]
+    async fn version_not_found_error_redacts_registry_credentials() {
+        use httpmock::prelude::*;
+
+        let temp_dir = create_temp_dir();
+        let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(
+            &temp_dir_path,
+            r#"{"name": "test-package", "packageManager": "yarn@10000000000.0.0"}"#,
+        );
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({"versions": {}}));
+        });
+        let registry = format!("http://user:secret@{}", server.address());
+        let vp_home = create_temp_dir();
+
+        let result = EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async { PackageManager::builder(&temp_dir_path).build().await },
+        )
+        .await;
+
+        let Err(error @ Error::PackageManagerVersionNotFound { .. }) = result else {
+            panic!("Expected PackageManagerVersionNotFound error, got {result:?}");
+        };
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[tokio::test]
@@ -4891,10 +5039,12 @@ mod tests {
             );
             let tarball = mount_tarball(&server, &package, version, tgz);
             let vp_home = create_temp_dir();
+            // Credentials in the registry URL must not appear in errors.
+            let registry = format!("http://user:secret@{}", server.address());
             let result = EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async { download_package_manager(kind, version, None).await },
             )
@@ -4930,6 +5080,9 @@ mod tests {
                     };
                     assert_eq!(unavailable.package, package.as_str(), "{case}");
                     assert_eq!(unavailable.hint, hint, "{case}");
+                    let url = unavailable.url.to_string();
+                    assert!(url.contains("***@"), "{case}: {url}");
+                    assert!(!url.contains("secret"), "{case}: {url}");
                     tarball.assert_hits(0);
                 }
             }
@@ -5114,6 +5267,113 @@ mod tests {
                 },
             )
             .await;
+        }
+    }
+
+    const LOCK_WAIT_CHILD: &str = "VP_PM_CLI_LOCK_WAIT_CHILD";
+
+    #[test]
+    fn install_waits_for_the_version_lock_without_blocking_the_runtime() {
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os(LOCK_WAIT_CHILD).is_some() {
+            wait_for_the_version_lock_in_both_install_paths();
+            return;
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "package_manager::tests::install_waits_for_the_version_lock_without_blocking_the_runtime",
+            ])
+            .env(LOCK_WAIT_CHILD, "1")
+            .env_remove(env_vars::VP_ENV_FORBIDDEN)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut timed_out = false;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                timed_out = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output().unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !timed_out,
+            "an install blocked the runtime while waiting for the version lock; the child process keeps the hang from holding the environment lock\n{log}"
+        );
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    fn wait_for_the_version_lock_in_both_install_paths() {
+        use std::time::Instant;
+
+        use httpmock::prelude::*;
+
+        for (kind, version, package, entries) in [
+            (
+                PackageManagerType::Npm,
+                "11.0.0",
+                "npm",
+                vec!["package/bin/npm-cli.js", "package/bin/npx-cli.js"],
+            ),
+            (
+                PackageManagerType::Pnpm,
+                "12.0.0",
+                get_pnpm_platform_package_name().unwrap(),
+                vec![if cfg!(windows) { "package/pnpm.exe" } else { "package/pnpm" }],
+            ),
+        ] {
+            let vp_home = create_temp_dir();
+            let server = MockServer::start();
+            let tarball = create_tgz(
+                &entries
+                    .iter()
+                    .map(|path| (*path, b"mock executable".as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            mount_package(&server, package, version, tarball);
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(EnvConfig::with_vars_async(
+                [
+                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                ],
+                |_| async {
+                    let manager_dir = package_manager_version_dir(kind, version)
+                        .parent()
+                        .unwrap()
+                        .to_absolute_path_buf();
+                    fs::create_dir_all(&manager_dir).unwrap();
+                    let held = vp_shared::file_lock::lock_exclusive(
+                        &manager_dir.join(format!("{version}.lock")),
+                    )
+                    .await
+                    .unwrap();
+                    let release = async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        drop(held);
+                        Instant::now()
+                    };
+                    let install = async {
+                        download_package_manager(kind, version, None).await.unwrap();
+                        Instant::now()
+                    };
+                    let (installed_at, released_at) = tokio::join!(install, release);
+                    assert!(installed_at >= released_at, "{kind} published without the lock");
+                },
+            ));
         }
     }
 
@@ -5446,6 +5706,41 @@ mod tests {
             );
             modern.assert_hits(1);
             classic.assert_hits(0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn yarn_range_resolves_across_classic_and_modern_packages() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let classic = server.mock(|when, then| {
+            when.method(GET).path("/yarn");
+            then.status(200).json_body(serde_json::json!({ "versions": { "1.22.22": {} } }));
+        });
+        let modern = server.mock(|when, then| {
+            when.method(GET).path("/@yarnpkg/cli-dist");
+            then.status(200).json_body(serde_json::json!({ "versions": { "4.9.2": {} } }));
+        });
+        let config =
+            NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
+        let vp_home = create_temp_dir();
+        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+            for (requirement, expected) in [("^1", "1.22.22"), (">=1", "4.9.2")] {
+                let range = js_semver::Range::parse(requirement).unwrap();
+                let version = resolve_latest_satisfying_version(
+                    PackageManagerType::Yarn,
+                    &range,
+                    requirement,
+                    &config,
+                )
+                .await
+                .unwrap();
+                assert_eq!(version, expected);
+            }
+            classic.assert_hits(2);
+            modern.assert_hits(2);
         })
         .await;
     }
@@ -5973,7 +6268,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_download_bun_package_manager_preserves_existing_install() {
+    async fn test_download_native_package_manager_preserves_existing_install() {
         let temp_dir = create_temp_dir();
         let vp_home = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let version: Str = "1.3.14".into();
@@ -5990,7 +6285,9 @@ mod tests {
             NpmConfig { values: HashMap::from([("registry".to_string(), registry.base_url())]) };
 
         EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.as_path())], |_| async {
-            download_bun_package_manager(&version, None, &config).await.unwrap();
+            download_native_package_manager(PackageManagerType::Bun, &version, None, &config)
+                .await
+                .unwrap();
         })
         .await;
 
@@ -6116,37 +6413,6 @@ mod tests {
 
         let result = create_pnpm_native_shim_files(&bin_prefix).await;
         assert!(result.is_err(), "should error when bin/pnpm.native is missing");
-    }
-
-    /// Note: The true ERROR_SHARING_VIOLATION occurs when *multiple processes*
-    /// attempt to lock the file concurrently on Windows (e.g. during parallel MSBuild tasks).
-    /// Standard cargo tests run in a single process, which the Windows OS allows to bypass
-    /// the truncation violation. This test validates the safe `OpenOptions` syntax
-    /// and ensures `open_lock_file` successfully acquires and releases locks without panicking.
-    #[test]
-    fn test_concurrent_lock_file_creation_windows_compat() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let lock_path = temp_dir.path().join("test_concurrent.lock");
-
-        // Process 1: Open and acquire exclusive lock using the new approach
-        let lock_file1 = super::open_lock_file(&lock_path).expect("Failed to open lock file 1");
-
-        // Acquire lock
-        lock_file1.lock().expect("Failed to lock file 1");
-
-        // Process 2: Attempt to open the same file while it is exclusively locked.
-        // In the buggy implementation (`File::create`), this would throw ERROR_SHARING_VIOLATION
-        // on Windows because `create` implies `truncate`, which Windows forbids for locked files.
-        let open_result = super::open_lock_file(&lock_path);
-
-        assert!(
-            open_result.is_ok(),
-            "Expected second handle to open successfully even when locked, but got: {:?}",
-            open_result.err()
-        );
-
-        // Release lock
-        lock_file1.unlock().expect("Failed to unlock file 1");
     }
 
     /// A failed install must not leak its temporary directory into
