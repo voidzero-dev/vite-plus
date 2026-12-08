@@ -59,6 +59,8 @@ export default defineConfig({
 
 `cache: true` enables both task and script caching, `cache: false` disables both.
 
+Cached `package.json` scripts use the default cache settings. They receive only the [default untracked environment variables](#cache-untrackedenv), because scripts cannot set `cache.env` or `cache.untrackedEnv`. To pass other variables, move the command from `package.json` to a [task](#run-tasks) with an explicit `command`.
+
 ::: warning
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
 :::
