@@ -102,8 +102,8 @@ function mergeFormatSettings(settings: FormatSettings, flags: InlineConfig): For
  *
  * `mergeConfig` replaces an object-form `format` with the `--format` value and
  * drops the settings of each format, such as `format.esm.entry`. tsdown does
- * the same. `vp pack` keeps the settings of each format that `--format`
- * selects, matched by tsdown's format aliases.
+ * the same to the root config. `vp pack` keeps the settings of each format
+ * that `--format` selects, matched by tsdown's format aliases.
  */
 export function mergeFlags(config: InlineConfig, flags: InlineConfig): InlineConfig {
   // Spread first, as tsdown does for config files: the merge drops non-plain objects.

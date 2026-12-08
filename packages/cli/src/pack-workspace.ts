@@ -90,10 +90,10 @@ async function findWorkspacePackages(
  * Expand the `workspace` option of a `pack` block into one config per matched
  * package.
  *
- * tsdown expands `workspace` in its internal `resolveWorkspace`, which only
- * its `resolveConfig` calls, and that function reads `tsdown.config.*` files.
- * `vp pack` reads `pack` blocks from `vite.config.*` and resolves each one with
- * `resolveUserConfig`, so it repeats the expansion here with the same rules:
+ * tsdown expands `workspace` with `resolveWorkspace` from `tsdown/internal`,
+ * which `vite/pack` does not export. `vp pack` reads `pack` blocks from
+ * `vite.config.*` and resolves each one with `resolveUserConfig`, so it repeats
+ * the expansion here with these rules:
  *
  * - `true` finds every nested `package.json` (not the root one). A string or a
  *   string array is the `include` glob.
@@ -105,8 +105,8 @@ async function findWorkspacePackages(
  *   over the flags, so there a package setting beats a flag.
  * - Each expanded config keeps `workspace` set, so tsdown takes the config
  *   name from the package's `package.json` and logs it as the `[name]` label.
- * - tsdown skips a package config without a top-level `entry`. `vp pack` also
- *   keeps a package with an `entry` for one format, or with tsdown's default
+ * - tsdown skips a package config without an `entry`, for all formats or for
+ *   one format. `vp pack` also keeps a package with tsdown's default
  *   `src/index.ts` entry.
  *
  * @throws When `workspace` matches no package, with tsdown's error message.
