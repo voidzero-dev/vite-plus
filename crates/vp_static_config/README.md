@@ -8,6 +8,15 @@ Parses vite config files using [oxc_parser](https://crates.io/crates/oxc_parser)
 top-level fields whose values are pure JSON literals. This allows reading config like `run`
 without needing a Node.js runtime (NAPI).
 
+For tool metadata, `read_literal_config(path, fields)` parses the selected file once.
+It accepts a literal default export, optionally wrapped in `defineConfig` imported from
+`vite-plus`. Only literal `fmt`, `lint`, `staged`, `check`, and `run` blocks and an optional
+empty `plugins` array qualify. Other options can require validation by Vite.
+Other imports, functions, spreads, and computed keys also require Vite.
+The result contains the requested fields in source order. It omits missing fields and
+preserves explicit `null` values. An empty selection returns `Some({})` after the same
+whole-file checks. `None` requests runtime resolution.
+
 ## Supported patterns
 
 **ESM:**
