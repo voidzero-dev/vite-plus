@@ -50,6 +50,22 @@ function restoreBlockingStdin(): void {
   setBlocking(process.stdin, true);
 }
 
+// Load config code only when Rust needs the JavaScript fallback.
+async function loadCliConfig(
+  command: 'check' | 'run',
+  err: Error | null,
+  cwd: string,
+): Promise<string> {
+  const { resolveConfigFields } = await import('./resolve-vite-config.js');
+  if (err) {
+    throw err;
+  }
+  const config = await resolveConfigFields(command, cwd);
+  // Rust can spawn tasks as soon as this promise settles.
+  restoreBlockingStdin();
+  return config;
+}
+
 /**
  * Run the dev server command in this process, as `vite` would run. The
  * launcher's process ID is then the dev server's, so a signal to it reaches
@@ -182,20 +198,8 @@ if (maybePrintCommandHelp(args)) {
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      // Keep config loading off the startup path for unrelated commands.
-      resolveCheckConfig: async (err, cwd) => {
-        const { resolveCheckConfig } = await import('./resolve-vite-config.js');
-        const config = await resolveCheckConfig(err, cwd);
-        restoreBlockingStdin();
-        return config;
-      },
-      resolveUniversalViteConfig: async (err, cwd) => {
-        const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
-        const config = await resolveUniversalViteConfig(err, cwd);
-        // Rust spawns tasks only after this promise settles.
-        restoreBlockingStdin();
-        return config;
-      },
+      resolveCheckConfig: (err, cwd) => loadCliConfig('check', err, cwd),
+      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,
       explicitChdir,
       // A Worker cannot change the working directory, so it keeps Vite in a

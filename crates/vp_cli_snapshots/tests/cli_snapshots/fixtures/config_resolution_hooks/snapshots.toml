@@ -1,4 +1,12 @@
 [[case]]
+name = "run_reads_declared_tasks"
+vp = "local"
+steps = [
+  { argv = ["vpt", "cp", "run.mjs", "vite.config.js"], snapshot = false },
+  { argv = ["vp", "run", "probe"], comment = "Run the task from the async config without letting a Vite plugin replace it." },
+]
+
+[[case]]
 name = "staged_reads_declared_rules"
 vp = "local"
 unset-env = ["NODE_ENV"]

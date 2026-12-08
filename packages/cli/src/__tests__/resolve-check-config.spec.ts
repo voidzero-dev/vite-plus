@@ -6,7 +6,7 @@ import path from 'node:path';
 import { getEnv } from '@voidzero-dev/vite-task-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { resolveCheckConfig } from '../resolve-vite-config.ts';
+import { resolveConfigFields } from '../resolve-vite-config.ts';
 import { parseJsonObject } from '../utils/json-value.ts';
 
 vi.mock('@voidzero-dev/vite-task-client', { spy: true });
@@ -43,7 +43,7 @@ it.each([
       get run() { throw new Error('unexpected task settings') },
     })`,
     );
-    expect(parseJsonObject(await resolveCheckConfig(null, dir))).toStrictEqual({
+    expect(parseJsonObject(await resolveConfigFields('check', dir))).toStrictEqual({
       configFile: file,
       check: { lint: true },
       fmt: { semi: true },

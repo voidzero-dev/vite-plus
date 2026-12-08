@@ -1,3 +1,5 @@
+import type { ResolvedConfig } from 'vite';
+
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import { configNodeEnv } from './utils/config-node-env.ts';
 import { findViteConfig, findViteConfigUp } from './utils/vite-config-lookup.ts';
@@ -9,39 +11,23 @@ export function hasViteConfig(dir: string): boolean {
 }
 
 /** Resolve the full config for consumers of Vite plugin hooks. */
-export async function resolveViteConfig(cwd: string) {
+export async function resolveViteConfig(cwd: string): Promise<ResolvedConfig> {
   const { resolveConfig } = await import('./index.js');
   return withConfigMetadataResolution(() => resolveConfig({ root: cwd }, 'build'));
 }
 
-/** Read only the fields used by the Rust check command, before plugin hooks. */
-export async function resolveCheckConfig(err: null | Error, cwd: string) {
-  if (err) {
-    throw err;
-  }
+const configFields = {
+  check: ['check', 'lint', 'fmt'],
+  run: ['run'],
+} as const;
+
+/** JavaScript fallback when the Rust CLI cannot read the requested settings directly. */
+export async function resolveConfigFields(
+  command: keyof typeof configFields,
+  cwd: string,
+): Promise<string> {
   process.env.NODE_ENV = configNodeEnv();
   const { loadUserConfig } = await import('./load-user-config.ts');
-  const result = await loadUserConfig({ cwd, fields: ['check', 'lint', 'fmt'] });
+  const result = await loadUserConfig({ cwd, fields: configFields[command] });
   return JSON.stringify({ configFile: result?.path, ...result?.config });
-}
-
-export async function resolveUniversalViteConfig(err: null | Error, viteConfigCwd: string) {
-  if (err) {
-    throw err;
-  }
-  try {
-    const config = await resolveViteConfig(viteConfigCwd);
-
-    return JSON.stringify({
-      configFile: config.configFile,
-      lint: config.lint,
-      fmt: config.fmt,
-      check: config.check,
-      run: config.run,
-      staged: config.staged,
-    });
-  } catch (error) {
-    console.error('[Vite+] resolve universal vite config error:', error);
-    throw error;
-  }
 }

@@ -2,6 +2,8 @@
 
 You can configure Vite Task under the `run` field in `vite.config.ts`. Check out [`vp run`](/guide/run) to learn more about running scripts and tasks with Vite+.
 
+`vp run` reads the `run` settings you export, including settings returned by an async config function. Vite plugin hooks cannot add or change tasks. If a plugin defines your tasks, move them to `run.tasks`.
+
 <!-- prettier-ignore -->
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
