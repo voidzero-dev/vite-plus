@@ -48,7 +48,7 @@ impl HttpClient {
     /// * `max_times` - Maximum number of retry attempts
     /// * `min_delay` - Minimum delay in milliseconds for exponential backoff
     #[must_use]
-    pub(crate) const fn with_config(max_times: usize, min_delay: u64) -> Self {
+    pub const fn with_config(max_times: usize, min_delay: u64) -> Self {
         Self { max_times, min_delay, npm_config: None }
     }
 
@@ -638,7 +638,7 @@ fn is_retryable_download_error(err: &Error) -> bool {
 }
 
 /// A registry 404 means the package, version, or dist-tag does not exist, so retrying cannot help.
-pub(crate) fn is_not_found(err: &Error) -> bool {
+pub fn is_not_found(err: &Error) -> bool {
     matches!(err, Error::Reqwest(e) if e.status() == Some(StatusCode::NOT_FOUND))
 }
 

@@ -502,10 +502,13 @@ async function bundleTsdown() {
 
   // Re-build tsdown cli plus the bundled `@tsdown/exe` and `@tsdown/css`
   // extensions as stable named entries (`tsdown-exe.js`, `tsdown-css.js`).
+  // `internal` is `tsdown/internal`, exported as `vite/pack/internal` for
+  // `vp pack`, which expands `pack.workspace` with its `resolveWorkspace`.
   await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
       index: join(tsdownSourceDir, 'dist/index.mjs'),
+      internal: join(tsdownSourceDir, 'dist/internal.mjs'),
       'tsdown-exe': require.resolve('@tsdown/exe'),
       'tsdown-css': require.resolve('@tsdown/css'),
     },
@@ -541,6 +544,7 @@ async function bundleTsdown() {
   await build({
     input: {
       'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
+      'internal-types': join(tsdownSourceDir, 'dist/internal.d.mts'),
     },
     output: {
       format: 'esm',
