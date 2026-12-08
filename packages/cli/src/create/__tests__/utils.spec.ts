@@ -361,6 +361,31 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
     ensureGitignoreVsCodeEditorConfigs(projectDir);
     expect(gitignore()).toBe(afterFirstRun);
   });
+
+  describe('after a copy around existing files', () => {
+    it('unignores a `.vscode` directory that the copy created', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/*\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode', 'package.json']);
+      expect(gitignore()).toBe(`.vscode/*\n${vscodeUnignoreBlock}`);
+    });
+
+    it('leaves the ignore rules of existing VS Code settings unchanged', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['package.json']);
+      expect(gitignore()).toBe('.vscode/\n');
+    });
+
+    it('unignores only the config files that the copy created', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/*\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
+      expect(gitignore()).toBe('.vscode/*\n!.vscode/extensions.json\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
+      expect(gitignore()).toBe('.vscode/*\n!.vscode/extensions.json\n');
+    });
+  });
 });
 
 describe('renameFiles', () => {

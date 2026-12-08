@@ -375,8 +375,15 @@ const VSCODE_CONFIG_UNIGNORE_BLOCK = [
 
 /**
  * Make generated VS Code workspace config trackable when `vp create` writes VS Code config.
+ *
+ * After a scaffold around existing files, `createdPaths` lists the paths that
+ * the copy created. An existing `.vscode` directory belongs to the user, so
+ * only the config files in `createdPaths` are made trackable.
  */
-export function ensureGitignoreVsCodeEditorConfigs(projectDir: string): void {
+export function ensureGitignoreVsCodeEditorConfigs(
+  projectDir: string,
+  createdPaths?: ReadonlyArray<string>,
+): void {
   if (!fs.existsSync(path.join(projectDir, VSCODE_SETTINGS_PATH))) {
     return;
   }
@@ -389,7 +396,14 @@ export function ensureGitignoreVsCodeEditorConfigs(projectDir: string): void {
     return;
   }
 
-  appendGitignoreVsCodeEditorConfigsBlock(gitignorePath, content);
+  if (createdPaths === undefined || createdPaths.includes('.vscode')) {
+    appendGitignoreVsCodeEditorConfigsBlock(gitignorePath, content);
+    return;
+  }
+  const lines = [VSCODE_SETTINGS_PATH, VSCODE_EXTENSIONS_PATH].flatMap((file) =>
+    createdPaths.includes(file) && !hasGitignoreLine(content, `!${file}`) ? [`!${file}`] : [],
+  );
+  appendGitignoreLines(gitignorePath, content, lines);
 }
 
 function appendGitignoreVsCodeEditorConfigsBlock(gitignorePath: string, content: string): void {

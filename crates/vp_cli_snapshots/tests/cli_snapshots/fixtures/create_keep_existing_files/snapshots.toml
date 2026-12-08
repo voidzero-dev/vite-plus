@@ -17,4 +17,14 @@ steps = [
   { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--no-editor", "--directory", "."], cwd = "os-files", comment = "operating system metadata files do not block a scaffold", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "os-files/package.json", "--assert", "file"], comment = "the template is scaffolded next to .DS_Store", continue-on-failure = true },
   { argv = ["vp", "create", "vite:application", "--no-interactive", "--directory", ".", "--keep-existing"], cwd = "has-package", comment = "an existing JavaScript project is pointed to vp migrate", continue-on-failure = true },
+  # Written by steps: a fixture .gitignore with `.vscode/` would also hide the fixture settings file from this repository.
+  { argv = ["vpt", "write-file", "editor-app/.gitignore", ".vscode/\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "editor-app/.vscode/settings.json", "{ \"editor.fontSize\": 18 }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "editor-app", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "editor-app", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing project"], cwd = "editor-app", snapshot = false },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--editor", "vscode", "--directory", ".", "--keep-existing"], cwd = "editor-app", comment = "VS Code setup runs around the existing editor settings", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "editor-app/.vscode/settings.json"], comment = "the existing VS Code settings are unchanged", continue-on-failure = true },
+  { argv = ["git", "check-ignore", ".vscode/settings.json"], cwd = "editor-app", comment = "the existing VS Code settings stay ignored", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "editor-app/.vscode/extensions.json", "--assert", "file"], comment = "the missing extensions.json is created", continue-on-failure = true },
 ]

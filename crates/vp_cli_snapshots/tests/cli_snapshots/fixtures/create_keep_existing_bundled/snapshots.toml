@@ -1,0 +1,21 @@
+[[case]]
+name = "create_keep_existing_bundled"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["git", "init", "--quiet"], cwd = "repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--git"], cwd = "repo", comment = "a bundled monorepo without .gitignore is scaffolded into an existing repository", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "repo/.gitignore"], comment = "the default ignore rules are added without git init", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "repo/.env", "SECRET=1\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.env.example", "SECRET=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/node_modules/demo/index.js", "export {};\n"], snapshot = false },
+  { argv = ["git", "status", "--porcelain", "--untracked-files=all", "--", ".env", ".env.example", "node_modules/demo"], cwd = "repo", comment = "Git ignores .env and node_modules but not .env.example", continue-on-failure = true },
+  { argv = ["git", "init", "--quiet"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:prettier-workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing"], cwd = "prettier-repo", comment = "a monorepo template with a Prettier package is refused", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--untracked-files=all"], cwd = "prettier-repo", comment = "the refused scaffold leaves the target untouched", continue-on-failure = true },
+]

@@ -119,3 +119,58 @@ an existing JavaScript project is pointed to vp migrate
 ● Target directory "<workspace>/has-package" already has package.json. Run vp migrate there to add Vite+ to an existing project
 The --keep-existing option cannot scaffold into an existing project
 ```
+
+## `vpt write-file editor-app/.gitignore '.vscode/
+'`
+
+
+## `vpt write-file editor-app/.vscode/settings.json '{ "editor.fontSize": 18 }
+'`
+
+
+## `cd editor-app && git init --quiet`
+
+
+## `cd editor-app && git add -A`
+
+
+## `cd editor-app && git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit --quiet -m 'existing project'`
+
+
+## `cd editor-app && vp create vite:application --no-interactive --no-agent --editor vscode --directory . --keep-existing`
+
+VS Code setup runs around the existing editor settings
+
+```
+● Using package name: editor-app
+● Skipped Git hooks setup in the existing repository. Pass --hooks to set them up
+● Kept existing files instead of the template versions: .vscode/settings.json
+● Added 20 template patterns to .gitignore
+◇ Scaffolded . with Vite application
+• Node <version>  pnpm <version>
+→ Next: vp run
+```
+
+## `vpt print-file editor-app/.vscode/settings.json`
+
+the existing VS Code settings are unchanged
+
+```
+{ "editor.fontSize": 18 }
+```
+
+## `cd editor-app && git check-ignore .vscode/settings.json`
+
+the existing VS Code settings stay ignored
+
+```
+.vscode/settings.json
+```
+
+## `vpt stat-file editor-app/.vscode/extensions.json --assert file`
+
+the missing extensions.json is created
+
+```
+editor-app/.vscode/extensions.json: file
+```

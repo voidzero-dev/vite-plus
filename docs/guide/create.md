@@ -131,11 +131,12 @@ vp create vite:application --directory . --keep-existing
 `vp create` generates and sets up the template in a temporary directory, then copies the result into the target:
 
 - Existing files stay unchanged. When the template has a file at the same path, `vp create` keeps your file and lists the template file that it skipped.
+- Editor configs follow the same rule: an existing `.vscode/settings.json` keeps its content and its ignore rules, and `vp create` adds only the missing editor files.
 - `.gitignore` is the exception: `vp create` appends the template patterns that your `.gitignore` does not have yet.
 - `vp fmt` runs only on the files that `vp create` added.
-- Inside an existing Git repository, `vp create` does not initialize a new repository. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`.
+- Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`.
 
-A directory that already has a `package.json`, a lockfile, or `pnpm-workspace.yaml` is an existing JavaScript project: run [`vp migrate`](/guide/migrate) there instead. `--keep-existing` supports the built-in templates and bundled `@org` templates outside an existing monorepo, except templates that ship ESLint, Prettier, or tsup.
+A directory that already has a `package.json`, a lockfile, or `pnpm-workspace.yaml` is an existing JavaScript project: run [`vp migrate`](/guide/migrate) there instead. `--keep-existing` supports the built-in templates and bundled `@org` templates outside an existing monorepo, except templates whose root or workspace packages depend on ESLint, Prettier, or tsup.
 
 ## Template Options
 
