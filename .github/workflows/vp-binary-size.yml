@@ -5,9 +5,19 @@ permissions: {}
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Builds on main save the release native caches in the main scope, which
+  # every PR can read. A PR's base build then restores the merge base's
+  # binaries instead of compiling them again; it still measures that commit.
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'rfcs/**'
 
 concurrency:
-  group: native-binary-size-${{ github.event.pull_request.number }}
+  # A newer main push supersedes the cache build of an older one.
+  group: native-binary-size-${{ github.event.pull_request.number || 'main' }}
   cancel-in-progress: true
 
 defaults:
@@ -17,6 +27,7 @@ defaults:
 jobs:
   inputs:
     name: Detect native input changes
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -84,11 +95,13 @@ jobs:
   build:
     name: Build ${{ matrix.source }} ${{ matrix.settings.label }}
     needs: inputs
-    if: needs.inputs.outputs.changed == 'true'
+    # On push, `inputs` is skipped; !cancelled() keeps this job from being
+    # skipped with it.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.inputs.outputs.changed == 'true') }}
     strategy:
       fail-fast: false
       matrix:
-        source: [base, head]
+        source: ${{ fromJSON(github.event_name == 'push' && '["main"]' || '["base","head"]') }}
         settings:
           - label: Linux x64
             builder: upstream
@@ -116,7 +129,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.source == 'base' && needs.inputs.outputs.merge_base_sha || github.event.pull_request.head.sha }}
+          ref: ${{ matrix.source == 'base' && needs.inputs.outputs.merge_base_sha || matrix.source == 'head' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/clone
@@ -147,7 +160,9 @@ jobs:
           artifact-name: windows-cli-binaries-size-${{ matrix.source }}
           save-cache: false
 
+      # Main builds exist only to fill the caches; nothing compares them.
       - name: Measure final artifacts
+        if: matrix.source != 'main'
         env:
           PLATFORM: ${{ matrix.settings.platform }}
           SIZE_FILE: ${{ runner.temp }}/native-size-${{ matrix.source }}-${{ matrix.settings.platform }}.json
@@ -237,6 +252,7 @@ jobs:
           NODE
 
       - name: Upload size measurements
+        if: matrix.source != 'main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-size-${{ matrix.source }}-${{ matrix.settings.platform }}
@@ -276,6 +292,7 @@ jobs:
   comment:
     name: Report binary size
     needs: build
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Fork runs get a read-only token regardless of this block; the script

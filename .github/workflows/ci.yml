@@ -6,8 +6,12 @@ permissions:
 
 on:
   workflow_dispatch:
+  # Label events do not start CI: each one used to cancel the run in progress
+  # and rebuild everything. detect-changes reads the opt-in `test: *` labels
+  # at run time instead, and ci-label-rerun.yml re-runs CI when one of them is
+  # added after that.
   pull_request:
-    types: [opened, synchronize, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches:
       - main
@@ -45,6 +49,8 @@ jobs:
       code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
+      install-e2e-label: ${{ steps.labels.outputs.install-e2e }}
+      sfw-label: ${{ steps.labels.outputs.sfw }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - name: Read Node.js version
@@ -86,6 +92,26 @@ jobs:
             (process.env.FORMULA_CHANGED === 'true' && enabled);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
           JS
+
+      # Read the labels from the API, not from the event payload: a re-run
+      # keeps the payload of the original event, which lacks labels added
+      # later. An API error fails this job and therefore `done`. Keep the
+      # label names in step with ci-label-rerun.yml.
+      - name: Read opt-in test labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.labels[].name')
+          has_label() {
+            if grep -Fxq -- "$1" <<< "$labels"; then echo true; else echo false; fi
+          }
+          {
+            echo "install-e2e=$(has_label 'test: install-e2e')"
+            echo "sfw=$(has_label 'test: sfw')"
+          } | tee -a "$GITHUB_OUTPUT"
 
   homebrew-published:
     name: Homebrew release
@@ -1496,13 +1522,14 @@ jobs:
   install-e2e-test:
     name: Local CLI `vp install` E2E test
     needs:
+      - detect-changes
       - build-cli-test-binaries
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     # Run if: not a PR, OR PR has 'test: install-e2e' label
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: install-e2e')
+      needs.detect-changes.outputs.install-e2e-label == 'true'
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1570,12 +1597,13 @@ jobs:
       # Override vp's project pins; sfw's embedded Node runtime is separate.
       VP_NODE_VERSION: '24.22.1'
     needs:
+      - detect-changes
       - build-cli-test-binaries
     # Run if: not a PR (push-to-main / workflow_dispatch), OR PR has 'test: sfw' label.
     # Heavy job (real registry traffic) — gated to avoid running on every PR.
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: sfw')
+      needs.detect-changes.outputs.sfw-label == 'true'
     strategy:
       fail-fast: false
       matrix:
