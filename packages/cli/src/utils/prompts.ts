@@ -140,16 +140,18 @@ export async function runViteInstall(
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
   const startTime = Date.now();
   spinner.start(`Installing dependencies...`);
+  const envs: NodeJS.ProcessEnv = { ...process.env };
+  if (options?.packageManagerOverride) {
+    envs.VP_PACKAGE_MANAGER = options.packageManagerOverride;
+  }
+  if (options?.skipLifecycleSetup) {
+    envs[SKIP_LIFECYCLE_CONFIG_ENV] = '1';
+    envs.HUSKY = '0';
+  }
   const { exitCode, stderr, stdout } = await runCommandSilently({
     ...getVpCommand(['install', ...(extraArgs ?? [])]),
     cwd,
-    envs: {
-      ...process.env,
-      ...(options?.packageManagerOverride
-        ? { VP_PACKAGE_MANAGER: options.packageManagerOverride }
-        : {}),
-      ...(options?.skipLifecycleSetup ? { [SKIP_LIFECYCLE_CONFIG_ENV]: '1', HUSKY: '0' } : {}),
-    },
+    envs,
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;
   const pendingBuilds = parseInstallGatedBuilds(combinedOutput, options?.packageManager);

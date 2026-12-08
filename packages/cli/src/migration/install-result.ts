@@ -5,10 +5,10 @@ import { parseAllDocuments } from 'yaml';
 
 import { PackageManager } from '../types/index.ts';
 import { detectGatedBuilds, stripPackageVersion } from '../utils/approve-builds.ts';
-import { readJsonFile } from '../utils/json.ts';
+import { isJsonObject, readJsonFile } from '../utils/json.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { warnMsg } from '../utils/terminal.ts';
-import { readYamlFile } from '../utils/yaml.ts';
+import { isYamlMapping, readYamlFile } from '../utils/yaml.ts';
 import type { MigrationReport } from './report.ts';
 
 /**
@@ -95,12 +95,6 @@ function readFileIfExists<T>(file: string, read: (file: string) => T): T | undef
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /** `@scope/name@1.0.0` and `name@file:a.tgz` both start with the package name. */
 function nameFromSpecifier(specifier: string): string {
   const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
@@ -125,9 +119,11 @@ function readLockedPackageNames(
       return undefined;
     }
     return new Set(
-      documents.flatMap((document) =>
-        Object.keys(asRecord(asRecord(document.toJS())?.packages) ?? {}).map(nameFromSpecifier),
-      ),
+      documents.flatMap((document) => {
+        const lock: unknown = document.toJS();
+        const packages = isYamlMapping(lock) ? lock.packages : undefined;
+        return isYamlMapping(packages) ? Object.keys(packages).map(nameFromSpecifier) : [];
+      }),
     );
   }
   if (packageManager === PackageManager.npm) {
@@ -136,8 +132,8 @@ function readLockedPackageNames(
       fs.existsSync(shrinkwrap) ? shrinkwrap : path.join(rootDir, 'package-lock.json'),
       readJsonFile,
     );
-    const packages = asRecord(lock?.packages);
-    if (!packages) {
+    const packages = lock?.packages;
+    if (!isJsonObject(packages)) {
       return undefined;
     }
     // Keys are install paths such as `node_modules/vite/node_modules/esbuild`.
@@ -152,15 +148,15 @@ function readLockedPackageNames(
   }
   if (packageManager === PackageManager.yarn) {
     const lock = readFileIfExists(path.join(rootDir, 'yarn.lock'), readYamlFile);
-    if (!lock?.__metadata) {
+    // Yarn Classic writes no metadata entry and never skips build scripts.
+    if (!lock || !Object.hasOwn(lock, '__metadata')) {
       return undefined;
     }
     // Each entry resolves to a locator such as `esbuild@npm:0.25.0`.
     const names = new Set<string>();
     for (const entry of Object.values(lock)) {
-      const resolution = asRecord(entry)?.resolution;
-      if (typeof resolution === 'string') {
-        names.add(nameFromSpecifier(resolution));
+      if (isYamlMapping(entry) && typeof entry.resolution === 'string') {
+        names.add(nameFromSpecifier(entry.resolution));
       }
     }
     return names;
@@ -171,10 +167,15 @@ function readLockedPackageNames(
 function readApprovedPnpmBuilds(rootDir: string): Set<string> {
   const approved = new Set<string>();
   const addSettings = (settings: unknown) => {
-    const { allowBuilds, onlyBuiltDependencies } = asRecord(settings) ?? {};
-    for (const [key, value] of Object.entries(asRecord(allowBuilds) ?? {})) {
-      if (value === true) {
-        approved.add(stripPackageVersion(key));
+    if (!isYamlMapping(settings)) {
+      return;
+    }
+    const { allowBuilds, onlyBuiltDependencies } = settings;
+    if (isYamlMapping(allowBuilds)) {
+      for (const [key, value] of Object.entries(allowBuilds)) {
+        if (value === true) {
+          approved.add(stripPackageVersion(key));
+        }
       }
     }
     if (Array.isArray(onlyBuiltDependencies)) {

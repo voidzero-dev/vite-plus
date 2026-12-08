@@ -114,6 +114,12 @@ describe('handleInstallResult', () => {
   });
 });
 
+function reportWith(pendingBuilds: Array<string>) {
+  const report = createMigrationReport();
+  report.pendingBuilds = pendingBuilds;
+  return report;
+}
+
 describe('reconcilePendingBuilds', () => {
   const installed = { status: 'installed', durationMs: 1 } as const;
   let root: string;
@@ -129,12 +135,6 @@ describe('reconcilePendingBuilds', () => {
   function write(file: string, content: string) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), content);
-  }
-
-  function reportWith(pendingBuilds: Array<string>) {
-    const report = createMigrationReport();
-    report.pendingBuilds = pendingBuilds;
-    return report;
   }
 
   it('drops npm packages that the final lockfile no longer has', async () => {
