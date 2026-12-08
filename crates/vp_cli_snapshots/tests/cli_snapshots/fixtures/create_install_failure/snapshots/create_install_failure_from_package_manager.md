@@ -12,7 +12,7 @@ From the workspace root.
 ●
 ■ npm error code EUNSUPPORTEDPROTOCOL
   npm error Unsupported URL Type "workspace:": workspace:*
-  npm error A complete log of this run can be found in: <home>/.npm/_logs/<timestamp>-debug-0.log
+  npm error A complete log of this run can be found in: <workspace>/.npm-cache/_logs/<timestamp>-debug-0.log
 
 ● You may need to run "vp install" manually in <workspace>
 ◇ Scaffolded tools/my-generator with generator scaffold
@@ -32,7 +32,7 @@ From a package directory: the retry changes to the workspace root first.
 ●
 ■ npm error code EUNSUPPORTEDPROTOCOL
   npm error Unsupported URL Type "workspace:": workspace:*
-  npm error A complete log of this run can be found in: <home>/.npm/_logs/<timestamp>-debug-0.log
+  npm error A complete log of this run can be found in: <workspace>/.npm-cache/_logs/<timestamp>-debug-0.log
 
 ● You may need to run "vp install" manually in <workspace>
 ◇ Scaffolded tools/vite-plus-generator with generator scaffold

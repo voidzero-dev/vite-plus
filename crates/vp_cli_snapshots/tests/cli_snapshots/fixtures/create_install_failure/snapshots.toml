@@ -2,6 +2,8 @@
 name = "create_install_failure"
 vp = "global"
 unset-env = ["VP_SKIP_INSTALL"]
+# npm prints the path of its debug log. A cache inside the workspace gives the same path on every platform.
+env = { npm_config_cache = ".npm-cache" }
 comment = "npm does not support the `workspace:` protocol of the root dependency, so the install at the workspace root fails. `vp create` skips the format step, reports the failure, and exits with code 1. The retry runs from the workspace root with the format targets of `vp create`."
 steps = [
   { argv = ["vp", "create", "vite:generator", "--no-interactive", "--directory", "tools/my-generator"], continue-on-failure = true },
@@ -12,7 +14,7 @@ steps = [
 name = "create_install_failure_from_package_manager"
 vp = "local"
 unset-env = ["VP_SKIP_INSTALL"]
-env = { npm_config_user_agent = "npm/12.0.2 node/v24.0.0 linux x64 workspaces/false" }
+env = { npm_config_user_agent = "npm/12.0.2 node/v24.0.0 linux x64 workspaces/false", npm_config_cache = ".npm-cache" }
 comment = "`npm create vite-plus` sets the user agent of npm. The global CLI can be absent, so the retry goes through npm."
 steps = [
   { argv = ["vp", "create", "vite:generator", "--no-interactive", "--directory", "tools/my-generator"], comment = "From the workspace root.", continue-on-failure = true },
