@@ -44,6 +44,11 @@ reqwest = { workspace = true, features = ["native-tls-vendored", "stream", "json
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-no-provider", "stream", "json", "system-proxy"] }
 rustls = { workspace = true }
+
+# Mozilla roots for the empty-store fallback in src/http.rs, which uses the same
+# cfg. On these targets rustls-platform-verifier reads the CA files itself, so
+# the store can be empty. Apple and Windows targets let the OS verify chains.
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 webpki-root-certs = { workspace = true }
 
 [dev-dependencies]
@@ -56,9 +61,10 @@ tokio = { workspace = true, features = ["macros", "rt", "time"] }
 # tested target).
 vp_shared = { path = ".", features = ["test-utils", "local-vite-plus"] }
 
-# Windows uses native-tls, so its test builds skip the rustls TLS test and the
+# Windows uses native-tls, so its test builds skip the rustls TLS tests and the
 # aws-lc-sys build that rcgen brings in.
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
+base64-simd = { workspace = true }
 rcgen = { workspace = true }
 
 [lints]
