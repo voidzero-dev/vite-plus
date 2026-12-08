@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { minimatch } from 'minimatch';
 import { globSync } from 'tinyglobby';
+import { coerce, isGreaterThanOrEqual } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
@@ -163,20 +164,42 @@ export function discoverWorkspacePackages(
   return packages;
 }
 
+/**
+ * The version spec that links a workspace package. npm and Yarn Classic reject
+ * the `workspace:` protocol, but they link a same-named workspace package for `*`.
+ */
+export function workspaceDependencySpec(
+  packageManager: PackageManager,
+  packageManagerVersion: string,
+): string {
+  if (packageManager === PackageManager.npm) {
+    return '*';
+  }
+  if (packageManager === PackageManager.yarn) {
+    const version = coerce(packageManagerVersion);
+    return version && isGreaterThanOrEqual(version, '2.0.0') ? 'workspace:*' : '*';
+  }
+  return 'workspace:*';
+}
+
 // Update package.json with workspace dependencies
 export function updatePackageJsonWithDeps(
-  rootDir: string,
+  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
   projectDir: string,
   dependencies: Array<string>,
   dependencyType: DependencyType,
 ) {
-  const packageJsonPath = path.join(rootDir, projectDir, 'package.json');
+  const packageJsonPath = path.join(workspaceInfo.rootDir, projectDir, 'package.json');
+  const spec = workspaceDependencySpec(
+    workspaceInfo.packageManager,
+    workspaceInfo.packageManagerVersion,
+  );
   editJsonFile<{ [key in DependencyType]?: Record<string, string> }>(packageJsonPath, (pkg) => {
     if (!pkg[dependencyType]) {
       pkg[dependencyType] = {};
     }
     for (const dep of dependencies) {
-      pkg[dependencyType][dep] = 'workspace:*';
+      pkg[dependencyType][dep] = spec;
     }
     return pkg;
   });

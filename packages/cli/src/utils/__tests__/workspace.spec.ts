@@ -11,6 +11,7 @@ import {
   findPackageJsonFilesFromPatterns,
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
+  workspaceDependencySpec,
 } from '../workspace.ts';
 import { readYamlFile } from '../yaml.ts';
 
@@ -185,10 +186,29 @@ describe('discoverWorkspacePackages', () => {
   });
 });
 
+describe('workspaceDependencySpec', () => {
+  it.each([
+    [PackageManager.pnpm, '10.18.0', 'workspace:*'],
+    [PackageManager.bun, '1.3.11', 'workspace:*'],
+    [PackageManager.yarn, '4.19.0', 'workspace:*'],
+    // npm and Yarn Classic reject the workspace: protocol but link `*` by name.
+    [PackageManager.npm, '11.19.1', '*'],
+    [PackageManager.yarn, '1.22.22', '*'],
+    [PackageManager.yarn, 'latest', '*'],
+  ])('uses the spec %s %s understands', (packageManager, version, expected) => {
+    expect(workspaceDependencySpec(packageManager, version)).toBe(expected);
+  });
+});
+
 describe('updatePackageJsonWithDeps', () => {
   it('adds workspace:* deps under the requested dependency type', () => {
     writeJson(path.join(tmpDir, 'apps/app/package.json'), { name: 'app' });
-    updatePackageJsonWithDeps(tmpDir, 'apps/app', ['shared', 'ui'], DependencyType.dependencies);
+    updatePackageJsonWithDeps(
+      makeWorkspaceInfo(tmpDir),
+      'apps/app',
+      ['shared', 'ui'],
+      DependencyType.dependencies,
+    );
     const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
     expect(pkg.dependencies).toEqual({ shared: 'workspace:*', ui: 'workspace:*' });
   });
@@ -198,9 +218,26 @@ describe('updatePackageJsonWithDeps', () => {
       name: 'app',
       devDependencies: { existing: '^1.0.0' },
     });
-    updatePackageJsonWithDeps(tmpDir, 'apps/app', ['lint'], DependencyType.devDependencies);
+    updatePackageJsonWithDeps(
+      makeWorkspaceInfo(tmpDir),
+      'apps/app',
+      ['lint'],
+      DependencyType.devDependencies,
+    );
     const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
     expect(pkg.devDependencies).toEqual({ existing: '^1.0.0', lint: 'workspace:*' });
+  });
+
+  it('writes the spec the npm workspace can install', () => {
+    writeJson(path.join(tmpDir, 'apps/app/package.json'), { name: 'app' });
+    updatePackageJsonWithDeps(
+      makeWorkspaceInfo(tmpDir, { packageManager: PackageManager.npm }),
+      'apps/app',
+      ['shared'],
+      DependencyType.dependencies,
+    );
+    const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
+    expect(pkg.dependencies).toEqual({ shared: '*' });
   });
 });
 

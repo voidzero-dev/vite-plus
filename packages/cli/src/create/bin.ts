@@ -1323,12 +1323,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
           if (selectedDeps.length > 0) {
             // FIXME: should use `vp add` command instead
-            updatePackageJsonWithDeps(
-              workspaceInfo.rootDir,
-              projectDir,
-              selectedDeps,
-              selectedDepType,
-            );
+            updatePackageJsonWithDeps(workspaceInfo, projectDir, selectedDeps, selectedDepType);
           }
         }
         resumeCreateProgress();
