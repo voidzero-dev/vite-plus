@@ -131,11 +131,81 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
-  it('reports the Prettier settings Oxfmt could not migrate', async () => {
-    fs.writeFileSync(
-      path.join(projectPath, '.prettierrc.json'),
-      '{"plugins":["prettier-plugin-organize-imports"],"semi":false}',
-    );
+  const printWidthNote =
+    '  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)';
+  const staticEvaluationNote =
+    '  - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,';
+  const portHint = '    port it to `oxfmt.config.ts` manually if needed';
+  const changedPortHint = '    port it to `oxfmt.config.ts` if you need dynamic options';
+  const pluginNameNote =
+    '  - plugins: "prettier-plugin-organize-imports" is not supported, skipping...';
+  const pluginModuleNote = '  - plugins: custom plugin module is not supported, skipping...';
+  const multilinePluginPath = [
+    './plugins/"printWidth" is not set',
+    '    - `preset` was evaluated and migrated as static values,',
+    `  ${portHint}`,
+    '    helpers.mjs',
+  ].join('\n');
+  const multilinePluginNote =
+    `  - plugins: "${multilinePluginPath}" is not supported, skipping...`.split('\n');
+  const optionName = 'printWidth" is not set';
+  const optionNote = `  - "${optionName}" is not supported, skipping...`;
+  const staticEvaluationSummary = [
+    `  ${staticEvaluationNote}`,
+    '      port it to the `fmt` block in `vite.config.*` manually if needed',
+  ];
+
+  it.each([
+    {
+      name: 'a plain-object JS config',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { semi: false, singleQuote: true };',
+      notes: [printWidthNote, staticEvaluationNote, portHint],
+      warning: ['Review the migrated Prettier configuration:', ...staticEvaluationSummary],
+    },
+    {
+      name: 'an unsupported plugin in a JSON config',
+      configFile: '.prettierrc.json',
+      config: '{"plugins":["prettier-plugin-organize-imports"]}',
+      notes: [pluginNameNote, printWidthNote],
+      warning: ['Oxfmt did not migrate some Prettier settings:', `  ${pluginNameNote}`],
+    },
+    {
+      name: 'an unsupported plugin object in a JS config',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { plugins: [{ parsers: {} }] };',
+      notes: [pluginModuleNote, printWidthNote, staticEvaluationNote, portHint],
+      warning: [
+        'Oxfmt did not migrate some Prettier settings:',
+        `  ${pluginModuleNote}`,
+        ...staticEvaluationSummary,
+      ],
+    },
+    {
+      name: 'unsupported settings containing text from other notes',
+      configFile: 'prettier.config.mjs',
+      config: `export default ${JSON.stringify({ [optionName]: true, plugins: [multilinePluginPath] })};`,
+      notes: [...multilinePluginNote, optionNote, printWidthNote, staticEvaluationNote, portHint],
+      warning: [
+        'Oxfmt did not migrate some Prettier settings:',
+        ...multilinePluginNote.map((line) => `  ${line}`),
+        `  ${optionNote}`,
+        ...staticEvaluationSummary,
+      ],
+    },
+    {
+      name: 'a JS config when the port hint wording differs',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { semi: false };',
+      notes: [printWidthNote, staticEvaluationNote, changedPortHint],
+      warning: [
+        'Review the migrated Prettier configuration:',
+        `  ${staticEvaluationNote}`,
+        `  ${changedPortHint}`,
+      ],
+    },
+  ])('reports review notes for $name', async ({ configFile, config, notes, warning }) => {
+    fs.writeFileSync(path.join(projectPath, configFile), config);
     mockRunCommandSilently.mockResolvedValue({
       exitCode: 0,
       stdout: Buffer.from("Added 'fmt' to 'vite.config.ts'.\n"),
@@ -143,11 +213,9 @@ describe('Prettier migration', () => {
         [
           '',
           'Please review:',
-          '  - plugins: "prettier-plugin-organize-imports" is not supported, skipping...',
-          '  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)',
-          '  - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,',
-          '    port it to `oxfmt.config.ts` manually if needed',
+          ...notes,
           'Shared formatting preset loaded',
+          '  Preset details',
           '',
         ].join('\n'),
       ),
@@ -155,20 +223,13 @@ describe('Prettier migration', () => {
     const report = createMigrationReport();
 
     await expect(
-      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+      migratePrettierToOxfmt(projectPath, false, configFile, undefined, {
         silent: true,
         report,
       }),
     ).resolves.toBe('migrated');
 
-    expect(report.warnings).toEqual([
-      [
-        'Oxfmt did not migrate some Prettier settings:',
-        '    - plugins: "prettier-plugin-organize-imports" is not supported, skipping...',
-        '    - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,',
-        '      port it to `oxfmt.config.ts` manually if needed',
-      ].join('\n'),
-    ]);
+    expect(report.warnings).toEqual([warning.join('\n')]);
   });
 
   it('adds no warning when Oxfmt only notes the printWidth default', async () => {
@@ -176,9 +237,7 @@ describe('Prettier migration', () => {
     mockRunCommandSilently.mockResolvedValue({
       exitCode: 0,
       stdout: Buffer.alloc(0),
-      stderr: Buffer.from(
-        '\nPlease review:\n  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)\n',
-      ),
+      stderr: Buffer.from(`\nPlease review:\n${printWidthNote}\n`),
     });
     const report = createMigrationReport();
 

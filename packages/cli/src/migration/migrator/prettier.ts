@@ -60,9 +60,8 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
 }
 
 /**
- * Oxfmt exits 0 after a partial conversion and lists the Prettier settings it
- * skipped under "Please review:" on stderr. The `printWidth` note is left out:
- * it reports a default that Oxfmt kept, not a setting it dropped.
+ * Oxfmt lists conversion notes under "Please review:" on stderr after a successful migration.
+ * The `printWidth` note reports a default that Oxfmt kept, so it can be omitted.
  */
 function extractReviewNotes(output: Buffer): string | undefined {
   const lines = output.toString().replaceAll('\r\n', '\n').split('\n');
@@ -70,20 +69,46 @@ function extractReviewNotes(output: Buffer): string | undefined {
   if (start === -1) {
     return undefined;
   }
+  const listIndent = lines[start + 1]?.search(/\S/) ?? 0;
   const notes: Array<string> = [];
+  let isStaticEvaluationNote = false;
+  let hasUnmigratedSettings = false;
   for (const line of lines.slice(start + 1)) {
     // The list ends at the first line not indented under it. A JS Prettier
     // config that Oxfmt evaluated can print its own output after the list.
-    if (!/^\s+\S/.test(line)) {
+    const indent = line.search(/\S/);
+    if (indent <= 0) {
       break;
     }
-    if (!line.includes('"printWidth" is not set')) {
-      notes.push(`  ${line.trimEnd()}`);
+    const note = line.trimEnd();
+    const noteText = note.slice(indent);
+    if (indent <= listIndent) {
+      isStaticEvaluationNote = /^- `[^`]+` was evaluated and migrated as static values,/.test(
+        noteText,
+      );
+      if (
+        /^- "printWidth" is not set in Prettier config, defaulting to \d+ \(Oxfmt default: \d+\)$/.test(
+          noteText,
+        )
+      ) {
+        continue;
+      }
     }
+    hasUnmigratedSettings ||= !isStaticEvaluationNote;
+
+    const summaryLine =
+      isStaticEvaluationNote && noteText === 'port it to `oxfmt.config.ts` manually if needed'
+        ? note.replace('`oxfmt.config.ts`', 'the `fmt` block in `vite.config.*`')
+        : note;
+    notes.push(`  ${summaryLine}`);
   }
-  return notes.length > 0
-    ? ['Oxfmt did not migrate some Prettier settings:', ...notes].join('\n')
-    : undefined;
+  if (notes.length === 0) {
+    return undefined;
+  }
+  const heading = hasUnmigratedSettings
+    ? 'Oxfmt did not migrate some Prettier settings:'
+    : 'Review the migrated Prettier configuration:';
+  return [heading, ...notes].join('\n');
 }
 
 /**
