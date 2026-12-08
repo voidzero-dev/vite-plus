@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -376,33 +376,45 @@ if (project === 'bun-vite-template') {
 // `vite-plus@<version>` in package.json exactly like a real migration, so no
 // manual rewrite of the Vite+ version is needed.
 const installEnv = { ...process.env, ...registryEnv, ...releaseAgeEnv };
-function install() {
-  const result = spawnSync(`${cli} install --no-frozen-lockfile`, {
+// Stream both outputs to the CI log and keep a copy of them. pnpm 11 prints
+// ERR_PNPM_IGNORED_BUILDS to stdout, and pnpm 12 prints it to stderr.
+async function install() {
+  const child = spawn(`${cli} install --no-frozen-lockfile`, {
     cwd: repoRoot,
     env: installEnv,
     shell: true,
-    stdio: ['inherit', 'inherit', 'pipe'],
+    stdio: ['inherit', 'pipe', 'pipe'],
   });
-  if (result.error) {
-    throw result.error;
-  }
-  const stderr = result.stderr.toString();
-  process.stderr.write(stderr);
-  return { status: result.status, stderr };
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    process.stdout.write(chunk);
+    output += chunk;
+  });
+  child.stderr.on('data', (chunk: string) => {
+    process.stderr.write(chunk);
+    output += chunk;
+  });
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  return { status, output };
 }
 
-let installResult = install();
+let installResult = await install();
 // pnpm >= 11 fails every install while a dependency build waits for a
 // decision. `vp migrate` lists those builds and tells the user to approve or
 // deny them, so approve them here. pnpm 10 and other package managers only
 // warn, so their projects keep the builds skipped.
-if (installResult.status !== 0 && installResult.stderr.includes('ERR_PNPM_IGNORED_BUILDS')) {
+if (installResult.status !== 0 && installResult.output.includes('ERR_PNPM_IGNORED_BUILDS')) {
   execSync(`${cli} pm approve-builds --all`, {
     cwd: repoRoot,
     stdio: 'inherit',
     env: installEnv,
   });
-  installResult = install();
+  installResult = await install();
 }
 if (installResult.status !== 0) {
   throw new Error(
