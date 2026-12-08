@@ -35,6 +35,13 @@ export const VITE_CONFIG_FILES = [
 
 export const VITEST_VERSION = '5.1.2';
 
+// `vp migrate` sets this variable for its installs and applies the agent choice
+// itself. A `vp config` call from a project lifecycle script then does nothing:
+// it cannot undo `--no-agent` or a plain upgrade, and it cannot fail on a stale
+// Vitest alias that migration fixes before its last install. Migration also
+// sets `HUSKY=0`, which keeps both Husky and `vp config` from installing hooks.
+export const SKIP_LIFECYCLE_CONFIG_ENV = 'VP_SKIP_LIFECYCLE_CONFIG';
+
 // The TypeScript release that `vp migrate` installs for native declaration emit.
 // The dependency upgrade keeps it at the stable release that the bundled
 // rolldown-plugin-dts accepts, or else at the newest accepted rc or beta release.

@@ -380,6 +380,23 @@ function lastLines(text: string, count: number): string {
   return lines.slice(-count).join('\n');
 }
 
+/**
+ * The `vp pm approve-builds` command for these builds. Yarn has no such
+ * command, so callers handle Yarn first.
+ */
+export function approveBuildsCommand(
+  targets: ReadonlyArray<string>,
+  packageManager: string | undefined,
+): string {
+  // bun's `pm approve-builds` is a no-op without explicit names (it just prints
+  // "requires package names"), and npm's bare form only lists what is pending,
+  // so spell them out. pnpm's runs an interactive picker when called bare, so it
+  // doesn't need them.
+  return packageManager === PackageManager.bun || packageManager === PackageManager.npm
+    ? `vp pm approve-builds ${targets.join(' ')}`
+    : 'vp pm approve-builds';
+}
+
 function printApproveBuildsGuidance(
   targets: Array<string>,
   packageManager: PackageManager | undefined,
@@ -394,14 +411,7 @@ function printApproveBuildsGuidance(
     );
     return;
   }
-  // bun's `pm approve-builds` is a no-op without explicit names (it just prints
-  // "requires package names"), and npm's bare form only lists what is pending,
-  // so spell them out. pnpm's runs an interactive picker when called bare, so it
-  // doesn't need them.
-  const command =
-    packageManager === PackageManager.bun || packageManager === PackageManager.npm
-      ? `vp pm approve-builds ${targets.join(' ')}`
-      : 'vp pm approve-builds';
+  const command = approveBuildsCommand(targets, packageManager);
   log.info(
     `These dependencies may not work until built. Run ${accent(command)} in the ` +
       `project to approve them, or re-create with ${accent('--approve-builds')}.`,
