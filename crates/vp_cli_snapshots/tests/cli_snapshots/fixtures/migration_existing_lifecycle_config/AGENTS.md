@@ -1,0 +1,5 @@
+# Project notes
+
+<!--VITE PLUS START-->
+OUTDATED CONTENT
+<!--VITE PLUS END-->
