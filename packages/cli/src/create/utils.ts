@@ -169,43 +169,6 @@ export function copyDir(srcDir: string, destDir: string) {
 }
 
 /**
- * Move the contents of `srcDir` into `destDir` without touching anything that
- * is already in `destDir`. Directories present on both sides are merged.
- *
- * Returns the paths, relative to `destDir`, that were left in `srcDir` because
- * `destDir` already had them.
- */
-export function moveDirKeepingExisting(srcDir: string, destDir: string): string[] {
-  const kept: string[] = [];
-  const move = (relativeDir: string) => {
-    for (const entry of fs.readdirSync(path.join(srcDir, relativeDir), { withFileTypes: true })) {
-      const relativePath = path.join(relativeDir, entry.name);
-      const dest = path.join(destDir, relativePath);
-      const destStat = fs.lstatSync(dest, { throwIfNoEntry: false });
-      if (!destStat) {
-        fs.renameSync(path.join(srcDir, relativePath), dest);
-      } else if (entry.isDirectory() && destStat.isDirectory()) {
-        move(relativePath);
-      } else {
-        kept.push(relativePath.split(path.sep).join('/'));
-      }
-    }
-  };
-  fs.mkdirSync(destDir, { recursive: true });
-  move('');
-  return kept.toSorted();
-}
-
-/**
- * Build a `vp fmt` exclude pattern for `filePath`, anchored at `cwd` so it does
- * not also match files with the same name in other directories.
- */
-export function formatIgnorePattern(cwd: string, filePath: string): string {
-  const relativePath = path.relative(cwd, filePath).split(path.sep).join('/');
-  return `!/${relativePath.replaceAll(/[\\*?[\]{}!]/g, String.raw`\$&`)}`;
-}
-
-/**
  * Format the target directory into a valid directory name and package name
  *
  * Examples:
@@ -365,6 +328,41 @@ function appendGitignoreLines(
   }
   const prefix = content === '' || content.endsWith('\n') ? '' : '\n';
   fs.appendFileSync(gitignorePath, `${prefix}${lines.join('\n')}\n`);
+}
+
+/**
+ * Append the patterns of a template `.gitignore` that `gitignorePath` does not
+ * have yet, under a comment that names their origin.
+ *
+ * Returns the appended patterns.
+ */
+export function appendMissingGitignorePatterns(
+  gitignorePath: string,
+  templateContent: string,
+): Array<string> {
+  const content = fs.readFileSync(gitignorePath, 'utf8');
+  const missing: Array<string> = [];
+  for (const rawLine of templateContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || missing.includes(line)) {
+      continue;
+    }
+    const present = /^node_modules\/?$/.test(line)
+      ? hasNodeModulesGitignoreLine(content)
+      : hasGitignoreLine(content, line);
+    if (!present) {
+      missing.push(line);
+    }
+  }
+  if (missing.length > 0) {
+    const separator = content.trim() === '' ? [] : [''];
+    appendGitignoreLines(gitignorePath, content, [
+      ...separator,
+      '# Added by vp create',
+      ...missing,
+    ]);
+  }
+  return missing;
 }
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';

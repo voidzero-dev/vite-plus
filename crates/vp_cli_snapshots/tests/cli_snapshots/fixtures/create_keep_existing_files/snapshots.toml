@@ -1,0 +1,20 @@
+[[case]]
+name = "create_keep_existing_files"
+vp = "global"
+steps = [
+  { argv = ["git", "init", "--quiet"], cwd = "my-app", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "my-app", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing project"], cwd = "my-app", snapshot = false },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--no-editor", "--directory", "."], cwd = "my-app", comment = "a non-empty directory is refused by default", continue-on-failure = true },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing"], cwd = "my-app", comment = "--keep-existing scaffolds around the existing files", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", "README.md", "pyproject.toml", "src/legacy.ts", "public/favicon.svg", ".gitignore"], cwd = "my-app", comment = "only .gitignore changed among the existing files", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "my-app/src/legacy.ts"], comment = "existing sources are neither rewritten nor formatted", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "my-app/README.md"], comment = "the existing README is not formatted", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "my-app/.gitignore", "node_modules"], comment = "the template patterns are appended to the existing .gitignore", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "my-app/index.html", "<title>my-app</title>"], comment = "the template takes the directory name", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "my-app/vite.config.ts", "--assert", "file"], comment = "the template is set up for Vite+", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "os-files/.DS_Store", ""], snapshot = false },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--no-editor", "--directory", "."], cwd = "os-files", comment = "operating system metadata files do not block a scaffold", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "os-files/package.json", "--assert", "file"], comment = "the template is scaffolded next to .DS_Store", continue-on-failure = true },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--directory", ".", "--keep-existing"], cwd = "has-package", comment = "an existing JavaScript project is pointed to vp migrate", continue-on-failure = true },
+]

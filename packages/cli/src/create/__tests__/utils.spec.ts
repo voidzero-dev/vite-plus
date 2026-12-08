@@ -6,14 +6,13 @@ import validateNpmPackageName from 'validate-npm-package-name';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  appendMissingGitignorePatterns,
   deriveDefaultPackageName,
   detectLauncherPackageManager,
   ensureDefaultGitignoreEntries,
   ensureGitignoreVsCodeEditorConfigs,
-  formatIgnorePattern,
   formatTargetDir,
   getProjectDirFromPackageName,
-  moveDirKeepingExisting,
   renameFiles,
   shouldConfigureEditorsForCreate,
 } from '../utils.ts';
@@ -416,85 +415,58 @@ describe('renameFiles', () => {
   });
 });
 
-describe('moveDirKeepingExisting', () => {
-  let rootDir: string;
-  let srcDir: string;
-  let destDir: string;
+describe('appendMissingGitignorePatterns', () => {
+  let projectDir: string;
+  let gitignorePath: string;
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-move-'));
-    srcDir = path.join(rootDir, 'src');
-    destDir = path.join(rootDir, 'dest');
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-gitignore-'));
+    gitignorePath = path.join(projectDir, '.gitignore');
   });
 
   afterEach(() => {
-    fs.rmSync(rootDir, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
   });
 
-  function write(side: 'src' | 'dest', name: string, content: string): void {
-    const filePath = path.join(rootDir, side, name);
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, content);
-  }
+  it('appends only the template patterns that are missing', () => {
+    fs.writeFileSync(gitignorePath, '__pycache__/\n*.log\n');
 
-  function read(name: string): string {
-    return fs.readFileSync(path.join(destDir, name), 'utf-8');
-  }
+    const added = appendMissingGitignorePatterns(
+      gitignorePath,
+      '# Logs\n*.log\n\nnode_modules\ndist\n*.log\n',
+    );
 
-  it('moves everything into a missing directory', () => {
-    write('src', 'package.json', '{}');
-    write('src', 'src/main.ts', 'main');
-
-    expect(moveDirKeepingExisting(srcDir, destDir)).toEqual([]);
-    expect(read('package.json')).toBe('{}');
-    expect(read('src/main.ts')).toBe('main');
+    expect(added).toEqual(['node_modules', 'dist']);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      '__pycache__/\n*.log\n\n# Added by vp create\nnode_modules\ndist\n',
+    );
   });
 
-  it('keeps existing files and reports them', () => {
-    write('src', 'README.md', 'template');
-    write('src', '.gitignore', 'template');
-    write('src', 'package.json', '{}');
-    write('dest', 'README.md', 'mine');
-    write('dest', '.gitignore', 'mine');
-    write('dest', 'LICENSE', 'mine');
+  it('is idempotent', () => {
+    fs.writeFileSync(gitignorePath, '*.pyc\n');
+    appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n');
+    const content = fs.readFileSync(gitignorePath, 'utf8');
 
-    expect(moveDirKeepingExisting(srcDir, destDir)).toEqual(['.gitignore', 'README.md']);
-    expect(read('README.md')).toBe('mine');
-    expect(read('.gitignore')).toBe('mine');
-    expect(read('LICENSE')).toBe('mine');
-    expect(read('package.json')).toBe('{}');
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n')).toEqual([]);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(content);
   });
 
-  it('merges directories that exist on both sides', () => {
-    write('src', 'src/main.ts', 'template');
-    write('src', 'src/style.css', 'template');
-    write('src', 'public/icon.svg', 'template');
-    write('dest', 'src/main.ts', 'mine');
+  it('treats node_modules with a trailing slash as present', () => {
+    fs.writeFileSync(gitignorePath, 'node_modules/\r\n.env');
 
-    expect(moveDirKeepingExisting(srcDir, destDir)).toEqual(['src/main.ts']);
-    expect(read('src/main.ts')).toBe('mine');
-    expect(read('src/style.css')).toBe('template');
-    expect(read('public/icon.svg')).toBe('template');
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\n.env\ndist\n')).toEqual([
+      'dist',
+    ]);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      'node_modules/\r\n.env\n\n# Added by vp create\ndist\n',
+    );
   });
 
-  it('keeps an existing file when the template has a directory of the same name', () => {
-    write('src', 'docs/index.md', 'template');
-    write('dest', 'docs', 'mine');
+  it('adds no blank separator to an empty file', () => {
+    fs.writeFileSync(gitignorePath, '');
 
-    expect(moveDirKeepingExisting(srcDir, destDir)).toEqual(['docs']);
-    expect(read('docs')).toBe('mine');
-  });
-});
+    appendMissingGitignorePatterns(gitignorePath, 'dist\n');
 
-describe('formatIgnorePattern', () => {
-  const cwd = path.join(os.tmpdir(), 'workspace');
-
-  it('anchors the pattern at the working directory', () => {
-    expect(formatIgnorePattern(cwd, path.join(cwd, 'README.md'))).toBe('!/README.md');
-    expect(formatIgnorePattern(cwd, path.join(cwd, 'apps', 'web', 'src'))).toBe('!/apps/web/src');
-  });
-
-  it('escapes glob characters in file names', () => {
-    expect(formatIgnorePattern(cwd, path.join(cwd, '[id].tsx'))).toBe(String.raw`!/\[id\].tsx`);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
   });
 });

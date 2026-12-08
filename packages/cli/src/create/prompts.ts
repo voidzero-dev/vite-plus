@@ -7,6 +7,7 @@ import validateNpmPackageName from 'validate-npm-package-name';
 import { cancelAndExit } from '../utils/prompts.ts';
 import { accent } from '../utils/terminal.ts';
 import { getRandomProjectName } from './random-name.ts';
+import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
 import { getProjectDirFromPackageName } from './utils.ts';
 
 export async function promptPackageNameAndTargetDir(
@@ -87,11 +88,11 @@ export function suggestAvailableTargetDir(defaultTargetDir: string, cwd: string)
 
 export interface CheckProjectDirOptions {
   /**
-   * Whether the template can scaffold into a non-empty directory while keeping
-   * the files already there. Only templates that Vite+ scaffolds itself can.
+   * Whether the template can be scaffolded around existing files: Vite+
+   * scaffolds it elsewhere and copies it in without replacing a file.
    */
   canKeepExisting?: boolean;
-  /** `--force`: keep the existing files without prompting. */
+  /** `--keep-existing`: keep the existing files without asking. */
   keepExisting?: boolean;
 }
 
@@ -136,7 +137,7 @@ function stripTrailingPathSeparators(targetPath: string) {
 /**
  * Make sure the project directory can be scaffolded into.
  *
- * Returns `true` when the directory is not empty and its files must be kept.
+ * Returns `true` when the directory has files that the scaffold must keep.
  */
 export async function checkProjectDirExists(
   projectDirFullPath: string,
@@ -148,15 +149,26 @@ export async function checkProjectDirExists(
   if (!stats || (stats.isDirectory() && isEmpty(targetPath))) {
     return false;
   }
-  const canKeepExisting = (options?.canKeepExisting ?? false) && stats.isDirectory();
-  if (canKeepExisting && options?.keepExisting) {
+  const canKeepExisting = options?.canKeepExisting === true && stats.isDirectory();
+  const projectMarker = canKeepExisting ? findExistingProjectMarker(targetPath) : undefined;
+  const offerKeep = canKeepExisting && projectMarker === undefined;
+  if (projectMarker) {
+    log.info(
+      `Target directory "${targetPath}" already has ${projectMarker}. Run ${accent('vp migrate')} there to add Vite+ to an existing project`,
+    );
+    if (options?.keepExisting) {
+      cancelAndExit(`The --keep-existing option cannot scaffold into an existing project`, 1);
+    }
+  }
+  // Operating system metadata such as `.DS_Store` never collides with a template.
+  if (offerKeep && (options?.keepExisting || hasOnlyIgnorableEntries(fs.readdirSync(targetPath)))) {
     return true;
   }
   const { description, removeLabel } = describeExistingTarget(targetPath, stats);
   if (!interactive) {
     log.info(
-      canKeepExisting
-        ? 'Use --directory to specify a different location, remove the directory first, or pass --force to keep the existing files'
+      offerKeep
+        ? 'Pass --keep-existing to scaffold without replacing existing files, or use --directory to specify a different location'
         : 'Use --directory to specify a different location or remove the directory first',
     );
     cancelAndExit(description, 1);
@@ -170,11 +182,7 @@ export async function checkProjectDirExists(
         label: 'Cancel operation',
         value: 'no',
       },
-      {
-        label: removeLabel,
-        value: 'yes',
-      },
-      ...(canKeepExisting
+      ...(offerKeep
         ? [
             {
               label: 'Keep existing files and continue',
@@ -182,6 +190,10 @@ export async function checkProjectDirExists(
             },
           ]
         : []),
+      {
+        label: removeLabel,
+        value: 'yes',
+      },
     ],
   });
 

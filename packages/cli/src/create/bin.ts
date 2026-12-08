@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
@@ -99,6 +98,8 @@ import {
 } from './prompts.ts';
 import { getRandomProjectName } from './random-name.ts';
 import { registerLocalTemplate } from './register-template.ts';
+import type { MergeResult, StagingArea } from './staging.ts';
+import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -114,8 +115,6 @@ import {
   ensureGitignoreVsCodeEditorConfigs,
   formatLocalVpCommand,
   formatTargetDir,
-  formatIgnorePattern,
-  moveDirKeepingExisting,
   shouldConfigureEditorsForCreate,
 } from './utils.ts';
 
@@ -166,8 +165,8 @@ const listTemplatesMessage = renderCliDoc({
 
 export interface Options {
   directory?: string;
-  /** Scaffold into a non-empty directory, keeping the files already there. */
-  force?: boolean;
+  /** Scaffold into a non-empty directory without replacing the files already there. */
+  keepExisting?: boolean;
   interactive: boolean;
   list: boolean;
   verbose: boolean;
@@ -190,7 +189,7 @@ function parseArgs() {
     templateName: parsed.templateName,
     options: {
       directory: parsed.directory,
-      force: parsed.force ?? false,
+      keepExisting: parsed.keepExisting ?? false,
       interactive: parsed.interactive ?? defaultInteractive(),
       list: parsed.list ?? false,
       verbose: parsed.verbose ?? false,
@@ -524,8 +523,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       1,
     );
   }
-  if (options.force && !isDirectScaffoldTemplate) {
-    cancelAndExit('The --force option is only available for builtin and bundled @org templates', 1);
+  if (options.keepExisting && !isDirectScaffoldTemplate) {
+    cancelAndExit(
+      'The --keep-existing option is only available for builtin and bundled @org templates',
+      1,
+    );
+  }
+  if (options.keepExisting && isMonorepo) {
+    cancelAndExit(
+      'The --keep-existing option is not available when adding a package to an existing monorepo',
+      1,
+    );
   }
   if (selectedTemplateName === BuiltinTemplate.monorepo && isMonorepo) {
     promptLog.info(
@@ -919,69 +927,93 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   };
 
-  // Builtin and bundled templates are scaffolded by Vite+ itself, so they can
-  // be written into a directory that already has files without replacing them.
-  // A directory that already has a `package.json` is a project of its own: the
-  // setup steps after scaffolding would rewrite it, so it cannot be kept.
-  const checkScaffoldDir = (dir: string) => {
-    const targetPath = path.join(workspaceInfo.rootDir, dir);
-    const hasPackageJson = fs.existsSync(path.join(targetPath, 'package.json'));
-    if (options.force && hasPackageJson) {
-      cancelAndExit(
-        `Target directory "${targetPath}" already contains a package.json, so --force cannot scaffold a project into it`,
-        1,
-      );
-    }
-    return checkProjectDirExists(targetPath, options.interactive, {
-      canKeepExisting: !hasPackageJson,
-      keepExisting: options.force,
+  // Outside an existing monorepo, builtin and bundled templates can be
+  // scaffolded around the files of a non-empty directory. The template and
+  // every step that edits its files run in a staging area outside the target,
+  // and the result is then copied in without replacing a file. The migration
+  // steps therefore never see the existing files.
+  const checkScaffoldDir = (dir: string) =>
+    checkProjectDirExists(path.join(workspaceInfo.rootDir, dir), options.interactive, {
+      canKeepExisting: !isMonorepo,
+      keepExisting: options.keepExisting,
     });
-  };
 
-  // Top-level entries that were in the target directory before scaffolding.
-  // They are excluded from formatting so the kept files stay byte-for-byte.
-  let keptEntries: string[] = [];
-  const fmtPathsKeepingExisting = (cwd: string, paths: string[]) => {
-    if (keptEntries.length === 0) {
-      return paths;
-    }
-    return [...paths, ...keptEntries.map((entry) => formatIgnorePattern(cwd, entry))];
-  };
-
-  // Template tools refuse or empty a non-empty directory, so when the existing
-  // files must be kept, scaffold into a staging directory inside the target and
-  // move over only what is not already there.
-  const scaffoldInto = async (
+  const scaffoldTarget = async (
     dir: string,
     keepExisting: boolean,
-    scaffold: (dir: string) => Promise<ExecutionWithProjectDir>,
-  ): Promise<ExecutionWithProjectDir> => {
+    scaffold: (workspace: WorkspaceInfo, dir: string) => Promise<ExecutionWithProjectDir>,
+  ): Promise<{ result: ExecutionWithProjectDir; staging?: StagingArea }> => {
     if (!keepExisting) {
-      return await scaffold(dir);
+      return { result: await scaffold(workspaceInfo, dir) };
     }
-    const stagingDir = path
-      .join(dir, `.vite-plus-create-${randomBytes(4).toString('hex')}`)
-      .split(path.sep)
-      .join('/');
-    const stagingPath = path.join(workspaceInfo.rootDir, stagingDir);
     const targetPath = path.join(workspaceInfo.rootDir, dir);
-    const existingEntries = fs.readdirSync(targetPath);
-    try {
-      const result = await scaffold(stagingDir);
-      if (result.exitCode !== 0 || !result.projectDir) {
-        return result;
-      }
-      const kept = moveDirKeepingExisting(stagingPath, targetPath);
-      keptEntries = existingEntries.map((entry) => path.join(targetPath, entry));
-      if (kept.length > 0) {
+    // An existing repository keeps its Git setup. Vite+ does not nest a new
+    // repository in it, and a non-interactive run sets up hooks only with
+    // `--hooks`, because Vite+ hooks replace the hooks in `.git/hooks`.
+    if (findGitRoot(targetPath)) {
+      shouldSetupGit = false;
+      if (shouldSetupHooks && !options.interactive && options.hooks !== true) {
+        shouldSetupHooks = false;
         pauseCreateProgress();
-        prompts.log.info(`Skipped template files that already exist: ${kept.join(', ')}`);
+        promptLog.info(
+          'Skipped Git hooks setup in the existing repository. Pass --hooks to set them up',
+        );
         resumeCreateProgress();
       }
-      return { ...result, projectDir: dir };
-    } finally {
-      fs.rmSync(stagingPath, { recursive: true, force: true });
     }
+    const staging = createStagingArea(targetPath);
+    const stagingDir = relativeStagingDir(workspaceInfo.rootDir, staging.projectPath);
+    // Without a relative path, the template runs from the staging area itself.
+    const scaffoldWorkspace =
+      stagingDir === undefined
+        ? { ...workspaceInfo, rootDir: path.dirname(staging.projectPath) }
+        : workspaceInfo;
+    const result = await scaffold(
+      scaffoldWorkspace,
+      stagingDir ?? path.basename(staging.projectPath),
+    );
+    // executeMonorepoTemplate records the scope on the workspace that it gets.
+    workspaceInfo.monorepoScope = scaffoldWorkspace.monorepoScope;
+    return { result, staging };
+  };
+
+  const copyStagedProject = (
+    staging: StagingArea | undefined,
+    targetPath: string,
+  ): MergeResult | undefined => {
+    if (!staging) {
+      return undefined;
+    }
+    updateCreateProgress('Copying project files');
+    const merged = mergeIntoTarget(staging.projectPath, targetPath);
+    staging.remove();
+    pauseCreateProgress();
+    reportMergedProject(merged);
+    resumeCreateProgress();
+    return merged;
+  };
+
+  // Hooks setup adds its config to `vite.config.*`, so it must not edit a kept user file.
+  const canSetUpHooks = (merged: MergeResult | undefined) => {
+    const keptViteConfig = merged?.skipped.find((file) => VITE_CONFIG_FILE.test(file));
+    if (keptViteConfig) {
+      pauseCreateProgress();
+      promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptViteConfig} unchanged`);
+      resumeCreateProgress();
+      return false;
+    }
+    return true;
+  };
+
+  // A scaffold around existing files formats only the files that it added.
+  const formatProject = async (projectPath: string, merged: MergeResult | undefined) => {
+    if (merged && merged.written.length === 0) {
+      return;
+    }
+    updateCreateProgress('Formatting code');
+    await runViteFmt(projectPath, options.interactive, merged?.written, {
+      silent: compactOutput,
+    });
   };
 
   updateCreateProgress('Scaffolding project');
@@ -1021,77 +1053,90 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // #region Handle monorepo template
   if (templateInfo.command === BuiltinTemplate.monorepo || isBundledMonorepo) {
     updateCreateProgress('Creating monorepo');
+    pauseCreateProgress();
     const keepExisting = await checkScaffoldDir(targetDir);
-    const result = await scaffoldInto(targetDir, keepExisting, (dir) =>
+    resumeCreateProgress();
+    const { result, staging } = await scaffoldTarget(targetDir, keepExisting, (workspace, dir) =>
       isBundledMonorepo
-        ? executeBundledTemplate(workspaceInfo, {
+        ? executeBundledTemplate(workspace, {
             ...templateInfo,
             packageName,
             targetDir: dir,
           })
         : executeMonorepoTemplate(
-            workspaceInfo,
+            workspace,
             { ...templateInfo, packageName, targetDir: dir },
             { silent: compactOutput },
           ),
     );
-    const { projectDir } = result;
-    if (result.exitCode !== 0 || !projectDir) {
+    if (result.exitCode !== 0 || !result.projectDir) {
       failCreateProgress('Scaffolding failed');
       cancelAndExit(`Failed to create monorepo, exit code: ${result.exitCode}`, result.exitCode);
     }
+    const projectDir = staging ? targetDir : result.projectDir;
 
     // rewrite monorepo to add vite-plus dependencies
     const fullPath = path.join(workspaceInfo.rootDir, projectDir);
-    const scaffoldedWorkspace = await detectWorkspace(fullPath);
+    // A staged monorepo is set up in the staging area, then copied into fullPath.
+    const workPath = staging?.projectPath ?? fullPath;
+    const scaffoldedWorkspace = await detectWorkspace(workPath);
     workspaceInfo.isMonorepo = true;
     workspaceInfo.workspacePatterns = scaffoldedWorkspace.workspacePatterns;
     workspaceInfo.parentDirs = scaffoldedWorkspace.parentDirs;
     workspaceInfo.packages = scaffoldedWorkspace.packages;
-    // Establish the destination's intended Git root before hook preflight,
-    // matching the standalone path below.
-    if (shouldSetupGit) {
-      updateCreateProgress('Initializing git repository');
-      gitInitialized = await initGitRepository(fullPath);
-      if (gitInitialized) {
-        ensureDefaultGitignoreEntries(fullPath);
+    const setUpRepositoryAndGuidance = async () => {
+      // Establish the destination's intended Git root before hook preflight,
+      // matching the standalone path below.
+      if (shouldSetupGit) {
+        updateCreateProgress('Initializing git repository');
+        gitInitialized = await initGitRepository(fullPath);
+        if (gitInitialized) {
+          ensureDefaultGitignoreEntries(fullPath);
+        }
       }
+      updateCreateProgress('Writing agent instructions');
+      pauseCreateProgress();
+      await writeAgentInstructions({
+        projectRoot: fullPath,
+        targetPaths: selectedAgentTargetPaths,
+        interactive: options.interactive,
+        silent: compactOutput,
+      });
+      if (shouldWriteCopilotSetupWorkflow) {
+        await writeCopilotSetupWorkflow({ projectRoot: fullPath, silent: compactOutput });
+      }
+      resumeCreateProgress();
+      updateCreateProgress('Writing editor configs');
+      pauseCreateProgress();
+      await writeEditorConfigs({
+        projectRoot: fullPath,
+        editorId: selectedEditors,
+        interactive: options.interactive,
+        silent: compactOutput,
+        packageManager,
+      });
+      if (selectedEditors?.includes('vscode')) {
+        ensureGitignoreVsCodeEditorConfigs(fullPath);
+      }
+      resumeCreateProgress();
+    };
+    if (!staging) {
+      await setUpRepositoryAndGuidance();
     }
-    updateCreateProgress('Writing agent instructions');
-    pauseCreateProgress();
-    await writeAgentInstructions({
-      projectRoot: fullPath,
-      targetPaths: selectedAgentTargetPaths,
-      interactive: options.interactive,
-      silent: compactOutput,
-    });
-    if (shouldWriteCopilotSetupWorkflow) {
-      await writeCopilotSetupWorkflow({ projectRoot: fullPath, silent: compactOutput });
-    }
-    resumeCreateProgress();
-    updateCreateProgress('Writing editor configs');
-    pauseCreateProgress();
-    await writeEditorConfigs({
-      projectRoot: fullPath,
-      editorId: selectedEditors,
-      interactive: options.interactive,
-      silent: compactOutput,
-      packageManager,
-    });
-    if (selectedEditors?.includes('vscode')) {
-      ensureGitignoreVsCodeEditorConfigs(fullPath);
-    }
-    resumeCreateProgress();
-    workspaceInfo.rootDir = fullPath;
+    workspaceInfo.rootDir = workPath;
     updateCreateProgress('Integrating monorepo');
-    const skipStagedMigration = shouldSkipStagedMigrationForHooks(
-      fullPath,
-      shouldSetupHooks,
-      workspaceInfo.packageManager,
-      workspaceInfo.packages,
-    );
+    // Hooks are set up on the real target after the copy, which also migrates
+    // any lint-staged config of the template.
+    const skipStagedMigration =
+      staging !== undefined ||
+      shouldSkipStagedMigrationForHooks(
+        workPath,
+        shouldSetupHooks,
+        workspaceInfo.packageManager,
+        workspaceInfo.packages,
+      );
     rewriteMonorepo(workspaceInfo, skipStagedMigration, compactOutput);
-    setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
+    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
     if (bundled?.monorepo) {
       // Wire `create.defaultTemplate: '<scope>'` into the new workspace's
       // vite.config.ts so a bare `vp create` from inside it opens the
@@ -1099,9 +1144,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       // from `vp create @scope:<entry>` — for builtin `vite:monorepo`,
       // even a scoped package name doesn't imply the user wants that
       // scope as their template default.
-      injectCreateDefaultTemplate(fullPath, bundled.scope, compactOutput);
+      injectCreateDefaultTemplate(workPath, bundled.scope, compactOutput);
     }
-    if (shouldSetupHooks) {
+    const merged = copyStagedProject(staging, fullPath);
+    if (staging) {
+      workspaceInfo.rootDir = fullPath;
+      await setUpRepositoryAndGuidance();
+    }
+    if (shouldSetupHooks && canSetUpHooks(merged)) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, workspaceInfo.packages);
     }
     updateCreateProgress('Installing dependencies');
@@ -1112,13 +1162,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installOptions,
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
-    updateCreateProgress('Formatting code');
-    await runViteFmt(
-      fullPath,
-      options.interactive,
-      keptEntries.length > 0 ? fmtPathsKeepingExisting(fullPath, ['.']) : undefined,
-      { silent: compactOutput },
-    );
+    await formatProject(fullPath, merged);
     clearCreateProgress();
     showCreateSummary({
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
@@ -1136,18 +1180,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // #region Handle single project template
 
   let result: ExecutionWithProjectDir;
+  let staging: StagingArea | undefined;
   if (templateInfo.type === TemplateType.bundled) {
     pauseCreateProgress();
     const keepExisting = await checkScaffoldDir(targetDir);
     resumeCreateProgress();
     updateCreateProgress('Copying template files');
-    result = await scaffoldInto(targetDir, keepExisting, (dir) =>
-      executeBundledTemplate(workspaceInfo, {
+    ({ result, staging } = await scaffoldTarget(targetDir, keepExisting, (workspace, dir) =>
+      executeBundledTemplate(workspace, {
         ...templateInfo,
         packageName,
         targetDir: dir,
       }),
-    );
+    ));
   } else if (templateInfo.type === TemplateType.builtin) {
     // prompt for package name if not provided
     if (!targetDir) {
@@ -1170,9 +1215,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     if (isGenerator) {
       pauseCreateProgress();
     }
-    result = await scaffoldInto(targetDir, keepExisting, (dir) =>
+    ({ result, staging } = await scaffoldTarget(targetDir, keepExisting, (workspace, dir) =>
       executeBuiltinTemplate(
-        workspaceInfo,
+        workspace,
         {
           ...templateInfo,
           packageName,
@@ -1180,7 +1225,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         },
         { silent: compactOutput },
       ),
-    );
+    ));
     if (isGenerator) {
       resumeCreateProgress();
     }
@@ -1193,13 +1238,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     failCreateProgress('Scaffolding failed');
     process.exit(result.exitCode);
   }
-  const projectDir = result.projectDir;
+  const projectDir = staging ? targetDir : result.projectDir;
   if (!projectDir) {
     clearCreateProgress();
     process.exit(0);
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, projectDir);
+  // A staged project is set up in the staging area, then copied into fullPath.
+  const workPath = staging?.projectPath ?? fullPath;
   if (!isDirectScaffoldTemplate) {
     await resolveProjectSetup(fullPath);
   }
@@ -1242,37 +1289,42 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     resumeCreateProgress();
   }
 
-  const agentInstructionsRoot = isMonorepo ? workspaceInfo.rootDir : fullPath;
-  updateCreateProgress('Writing agent instructions');
-  pauseCreateProgress();
-  await writeAgentInstructions({
-    projectRoot: agentInstructionsRoot,
-    targetPaths: selectedAgentTargetPaths,
-    interactive: options.interactive,
-    silent: compactOutput,
-  });
-  if (shouldWriteCopilotSetupWorkflow) {
-    await writeCopilotSetupWorkflow({
-      projectRoot: getCopilotSetupRoot(agentInstructionsRoot, isMonorepo),
-      silent: compactOutput,
-    });
-  }
-  resumeCreateProgress();
-  if (shouldConfigureEditors) {
-    updateCreateProgress('Writing editor configs');
+  const writeProjectGuidance = async () => {
+    const agentInstructionsRoot = isMonorepo ? workspaceInfo.rootDir : fullPath;
+    updateCreateProgress('Writing agent instructions');
     pauseCreateProgress();
-    await writeEditorConfigs({
-      projectRoot: fullPath,
-      editorId: selectedEditors,
-      // Editor configs a `create-xxx` CLI generated are merged without asking per file.
-      interactive: options.interactive && isDirectScaffoldTemplate,
+    await writeAgentInstructions({
+      projectRoot: agentInstructionsRoot,
+      targetPaths: selectedAgentTargetPaths,
+      interactive: options.interactive,
       silent: compactOutput,
-      packageManager,
     });
-    if (selectedEditors?.includes('vscode')) {
-      ensureGitignoreVsCodeEditorConfigs(fullPath);
+    if (shouldWriteCopilotSetupWorkflow) {
+      await writeCopilotSetupWorkflow({
+        projectRoot: getCopilotSetupRoot(agentInstructionsRoot, isMonorepo),
+        silent: compactOutput,
+      });
     }
     resumeCreateProgress();
+    if (shouldConfigureEditors) {
+      updateCreateProgress('Writing editor configs');
+      pauseCreateProgress();
+      await writeEditorConfigs({
+        projectRoot: fullPath,
+        editorId: selectedEditors,
+        // Editor configs a `create-xxx` CLI generated are merged without asking per file.
+        interactive: options.interactive && isDirectScaffoldTemplate,
+        silent: compactOutput,
+        packageManager,
+      });
+      if (selectedEditors?.includes('vscode')) {
+        ensureGitignoreVsCodeEditorConfigs(fullPath);
+      }
+      resumeCreateProgress();
+    }
+  };
+  if (!staging) {
+    await writeProjectGuidance();
   }
 
   // create-vite's `vanilla-ts` tsconfig includes only `src`, which leaves the
@@ -1299,9 +1351,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // first install, so install-first would break CI's local-tarball resolve.
   const shouldMigrateLintFmtTools =
     !isVitePlusTemplate &&
-    (detectEslintProject(fullPath).hasDependency ||
-      detectPrettierProject(fullPath).hasDependency ||
-      detectTsupProject(fullPath).hasDependency);
+    (detectEslintProject(workPath).hasDependency ||
+      detectPrettierProject(workPath).hasDependency ||
+      detectTsupProject(workPath).hasDependency);
+  // Their migration needs an install first, which a staging area does not get.
+  if (staging && shouldMigrateLintFmtTools) {
+    failCreateProgress('Scaffolding failed');
+    cancelAndExit(
+      'Scaffolding around existing files does not support templates that ship ESLint, Prettier, or tsup',
+      1,
+    );
+  }
 
   let installSummary: CommandRunSummary | undefined;
 
@@ -1481,47 +1541,54 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const fmtPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
-    await runViteFmt(
-      workspaceInfo.rootDir,
-      options.interactive,
-      fmtPathsKeepingExisting(workspaceInfo.rootDir, fmtPaths),
-      { silent: compactOutput },
-    );
+    await runViteFmt(workspaceInfo.rootDir, options.interactive, fmtPaths, {
+      silent: compactOutput,
+    });
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {
+    const setUpRepository = async () => {
+      if (shouldSetupGit) {
+        updateCreateProgress('Initializing git repository');
+        gitInitialized = await initGitRepository(fullPath);
+        if (gitInitialized) {
+          ensureDefaultGitignoreEntries(fullPath);
+        }
+      }
+    };
     // Establish the destination's intended Git root before hook preflight.
     // Otherwise a project scaffolded inside another repository is mistaken
     // for a subdirectory project and its staged workflow is left half-set-up.
-    if (shouldSetupGit) {
-      updateCreateProgress('Initializing git repository');
-      gitInitialized = await initGitRepository(fullPath);
-      if (gitInitialized) {
-        ensureDefaultGitignoreEntries(fullPath);
-      }
+    if (!staging) {
+      await setUpRepository();
     }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(fullPath);
     }
     updateCreateProgress('Applying Vite+ project setup');
     if (!isVitePlusTemplate) {
-      const skipStagedMigration = shouldSkipStagedMigrationForHooks(
-        fullPath,
-        shouldSetupHooks,
-        workspaceInfo.packageManager,
-      );
-      rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
+      // Hooks are set up on the real target after the copy, which also
+      // migrates any lint-staged config of the template.
+      const skipStagedMigration =
+        staging !== undefined ||
+        shouldSkipStagedMigrationForHooks(workPath, shouldSetupHooks, workspaceInfo.packageManager);
+      rewriteStandaloneProject(workPath, workspaceInfo, skipStagedMigration, compactOutput);
       if (isApplicationTemplate) {
-        widenTsconfigInclude(fullPath);
+        widenTsconfigInclude(workPath);
       }
     }
-    setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
-    for (const framework of detectFramework(fullPath)) {
-      if (!hasFrameworkShim(fullPath, framework)) {
-        addFrameworkShim(fullPath, framework);
+    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    for (const framework of detectFramework(workPath)) {
+      if (!hasFrameworkShim(workPath, framework)) {
+        addFrameworkShim(workPath, framework);
       }
     }
-    if (shouldSetupHooks) {
+    const merged = copyStagedProject(staging, fullPath);
+    if (staging) {
+      await setUpRepository();
+      await writeProjectGuidance();
+    }
+    if (shouldSetupHooks && canSetUpHooks(merged)) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo);
     }
     updateCreateProgress('Installing dependencies');
@@ -1532,13 +1599,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installOptions,
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
-    updateCreateProgress('Formatting code');
-    await runViteFmt(
-      fullPath,
-      options.interactive,
-      keptEntries.length > 0 ? fmtPathsKeepingExisting(fullPath, ['.']) : undefined,
-      { silent: compactOutput },
-    );
+    await formatProject(fullPath, merged);
   }
 
   clearCreateProgress();
@@ -1552,6 +1613,25 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     projectDir,
   });
   // #endregion
+}
+
+const VITE_CONFIG_FILE = /^vite\.config\.[cm]?[jt]s$/;
+const MAX_LISTED_PATHS = 10;
+
+function reportMergedProject(merged: MergeResult) {
+  if (merged.skipped.length > 0) {
+    const listed = merged.skipped.slice(0, MAX_LISTED_PATHS).join(', ');
+    const more =
+      merged.skipped.length > MAX_LISTED_PATHS
+        ? `, and ${merged.skipped.length - MAX_LISTED_PATHS} more`
+        : '';
+    promptLog.info(`Kept existing files instead of the template versions: ${listed}${more}`);
+  }
+  for (const { path: gitignorePath, patterns } of merged.gitignorePatterns) {
+    promptLog.info(
+      `Added ${patterns.length} template ${patterns.length === 1 ? 'pattern' : 'patterns'} to ${gitignorePath}`,
+    );
+  }
 }
 
 async function showAvailableTemplates() {

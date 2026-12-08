@@ -89,7 +89,7 @@ If no suitable template is available through `vp create`, use your framework or 
 ## Options
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option.
-- `--force` scaffolds into a target directory that is not empty and keeps the files already there. Template files that would replace an existing file are skipped and listed. The existing files are not reformatted. A directory that already has a `package.json` is refused. Only built-in templates and bundled `@org` templates support this option.
+- `--keep-existing` scaffolds into a directory that already has files without replacing any of them. See [Existing directories](#existing-directories).
 - `--agent <name>` creates agent instructions files during scaffolding
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files
@@ -119,6 +119,23 @@ For security, pnpm, bun, yarn (Berry), and npm (v12+) do not run a dependency's 
 - `--approve-builds`: approves and builds them automatically, so non-interactive runs (CI) can produce a ready-to-use project.
 
 Approval is recorded the way each package manager expects: pnpm's `allowBuilds`, bun's `trustedDependencies`, npm's `allowScripts`, or yarn's `dependenciesMeta.<pkg>.built` (in the workspace root manifest). Transitive build scripts you did not choose (e.g. `esbuild` pulled in by Vite) are left at the package manager's defaults and are not surfaced. npm 11 and older run build scripts during install, so there is nothing to approve there.
+
+### Existing directories
+
+`vp create` refuses a target directory that holds anything besides `.git`. For built-in and bundled `@org` templates outside an existing monorepo, operating system files such as `.DS_Store`, `Thumbs.db`, and `desktop.ini` do not count. To add a Vite+ project to an existing repository, for example a Python project that needs a frontend build, pass `--keep-existing` or choose **Keep existing files and continue** in the prompt:
+
+```bash
+vp create vite:application --directory . --keep-existing
+```
+
+`vp create` generates and sets up the template in a temporary directory, then copies the result into the target:
+
+- Existing files stay unchanged. When the template has a file at the same path, `vp create` keeps your file and lists the template file that it skipped.
+- `.gitignore` is the exception: `vp create` appends the template patterns that your `.gitignore` does not have yet.
+- `vp fmt` runs only on the files that `vp create` added.
+- Inside an existing Git repository, `vp create` does not initialize a new repository. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`.
+
+A directory that already has a `package.json`, a lockfile, or `pnpm-workspace.yaml` is an existing JavaScript project: run [`vp migrate`](/guide/migrate) there instead. `--keep-existing` supports the built-in templates and bundled `@org` templates outside an existing monorepo, except templates that ship ESLint, Prettier, or tsup.
 
 ## Template Options
 
