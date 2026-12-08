@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { test } from '../resolve-test.ts';
-import { resolve, resolveBundled } from '../utils/constants.ts';
+import { resolveBundled } from '../utils/constants.ts';
 
 describe('resolve-test', () => {
   it('resolves a vitest binary that exists', async () => {
@@ -64,10 +65,9 @@ describe('resolve-test', () => {
       expect(existsSync(binPath)).toBe(true);
     });
 
-    it('contrasts with CWD-first resolve(), which would pick the project copy', () => {
-      // The fixture genuinely shadows: the old CWD-first helper finds the fake…
-      expect(resolve('vitest/package.json').startsWith(projectDir)).toBe(true);
-      // …while the bundle-first helper does not.
+    it('prefers the CLI dependency even when the project can resolve its own copy', () => {
+      const projectRequire = createRequire(join(projectDir, 'package.json'));
+      expect(projectRequire.resolve('vitest/package.json').startsWith(projectDir)).toBe(true);
       expect(resolveBundled('vitest/package.json').startsWith(projectDir)).toBe(false);
     });
   });

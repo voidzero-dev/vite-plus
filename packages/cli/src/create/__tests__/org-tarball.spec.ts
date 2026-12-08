@@ -107,17 +107,56 @@ function manifestFor(version: string): OrgManifest {
   };
 }
 
+function gitlabProjectManifest(id: number, integrity?: string): OrgManifest {
+  return {
+    ...manifestFor('1.0.0'),
+    tarballUrl: `https://gitlab.example.com/api/v4/projects/${id}/packages/npm/@your-org/create/-/create-1.0.0.tgz`,
+    integrity,
+  };
+}
+
 describe('resolveExtractionDir', () => {
   const cacheRoot = path.resolve(os.tmpdir(), 'vp-cache-root');
 
   it.each(['1.0.0', '0.0.0', '1.2.3', '2.0.0-beta.1', '10.20.30+build.5'])(
     'places version %s beneath the cache root',
     (version) => {
-      expect(resolveExtractionDir(cacheRoot, manifestFor(version))).toBe(
+      const dir = resolveExtractionDir(cacheRoot, manifestFor(version));
+      expect(path.dirname(dir)).toBe(
         path.join(cacheRoot, 'registry.npmjs.org', '@your-org', 'create', version),
+      );
+      expect(path.basename(dir)).toMatch(/^[0-9a-f]{64}$/);
+    },
+  );
+
+  it.each([undefined, ''])(
+    'separates registries by tarball URL when integrity is %j',
+    (integrity) => {
+      expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, integrity))).not.toBe(
+        resolveExtractionDir(cacheRoot, gitlabProjectManifest(2, integrity)),
       );
     },
   );
+
+  it('separates a republished archive', () => {
+    expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-first'))).not.toBe(
+      resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-second')),
+    );
+  });
+
+  it('shares the extraction for the same integrity across paths', () => {
+    expect(resolveExtractionDir(cacheRoot, gitlabProjectManifest(1, 'sha512-same'))).toBe(
+      resolveExtractionDir(cacheRoot, gitlabProjectManifest(2, 'sha512-same')),
+    );
+  });
+
+  it('does not store the tarball URL in the cache path', () => {
+    const manifest = {
+      ...manifestFor('1.0.0'),
+      tarballUrl: 'https://registry.example.com/secret-token/@your-org/create/-/create-1.0.0.tgz',
+    };
+    expect(resolveExtractionDir(cacheRoot, manifest)).not.toContain('secret-token');
+  });
 
   // Three `..` segments reach the cache root; four escape it.
   it.each(['../../..', '../../../../outside', '../../../../../../outside-write', '/absolute'])(
@@ -282,6 +321,27 @@ describe('archive resource limits', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the archive-keyed cache apart from the layout older CLIs use', async () => {
+    const archive = await createTarGzip([
+      { name: 'package/package.json', data: '{"name":"@your-org/create"}' },
+    ]);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(archive)));
+    const cache = mockCacheDir();
+    const legacyDir = path.join(
+      cache,
+      'create-org',
+      'registry.npmjs.org',
+      '@your-org',
+      'create',
+      '1.0.0',
+    );
+
+    const dest = await ensureOrgPackageExtracted(manifestFor('1.0.0'));
+
+    expect(dest.startsWith(path.join(cache, 'create-org', 'v2') + path.sep)).toBe(true);
+    expect(fs.existsSync(legacyDir)).toBe(false);
+  });
+
   it.each(['manifest', 'extraction'])('rejects a compressed bomb during %s', async (operation) => {
     const archive = await createTarGzip([
       { name: 'package/package.json', data: '{"name":"@your-org/create"}' },
@@ -298,7 +358,9 @@ describe('archive resource limits', () => {
         : ensureOrgPackageExtracted(manifest),
     ).rejects.toThrow(/decompressed.*limit/);
 
-    const parent = path.dirname(resolveExtractionDir(path.join(cache, 'create-org'), manifest));
+    const parent = path.dirname(
+      resolveExtractionDir(path.join(cache, 'create-org', 'v2'), manifest),
+    );
     const remaining = fs.existsSync(parent) ? fs.readdirSync(parent) : undefined;
     expect(remaining).toEqual(operation === 'extraction' ? [] : undefined);
   });
