@@ -206,43 +206,61 @@ describe('workspaceDependencySpec', () => {
   });
 
   it.each([
-    [PackageManager.pnpm, '10.18.0', 'workspace:*'],
-    [PackageManager.bun, '1.3.11', 'workspace:*'],
-    [PackageManager.yarn, '4.19.0', 'workspace:*'],
-    [PackageManager.npm, '11.19.1', '*'],
-    [PackageManager.yarn, '1.22.22', '*'],
-    [PackageManager.yarn, 'latest', '*'],
-  ])('uses the spec %s %s understands', (packageManager, version, expected) => {
-    expect(workspaceDependencySpec(packageManager, version, tmpDir)).toBe(expected);
-  });
+    [PackageManager.pnpm, '10.18.0', '1.0.0', 'workspace:*'],
+    [PackageManager.bun, '1.3.11', '1.0.0', 'workspace:*'],
+    [PackageManager.yarn, '4.19.0', '2.0.0-beta.1', 'workspace:*'],
+    [PackageManager.npm, '11.19.1', '1.0.0', '*'],
+    [PackageManager.npm, '11.19.1', '2.0.0-beta.1', '*'],
+    [PackageManager.yarn, '1.22.22', '1.0.0', '*'],
+    [PackageManager.yarn, '1.22.22', undefined, '*'],
+    [PackageManager.yarn, '1.22.22', '2.0.0-beta.1', '2.0.0-beta.1'],
+    [PackageManager.yarn, 'latest', '1.0.0', '*'],
+  ])(
+    'uses the spec %s %s understands for a %s package',
+    (packageManager, version, packageVersion, expected) => {
+      expect(workspaceDependencySpec(packageManager, version, tmpDir, packageVersion)).toBe(
+        expected,
+      );
+    },
+  );
 
   it.each([
     ['.yarnrc.yml', 'yarnPath: .yarn/releases/yarn-4.12.0.cjs\n'],
     ['.yarnrc', 'yarn-path ".yarn/releases/yarn-1.22.21.cjs"\n'],
   ])('keeps workspace:* when %s can delegate Yarn 1', (file, content) => {
     fs.writeFileSync(path.join(tmpDir, file), content);
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
+      'workspace:*',
+    );
   });
 
   it('finds a delegating Yarn setting in a parent directory or the home directory', () => {
     const rootDir = path.join(tmpDir, 'repo');
     fs.mkdirSync(rootDir);
     fs.writeFileSync(path.join(tmpDir, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir)).toBe('workspace:*');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir, '1.0.0')).toBe(
+      'workspace:*',
+    );
 
     fs.rmSync(path.join(tmpDir, '.yarnrc.yml'));
     fs.writeFileSync(path.join(home, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir)).toBe('workspace:*');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir, '1.0.0')).toBe(
+      'workspace:*',
+    );
   });
 
   it('honors YARN_YARN_PATH and YARN_RC_FILENAME', () => {
     vi.stubEnv('YARN_YARN_PATH', 'yarn.cjs');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
+      'workspace:*',
+    );
 
     vi.stubEnv('YARN_YARN_PATH', undefined);
     vi.stubEnv('YARN_RC_FILENAME', '.custom.yml');
     fs.writeFileSync(path.join(tmpDir, '.custom.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
+      'workspace:*',
+    );
   });
 });
 
@@ -284,6 +302,25 @@ describe('updatePackageJsonWithDeps', () => {
     );
     const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
     expect(pkg.dependencies).toEqual({ shared: '*' });
+  });
+
+  it('writes the exact version of a prerelease package for Yarn Classic', () => {
+    writeJson(path.join(tmpDir, 'apps/app/package.json'), { name: 'app' });
+    updatePackageJsonWithDeps(
+      makeWorkspaceInfo(tmpDir, {
+        packageManager: PackageManager.yarn,
+        packageManagerVersion: '1.22.22',
+        packages: [
+          { name: 'shared', path: 'packages/shared', version: '2.0.0-beta.1' },
+          { name: 'ui', path: 'packages/ui', version: '1.0.0' },
+        ],
+      }),
+      'apps/app',
+      ['shared', 'ui'],
+      DependencyType.dependencies,
+    );
+    const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
+    expect(pkg.dependencies).toEqual({ shared: '2.0.0-beta.1', ui: '*' });
   });
 });
 

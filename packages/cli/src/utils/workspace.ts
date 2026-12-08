@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { minimatch } from 'minimatch';
 import { globSync } from 'tinyglobby';
+import { isPrerelease } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
@@ -210,6 +211,7 @@ export function workspaceDependencySpec(
   packageManager: PackageManager,
   packageManagerVersion: string,
   rootDir: string,
+  packageVersion: string | undefined,
 ): string {
   if (packageManager === PackageManager.npm) {
     return '*';
@@ -217,30 +219,37 @@ export function workspaceDependencySpec(
   if (packageManager === PackageManager.yarn) {
     // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
     const berry = versionAtLeast(packageManagerVersion, '2.0.0', []) || yarnMayDelegate(rootDir);
-    return berry ? 'workspace:*' : '*';
+    if (berry) {
+      return 'workspace:*';
+    }
+    // Yarn Classic's `*` excludes prereleases and would resolve a same-named registry package.
+    return packageVersion && isPrerelease(packageVersion) ? packageVersion : '*';
   }
   return 'workspace:*';
 }
 
 // Update package.json with workspace dependencies
 export function updatePackageJsonWithDeps(
-  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
+  workspaceInfo: Pick<
+    WorkspaceInfo,
+    'rootDir' | 'packageManager' | 'packageManagerVersion' | 'packages'
+  >,
   projectDir: string,
   dependencies: Array<string>,
   dependencyType: DependencyType,
 ) {
   const packageJsonPath = path.join(workspaceInfo.rootDir, projectDir, 'package.json');
-  const spec = workspaceDependencySpec(
-    workspaceInfo.packageManager,
-    workspaceInfo.packageManagerVersion,
-    workspaceInfo.rootDir,
-  );
   editJsonFile<{ [key in DependencyType]?: Record<string, string> }>(packageJsonPath, (pkg) => {
     if (!pkg[dependencyType]) {
       pkg[dependencyType] = {};
     }
     for (const dep of dependencies) {
-      pkg[dependencyType][dep] = spec;
+      pkg[dependencyType][dep] = workspaceDependencySpec(
+        workspaceInfo.packageManager,
+        workspaceInfo.packageManagerVersion,
+        workspaceInfo.rootDir,
+        workspaceInfo.packages.find((workspacePackage) => workspacePackage.name === dep)?.version,
+      );
     }
     return pkg;
   });
