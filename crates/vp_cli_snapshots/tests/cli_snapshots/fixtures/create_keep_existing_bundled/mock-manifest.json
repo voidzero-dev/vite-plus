@@ -1,0 +1,38 @@
+{
+  "@your-org/create": {
+    "name": "@your-org/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "version": "1.0.0",
+        "dist": {
+          "tarball": "{REGISTRY}/@your-org/create/-/create-1.0.0.tgz",
+          "integrity": "sha512-059/EtXoUmMn3re5owNRiUROR/fAOzH7GD63SBGrcpXEb8Ckj8FCpCcVMDoj7AsZtCjbSxDxLJifzJEWH8giuw=="
+        },
+        "createConfig": {
+          "templates": [
+            {
+              "name": "workspace",
+              "description": "Bundled monorepo workspace",
+              "template": "./templates/workspace",
+              "monorepo": true
+            },
+            {
+              "name": "prettier-workspace",
+              "description": "Bundled monorepo workspace with a Prettier package",
+              "template": "./templates/prettier-workspace",
+              "monorepo": true
+            },
+            {
+              "name": "app",
+              "description": "Bundled application with a prepare script",
+              "template": "./templates/app"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

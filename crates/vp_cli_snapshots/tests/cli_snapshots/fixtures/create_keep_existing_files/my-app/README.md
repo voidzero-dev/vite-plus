@@ -1,0 +1,3 @@
+#   Mine
+
+*  kept as written

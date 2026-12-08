@@ -330,6 +330,43 @@ function appendGitignoreLines(
   fs.appendFileSync(gitignorePath, `${prefix}${lines.join('\n')}\n`);
 }
 
+/**
+ * Append the patterns of a template `.gitignore` that `gitignorePath` does not
+ * have yet, under a comment that names their origin. Patterns that `include`
+ * rejects are left out.
+ *
+ * Returns the appended patterns.
+ */
+export function appendMissingGitignorePatterns(
+  gitignorePath: string,
+  templateContent: string,
+  include: (pattern: string) => boolean = () => true,
+): Array<string> {
+  const content = fs.readFileSync(gitignorePath, 'utf8');
+  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const hasNodeModules = hasNodeModulesGitignoreLine(content);
+  const missing = new Set<string>();
+  for (const rawLine of templateContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || missing.has(line) || !include(line)) {
+      continue;
+    }
+    const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
+    if (!present) {
+      missing.add(line);
+    }
+  }
+  if (missing.size > 0) {
+    const separator = content.trim() === '' ? [] : [''];
+    appendGitignoreLines(gitignorePath, content, [
+      ...separator,
+      '# Added by vp create',
+      ...missing,
+    ]);
+  }
+  return [...missing];
+}
+
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';
 const VSCODE_EXTENSIONS_PATH = '.vscode/extensions.json';
 const VSCODE_CONFIG_UNIGNORE_BLOCK = [
@@ -340,8 +377,16 @@ const VSCODE_CONFIG_UNIGNORE_BLOCK = [
 
 /**
  * Make generated VS Code workspace config trackable when `vp create` writes VS Code config.
+ *
+ * After a scaffold around existing files, `createdPaths` lists the paths that
+ * the copy created. An existing `.vscode` directory belongs to the user: Git
+ * may enter it, but only the config files in `createdPaths` become trackable,
+ * and its other contents stay ignored.
  */
-export function ensureGitignoreVsCodeEditorConfigs(projectDir: string): void {
+export function ensureGitignoreVsCodeEditorConfigs(
+  projectDir: string,
+  createdPaths?: ReadonlyArray<string>,
+): void {
   if (!fs.existsSync(path.join(projectDir, VSCODE_SETTINGS_PATH))) {
     return;
   }
@@ -354,14 +399,31 @@ export function ensureGitignoreVsCodeEditorConfigs(projectDir: string): void {
     return;
   }
 
-  appendGitignoreVsCodeEditorConfigsBlock(gitignorePath, content);
-}
-
-function appendGitignoreVsCodeEditorConfigsBlock(gitignorePath: string, content: string): void {
-  if (content.trimEnd().endsWith(VSCODE_CONFIG_UNIGNORE_BLOCK.join('\n'))) {
+  if (createdPaths === undefined || createdPaths.includes('.vscode')) {
+    appendGitignoreBlock(gitignorePath, content, VSCODE_CONFIG_UNIGNORE_BLOCK);
     return;
   }
-  appendGitignoreLines(gitignorePath, content, VSCODE_CONFIG_UNIGNORE_BLOCK);
+  const createdFiles = [VSCODE_SETTINGS_PATH, VSCODE_EXTENSIONS_PATH].filter((file) =>
+    createdPaths.includes(file),
+  );
+  if (createdFiles.length > 0) {
+    appendGitignoreBlock(gitignorePath, content, [
+      '!.vscode/',
+      '.vscode/*',
+      ...createdFiles.map((file) => `!${file}`),
+    ]);
+  }
+}
+
+function appendGitignoreBlock(
+  gitignorePath: string,
+  content: string,
+  block: ReadonlyArray<string>,
+): void {
+  if (content.trimEnd().endsWith(block.join('\n'))) {
+    return;
+  }
+  appendGitignoreLines(gitignorePath, content, block);
 }
 
 export function formatDisplayTargetDir(targetDir: string) {

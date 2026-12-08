@@ -6,6 +6,7 @@ import validateNpmPackageName from 'validate-npm-package-name';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  appendMissingGitignorePatterns,
   deriveDefaultPackageName,
   detectLauncherPackageManager,
   ensureDefaultGitignoreEntries,
@@ -360,6 +361,32 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
     ensureGitignoreVsCodeEditorConfigs(projectDir);
     expect(gitignore()).toBe(afterFirstRun);
   });
+
+  describe('after a copy around existing files', () => {
+    it('unignores a `.vscode` directory that the copy created', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/*\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode', 'package.json']);
+      expect(gitignore()).toBe(`.vscode/*\n${vscodeUnignoreBlock}`);
+    });
+
+    it('leaves the ignore rules of existing VS Code settings unchanged', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['package.json']);
+      expect(gitignore()).toBe('.vscode/\n');
+    });
+
+    it('unignores only the config files that the copy created', () => {
+      writeVsCodeSettings();
+      writeGitignore('.vscode/\n');
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
+      const expected = '.vscode/\n!.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
+      expect(gitignore()).toBe(expected);
+      ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
+      expect(gitignore()).toBe(expected);
+    });
+  });
 });
 
 describe('renameFiles', () => {
@@ -411,5 +438,61 @@ describe('renameFiles', () => {
     write('_foo', 'bar\n');
     renameFiles(projectDir);
     expect(read('_foo')).toBe('bar\n');
+  });
+});
+
+describe('appendMissingGitignorePatterns', () => {
+  let projectDir: string;
+  let gitignorePath: string;
+
+  beforeEach(() => {
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-gitignore-'));
+    gitignorePath = path.join(projectDir, '.gitignore');
+  });
+
+  afterEach(() => {
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('appends only the template patterns that are missing', () => {
+    fs.writeFileSync(gitignorePath, '__pycache__/\n*.log\n');
+
+    const added = appendMissingGitignorePatterns(
+      gitignorePath,
+      '# Logs\n*.log\n\nnode_modules\ndist\n*.log\n',
+    );
+
+    expect(added).toEqual(['node_modules', 'dist']);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      '__pycache__/\n*.log\n\n# Added by vp create\nnode_modules\ndist\n',
+    );
+  });
+
+  it('is idempotent', () => {
+    fs.writeFileSync(gitignorePath, '*.pyc\n');
+    appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n');
+    const content = fs.readFileSync(gitignorePath, 'utf8');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n')).toEqual([]);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(content);
+  });
+
+  it('treats node_modules with a trailing slash as present', () => {
+    fs.writeFileSync(gitignorePath, 'node_modules/\r\n.env');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\n.env\ndist\n')).toEqual([
+      'dist',
+    ]);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      'node_modules/\r\n.env\n\n# Added by vp create\ndist\n',
+    );
+  });
+
+  it('adds no blank separator to an empty file', () => {
+    fs.writeFileSync(gitignorePath, '');
+
+    appendMissingGitignorePatterns(gitignorePath, 'dist\n');
+
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
   });
 });
