@@ -409,13 +409,41 @@ mod tests {
         .await;
     }
 
+    /// Create a temporary directory holding a fake `node` that prints `v24.0.0`,
+    /// making the version detection independent of a system Node.js on PATH.
+    ///
+    /// Returns `None` on Windows: a spawned `Command::new("node")` resolves only
+    /// a real `node.exe` there, which a test cannot fabricate, so the inherited
+    /// PATH must provide a system Node.js on that platform.
+    #[cfg(unix)]
+    fn create_fake_node_dir() -> Option<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let node = temp.path().join("node");
+        std::fs::write(&node, "#!/bin/sh\necho v24.0.0\n").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(temp)
+    }
+
+    #[cfg(windows)]
+    fn create_fake_node_dir() -> Option<tempfile::TempDir> {
+        None
+    }
+
     // The spawned `node` inherits this process's environment, so hold
-    // temp_env's lock with PATH/VP_HOME re-pinned to their current values:
-    // no concurrent with_vars scope can swap them mid-test and make a vp shim
-    // on PATH resolve incorrectly.
+    // temp_env's lock with PATH/VP_HOME pinned to known values: no concurrent
+    // with_vars scope can swap them mid-test and make a vp shim on PATH
+    // resolve incorrectly.
     #[test]
     fn detect_system_node_version_returns_version() {
-        let path = std::env::var_os("PATH");
+        // Without a real system `node`, the Vite+ shim on PATH would exit 1
+        // under VP_BYPASS and no version would be detected.
+        let fake_bin = create_fake_node_dir();
+        let path = match fake_bin.as_ref() {
+            Some(temp) => Some(std::env::join_paths([temp.path()]).unwrap()),
+            None => std::env::var_os("PATH"),
+        };
         let vp_home = std::env::var_os(vp_shared::env_vars::VP_HOME);
         temp_env::with_vars(
             [("PATH", path.as_deref()), (vp_shared::env_vars::VP_HOME, vp_home.as_deref())],
@@ -425,6 +453,8 @@ mod tests {
                 let version = version.unwrap();
                 assert!(!version.starts_with('v'), "version should not have v prefix");
                 assert!(version.contains('.'), "expected semver-like version, got: {version}");
+                #[cfg(unix)]
+                assert_eq!(version, "24.0.0");
             },
         );
     }
