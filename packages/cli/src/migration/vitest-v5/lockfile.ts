@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ParseError } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { normalize, normalizeRange, satisfies } from 'verkit';
-import { parseDocument } from 'yaml';
+import { parseAllDocuments, parseDocument } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
 import type { YamlMapping } from '../../utils/yaml-value.ts';
@@ -62,6 +62,35 @@ function parseYarnLockfile(text: string) {
     }
   }
   return { modern: false as const, entries };
+}
+
+/** Deep-merge parsed pnpm lockfile documents. pnpm 12 writes its own
+ * packageManagerDependencies importer into a first document while the project
+ * importers, packages, and snapshots stay in the remaining documents. */
+function mergeIntoPnpmDocument(target: YamlMapping, value: YamlMapping): YamlMapping {
+  for (const [key, entry] of Object.entries(value)) {
+    target[key] =
+      Object.hasOwn(target, key) && isYamlMapping(target[key]) && isYamlMapping(entry)
+        ? mergeIntoPnpmDocument(target[key], entry)
+        : entry;
+  }
+  return target;
+}
+
+/** Read every pnpm lockfile document and merge them into one mapping. A parse
+ * error in any document leaves the lockfile unusable, exactly like a malformed
+ * single-document lockfile. */
+export function parsePnpmLockfile(source: string): YamlMapping | undefined {
+  const documents = parseAllDocuments(source);
+  if (documents.some((document) => document.errors.length)) {
+    return undefined;
+  }
+  let merged: YamlMapping | undefined;
+  for (const document of documents) {
+    const value: unknown = document.toJS();
+    merged = merged && isYamlMapping(value) ? mergeIntoPnpmDocument(merged, value) : record(value);
+  }
+  return merged;
 }
 
 function declaredVitest(pkg: unknown): string | undefined {

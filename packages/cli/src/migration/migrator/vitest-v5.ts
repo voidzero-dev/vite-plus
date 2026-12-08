@@ -37,7 +37,11 @@ import {
 } from '../vitest-v5/config.ts';
 import { vitestV5Documentation } from '../vitest-v5/documentation.ts';
 import type { LockfileReader } from '../vitest-v5/lockfile.ts';
-import { createLockfileReader, lockedVitestVersion } from '../vitest-v5/lockfile.ts';
+import {
+  createLockfileReader,
+  lockedVitestVersion,
+  parsePnpmLockfile,
+} from '../vitest-v5/lockfile.ts';
 import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
 import { findVitestV5ConfigEntries, resolveVitestV5TestModes } from '../vitest-v5/scopes.ts';
 import { hasVitestV5SourceUsage, migrateVitestV5Source } from '../vitest-v5/source.ts';
@@ -198,10 +202,8 @@ function lockedSourceVersion(
       : undefined;
   }
   try {
-    const lock = readLockfile.manifest(path.join(root, 'pnpm-lock.yaml'), (source) => {
-      const document = parseDocument(source);
-      return document.errors.length ? undefined : record(document.toJS());
-    });
+    // pnpm 12 splits the lockfile into multiple YAML documents: parse them all.
+    const lock = readLockfile.manifest(path.join(root, 'pnpm-lock.yaml'), parsePnpmLockfile);
     const importer = record(
       record(lock?.importers)?.[path.relative(root, directory).replaceAll('\\', '/') || '.'],
     );
