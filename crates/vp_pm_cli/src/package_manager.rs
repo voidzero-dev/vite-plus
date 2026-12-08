@@ -5287,6 +5287,7 @@ mod tests {
                 "package_manager::tests::install_waits_for_the_version_lock_without_blocking_the_runtime",
             ])
             .env(LOCK_WAIT_CHILD, "1")
+            .env_remove(env_vars::VP_ENV_FORBIDDEN)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
