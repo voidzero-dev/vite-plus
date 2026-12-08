@@ -42,6 +42,10 @@
     "./pack/client": {
       "types": "./dist/tsdown/client.d.ts"
     },
+    "./pack/internal": {
+      "default": "./dist/tsdown/internal.js",
+      "types": "./dist/tsdown/internal-types.d.ts"
+    },
     "./package.json": "./package.json",
     "./rolldown": {
       "default": "./dist/rolldown/index.mjs",

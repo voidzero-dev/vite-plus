@@ -83,7 +83,7 @@ This is the most complex step, using the upstream `vite-rolldown.config` with mo
 
 **Process**:
 
-1. Bundle `tsdown/dist/run.mjs` and `tsdown/dist/index.mjs` using Rolldown
+1. Bundle `tsdown/dist/run.mjs`, `tsdown/dist/index.mjs`, and `tsdown/dist/internal.mjs` using Rolldown
 2. Detect third-party CJS modules using `find-create-require.ts`
 3. Bundle detected CJS dependencies using `build-cjs-deps.ts`
 4. Bundle type declarations using `rolldown-plugin-dts`
@@ -269,7 +269,8 @@ dist/
 | `./client`                      | types: `./dist/vite/client.d.ts`         | Client ambient types    |
 | `./dist/client/*`               | `./dist/vite/client/*`                   | Client runtime files    |
 | `./internal`                    | `./dist/vite/node/internal.js`           | Internal Vite APIs      |
-| `./lib`                         | `./dist/tsdown/index.js`                 | Tsdown library          |
+| `./pack`                        | `./dist/tsdown/index.js`                 | Tsdown library          |
+| `./pack/internal`               | `./dist/tsdown/internal.js`              | Internal tsdown APIs    |
 | `./module-runner`               | `./dist/vite/node/module-runner.js`      | Vite module runner      |
 | `./rolldown`                    | `./dist/rolldown/index.mjs`              | Rolldown main entry     |
 | `./rolldown/config`             | `./dist/rolldown/config.mjs`             | Rolldown config helpers |
