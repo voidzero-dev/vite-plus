@@ -62,6 +62,10 @@ export default defineConfig({
 Cached `package.json` scripts use the default cache settings. They receive only the [default untracked environment variables](#cache-untrackedenv), because scripts cannot set `cache.env` or `cache.untrackedEnv`. To pass other variables, move the command from `package.json` to a [task](#run-tasks) with an explicit `command`.
 
 ::: warning
+Do not cache `package.json` scripts that have side effects, such as `publish` or `deploy`. On a cache hit, Vite Task skips the command and replays its terminal output. Run these scripts with `vp run --no-cache <script>`, or define them as tasks with [`cache: false`](#cache).
+:::
+
+::: warning
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
 :::
 

@@ -95,12 +95,12 @@ Vite Task's cache is content-based. If two tasks run the same command with the s
 {
   "scripts": {
     "check": "vp lint && vp build",
-    "release": "vp lint && deploy-script"
+    "ci": "vp lint && vp test"
   }
 }
 ```
 
-With caching enabled, for example through `--cache` or [`run.cache.scripts: true`](/config/run#run-cache), running `check` first means the `vp lint` step in `release` is an instant cache hit, since both run the same command against the same files.
+With caching enabled, for example through `--cache` or [`run.cache.scripts: true`](/config/run#run-cache), running `check` first means the `vp lint` step in `ci` is an instant cache hit, since both run the same command against the same files.
 
 ## Caching Across CI Runs
 
