@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import spawn from 'cross-spawn';
+import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import { parseConfigArgs, parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
@@ -12,7 +13,8 @@ import {
   hookScript,
   SUPPORTED_GIT_HOOK_NAMES,
 } from '../../config/hooks.ts';
-import type { PackageManager, WorkspacePackage } from '../../types/index.ts';
+import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import { getVpCommand } from '../../utils/command.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import { findGitRoot } from '../../utils/git.ts';
@@ -163,10 +165,12 @@ function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCom
   }
   let commands = parseLiteralCommands(script, true);
   // Preserve a leading refresh even when later commands need shell evaluation.
-  // installGitHooks prepends this form when it cannot rewrite an existing script.
+  // installGitHooks prepends this form, with `|| true` for Yarn 2+ postinstall,
+  // when it cannot rewrite an existing script.
   const separator = script.indexOf('&&');
   if (!commands && separator !== -1) {
-    const first = parseLiteralCommands(script.slice(0, separator), false)?.[0];
+    const head = script.slice(0, separator).replace(/\s*\|\|\s*true\s*$/, '');
+    const first = parseLiteralCommands(head, false)?.[0];
     commands = first?.length ? [first] : null;
   }
   if (!commands) {
@@ -375,10 +379,10 @@ export function installGitHooks(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
-  packageManager?: PackageManager,
+  manager?: Pick<WorkspaceInfo, 'packageManager' | 'packageManagerVersion'>,
   packages: ReadonlyArray<WorkspacePackage> = [],
 ): boolean {
-  const reason = preflightGitHooksSetup(projectPath, packageManager, packages);
+  const reason = preflightGitHooksSetup(projectPath, manager?.packageManager, packages);
   if (reason) {
     warnMigration(reason, report);
     return false;
@@ -395,6 +399,7 @@ export function installGitHooks(
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
   editJsonFile<{
+    private?: boolean;
     scripts?: Record<string, string>;
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
@@ -404,12 +409,20 @@ export function installGitHooks(
       pkg.scripts = {};
     }
     if (!hasVpConfigLifecycleScript(pkg.scripts)) {
-      const prepare = pkg.scripts.prepare;
-      if (prepare) {
-        pkg.scripts.prepare = enableVpConfigHooks(prepare) ?? `vp config && ${prepare}`;
-      } else {
-        pkg.scripts.prepare = 'vp config';
-      }
+      // Yarn 2+ does not run prepare on install. Consumers can run a published
+      // package's postinstall, so only private packages get it. Production
+      // installs run postinstall without vite-plus, so a missing vp must not fail.
+      const lifecycle =
+        pkg.private === true &&
+        manager?.packageManager === PackageManager.yarn &&
+        (coerce(manager.packageManagerVersion)?.major ?? 0) >= 2
+          ? 'postinstall'
+          : 'prepare';
+      const command = lifecycle === 'postinstall' ? 'vp config || true' : 'vp config';
+      const script = pkg.scripts[lifecycle];
+      pkg.scripts[lifecycle] = script
+        ? (enableVpConfigHooks(script) ?? `${command} && ${script}`)
+        : command;
     }
 
     return pkg;

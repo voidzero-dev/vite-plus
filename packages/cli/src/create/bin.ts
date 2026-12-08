@@ -71,6 +71,7 @@ import {
   selectPackageManager,
 } from '../utils/prompts.ts';
 import { accent, formatDuration, muted, log, printHeader, success } from '../utils/terminal.ts';
+import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
@@ -78,7 +79,7 @@ import {
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
 import type { ExecutionWithProjectDir } from './command.ts';
-import { discoverTemplate, inferGitHubRepoName, inferParentDir, isGitHubUrl } from './discovery.ts';
+import { discoverTemplate, inferParentDir, inferRemoteRepoName } from './discovery.ts';
 import { getInitialTemplateOptions } from './initial-template-options.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
 import { CreateConfigSchemaError } from './org-manifest.ts';
@@ -613,18 +614,18 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     selectedParentDir = inferredParentDir;
   }
 
-  if (isGitHubUrl(selectedTemplateName)) {
+  const remoteRepoName = inferRemoteRepoName(selectedTemplateName);
+  if (remoteRepoName) {
     if (hasExplicitTargetDir(selectedTemplateArgs)) {
       remoteTargetDir = selectedTemplateArgs[0];
     } else {
-      const inferredTargetDir = inferGitHubRepoName(selectedTemplateName) ?? 'template';
       const remoteTargetBaseDir = selectedParentDir
         ? path.join(workspaceInfoOptional.rootDir, selectedParentDir)
         : workspaceInfoOptional.rootDir;
-      const defaultTargetDir = suggestAvailableTargetDir(inferredTargetDir, remoteTargetBaseDir);
-      if (defaultTargetDir !== inferredTargetDir && options.interactive) {
+      const defaultTargetDir = suggestAvailableTargetDir(remoteRepoName, remoteTargetBaseDir);
+      if (defaultTargetDir !== remoteRepoName && options.interactive) {
         promptLog.info(
-          `  Target directory "${inferredTargetDir}" already exists. Suggested: ${accent(defaultTargetDir)}`,
+          `  Target directory "${remoteRepoName}" already exists. Suggested: ${accent(defaultTargetDir)}`,
         );
       }
       remoteTargetDir = await promptTargetDir(defaultTargetDir, options.interactive, {
@@ -1000,7 +1001,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       editorId: selectedEditors,
       interactive: options.interactive,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {
@@ -1027,13 +1027,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(fullPath, bundled.scope, compactOutput);
     }
     if (shouldSetupHooks) {
-      installGitHooks(
-        fullPath,
-        compactOutput,
-        undefined,
-        workspaceInfo.packageManager,
-        workspaceInfo.packages,
-      );
+      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, workspaceInfo.packages);
     }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
@@ -1189,7 +1183,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       // Editor configs a `create-xxx` CLI generated are merged without asking per file.
       interactive: options.interactive && isDirectScaffoldTemplate,
       silent: compactOutput,
-      extraVsCodeSettings: { 'npm.scriptRunner': 'vp' },
       packageManager,
     });
     if (selectedEditors?.includes('vscode')) {
@@ -1197,6 +1190,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     resumeCreateProgress();
   }
+
+  // create-vite's `vanilla-ts` tsconfig includes only `src`, which leaves the
+  // `vite.config.ts` Vite+ adds, tests and scripts outside every tsconfig program.
+  const isApplicationTemplate = selectedTemplateName === BuiltinTemplate.application;
 
   // A `create-xxx` CLI that already generates a Vite+ project made its own
   // toolchain choices (e.g. keeping ESLint), so skip migration like `vp migrate`
@@ -1371,6 +1368,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       },
       supportCatalog,
     });
+    if (isApplicationTemplate) {
+      widenTsconfigInclude(fullPath);
+    }
     if (supportCatalog) {
       ensureCreateCatalogEntries(
         workspaceInfo.rootDir,
@@ -1425,6 +1425,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packageManager,
       );
       rewriteStandaloneProject(fullPath, workspaceInfo, skipStagedMigration, compactOutput);
+      if (isApplicationTemplate) {
+        widenTsconfigInclude(fullPath);
+      }
     }
     setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
     for (const framework of detectFramework(fullPath)) {
@@ -1433,7 +1436,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       }
     }
     if (shouldSetupHooks) {
-      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo.packageManager);
+      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo);
     }
     updateCreateProgress('Installing dependencies');
     installSummary = await runViteInstall(

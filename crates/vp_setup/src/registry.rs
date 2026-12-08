@@ -129,16 +129,17 @@ async fn fetch_main_metadata(
     let client = HttpClient::new();
 
     let main_url = format!("{registry}/{MAIN_PACKAGE_NAME}/{version_or_tag}");
-    tracing::debug!("Fetching main package metadata: {}", main_url);
+    let shown_url = vp_shared::RedactedUrl::new(&main_url);
+    tracing::debug!("Fetching main package metadata: {}", shown_url);
 
     let main_meta: PackageVersionMetadata = client.get_json(&main_url).await.map_err(|e| {
-        Error::Setup(format!("Failed to fetch package metadata from {main_url}: {e}").into())
+        Error::Setup(format!("Failed to fetch package metadata from {shown_url}: {e}").into())
     })?;
 
     // The version becomes an install directory name, so it must not be a path.
     if js_semver::Version::parse(&main_meta.version).is_err() {
         return Err(Error::Setup(
-            format!("Invalid version {:?} in package metadata from {main_url}", main_meta.version)
+            format!("Invalid version {:?} in package metadata from {shown_url}", main_meta.version)
                 .into(),
         ));
     }
@@ -163,12 +164,13 @@ pub async fn resolve_platform_package(
     let cli_package_name =
         format!("{PLATFORM_PACKAGE_SCOPE}/{CLI_PACKAGE_NAME_PREFIX}-{platform_suffix}");
     let cli_url = format!("{registry}/{cli_package_name}/{version}");
-    tracing::debug!("Fetching CLI package metadata: {}", cli_url);
+    let shown_url = vp_shared::RedactedUrl::new(&cli_url);
+    tracing::debug!("Fetching CLI package metadata: {}", shown_url);
 
     let cli_meta: PackageVersionMetadata = client.get_json(&cli_url).await.map_err(|e| {
         Error::Setup(
             format!(
-                "Failed to fetch CLI package metadata from {cli_url}: {e}. \
+                "Failed to fetch CLI package metadata from {shown_url}: {e}. \
                      Your platform ({platform_suffix}) may not be supported."
             )
             .into(),

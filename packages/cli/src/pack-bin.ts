@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 import module from 'node:module';
-import path from 'node:path';
 
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
-import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
+import {
+  buildWithConfigs,
+  resolveUserConfig,
+  globalLogger,
+  enableDebug,
+  mergeConfig,
+} from 'vite/pack';
 
+import { resolvePackConfig } from './pack-config.ts';
 import {
   bundledTsrsVersion,
   createDtsGeneratorEnvironment,
@@ -13,7 +19,8 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
-import { resolveViteConfig } from './resolve-vite-config.ts';
+import { camelizeFlags } from './pack-flags.ts';
+import { rawConfigScope } from './raw-config-scope.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -101,7 +108,7 @@ cli
   .option('--debug [feat]', 'Show debug logs')
   .option('--target <target>', 'Bundle target, e.g "es2015", "esnext"')
   .option('-l, --logLevel <level>', 'Set log level: info, warn, error, silent')
-  .option('--fail-on-warn', 'Fail on warnings', { default: true })
+  .option('--fail-on-warn', 'Fail on warnings')
   .option('--no-write', 'Disable writing files to disk, incompatible with watch mode')
   .option('-d, --out-dir <dir>', 'Output directory', { default: 'dist' })
   .option('--treeshake', 'Tree-shake bundle', { default: true })
@@ -143,28 +150,20 @@ cli
     }
 
     async function runBuild(): Promise<TsdownHandle> {
-      const viteConfig =
-        flags.config === false
-          ? undefined
-          : await resolveViteConfig(process.cwd(), { traverseUp: true });
-
-      const configDeps = new Set<string>();
-      if (viteConfig?.configFile) {
-        // Vite uses forward slashes, but watcher events use native path separators.
-        configDeps.add(path.normalize(viteConfig.configFile));
-      }
-
+      const loaded = flags.config === false ? undefined : await resolvePackConfig(process.cwd());
+      const configDeps = new Set(loaded?.dependencies);
+      const pack = loaded?.config.pack;
+      const packConfigs = Array.isArray(pack) ? pack : [pack ?? {}];
       const configs: Array<ResolvedConfig> = [];
-      const packConfigs = Array.isArray(viteConfig?.pack)
-        ? viteConfig.pack
-        : [viteConfig?.pack ?? {}];
       const dtsEnvironment = createDtsGeneratorEnvironment();
       // The first config that uses tsrs with its notice, and the `typescript` path
       // that kept upstream selection.
       let tsrsNotice: { config: ResolvedConfig; message: () => string } | undefined;
       let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
-        const merged = { ...packConfig, ...flags };
+        // Deep merge like tsdown, so `--env.*` and `--deps.*` add to the config's objects.
+        // Spread first, as tsdown does for config files: the merge drops non-plain objects.
+        const merged = mergeConfig({ ...packConfig }, flags);
         // Default after merging so `pack.envPrefix` from the config file is kept.
         merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
         // When Vite+ supplies its own tsrs, the plugin's experimental notice must
@@ -177,7 +176,11 @@ cli
         if (merged.dts) {
           merged.plugins = [merged.plugins, externalDtsTypeOnlyPlugin()];
         }
-        const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
+        // --from-vite reads the file again for top-level plugins and aliases.
+        // Defer factories so tsdown only initializes the plugins it consumes.
+        const resolvedConfig = await rawConfigScope.run('pack', () =>
+          resolveUserConfig(merged, flags, configDeps),
+        );
         for (const config of resolvedConfig) {
           config.configDeps.forEach((dep) => configDeps.add(dep));
           // tsdown has resolved declaration enablement, including inference from package.json.
@@ -222,6 +225,7 @@ cli
 
 export async function runCLI(): Promise<void> {
   cli.parse(process.argv, { run: false });
+  camelizeFlags(cli.options);
 
   const debug: unknown = cli.options.debug;
   if (

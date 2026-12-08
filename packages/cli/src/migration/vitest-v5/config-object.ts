@@ -22,10 +22,12 @@ function unrelatedSpread(node: Node): boolean {
   );
 }
 
-/** Read a config without evaluating user code. Only a single unconditional
- * return is supported; nested callback returns and conditional exits are not
- * alternative configs. Return the original object so edits keep its spans. */
-export function resolveConfigObject(
+/** Find the object literal that a config export evaluates to, without
+ * evaluating user code. Only a single unconditional return is supported;
+ * nested callback returns and conditional exits are not alternative configs.
+ * Return the original object so edits keep its spans. The caller checks how
+ * spreads and duplicate keys in the object affect the keys it reads. */
+export function resolveConfigExpression(
   editor: SourceEditor,
   node: Node | null | undefined,
 ): ObjectExpression | undefined {
@@ -88,11 +90,21 @@ export function resolveConfigObject(
       node = body;
     }
   }
-  if (node?.type !== 'ObjectExpression') {
+  return node?.type === 'ObjectExpression' ? node : undefined;
+}
+
+/** Read a Vitest config object. Reject spreads that can set `root`, `test`,
+ * or `extends`, and computed or duplicate keys. */
+export function resolveConfigObject(
+  editor: SourceEditor,
+  node: Node | null | undefined,
+): ObjectExpression | undefined {
+  const object = resolveConfigExpression(editor, node);
+  if (!object) {
     return undefined;
   }
   const names = new Set<string>();
-  for (const property of node.properties) {
+  for (const property of object.properties) {
     if (property.type === 'SpreadElement') {
       if (!unrelatedSpread(property.argument)) {
         return undefined;
@@ -105,5 +117,5 @@ export function resolveConfigObject(
     }
     names.add(name);
   }
-  return node;
+  return object;
 }

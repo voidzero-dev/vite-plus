@@ -44,7 +44,7 @@ pub async fn download_file(
     let archive_filename = target_path.as_path().file_name().unwrap_or_default().to_string_lossy();
 
     tracing::info!("Fetching archive: {archive_filename}");
-    tracing::debug!("Downloading {url} to {target_path:?}");
+    tracing::debug!("Downloading {} to {target_path:?}", vp_shared::RedactedUrl::new(url));
 
     // Create progress bar (only in TTY and not in CI). Built once and reused
     // across retry attempts; its position is reset at the start of every
@@ -167,7 +167,7 @@ pub async fn download_file(
     })
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: url.into(),
+        url: vp_shared::RedactedUrl::new(url),
         reason: vp_shared::format_error_chain(&e).into(),
     });
 
@@ -247,27 +247,55 @@ fn full_response(response: reqwest::Response) -> Result<reqwest::Response, Error
     }
 }
 
-/// Download text content from a URL with retry logic
+/// Download text content from a URL with retry logic.
+///
+/// Invalid UTF-8 becomes U+FFFD, as in reqwest's `Response::text` without its
+/// `charset` feature.
 #[expect(clippy::disallowed_types, reason = "HTTP response body is a String")]
 pub async fn download_text(url: &str) -> Result<String, Error> {
+    let content = download_bytes(url).await?;
+    Ok(String::from_utf8(content)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Download the exact response bytes from a URL with retry logic.
+///
+/// Use this for binary content, such as a detached PGP signature, and for data
+/// that a signature covers byte for byte. [`download_text`] replaces invalid
+/// UTF-8, which changes those bytes.
+pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Downloading text from {url}");
+    tracing::debug!("Downloading {}", vp_shared::RedactedUrl::new(url));
 
-    let content = (|| async { client.get(url).send().await?.error_for_status()?.text().await })
+    let content = (|| async { client.get(url).send().await?.error_for_status()?.bytes().await })
         .retry(
             ExponentialBuilder::default()
                 .with_jitter()
                 .with_min_delay(Duration::from_millis(500))
                 .with_max_times(3),
         )
+        .when(is_retryable_request_error)
         .await
         .map_err(|e| Error::DownloadFailed {
-            url: url.into(),
+            url: vp_shared::RedactedUrl::new(url),
             reason: vp_shared::format_error_chain(&e).into(),
         })?;
 
-    Ok(content)
+    Ok(content.into())
+}
+
+/// Whether a failed request can succeed on a retry.
+///
+/// A client error, such as a 403 from a proxy or a 404 from a mirror, returns
+/// the same status again. A retry only delays the fallback or the error by
+/// several seconds. A timeout (408) and a rate limit (429) can clear.
+fn is_retryable_request_error(error: &reqwest::Error) -> bool {
+    error.status().is_none_or(|status| {
+        !status.is_client_error()
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    })
 }
 
 /// Fetch JSON with conditional request support.
@@ -281,7 +309,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
 ) -> Result<CachedFetchResponse<T>, Error> {
     let client = vp_shared::shared_http_client()?;
 
-    tracing::debug!("Fetching with cache headers from {url}");
+    tracing::debug!("Fetching with cache headers from {}", vp_shared::RedactedUrl::new(url));
 
     (|| async {
         let mut request = client.get(url);
@@ -293,7 +321,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
         let response = request.send().await?.error_for_status()?;
 
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            tracing::debug!("Received 304 Not Modified for {url}");
+            tracing::debug!("Received 304 Not Modified for {}", vp_shared::RedactedUrl::new(url));
             return Ok(CachedFetchResponse {
                 body: None,
                 etag: None,
@@ -333,7 +361,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
     )
     .await
     .map_err(|e| Error::DownloadFailed {
-        url: url.into(),
+        url: vp_shared::RedactedUrl::new(url),
         reason: vp_shared::format_error_chain(&e).into(),
     })
 }
@@ -708,6 +736,62 @@ mod tests {
 
         bad_range_mock.assert_hits(1);
         assert_eq!(tokio::fs::read(target.as_path()).await.unwrap(), full_body);
+    }
+
+    #[tokio::test]
+    async fn download_errors_do_not_expose_url_credentials() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/SHASUMS256.txt");
+                then.status(404);
+            })
+            .await;
+        let url = format!("http://user:secret@{}", server.address());
+
+        let error = download_text(&format!("{url}/SHASUMS256.txt")).await.unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("***@"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    /// A proxy that blocks a file returns the same 403 on every request, so the
+    /// download fails at once and the caller can fall back without a delay.
+    #[tokio::test]
+    async fn client_errors_are_not_retried() {
+        let server = MockServer::start_async().await;
+        let blocked = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/SHASUMS256.txt.asc");
+                then.status(403);
+            })
+            .await;
+
+        download_bytes(&server.url("/SHASUMS256.txt.asc")).await.unwrap_err();
+
+        blocked.assert_hits_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn retries_only_statuses_that_can_clear() {
+        let server = MockServer::start_async().await;
+        let client = reqwest::Client::new();
+        for (status, retryable) in
+            [(403, false), (404, false), (408, true), (429, true), (503, true)]
+        {
+            let path = format!("/{status}");
+            server
+                .mock_async(|when, then| {
+                    when.method(GET).path(path.as_str());
+                    then.status(status);
+                })
+                .await;
+            let error =
+                client.get(server.url(&path)).send().await.unwrap().error_for_status().unwrap_err();
+
+            assert_eq!(is_retryable_request_error(&error), retryable, "status {status}");
+        }
     }
 
     #[test]

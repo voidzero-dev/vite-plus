@@ -101,6 +101,9 @@ jobs:
             echo "== vp is installed and runnable =="
             vp --version
 
+            echo "== libatomic.so.1 is present (Node.js 25+ loads it, and the Docker guide copies it) =="
+            ls /usr/lib/*-linux-gnu/libatomic.so.1 || { echo "FAIL: libatomic.so.1 not found"; exit 1; }
+
             echo "ALL SMOKE CHECKS PASSED"
           '
 

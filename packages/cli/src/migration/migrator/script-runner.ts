@@ -954,6 +954,14 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
 }
 
+export interface ScriptRunnerDetectionOptions {
+  /**
+   * Count uses that migration keeps with a warning, when the profile reports them.
+   * Turn it off to ask only whether migration would change something.
+   */
+  includeKeptUses?: boolean;
+}
+
 /**
  * Detect supported invocations, or retained uses when the profile requests warnings.
  */
@@ -961,10 +969,12 @@ export function detectScriptRunnerProject(
   runner: ScriptRunnerMigration,
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
+  const countKeptUses = includeKeptUses && runner.detectKeptUses === true;
   return packageDirs(rootDir, packages).some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!runner.detectKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!countKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -973,26 +983,26 @@ export function detectScriptRunnerProject(
     ];
     return (
       commands.some((command) =>
-        runner.detectKeptUses
+        countKeptUses
           ? runner.commandPattern.test(command)
           : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
       ) ||
-      (runner.detectKeptUses &&
-        findRunnerUse(
-          runner,
-          dir,
-          ownsRunnerAtRuntime(runner, pkg) ||
+      (countKeptUses &&
+        findRunnerUse(runner, dir, {
+          retainUnverified:
+            ownsRunnerAtRuntime(runner, pkg) ||
             runner.dependencies.some(
               (dependency) => pkg.devDependencies?.[dependency] !== undefined,
             ),
-        ) !== undefined) ||
+          skipGitignoredDirs: true,
+        }) !== undefined) ||
       sourceTreeMatches(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
           return result !== undefined && 'content' in result;
         },
-        { includeExtensionless: runner.includeExtensionlessShebangs },
+        shebangScanOptions(runner),
       )
     );
   });
@@ -1121,19 +1131,29 @@ function rewriteRunnerShebangs(
       }
       return false;
     },
-    { includeExtensionless: runner.includeExtensionlessShebangs },
+    shebangScanOptions(runner),
   );
   return changed;
 }
 
+// Git-ignored files, such as vendored `bower_components`, are not the project's own
+// scripts: migration neither rewrites them nor offers to migrate them.
+function shebangScanOptions(runner: ScriptRunnerMigration) {
+  return { includeExtensionless: runner.includeExtensionlessShebangs, skipGitignoredDirs: true };
+}
+
 /**
  * Find a remaining use, including nested packages and build output that can resolve
- * the package's runner dependencies.
+ * the package's runner dependencies. Git-ignored files count by default: migration
+ * leaves them unchanged, and they can still load the runner.
  */
 function findRunnerUse(
   runner: ScriptRunnerMigration,
   dir: string,
-  retainUnverified = true,
+  {
+    retainUnverified = true,
+    skipGitignoredDirs = false,
+  }: { retainUnverified?: boolean; skipGitignoredDirs?: boolean } = {},
 ): string | undefined {
   let found: string | undefined;
   sourceTreeMatches(
@@ -1186,6 +1206,7 @@ function findRunnerUse(
         return found !== undefined;
       },
       skipDirs: USE_SCAN_SKIP_DIRS,
+      skipGitignoredDirs,
     },
   );
   return found;

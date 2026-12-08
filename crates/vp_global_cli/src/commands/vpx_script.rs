@@ -388,7 +388,7 @@ fn has_vpx_shebang(path: &AbsolutePath) -> bool {
 /// install.
 fn resolve_loader_dir(cwd: &AbsolutePath, entries: &[&str]) -> Option<AbsolutePathBuf> {
     choose_loader_dir(
-        JsExecutor::resolve_local_vite_plus_package_dir(cwd),
+        vp_shared::resolve_local_vite_plus_package_dir(cwd),
         || JsExecutor::new(None).get_scripts_dir().ok(),
         entries,
     )

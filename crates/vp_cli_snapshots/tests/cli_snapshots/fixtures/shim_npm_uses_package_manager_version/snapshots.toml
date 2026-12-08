@@ -3,7 +3,6 @@ name = "shim_npm_uses_package_manager_version"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "env", "exec", "node", "--version"], comment = "Ensure Node.js is installed first", continue-on-failure = true },
-  { argv = ["npm", "--version"], comment = "npm shim resolves the pinned packageManager version (10.9.4)", continue-on-failure = true },
-  { argv = ["npx", "--version"], comment = "npx shim resolves the pinned packageManager version (10.9.4)", continue-on-failure = true },
+  { argv = ["vp", "env", "exec", "node", "-p", "process.version === `v20.20.2`"], comment = "Ensure Node.js is installed first. Snapshots mask versions, so compare first.", continue-on-failure = true },
+  { argv = ["node", "assert-npm.cjs", "10.9.4"], comment = "npm and npx shims resolve the pinned packageManager version", continue-on-failure = true },
 ]

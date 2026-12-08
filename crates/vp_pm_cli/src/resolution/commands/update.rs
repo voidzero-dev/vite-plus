@@ -56,7 +56,7 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun < "1.4"))]
     pub(crate) no_optional: bool,
 
-    /// Update lockfile only, don't modify package.json
+    /// Don't update dependency ranges in package.json
     #[arg(long, conflicts_with = "global")]
     pub(crate) no_save: bool,
 
@@ -120,7 +120,7 @@ impl Resolve<UpdateArgs> for Yarn {
             return CommandResolution::InvalidArgument("yarn does not support --no-save.".into());
         }
         if self.is_berry() {
-            Yarn::resolve_berry_update(args)
+            self.resolve_berry_update(args)
         } else {
             Yarn::resolve_v1_update(args)
         }
@@ -128,15 +128,25 @@ impl Resolve<UpdateArgs> for Yarn {
 }
 
 impl Yarn {
-    fn resolve_berry_update(args: &UpdateArgs) -> CommandResolution {
+    fn resolve_berry_update(&self, args: &UpdateArgs) -> CommandResolution {
+        // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
+        // dependency within its range, as `-r` does.
+        let update_all = args.packages.is_empty()
+            && args.pass_through_args.is_empty()
+            && !args.interactive
+            && self.supports_v3_commands();
+        let recursive = !args.latest && (args.recursive || update_all);
         let mut cmd = CommandBuilder::new("yarn");
         cmd.arg("up")
-            .arg_if("--recursive", args.recursive && !args.latest)
+            .arg_if("--recursive", recursive)
             .arg_if("--interactive", args.interactive)
             .extend(args.pass_through_args.iter())
             .extend(args.packages.iter());
         // Raw arguments may contain package patterns, so don't widen their selection.
-        if args.recursive && args.packages.is_empty() && args.pass_through_args.is_empty() {
+        if (args.recursive || recursive)
+            && args.packages.is_empty()
+            && args.pass_through_args.is_empty()
+        {
             // Recursive mode needs ** to match scoped names; ordinary up treats * as all.
             cmd.arg(if args.latest { "*" } else { "**" });
         }
@@ -569,6 +579,26 @@ mod tests {
                 &["yarn does not support --no-save."],
             );
         }
+    }
+
+    #[test]
+    fn test_yarn_berry_plain_update_refreshes_all_resolutions() {
+        for version in ["3.0.0", "4.0.0", "4.19.0"] {
+            for (argv, expected) in [
+                (vec![], vec!["up", "--recursive", "**"]),
+                (vec!["react"], vec!["up", "react"]),
+                (vec!["--", "react"], vec!["up", "react"]),
+                (vec!["--interactive"], vec!["up", "--interactive"]),
+            ] {
+                let args = parse_args::<UpdateArgs>(argv).unwrap();
+                let resolution = resolve(&yarn(version), args);
+                assert!(resolution.diagnostics.is_empty());
+                assert_eq!(expect_run(resolution.outcome).args, expected);
+            }
+        }
+        // Yarn 2 has no `up --recursive`.
+        let resolution = resolve(&yarn("2.4.3"), UpdateArgs::default());
+        assert_eq!(expect_run(resolution.outcome).args, vec!["up"]);
     }
 
     #[test]

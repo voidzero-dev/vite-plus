@@ -98,6 +98,7 @@ export function readPrepareRulesYaml(): string {
 
 type CoreMigrationWorkspace = {
   rootDir: string;
+  workspacePatterns?: Array<string>;
   packages?: Array<WorkspacePackage>;
 };
 
@@ -160,7 +161,9 @@ export function detectPendingCoreMigration(
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   return {
     scripts: projectPaths.some((projectPath) => hasCorePackageScriptRewrites(projectPath)),
-    tsconfigTypes: projectPaths.some((projectPath) => hasTsconfigTypesToRewrite(projectPath)),
+    tsconfigTypes: projectPaths.some((projectPath) =>
+      hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
+    ),
   };
 }
 
@@ -192,7 +195,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   if (pending.tsconfigTypes) {
     for (const projectPath of projectPaths) {
       result.tsconfigTypes =
-        rewriteTsconfigTypes(projectPath, silent, report) || result.tsconfigTypes;
+        rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo) || result.tsconfigTypes;
     }
   }
 

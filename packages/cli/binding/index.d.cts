@@ -3756,8 +3756,21 @@ export interface WatcherOptions {
   ignored?: Array<string>;
 }
 
+/** Inherited `.gitignore` rules under `root`, compiled once per traversal. */
+export declare class GitignoreMatcher {
+  constructor(root: string);
+  /** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
+  unignoredChildDirectories(parent: string, names: Array<string>): Array<string>;
+}
+
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
+
+/** Append a generator to `create.templates` without evaluating other config properties. */
+export declare function appendCreateTemplate(
+  source: string,
+  entryJson: string,
+): MergeJsonConfigResult;
 
 /**
  * List the package managers `downloadPackageManager` can provide.
@@ -3826,7 +3839,9 @@ export interface CliOptions {
   toolchainManifestPath: string;
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
-  /** Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side */
+  /** Read dynamic check settings without running Vite plugin hooks. */
+  resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
+  /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
 
@@ -4185,6 +4200,9 @@ export interface PathAccess {
   /** Whether the path was read as a directory */
   readDir: boolean;
 }
+
+/** Return a JSON object containing the requested fields, or null for runtime resolution. */
+export declare function readLiteralConfig(configFile: string, fields: Array<string>): string | null;
 
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;

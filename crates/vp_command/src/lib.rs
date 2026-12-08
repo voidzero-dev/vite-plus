@@ -26,7 +26,7 @@ pub use external_tool::{
     ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
     is_global_package, is_managed_install,
 };
-pub use ps1_shim::rewrite_cmd_to_powershell;
+pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
 
 bitflags! {
     /// File-system operations observed for one path.
@@ -199,11 +199,12 @@ where
     let cwd = cwd.as_ref();
     let (program, prefix_args) = resolve_program(bin_name, envs, cwd)?;
     let args: Vec<OsString> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    // User args can carry tokens or one-time passwords, so log only their count.
     tracing::debug!(
         target: "vp_command::spawn",
         program = %program.as_path().display(),
         prefix_args = ?prefix_args,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn",
     );
@@ -243,7 +244,7 @@ where
     tracing::debug!(
         target: "vp_command::spawn",
         bin_name,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn (fspy)",
     );

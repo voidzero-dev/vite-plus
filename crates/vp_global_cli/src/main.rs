@@ -42,8 +42,8 @@ use vp_shared::{exit_code_from_status, output};
 
 pub use crate::cli::try_parse_args_from;
 use crate::cli::{
-    RenderOptions, command_for_completion, raw_subcommand, run_command, run_command_with_options,
-    try_parse_args_from_with_options,
+    RenderOptions, command_for_completion, command_for_completion_without_tasks, raw_subcommand,
+    run_command, run_command_with_options, try_parse_args_from_with_options,
 };
 
 /// Parse a leading `-C <dir>` / `-C=<dir>` / `-C<dir>` at the start of the
@@ -339,22 +339,26 @@ fn dump_dirs_from_env_config() -> bool {
     true
 }
 
-fn is_homebrew_recovery_command(args: &[String]) -> bool {
+async fn is_homebrew_recovery_command(args: &[String]) -> bool {
+    use cli::EnvSubcommands::{Doctor, Off, On};
+
     // A shim's arguments belong to the wrapped tool, even when they look like vp commands.
-    if !args.first().is_some_and(|name| {
-        std::path::Path::new(name).file_name().is_some_and(|name| name == "vp" || name == "vp.exe")
-    }) {
+    let executable = args.first().and_then(|arg| std::path::Path::new(arg).file_name());
+    if !executable.is_some_and(|name| name == "vp" || name == "vp.exe") {
         return false;
     }
     let Ok(args) = try_parse_args_from(args.iter().cloned()) else { return false };
-    !args.version
-        && matches!(
-            args.command,
-            Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. })
-                | Some(cli::Commands::Env(cli::EnvArgs {
-                    command: Some(cli::EnvSubcommands::Doctor { .. }),
-                }))
-        )
+    if args.version {
+        // A fresh Homebrew install relies on `vp --version` to run first-start setup.
+        return args.command.is_none() && commands::version::prefers_system_node().await;
+    }
+    match args.command {
+        Some(cli::Commands::Implode { .. } | cli::Commands::Upgrade { .. }) => true,
+        Some(cli::Commands::Env(env)) => {
+            matches!(env.command, Some(Doctor { .. } | On { .. } | Off { .. }))
+        }
+        _ => false,
+    }
 }
 
 fn main() -> ExitCode {
@@ -429,7 +433,7 @@ async fn run() -> ExitCode {
     }
 
     // Handle shell completion
-    // `complete()` exits before the normal `-C` handling below runs, so apply
+    // A completion request returns before the normal `-C` handling below runs, so apply
     // the target directory here too: cwd-sensitive completers (run tasks)
     // should suggest from <dir>, where the completed command will run.
     let completion_words = completion::request_words(
@@ -445,11 +449,16 @@ async fn run() -> ExitCode {
         // Best-effort and silent: mid-typing values are often not (yet) dirs.
         completion_directory_valid = apply_chdir(&current, &dir).is_ok();
     }
-    CompleteEnv::with_factory(|| {
-        let root = command_for_completion();
+    if completion_enabled && let Some(words) = &completion_words {
+        // An enabled request always ends below, so normal commands never see this rewrite.
+        completion::qualify_chdir_value(&mut args, words, &command_for_completion());
+    }
+    let completion_cwd = vt_path::current_dir().ok();
+    if CompleteEnv::with_factory(|| {
         if !completion_directory_valid {
-            return root;
+            return command_for_completion_without_tasks();
         }
+        let root = command_for_completion();
         let Some(words) = &completion_words else {
             return root;
         };
@@ -468,7 +477,11 @@ async fn run() -> ExitCode {
         completion::with_test_completion(root, words, cwd.as_path(), scripts.as_path())
     })
     .var("VP_COMPLETE")
-    .complete();
+    .try_complete(&args, completion_cwd.as_ref().map(|cwd| cwd.as_path()))
+    .unwrap_or_else(|error| error.exit())
+    {
+        return ExitCode::SUCCESS;
+    }
 
     // Completion requests must not trigger first-start installation or execute JavaScript.
     // Homebrew owns the executable independently of the user's npm payload. Diagnostics and
@@ -486,7 +499,7 @@ async fn run() -> ExitCode {
         && [vp_shared::env_vars::VP_SHIM_TOOL, "VITE_PLUS_SHIM_TOOL"]
             .iter()
             .all(|name| env::var_os(name).is_none())
-        && is_homebrew_recovery_command(&args);
+        && is_homebrew_recovery_command(&args).await;
     let configured_shim = homebrew
         && implicit_setup
         && commands::env::config::get_config_path().is_ok_and(|path| path.as_path().is_file())
@@ -710,16 +723,18 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn homebrew_recovery_commands_do_not_require_the_js_payload() {
+    #[tokio::test]
+    async fn homebrew_recovery_commands_do_not_require_the_js_payload() {
         for args in [
             s(&["vp", "env", "doctor"]),
             s(&["vp", "-C", "project", "env", "doctor", "node"]),
+            s(&["vp", "env", "off"]),
+            s(&["vp", "env", "on", "pnpm"]),
             s(&["vp", "-Cproject", "implode", "--yes"]),
             s(&["vp", "-C=project", "upgrade", "--check"]),
             s(&["/brew/bin/vp", "upgrade", "--rollback"]),
         ] {
-            assert!(is_homebrew_recovery_command(&args), "{args:?}");
+            assert!(is_homebrew_recovery_command(&args).await, "{args:?}");
         }
         for args in [
             s(&["vp", "--help"]),
@@ -732,8 +747,37 @@ mod tests {
             s(&["/brew/bin/vpx", "env", "doctor"]),
             s(&["node", "implode", "--yes"]),
         ] {
-            assert!(!is_homebrew_recovery_command(&args), "{args:?}");
+            assert!(!is_homebrew_recovery_command(&args).await, "{args:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn homebrew_version_skips_setup_only_with_saved_system_first_node() {
+        use vp_pm_cli::{Config, ShimMode, save_config};
+
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            let version = s(&["vp", "--version"]);
+            assert!(!is_homebrew_recovery_command(&version).await);
+
+            let mut config = Config::default();
+            config.set_all_package_manager_shim_modes(ShimMode::SystemFirst);
+            save_config(&config).await.unwrap();
+            assert!(!is_homebrew_recovery_command(&version).await);
+
+            config.node_shim_mode = ShimMode::SystemFirst;
+            save_config(&config).await.unwrap();
+            assert!(is_homebrew_recovery_command(&version).await);
+            assert!(is_homebrew_recovery_command(&s(&["vp", "-C", "project", "-V"])).await);
+            for args in [
+                s(&["vp", "--version", "upgrade"]),
+                s(&["vp", "run", "test", "--version"]),
+                s(&["vpx", "--version"]),
+                s(&["node", "-V"]),
+            ] {
+                assert!(!is_homebrew_recovery_command(&args).await, "{args:?}");
+            }
+        })
+        .await;
     }
 
     #[test]
