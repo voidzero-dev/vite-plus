@@ -1,6 +1,6 @@
 # Format
 
-`vp fmt` formats code with Oxfmt.
+`vp fmt` and `vp check` use the version of Oxfmt that comes with Vite+. Installing `oxfmt` separately in your project does not change that version.
 
 ## Overview
 

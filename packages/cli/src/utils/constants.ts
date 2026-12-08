@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 
 import corePkg from '../../../core/package.json' with { type: 'json' };
 import cliPkg from '../../package.json' with { type: 'json' };
@@ -96,27 +97,18 @@ export function isForceOverrideMode(): boolean {
 
 const require = createRequire(import.meta.url);
 
-export function resolve(path: string) {
-  return require.resolve(path, {
-    paths: [process.cwd(), import.meta.dirname],
-  });
+// Oxc loads config through the Vite+ API. Always use the CLI's own dependencies.
+export function resolveOxcBin(tool: 'oxlint' | 'oxfmt'): string {
+  const manifest = require.resolve(`${tool}/package.json`);
+  return join(dirname(manifest), 'bin', tool);
 }
 
 /**
- * Like {@link resolve}, but prefers the copy shipped with the CLI
- * (`import.meta.dirname`) over the project's (`process.cwd()`).
- *
- * Use this for runtime modules that MUST match what `vite-plus/test*`
- * imports resolve to — chiefly the Vitest runner binary. The `vite-plus/test`
- * shims `export * from 'vitest'`, which Node resolves to vite-plus's own
- * bundled (pinned) Vitest. If `vp test` instead spawned a project-local
- * Vitest (a different physical copy/version), the runner and the imported
- * `vi`/`expect`/runner internals would come from two distinct Vitest
- * modules — a classic source of Vitest internal-state and mock-hoisting
- * mismatches. `process.cwd()` stays as a fallback for layouts where the
- * bundled copy is somehow unreachable, so this is never worse than {@link resolve}.
+ * Prefer the CLI's dependency and allow a project fallback. In particular,
+ * `vp test` should run the same Vitest instance as the `vite-plus/test` shims
+ * so that the runner and the imported `vi` and `expect` share internal state.
  */
-export function resolveBundled(path: string) {
+export function resolveBundled(path: string): string {
   return require.resolve(path, {
     paths: [import.meta.dirname, process.cwd()],
   });

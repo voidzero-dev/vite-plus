@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import module from 'node:module';
-import path from 'node:path';
 
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
@@ -12,6 +11,7 @@ import {
   mergeConfig,
 } from 'vite/pack';
 
+import { resolvePackConfig } from './pack-config.ts';
 import {
   bundledTsrsVersion,
   createDtsGeneratorEnvironment,
@@ -20,7 +20,7 @@ import {
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
 import { camelizeFlags } from './pack-flags.ts';
-import { resolveViteConfig } from './resolve-vite-config.ts';
+import { rawConfigScope } from './raw-config-scope.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -150,24 +150,11 @@ cli
     }
 
     async function runBuild(): Promise<TsdownHandle> {
-      const viteConfig =
-        flags.config === false
-          ? undefined
-          : await resolveViteConfig(process.cwd(), { traverseUp: true });
-
-      const configDeps = new Set<string>();
-      if (viteConfig?.configFile) {
-        // Vite uses forward slashes, but watcher events use native path separators.
-        configDeps.add(path.normalize(viteConfig.configFile));
-        for (const dependency of viteConfig.configFileDependencies) {
-          configDeps.add(path.normalize(dependency));
-        }
-      }
-
+      const loaded = flags.config === false ? undefined : await resolvePackConfig(process.cwd());
+      const configDeps = new Set(loaded?.dependencies);
+      const pack = loaded?.config.pack;
+      const packConfigs = Array.isArray(pack) ? pack : [pack ?? {}];
       const configs: Array<ResolvedConfig> = [];
-      const packConfigs = Array.isArray(viteConfig?.pack)
-        ? viteConfig.pack
-        : [viteConfig?.pack ?? {}];
       const dtsEnvironment = createDtsGeneratorEnvironment();
       // The first config that uses tsrs with its notice, and the `typescript` path
       // that kept upstream selection.
@@ -190,7 +177,11 @@ cli
           const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
           merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
         }
-        const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
+        // --from-vite reads the file again for top-level plugins and aliases.
+        // Defer factories so tsdown only initializes the plugins it consumes.
+        const resolvedConfig = await rawConfigScope.run('pack', () =>
+          resolveUserConfig(merged, flags, configDeps),
+        );
         for (const config of resolvedConfig) {
           config.configDeps.forEach((dep) => configDeps.add(dep));
           // tsdown has resolved declaration enablement, including inference from package.json.
