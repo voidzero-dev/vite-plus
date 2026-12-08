@@ -1,14 +1,23 @@
 [[case]]
-name = "staged_preserves_config_hooks"
+name = "staged_reads_declared_rules"
 vp = "local"
 unset-env = ["NODE_ENV"]
 steps = [
+  { argv = ["vpt", "cp", "declared.mjs", "vite.config.js"], snapshot = false },
   { argv = ["git", "init", "--quiet"], snapshot = false },
   { argv = ["git", "add", "input.txt"], snapshot = false },
   { argv = ["git", "commit", "--quiet", "-m", "initial"], snapshot = false },
   { argv = ["vpt", "write-file", "input.txt", "changed\n"], snapshot = false },
   { argv = ["git", "add", "input.txt"], snapshot = false },
-  { argv = ["vp", "staged", "--verbose", "--no-stash"], comment = "Run staged configuration supplied by a Vite plugin and print the matched files." },
+  { argv = ["vp", "staged", "--verbose", "--no-stash"], comment = "Run the declared task function without letting a plugin replace it." },
+]
+
+[[case]]
+name = "staged_ignores_plugin_only_rules"
+vp = "local"
+unset-env = ["NODE_ENV"]
+steps = [
+  { argv = ["vp", "staged"], comment = "Report missing rules when only a plugin supplies them." },
 ]
 
 [[case]]
