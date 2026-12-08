@@ -417,12 +417,15 @@ mod tests {
     /// PATH must provide a system Node.js on that platform.
     #[cfg(unix)]
     fn create_fake_node_dir() -> Option<tempfile::TempDir> {
-        use std::os::unix::fs::PermissionsExt;
-
         let temp = tempfile::tempdir().unwrap();
-        let node = temp.path().join("node");
-        std::fs::write(&node, "#!/bin/sh\necho v24.0.0\n").unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Link a checked-in executable instead of writing a script: a process
+        // spawned concurrently by another test can inherit a freshly written
+        // script's write descriptor and make the exec fail with ETXTBSY on Linux.
+        std::os::unix::fs::symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-node.sh"),
+            temp.path().join("node"),
+        )
+        .unwrap();
         Some(temp)
     }
 
