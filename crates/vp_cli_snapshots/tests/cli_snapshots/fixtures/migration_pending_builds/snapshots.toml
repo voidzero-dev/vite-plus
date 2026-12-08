@@ -6,6 +6,38 @@ local-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "gated-build", snapshot = false },
-  { argv = ["vpt", "rm", "-rf", "gated-build"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "pnpm 11 skips the dependency's postinstall script in both migration installs. The summary names the package once." },
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "tsdown", snapshot = false },
+  { argv = ["vpt", "rm", "-rf", "gated-build", "tsdown"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "pnpm 11 skips the postinstall scripts of gated-build and tsdown in the first install. Vite+ replaces tsdown, so the summary names only gated-build, once." },
+  { argv = ["vpt", "print-file", "package.json"], comment = "Vite+ replaces tsdown, so the devDependency is gone" },
+  { argv = ["vp", "exec", "pnpm", "ignored-builds"], comment = "pnpm agrees: only gated-build waits for a decision" },
+]
+
+[[case]]
+name = "migration_pending_builds_bun"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "gated-build", snapshot = false },
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "tsdown", snapshot = false },
+  { argv = ["vpt", "rm", "-rf", "gated-build", "tsdown"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "bun@1.3.11"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Bun prints only a count of blocked scripts, so migration asks Bun which packages are still untrusted. The migration removes tsdown first." },
+]
+
+[[case]]
+name = "migration_pending_builds_npm"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "gated-build", snapshot = false },
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "tsdown", snapshot = false },
+  { argv = ["vpt", "rm", "-rf", "gated-build", "tsdown"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@12.0.2"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "allowScripts.fsevents", "false"], comment = "fsevents installs only on macOS, so deny its script to keep the summary the same on every platform", snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "npm 12 blocks the install scripts of gated-build and tsdown in the first install. The summary names only gated-build, because npm no longer has tsdown to approve." },
 ]

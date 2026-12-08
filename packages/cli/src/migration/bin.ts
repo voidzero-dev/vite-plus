@@ -44,7 +44,11 @@ import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
-import { formatPendingBuildsWarning, handleInstallResult } from './install-result.ts';
+import {
+  formatPendingBuildsWarning,
+  handleInstallResult,
+  reconcilePendingBuilds,
+} from './install-result.ts';
 import type {
   EsbuildMinifierPlan,
   Framework,
@@ -942,7 +946,7 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
-      skipLifecycleConfig: true,
+      skipLifecycleSetup: true,
     },
   );
 
@@ -1132,7 +1136,7 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
-      skipLifecycleConfig: true,
+      skipLifecycleSetup: true,
     },
   );
   if (finalInstallSummary.status === 'failed') {
@@ -1156,6 +1160,12 @@ async function executeMigrationPlan(
     finalInstallSummary,
     workspaceInfo.rootDir,
     report,
+  );
+  await reconcilePendingBuilds(
+    finalInstallSummary,
+    report,
+    workspaceInfo.packageManager,
+    workspaceInfo.rootDir,
   );
   if (
     finalInstallSummary.status === 'installed' &&
@@ -1791,7 +1801,7 @@ async function main() {
         {
           silent: true,
           packageManager,
-          skipLifecycleConfig: true,
+          skipLifecycleSetup: true,
         },
       );
       if (installSummary.status === 'failed') {
@@ -1806,6 +1816,12 @@ async function main() {
         installSummary,
         workspaceInfoOptional.rootDir,
         report,
+      );
+      await reconcilePendingBuilds(
+        installSummary,
+        report,
+        packageManager,
+        workspaceInfoOptional.rootDir,
       );
     }
     if (needsInstall) {

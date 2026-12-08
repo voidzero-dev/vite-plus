@@ -116,8 +116,11 @@ export async function runViteInstall(
     packageManager?: PackageManager;
     /** Keep creation's resolved version when installation runs in the generated project. */
     packageManagerOverride?: string;
-    /** Make `vp config` in the project's `prepare` or `postinstall` script do nothing. */
-    skipLifecycleConfig?: boolean;
+    /**
+     * Keep the project's lifecycle scripts from setting up Git hooks or agent
+     * files: `vp config` does nothing, and Husky skips its install.
+     */
+    skipLifecycleSetup?: boolean;
   },
 ): Promise<CommandRunSummary> {
   // Reconcile the project's registry with this build before installing: a
@@ -145,7 +148,7 @@ export async function runViteInstall(
       ...(options?.packageManagerOverride
         ? { VP_PACKAGE_MANAGER: options.packageManagerOverride }
         : {}),
-      ...(options?.skipLifecycleConfig ? { [SKIP_LIFECYCLE_CONFIG_ENV]: '1' } : {}),
+      ...(options?.skipLifecycleSetup ? { [SKIP_LIFECYCLE_CONFIG_ENV]: '1', HUSKY: '0' } : {}),
     },
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;

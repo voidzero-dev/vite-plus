@@ -73,16 +73,21 @@ describe('runViteInstall', () => {
     expect(summary.pendingBuilds).toEqual(['esbuild']);
   });
 
-  it('sets VP_SKIP_LIFECYCLE_CONFIG only when asked', async () => {
+  it('disables lifecycle hook and agent setup only when asked', async () => {
+    vi.stubEnv('HUSKY', undefined);
     mockRun.mockResolvedValue(installResult(0));
     await runViteInstall('/project', false, undefined, { silent: true });
     expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('VP_SKIP_LIFECYCLE_CONFIG');
+    expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('HUSKY');
 
     await runViteInstall('/project', false, undefined, {
       silent: true,
-      skipLifecycleConfig: true,
+      skipLifecycleSetup: true,
     });
-    expect(mockRun.mock.calls[1][0].envs).toMatchObject({ VP_SKIP_LIFECYCLE_CONFIG: '1' });
+    expect(mockRun.mock.calls[1][0].envs).toMatchObject({
+      VP_SKIP_LIFECYCLE_CONFIG: '1',
+      HUSKY: '0',
+    });
   });
 
   it('passes the caller install args through without adding --ignore-scripts', async () => {

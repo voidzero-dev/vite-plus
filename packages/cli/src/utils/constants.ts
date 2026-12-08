@@ -35,9 +35,10 @@ export const VITE_CONFIG_FILES = [
 
 export const VITEST_VERSION = '5.1.2';
 
-// `vp migrate` sets this variable for its installs and applies the hook and agent
-// choices itself. A `vp config` call from a project lifecycle script then does
-// nothing, so it cannot undo `--no-hooks`, `--no-agent`, or a plain upgrade.
+// `vp migrate` sets this variable (and `HUSKY=0`) for its installs and applies the
+// hook and agent choices itself. A `vp config` call from a project lifecycle
+// script then does nothing, so it cannot undo `--no-hooks`, `--no-agent`, or a
+// plain upgrade.
 export const SKIP_LIFECYCLE_CONFIG_ENV = 'VP_SKIP_LIFECYCLE_CONFIG';
 
 // The TypeScript release that `vp migrate` installs for native declaration emit.
