@@ -261,11 +261,10 @@ pub const VP_DOWNLOAD_TIMEOUT: &str = "VP_DOWNLOAD_TIMEOUT";
 /// Industry-standard env var also set by tools like Socket Firewall Free.
 ///
 /// The semantics depend on the platform. On macOS and Windows, vp adds the
-/// bundle to the system trust store, as Node.js does with
-/// `NODE_EXTRA_CA_CERTS`. On Linux and other non-Apple Unix targets, the
-/// bundle replaces the system store, as in OpenSSL and curl: the TLS verifier
-/// reads only `SSL_CERT_FILE` and [`SSL_CERT_DIR`] when either is set. See
-/// `crate::http` for details.
+/// bundle to the system trust store. On Linux and other non-Apple Unix
+/// targets, the bundle replaces the system store, as in OpenSSL and curl: the
+/// TLS verifier reads only `SSL_CERT_FILE` and [`SSL_CERT_DIR`] when either
+/// is set. See `crate::http` for details.
 pub const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
 
 /// Directories of CA certificates to trust for HTTPS, separated by `:`.
