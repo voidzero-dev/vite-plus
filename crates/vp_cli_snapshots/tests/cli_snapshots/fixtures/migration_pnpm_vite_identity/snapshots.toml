@@ -32,6 +32,8 @@ steps = [
   { argv = ["node", "check-identity.mjs"], comment = "Repeated migration preserves the public peer range and the installed runner identity." },
 ]
 
+# Keep this case without a root `vite` alias. With one, Node resolves a missing
+# member link through the root link to the same core, and the check still passes.
 [[case]]
 name = "pnpm_optional_vite_peer_without_auto_install"
 vp = "global"
@@ -43,12 +45,31 @@ steps = [
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependenciesMeta.vite.optional", "true"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
-  # Core has an optional tsrs peer. Match the version supplied by vite-plus so
-  # this case isolates the effect of the workspace member's optional Vite peer.
-  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-rc.1"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["vpt", "grep-file", "pnpm-lock.yaml", "autoInstallPeers: false"],
   ["vpt", "print-file", "packages/utils/package.json"],
   ["node", "check-identity.mjs"],
+]
+
+[[case]]
+name = "pnpm_root_vite_alias_tsrs_identity"
+vp = "global"
+local-registry = true
+comment = "A root Vite alias to core without tsrs and a member with its own tsrs resolve one core and one Vitest, because core ships tsrs as a dependency and not as an optional peer (#3742)."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.0"], snapshot = false },
+  { argv = ["vpt", "replace-file-content", "pnpm-workspace.yaml", "autoInstallPeers: true", "autoInstallPeers: false\nresolvePeersFromWorkspaceRoot: false"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite", "npm:@voidzero-dev/vite-plus-core@latest"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependencies.vite", "^7"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "peerDependenciesMeta.vite.optional", "true"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.@vitest/ui", "5.1.2"], snapshot = false },
+  # With the former optional tsrs peer, a member tsrs next to the root alias
+  # split core into two peer variants. Without this step the bug does not appear.
+  { argv = ["vpt", "json-edit", "packages/utils/package.json", "devDependencies.tsrs", "7.1.0-rc.1"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["vpt", "grep-file", "pnpm-lock.yaml", "autoInstallPeers: false"],
+  ["vpt", "print-file", "package.json"],
+  ["node", "check-identity.mjs", "--root-vite-alias"],
 ]

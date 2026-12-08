@@ -9694,6 +9694,44 @@ describe('existing Vite+ core migration finalization', () => {
     });
   });
 
+  it('migrates types in referenced projects and their package-local base configs', () => {
+    const app = path.join(tmpDir, 'app');
+    const legacy = { compilerOptions: { types: ['tsdown/client', 'vite/client'] } };
+    const untouched = [
+      'config/unreferenced.json',
+      'config/node_modules/preset/tsconfig.json',
+      'nested/tsconfig.json',
+      '../outside.json',
+    ];
+    const files = {
+      'package.json': { name: 'app', devDependencies: { 'vite-plus': 'latest' } },
+      'tsconfig.json': {
+        references: [{ path: 'config' }, { path: 'nested' }, { path: '../outside.json' }],
+      },
+      'config/tsconfig.json': { references: [{ path: 'client.json' }] },
+      'config/client.json': { extends: ['./node_modules/preset/tsconfig.json', './base'] },
+      'config/base.json': { ...legacy, references: [{ path: 'unreferenced.json' }] },
+      'nested/package.json': { name: 'nested', peerDependencies: { tsdown: '*' } },
+      ...Object.fromEntries(untouched.map((file) => [file, legacy] as const)),
+    };
+    for (const [file, contents] of Object.entries(files)) {
+      const target = path.join(app, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(contents));
+    }
+
+    const workspace = makeWorkspaceInfo(app, PackageManager.npm);
+    expect(detectPendingCoreMigration(workspace).tsconfigTypes).toBe(true);
+    expect(finalizeCoreMigrationForExistingVitePlus(workspace, true).tsconfigTypes).toBe(true);
+    expect(readJson(path.join(app, 'config/base.json')).compilerOptions).toEqual({
+      types: ['vite-plus/pack/client', 'vite/client'],
+    });
+    for (const file of untouched) {
+      expect(readJson(path.join(app, file)), file).toEqual(legacy);
+    }
+    expect(detectPendingCoreMigration(workspace).tsconfigTypes).toBe(false);
+  });
+
   it('keeps tsdown scripts and types in a package that declares tsdown at runtime', () => {
     writePkgAt(tmpDir, {
       name: 'test',
@@ -10512,15 +10550,9 @@ describe('Git hook setup policy', () => {
     expect(fs.readFileSync(path.join(appDir, '.husky', 'pre-commit'), 'utf8')).toBe(
       'npx lint-staged\n',
     );
-    expect(
-      installGitHooks(
-        tmpDir,
-        true,
-        undefined,
-        workspaceInfo.packageManager,
-        workspaceInfo.packages,
-      ),
-    ).toBe(false);
+    expect(installGitHooks(tmpDir, true, undefined, workspaceInfo, workspaceInfo.packages)).toBe(
+      false,
+    );
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
   });
 

@@ -490,10 +490,15 @@ async function bundleTsdown() {
   //
   // The declaration plugin imports `yuku` and `yuku/utils`. Keep them external
   // so Yuku can resolve its native binding for the user's platform.
+  //
+  // The declaration plugin resolves `tsrs` at runtime and loads its native
+  // binding. Keep it external. It is a core `dependency`, not a peer, so the
+  // peer list above does not cover it.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
+    'tsrs',
     'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
@@ -751,10 +756,10 @@ async function mergePackageJson() {
     );
 
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
-  // dts plugin still resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `tsrs` from core at runtime,
-  // and its declarations import their types, so isolated installs need them
-  // declared here.
+  // dts plugin still resolves `vue-tsc`, `@volar/typescript` and
+  // `@vue/language-core` from core at runtime, and its declarations import their
+  // types, so isolated installs need them declared here. `tsrs` is a core
+  // `dependency` instead (see the deletion below).
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
@@ -772,6 +777,14 @@ async function mergePackageJson() {
   // `rolldown` is bundled into core (see bundleRolldown).
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
+
+  // `tsrs` is a core `dependency` at the catalog version that `vite-plus` also
+  // ships. pnpm resolves core's peers from the package that depends on core. As
+  // an optional peer, `tsrs` resolved for the core under `vite-plus` but not for
+  // a direct `vite` alias to core, so one workspace got two core variants and
+  // two Vitest instances (#3742).
+  delete destPkg.peerDependencies.tsrs;
+  delete destPkg.peerDependenciesMeta.tsrs;
 
   // `@tsdown/exe` and `@tsdown/css` are bundled into core (see bundleTsdown), so
   // they must not be advertised as peers anymore. `lightningcss` (which the

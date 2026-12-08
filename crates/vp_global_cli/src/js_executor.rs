@@ -376,7 +376,7 @@ impl JsExecutor {
         args: &[String],
     ) -> Result<Command, Error> {
         // Try to resolve vite-plus from the project directory using oxc_resolver
-        let entry_point = match Self::resolve_local_vite_plus(project_path) {
+        let entry_point = match vp_shared::resolve_local_vite_plus(project_path) {
             Some(path) => path,
             None => {
                 if self.warn_on_missing_local_cli {
@@ -438,7 +438,7 @@ impl JsExecutor {
         &self,
         project_path: &AbsolutePath,
     ) -> Result<AbsolutePathBuf, Error> {
-        if let Some(entry) = Self::resolve_local_vite_plus(project_path) {
+        if let Some(entry) = vp_shared::resolve_local_vite_plus(project_path) {
             return entry
                 .parent()
                 .map(AbsolutePath::to_absolute_path_buf)
@@ -446,42 +446,11 @@ impl JsExecutor {
         }
         self.get_scripts_dir()
     }
-
-    /// Resolve the local vite-plus package root from the project directory.
-    pub(crate) fn resolve_local_vite_plus_package_dir(
-        project_path: &AbsolutePath,
-    ) -> Option<AbsolutePathBuf> {
-        use oxc_resolver::{ResolveOptions, Resolver};
-
-        let resolver = Resolver::new(ResolveOptions {
-            condition_names: vec!["import".into(), "node".into()],
-            ..ResolveOptions::default()
-        });
-
-        // Resolve vite-plus/package.json from the project directory to find the package root
-        let resolved = resolver.resolve(project_path, "vite-plus/package.json").ok()?;
-        let pkg_dir = resolved.path().parent()?;
-        AbsolutePathBuf::new(pkg_dir.to_path_buf())
-    }
-
-    /// Resolve the local vite-plus package's `dist/bin.js` from the project directory.
-    pub(crate) fn resolve_local_vite_plus(project_path: &AbsolutePath) -> Option<AbsolutePathBuf> {
-        let pkg_dir = Self::resolve_local_vite_plus_package_dir(project_path)?;
-        let bin_js = pkg_dir.join("dist").join("bin.js");
-
-        if bin_js.as_path().exists() {
-            tracing::debug!("Found local vite-plus at {:?}", bin_js);
-            Some(bin_js)
-        } else {
-            tracing::debug!("Local vite-plus found but dist/bin.js missing at {:?}", bin_js);
-            None
-        }
-    }
 }
 
 /// Resolve the version of the project-local `vite-plus`, if one is installed.
 fn resolve_local_vite_plus_version(project_path: &AbsolutePath) -> Option<String> {
-    let package_dir = JsExecutor::resolve_local_vite_plus_package_dir(project_path)?;
+    let package_dir = vp_shared::resolve_local_vite_plus_package_dir(project_path)?;
     read_package_json_version(package_dir.join("package.json"))
 }
 

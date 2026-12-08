@@ -71,3 +71,18 @@ steps = [
   { argv = ["vp", "exec", "--", "git", "-C", "repo", "rev-parse", "--show-toplevel"], envs = [["VP_COMPLETE", "0"]], continue-on-failure = true },
   { argv = ["vp", "exec", "--", "git", "-C", "repo", "rev-parse", "--show-toplevel"], envs = [["VP_COMPLETE", ""]] },
 ]
+
+[[case]]
+name = "run_completion_lists_tasks_only_from_the_chdir_directory"
+vp = "global"
+env = { VP_COMPLETE = "bash", _CLAP_COMPLETE_INDEX = "4" }
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true}'], snapshot = false },
+  { argv = ["vpt", "write-file", "web/package.json", '{"name":"web","private":true}'], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/vite-plus/package.json", '{"name":"vite-plus","version":"1.2.0"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/vite-plus/dist/bin.js", 'const { name } = JSON.parse(require("fs").readFileSync("package.json", "utf8")); console.log(`review-${name}: task`);'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "review-"], envs = [["_CLAP_COMPLETE_INDEX", "2"]], comment = "Positive control: the local CLI lists the tasks of the current directory" },
+  { argv = ["vp", "--", "vp", "-C", "web", "run", "review-"], comment = "Lists the tasks of the -C directory" },
+  { argv = ["vp", "--", "vp", "-C", "dev", "run", "review-"], comment = "`dev` does not exist and names a subcommand: no tasks from the invocation directory" },
+  { argv = ["vp", "--", "vp", "-C", "missing", "run", "review-"], comment = "`missing` does not exist: no tasks from the invocation directory" },
+]

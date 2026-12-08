@@ -1,7 +1,9 @@
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
+import type { WorkspaceInfo } from '../../types/index.ts';
 import { displayRelative } from '../../utils/path.ts';
 import {
+  findReferencedTsconfigFiles,
   findTsconfigFiles,
   hasTypesToRewriteInTsconfig,
   removeDeprecatedTsconfigFalseOption,
@@ -14,6 +16,20 @@ import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 // tsconfig keeps the `tsdown/client` types too.
 function keepsTsdown(projectPath: string): boolean {
   return packageDeclaresRuntimeDependency(projectPath, 'tsdown');
+}
+
+type TsconfigWorkspace = Partial<Pick<WorkspaceInfo, 'packages' | 'workspacePatterns'>>;
+
+function findTypeConfigs(projectPath: string, workspace?: TsconfigWorkspace): Array<string> {
+  // A standalone pnpm project can have a workspace file just for catalogs or overrides.
+  if (
+    workspace &&
+    !workspace.packages?.some((pkg) => pkg.path !== '.') &&
+    !workspace.workspacePatterns?.some((pattern) => pattern !== '.')
+  ) {
+    return findReferencedTsconfigFiles(projectPath);
+  }
+  return findTsconfigFiles(projectPath);
 }
 
 export function cleanupDeprecatedTsconfigOptions(
@@ -45,10 +61,11 @@ export function rewriteTsconfigTypes(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  workspace?: TsconfigWorkspace,
 ): boolean {
   let changed = false;
   const keepTsdown = keepsTsdown(projectPath);
-  const files = findTsconfigFiles(projectPath);
+  const files = findTypeConfigs(projectPath, workspace);
   for (const filePath of files) {
     if (rewriteTypesInTsconfig(filePath, keepTsdown)) {
       changed = true;
@@ -63,9 +80,12 @@ export function rewriteTsconfigTypes(
   return changed;
 }
 
-export function hasTsconfigTypesToRewrite(projectPath: string): boolean {
+export function hasTsconfigTypesToRewrite(
+  projectPath: string,
+  workspace?: TsconfigWorkspace,
+): boolean {
   const keepTsdown = keepsTsdown(projectPath);
-  return findTsconfigFiles(projectPath).some((filePath) =>
+  return findTypeConfigs(projectPath, workspace).some((filePath) =>
     hasTypesToRewriteInTsconfig(filePath, keepTsdown),
   );
 }

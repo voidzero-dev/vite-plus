@@ -3839,7 +3839,9 @@ export interface CliOptions {
   toolchainManifestPath: string;
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
-  /** Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side */
+  /** Read dynamic check settings without running Vite plugin hooks. */
+  resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
+  /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
 
@@ -4198,6 +4200,9 @@ export interface PathAccess {
   /** Whether the path was read as a directory */
   readDir: boolean;
 }
+
+/** Return a JSON object containing the requested fields, or null for runtime resolution. */
+export declare function readLiteralConfig(configFile: string, fields: Array<string>): string | null;
 
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
