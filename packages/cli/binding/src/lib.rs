@@ -53,6 +53,10 @@ pub fn init() {
     vp_shared::ensure_blocking_stdio();
     vp_shared::ensure_windows_pathext();
     vp_shared::set_user_agent_version(env!("CARGO_PKG_VERSION"));
+    // The first rustls provider installed in a process wins. vt_remote_cache
+    // installs the aws-lc-rs default on first use; install ours before any vt
+    // code can run, so every request offers the same key exchange groups.
+    vp_shared::ensure_tls_provider();
     crate::cli::init_tracing();
 
     // Install a Vite+ panic hook so panics are correctly attributed to Vite+.

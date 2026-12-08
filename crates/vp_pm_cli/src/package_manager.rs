@@ -2015,9 +2015,7 @@ async fn download_package_manager_inner(
     // The lock is automatically skipped on NFS filesystems where locking is unreliable.
     let lock_path = manager_dir.join(format!("{version}.lock"));
     tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let lock_file = open_lock_file(lock_path.as_path())?;
-    // Acquire exclusive lock (blocks until available)
-    lock_file.lock()?;
+    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
     tracing::debug!("Lock acquired: {:?}", lock_path);
 
     // Publish the staged install, or reuse the directory if another process won
@@ -2050,13 +2048,6 @@ fn name_hashed_artifact(
         actual,
         basis,
     }))
-}
-
-/// Open a lock file without truncating it. This is required on Windows
-/// where `File::create` implies truncation, which is forbidden when another
-/// process holds an exclusive lock on the file.
-fn open_lock_file(lock_path: &Path) -> io::Result<File> {
-    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)
 }
 
 fn get_bun_platform_package_name() -> Result<String, Error> {
@@ -2217,8 +2208,7 @@ async fn download_native_package_manager(
     // Acquire lock for atomic rename
     let lock_path = manager_dir.join(format!("{version}.lock"));
     tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let lock_file = open_lock_file(lock_path.as_path())?;
-    lock_file.lock()?;
+    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
     tracing::debug!("Lock acquired: {:?}", lock_path);
 
     publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version.clone()).await
@@ -5280,6 +5270,113 @@ mod tests {
         }
     }
 
+    const LOCK_WAIT_CHILD: &str = "VP_PM_CLI_LOCK_WAIT_CHILD";
+
+    #[test]
+    fn install_waits_for_the_version_lock_without_blocking_the_runtime() {
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os(LOCK_WAIT_CHILD).is_some() {
+            wait_for_the_version_lock_in_both_install_paths();
+            return;
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "package_manager::tests::install_waits_for_the_version_lock_without_blocking_the_runtime",
+            ])
+            .env(LOCK_WAIT_CHILD, "1")
+            .env_remove(env_vars::VP_ENV_FORBIDDEN)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut timed_out = false;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                timed_out = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output().unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !timed_out,
+            "an install blocked the runtime while waiting for the version lock; the child process keeps the hang from holding the environment lock\n{log}"
+        );
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    fn wait_for_the_version_lock_in_both_install_paths() {
+        use std::time::Instant;
+
+        use httpmock::prelude::*;
+
+        for (kind, version, package, entries) in [
+            (
+                PackageManagerType::Npm,
+                "11.0.0",
+                "npm",
+                vec!["package/bin/npm-cli.js", "package/bin/npx-cli.js"],
+            ),
+            (
+                PackageManagerType::Pnpm,
+                "12.0.0",
+                get_pnpm_platform_package_name().unwrap(),
+                vec![if cfg!(windows) { "package/pnpm.exe" } else { "package/pnpm" }],
+            ),
+        ] {
+            let vp_home = create_temp_dir();
+            let server = MockServer::start();
+            let tarball = create_tgz(
+                &entries
+                    .iter()
+                    .map(|path| (*path, b"mock executable".as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            mount_package(&server, package, version, tarball);
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(EnvConfig::with_vars_async(
+                [
+                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                ],
+                |_| async {
+                    let manager_dir = package_manager_version_dir(kind, version)
+                        .parent()
+                        .unwrap()
+                        .to_absolute_path_buf();
+                    fs::create_dir_all(&manager_dir).unwrap();
+                    let held = vp_shared::file_lock::lock_exclusive(
+                        &manager_dir.join(format!("{version}.lock")),
+                    )
+                    .await
+                    .unwrap();
+                    let release = async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        drop(held);
+                        Instant::now()
+                    };
+                    let install = async {
+                        download_package_manager(kind, version, None).await.unwrap();
+                        Instant::now()
+                    };
+                    let (installed_at, released_at) = tokio::join!(install, release);
+                    assert!(installed_at >= released_at, "{kind} published without the lock");
+                },
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn test_download_package_manager_pnpm_v12_native() {
         use httpmock::prelude::*;
@@ -6316,37 +6413,6 @@ mod tests {
 
         let result = create_pnpm_native_shim_files(&bin_prefix).await;
         assert!(result.is_err(), "should error when bin/pnpm.native is missing");
-    }
-
-    /// Note: The true ERROR_SHARING_VIOLATION occurs when *multiple processes*
-    /// attempt to lock the file concurrently on Windows (e.g. during parallel MSBuild tasks).
-    /// Standard cargo tests run in a single process, which the Windows OS allows to bypass
-    /// the truncation violation. This test validates the safe `OpenOptions` syntax
-    /// and ensures `open_lock_file` successfully acquires and releases locks without panicking.
-    #[test]
-    fn test_concurrent_lock_file_creation_windows_compat() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let lock_path = temp_dir.path().join("test_concurrent.lock");
-
-        // Process 1: Open and acquire exclusive lock using the new approach
-        let lock_file1 = super::open_lock_file(&lock_path).expect("Failed to open lock file 1");
-
-        // Acquire lock
-        lock_file1.lock().expect("Failed to lock file 1");
-
-        // Process 2: Attempt to open the same file while it is exclusively locked.
-        // In the buggy implementation (`File::create`), this would throw ERROR_SHARING_VIOLATION
-        // on Windows because `create` implies `truncate`, which Windows forbids for locked files.
-        let open_result = super::open_lock_file(&lock_path);
-
-        assert!(
-            open_result.is_ok(),
-            "Expected second handle to open successfully even when locked, but got: {:?}",
-            open_result.err()
-        );
-
-        // Release lock
-        lock_file1.unlock().expect("Failed to unlock file 1");
     }
 
     /// A failed install must not leak its temporary directory into
