@@ -34,6 +34,17 @@ describe('getConfiguredDefaultTemplate', () => {
     expect(await getConfiguredDefaultTemplate(repoRoot)).toBe('@your-org');
   });
 
+  it('reads the declared default template without running plugin config hooks', async () => {
+    fs.writeFileSync(
+      path.join(repoRoot, 'vite.config.mjs'),
+      `export default () => ({
+        create: { defaultTemplate: '@your-org' },
+        plugins: [{ name: 'unexpected', config() { throw new Error('unexpected config hook'); } }],
+      });`,
+    );
+    expect(await getConfiguredDefaultTemplate(repoRoot)).toBe('@your-org');
+  });
+
   it('walks up from a workspace subdirectory to find the root config', async () => {
     writeMonorepoConfig('@your-org');
     const deep = path.join(repoRoot, 'apps', 'web', 'src');

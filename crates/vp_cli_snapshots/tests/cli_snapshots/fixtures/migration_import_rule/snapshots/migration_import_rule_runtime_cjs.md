@@ -1,11 +1,11 @@
 # migration_import_rule_runtime_cjs
 
-Isolated config loading preserves CommonJS support and inherited lint overrides.
+Migration reads inherited lint overrides from a CommonJS config without running plugin hooks.
 
 ## `vpt rm vite.config.ts`
 
 
-## `vpt write-file vite.config.cjs 'module.exports = () => ({ lint: { extends: [{ overrides: [{ files: ['\''templates/**'\'', '\''examples/**'\''], rules: { '\''vite-plus/prefer-vite-plus-imports'\'': '\''off'\'' } }] }], overrides: [{ files: ['\''templates/managed/**'\''], rules: { '\''vite-plus/prefer-vite-plus-imports'\'': '\''error'\'' } }] } });
+## `vpt write-file vite.config.cjs 'module.exports = () => ({ plugins: [{ name: '\''build-only'\'', config(config) { delete config.lint; } }], lint: { extends: [{ overrides: [{ files: ['\''templates/**'\'', '\''examples/**'\''], rules: { '\''vite-plus/prefer-vite-plus-imports'\'': '\''off'\'' } }] }], overrides: [{ files: ['\''templates/managed/**'\''], rules: { '\''vite-plus/prefer-vite-plus-imports'\'': '\''error'\'' } }] } });
 '`
 
 
