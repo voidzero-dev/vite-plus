@@ -1,0 +1,12 @@
+[[case]]
+name = "pack_workspace_concurrency"
+vp = "local"
+comment = "--concurrency limits the builds of all workspace packages together."
+# The build logs interleave without a limit, so the build steps are hidden
+# from the snapshot. The peak count of active builds carries the coverage.
+steps = [
+  { argv = ["vp", "pack"], comment = "builds both packages without a limit", snapshot = false },
+  { argv = ["vpt", "print-file", "peak-builds.txt"], comment = "the two builds overlap" },
+  { argv = ["vp", "pack", "--concurrency", "1"], comment = "builds both packages one at a time", snapshot = false },
+  { argv = ["vpt", "print-file", "peak-builds.txt"], comment = "only one build runs at a time" },
+]
