@@ -375,8 +375,49 @@ if (project === 'bun-vite-template') {
 // Install through the local registry. `vp migrate` already pinned
 // `vite-plus@<version>` in package.json exactly like a real migration, so no
 // manual rewrite of the Vite+ version is needed.
-execSync(`${cli} install --no-frozen-lockfile`, {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: { ...process.env, ...registryEnv, ...releaseAgeEnv },
-});
+const installEnv = { ...process.env, ...registryEnv, ...releaseAgeEnv };
+// Stream both outputs to the CI log and keep a copy of them. pnpm 11 prints
+// ERR_PNPM_IGNORED_BUILDS to stdout, and pnpm 12 prints it to stderr.
+async function install() {
+  const child = spawn(`${cli} install --no-frozen-lockfile`, {
+    cwd: repoRoot,
+    env: installEnv,
+    shell: true,
+    stdio: ['inherit', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    process.stdout.write(chunk);
+    output += chunk;
+  });
+  child.stderr.on('data', (chunk: string) => {
+    process.stderr.write(chunk);
+    output += chunk;
+  });
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  return { status, output };
+}
+
+let installResult = await install();
+// pnpm >= 11 fails every install while a dependency build waits for a
+// decision. `vp migrate` lists those builds and tells the user to approve or
+// deny them, so approve them here. pnpm 10 and other package managers only
+// warn, so their projects keep the builds skipped.
+if (installResult.status !== 0 && installResult.output.includes('ERR_PNPM_IGNORED_BUILDS')) {
+  execSync(`${cli} pm approve-builds --all`, {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: installEnv,
+  });
+  installResult = await install();
+}
+if (installResult.status !== 0) {
+  throw new Error(
+    `${cli} install --no-frozen-lockfile failed with exit code ${installResult.status}`,
+  );
+}
