@@ -44,7 +44,7 @@ import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
-import { handleInstallResult } from './install-result.ts';
+import { formatPendingBuildsWarning, handleInstallResult } from './install-result.ts';
 import type {
   EsbuildMinifierPlan,
   Framework,
@@ -753,7 +753,10 @@ function showMigrationSummary(options: {
   if (suggestFullMigration) {
     log(FULL_MIGRATION_HINT);
   }
-  showMigrationWarnings(report.warnings);
+  const pendingBuildsWarning = formatPendingBuildsWarning(report.pendingBuilds, packageManager);
+  showMigrationWarnings(
+    pendingBuildsWarning ? [...report.warnings, pendingBuildsWarning] : report.warnings,
+  );
   if (report.manualSteps.length > 0) {
     log(`${styleText('blue', '→')} Manual follow-up:`);
     for (const step of report.manualSteps) {
@@ -939,6 +942,7 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
+      skipLifecycleConfig: true,
     },
   );
 
@@ -1128,6 +1132,7 @@ async function executeMigrationPlan(
     {
       silent: true,
       packageManager: workspaceInfo.packageManager,
+      skipLifecycleConfig: true,
     },
   );
   if (finalInstallSummary.status === 'failed') {
@@ -1786,6 +1791,7 @@ async function main() {
         {
           silent: true,
           packageManager,
+          skipLifecycleConfig: true,
         },
       );
       if (installSummary.status === 'failed') {
@@ -1907,7 +1913,7 @@ async function main() {
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
-    if (didMigrate || report.warnings.length > 0) {
+    if (didMigrate || report.warnings.length > 0 || report.pendingBuilds.length > 0) {
       clearMigrationProgress();
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,

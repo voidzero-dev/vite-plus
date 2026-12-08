@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_pending_builds"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "pm", "pack", "--pack-destination", "../artifacts"], cwd = "gated-build", snapshot = false },
+  { argv = ["vpt", "rm", "-rf", "gated-build"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "pnpm 11 skips the dependency's postinstall script in both migration installs. The summary names the package once." },
+]

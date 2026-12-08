@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { handleInstallResult } from '../install-result.ts';
+import { formatPendingBuildsWarning, handleInstallResult } from '../install-result.ts';
 import { createMigrationReport } from '../report.ts';
 
 const here = import.meta.dirname;
@@ -74,6 +74,25 @@ describe('handleInstallResult', () => {
     expect(consoleError).toHaveBeenCalledWith(expect.any(String), failureMessage(7));
   });
 
+  it('records each pending build once across installs', () => {
+    const report = createMigrationReport();
+
+    handleInstallResult(
+      { status: 'installed', durationMs: 1, pendingBuilds: ['esbuild', 'sharp'] },
+      rootDir,
+      report,
+      { propagateExitCode: false },
+    );
+    handleInstallResult(
+      { status: 'installed', durationMs: 1, pendingBuilds: ['sharp', 'better-sqlite3'] },
+      rootDir,
+      report,
+    );
+    expect(report.pendingBuilds).toEqual(['esbuild', 'sharp', 'better-sqlite3']);
+    expect(report.warnings).toEqual([]);
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it.each(['skipped', 'formatted'] as const)('stays silent for a %s install', (status) => {
     const report = createMigrationReport();
 
@@ -81,6 +100,30 @@ describe('handleInstallResult', () => {
     expect(report.warnings).toEqual([]);
     expect(process.exitCode).toBeUndefined();
     expect(consoleError).not.toHaveBeenCalled();
+  });
+});
+
+describe('formatPendingBuildsWarning', () => {
+  it('returns nothing without pending builds', () => {
+    expect(formatPendingBuildsWarning([], 'pnpm')).toBeUndefined();
+  });
+
+  it('points pnpm users to the approve-builds picker', () => {
+    expect(formatPendingBuildsWarning(['esbuild', 'sharp'], 'pnpm')).toBe(
+      'pnpm skipped build scripts for esbuild, sharp. Run `vp pm approve-builds` to approve or deny them.',
+    );
+  });
+
+  it.each(['npm', 'bun'])('names the packages for %s', (packageManager) => {
+    expect(formatPendingBuildsWarning(['esbuild', 'sharp'], packageManager)).toBe(
+      `${packageManager} skipped build scripts for esbuild, sharp. Run \`vp pm approve-builds esbuild sharp\` to approve them.`,
+    );
+  });
+
+  it('points yarn users to dependenciesMeta', () => {
+    expect(formatPendingBuildsWarning(['esbuild'], 'yarn')).toBe(
+      'yarn skipped build scripts for esbuild. To run them, set `dependenciesMeta.<package>.built: true` in the root package.json and run `vp install`.',
+    );
   });
 });
 
@@ -102,6 +145,13 @@ describe('migration bin install sites', () => {
       // Reading the duration directly would credit failed installs.
       expect(binSource).not.toContain(`${name}.durationMs`);
     }
+  });
+
+  it('keeps project lifecycle scripts from running `vp config` during every install', () => {
+    // Migration applies the hook and agent choices itself.
+    const installs = binSource.match(/runViteInstall\(/g)?.length ?? 0;
+    expect(installs).toBeGreaterThan(0);
+    expect(binSource.match(/skipLifecycleConfig: true/g)?.length ?? 0).toBe(installs);
   });
 
   it('defers Vitest compatibility writes until all tool migration abort gates pass', () => {

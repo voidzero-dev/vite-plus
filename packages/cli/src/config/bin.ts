@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { parseConfigArgs } from '../../binding/index.js';
 import { updateExistingAgentInstructions } from '../utils/agent.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { SKIP_LIFECYCLE_CONFIG_ENV } from '../utils/constants.ts';
 import { findLegacyVitestAliasConfig } from '../utils/legacy-vitest-alias.ts';
 import { defaultInteractive, promptGitHooks } from '../utils/prompts.ts';
 import { errorMsg, log } from '../utils/terminal.ts';
@@ -15,13 +16,19 @@ import {
 } from './hooks.ts';
 
 async function main() {
+  const lifecycleEvent = process.env.npm_lifecycle_event;
+  const isLifecycleScript = lifecycleEvent === 'prepare' || lifecycleEvent === 'postinstall';
+  // `vp migrate` applies its own hook and agent choices, and it also fixes a
+  // stale Vitest alias before its last install.
+  if (isLifecycleScript && process.env[SKIP_LIFECYCLE_CONFIG_ENV] === '1') {
+    return;
+  }
+
   const args = unwrapCliParseOutcome(parseConfigArgs(process.argv.slice(3)));
   const dir = args.hooksDir;
   const skipHooks = args.hooks === false;
   const skipAgent = args.agent === false;
   const interactive = defaultInteractive();
-  const lifecycleEvent = process.env.npm_lifecycle_event;
-  const isLifecycleScript = lifecycleEvent === 'prepare' || lifecycleEvent === 'postinstall';
   const root = process.cwd();
 
   const staleVitestAliasConfig = findLegacyVitestAliasConfig(root);

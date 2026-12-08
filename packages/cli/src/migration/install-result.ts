@@ -1,3 +1,4 @@
+import { PackageManager } from '../types/index.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { warnMsg } from '../utils/terminal.ts';
 import type { MigrationReport } from './report.ts';
@@ -24,6 +25,13 @@ export function handleInstallResult(
   options?: { propagateExitCode?: boolean },
 ): number {
   if (installSummary.status === 'installed') {
+    // Each install reports the builds that still need a decision, so the
+    // initial and final installs can name the same package.
+    for (const name of installSummary.pendingBuilds ?? []) {
+      if (!report.pendingBuilds.includes(name)) {
+        report.pendingBuilds.push(name);
+      }
+    }
     return installSummary.durationMs;
   }
   if (installSummary.status === 'failed') {
@@ -37,4 +45,28 @@ export function handleInstallResult(
     return 0;
   }
   return 0;
+}
+
+/**
+ * Describe the builds that still need an approval decision after migration and
+ * how to decide them with this package manager. The migration itself succeeds.
+ */
+export function formatPendingBuildsWarning(
+  pendingBuilds: ReadonlyArray<string>,
+  packageManager: string,
+): string | undefined {
+  if (pendingBuilds.length === 0) {
+    return undefined;
+  }
+  const names = pendingBuilds.join(', ');
+  const skipped = `${packageManager} skipped build scripts for ${names}.`;
+  // yarn has no `approve-builds` command.
+  if (packageManager === PackageManager.yarn) {
+    return `${skipped} To run them, set \`dependenciesMeta.<package>.built: true\` in the root package.json and run \`vp install\`.`;
+  }
+  // npm and bun need the package names. pnpm opens a picker without them.
+  if (packageManager === PackageManager.npm || packageManager === PackageManager.bun) {
+    return `${skipped} Run \`vp pm approve-builds ${pendingBuilds.join(' ')}\` to approve them.`;
+  }
+  return `${skipped} Run \`vp pm approve-builds\` to approve or deny them.`;
 }

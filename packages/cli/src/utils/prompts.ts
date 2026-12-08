@@ -8,6 +8,7 @@ import {
 import { PackageManager } from '../types/index.ts';
 import { isPnpmIgnoredBuildsError, parseInstallGatedBuilds } from './approve-builds.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
+import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
@@ -115,6 +116,8 @@ export async function runViteInstall(
     packageManager?: PackageManager;
     /** Keep creation's resolved version when installation runs in the generated project. */
     packageManagerOverride?: string;
+    /** Make `vp config` in the project's `prepare` or `postinstall` script do nothing. */
+    skipLifecycleConfig?: boolean;
   },
 ): Promise<CommandRunSummary> {
   // Reconcile the project's registry with this build before installing: a
@@ -137,9 +140,13 @@ export async function runViteInstall(
   const { exitCode, stderr, stdout } = await runCommandSilently({
     ...getVpCommand(['install', ...(extraArgs ?? [])]),
     cwd,
-    envs: options?.packageManagerOverride
-      ? { ...process.env, VP_PACKAGE_MANAGER: options.packageManagerOverride }
-      : process.env,
+    envs: {
+      ...process.env,
+      ...(options?.packageManagerOverride
+        ? { VP_PACKAGE_MANAGER: options.packageManagerOverride }
+        : {}),
+      ...(options?.skipLifecycleConfig ? { [SKIP_LIFECYCLE_CONFIG_ENV]: '1' } : {}),
+    },
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;
   const pendingBuilds = parseInstallGatedBuilds(combinedOutput, options?.packageManager);

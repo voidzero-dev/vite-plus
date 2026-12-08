@@ -23,6 +23,8 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  yarn <version>
 ✓ Dependencies installed in <duration>
 • 1 config update applied
+! Warnings:
+  - yarn skipped build scripts for esbuild. To run them, set `dependenciesMeta.<package>.built: true` in the root package.json and run `vp install`.
 ```
 
 ## `vpt print-file .yarnrc.yml`
