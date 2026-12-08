@@ -32,7 +32,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
 import type { PackUserConfig } from './pack.ts';
-import { deferMetadataPlugins, rawConfigScope } from './raw-config-scope.ts';
+import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';
 import type { RunConfig } from './run-config.ts';
 import type { StagedConfig } from './staged-config.ts';
 import { CONFIG_METADATA_ENV, VITEST_VERSION } from './utils/constants.ts';
@@ -1113,7 +1113,7 @@ export function lazyPlugins(
     return [];
   }
   if (rawConfigScope.getStore()) {
-    return [deferMetadataPlugins(cb)];
+    return [deferPlugins(cb)];
   }
   const result = cb();
   if (types.isPromise(result)) {

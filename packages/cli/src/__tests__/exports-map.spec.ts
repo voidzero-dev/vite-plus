@@ -173,6 +173,7 @@ const invalidSemi: string | undefined = selected?.config.fmt?.semi;
 await loadUserConfig({ fields: ['unknownField'] });
 // @ts-expect-error Vite only accepts "build" or "serve".
 await loadUserConfig({ configEnv: { command: 'invalid', mode: 'test' } });
+selected?.dependencies.map((file) => file.toLowerCase());
 selected?.config.lint?.rules;
 // @ts-expect-error The run field was not requested.
 selected?.config.run;

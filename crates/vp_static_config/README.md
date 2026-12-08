@@ -10,7 +10,7 @@ without needing a Node.js runtime (NAPI).
 
 For tool metadata, `read_literal_config(path, fields)` parses the selected file once.
 It accepts a literal default export, optionally wrapped in `defineConfig` imported from
-`vite-plus`. Only literal `fmt`, `lint`, `staged`, `check`, and `run` blocks and an optional
+`vite-plus`. Only literal `fmt`, `lint`, `staged`, `check`, `pack`, and `run` blocks and an optional
 empty `plugins` array qualify. Other options can require validation by Vite.
 Other imports, functions, spreads, and computed keys also require Vite.
 The result contains the requested fields in source order. It omits missing fields and

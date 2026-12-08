@@ -35,7 +35,7 @@ pub fn read_literal_config(path: &AbsolutePath, fields: &[&str]) -> Option<Value
         // Limit the fast path to known tool blocks. For example, defineConfig
         // can inject plugin entries into inline test projects.
         match (key, value) {
-            ("fmt" | "lint" | "staged" | "check" | "run", _) => {}
+            ("fmt" | "lint" | "staged" | "check" | "run" | "pack", _) => {}
             ("plugins", Expression::ArrayExpression(array)) if array.elements.is_empty() => {}
             _ => return None,
         }
@@ -154,6 +154,23 @@ mod tests {
             result.to_string(),
             r#"{"staged":{"*.ts":["vp check --fix","vp lint"],"*.js":"vp fmt"}}"#
         );
+    }
+
+    #[test]
+    fn reads_literal_pack_configs_but_defers_plugin_code_to_javascript() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = AbsolutePathBuf::new(dir.path().join("vite.config.ts")).unwrap();
+        std::fs::write(
+            &file,
+            r#"export default { pack: [{ entry: ["src/index.ts"] }, { format: "cjs" }], lint: {} }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_literal_config(&file, &["pack"]),
+            Some(json!({ "pack": [{ "entry": ["src/index.ts"] }, { "format": "cjs" }] }))
+        );
+        std::fs::write(&file, "export default { pack: { plugins: [plugin()] } }").unwrap();
+        assert_eq!(read_literal_config(&file, &["pack"]), None);
     }
 
     #[test]

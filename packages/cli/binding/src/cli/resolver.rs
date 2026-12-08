@@ -396,6 +396,8 @@ fn exclude_glob(pattern: &str, base: InputBase) -> UserInputEntry {
 /// Cache config for each synthesizable subcommand, shared by the resolver and by task
 /// commands that keep running in a child `vp`.
 pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCacheConfig {
+    const CONFIG_ENV: &[&str] = &["NODE_ENV", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG];
+
     let enabled = |env: Option<&[&str]>, input: Option<Vec<UserInputEntry>>| {
         UserCacheConfig::with_config(EnabledCacheConfig {
             env: env.map(|names| names.iter().copied().map(Str::from).collect()),
@@ -414,9 +416,7 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
             Some(&["NODE_ENV", "OXLINT_TSGOLINT_PATH", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]),
             None,
         ),
-        SynthesizableSubcommand::Fmt { .. } => {
-            enabled(Some(&["NODE_ENV", vp_shared::env_vars::VP_SKIP_STATIC_CONFIG]), None)
-        }
+        SynthesizableSubcommand::Fmt { .. } => enabled(Some(CONFIG_ENV), None),
         SynthesizableSubcommand::Test { .. } => enabled(
             None,
             Some(vec![
@@ -424,7 +424,9 @@ pub(super) fn cache_config_for(subcommand: &SynthesizableSubcommand) -> UserCach
                 exclude_glob("!node_modules/.vite/vitest/**/results.json", InputBase::Package),
             ]),
         ),
-        SynthesizableSubcommand::Pack { .. } => enabled(None, Some(build_pack_cache_inputs())),
+        SynthesizableSubcommand::Pack { .. } => {
+            enabled(Some(CONFIG_ENV), Some(build_pack_cache_inputs()))
+        }
         SynthesizableSubcommand::Dev { .. } | SynthesizableSubcommand::Preview { .. } => {
             UserCacheConfig::disabled()
         }
@@ -494,6 +496,7 @@ pub(super) mod tests {
         for command in [
             SynthesizableSubcommand::Lint { args: vec![] },
             SynthesizableSubcommand::Fmt { args: vec![] },
+            SynthesizableSubcommand::Pack { args: vec![] },
         ] {
             let UserCacheConfig::Config(config) = cache_config_for(&command) else {
                 panic!("expected a cached tool");

@@ -30,6 +30,7 @@ it('only discovers configs in cwd and distinguishes a missing explicit path', as
   expect(await loadUserConfig({ cwd: child })).toBeUndefined();
   expect(await loadUserConfig({ cwd: dir })).toStrictEqual({
     path: file,
+    dependencies: [file],
     config: { root: 'relative', fmt: {} },
   });
   for (const configFile of ['', 'missing.mjs', 'app']) {
@@ -37,6 +38,22 @@ it('only discovers configs in cwd and distinguishes a missing explicit path', as
       code: 'ERR_VP_CONFIG',
       cause: expect.anything(),
     });
+  }
+});
+
+it('reports the config and its transitive local imports for full and selected reads', async () => {
+  const settings = path.join(dir, 'settings.mjs');
+  const shared = path.join(dir, 'shared.mjs');
+  writeFileSync(shared, "export const outDir = 'build'");
+  writeFileSync(settings, "export { outDir } from './shared.mjs'");
+  writeFileSync(
+    file,
+    "import { outDir } from './settings.mjs'; export default { pack: { outDir } }",
+  );
+  for (const options of [{ configFile: file }, { configFile: file, fields: ['pack'] as const }]) {
+    const result = await loadUserConfig(options);
+    expect(result?.dependencies.toSorted()).toEqual([file, settings, shared].toSorted());
+    expect(result?.config.pack).toEqual({ outDir: 'build' });
   }
 });
 

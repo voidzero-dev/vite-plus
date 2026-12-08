@@ -22,6 +22,8 @@ export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserCo
 export interface LoadUserConfigResult<K extends keyof UserConfig = keyof UserConfig> {
   /** Absolute path of the selected file. */
   path: string;
+  /** Absolute watch paths, including the config file and the files Vite bundles with it. */
+  dependencies: Array<string>;
   config: Pick<UserConfig, K>;
 }
 
@@ -78,7 +80,7 @@ export async function loadUserConfig(
     if (fields && !fields.includes('plugins') && process.env.VP_SKIP_STATIC_CONFIG !== '1') {
       const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
-        return { path: file, config: parseJsonObject(json) };
+        return { path: file, dependencies: [file], config: parseJsonObject(json) };
       }
     }
 
@@ -87,7 +89,7 @@ export async function loadUserConfig(
       throw new Error('Config path must point to a file.');
     }
     const { loadConfigFromFile } = await import('vite');
-    const loaded = await rawConfigScope.run(true, () =>
+    const loaded = await rawConfigScope.run('metadata', () =>
       loadConfigFromFile(
         configEnv ?? { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
         file,
@@ -99,9 +101,14 @@ export async function loadUserConfig(
       throw new Error('Config file not found.');
     }
     const { config } = loaded;
+    // Match Vite's resolution of bundle inputs. Watchers use native path separators.
+    const dependencies = new Set([file]);
+    for (const dependency of loaded.dependencies) {
+      dependencies.add(path.resolve(dependency));
+    }
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    return { path: file, config: selectFields(config, fields) };
+    return { path: file, dependencies: [...dependencies], config: selectFields(config, fields) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause: error });
