@@ -386,11 +386,24 @@ pub async fn verify_file_hash(
 ) -> Result<(), Error> {
     tracing::debug!("Verifying hash for {filename}");
 
-    let content = fs::read(file_path).await?;
-
-    let mut hasher = Sha256::new();
-    hasher.update(&content);
-    let actual_hash: Str = hex::encode(hasher.finalize()).into();
+    // Stream the archive on the blocking pool, so a ~50 MB Node.js archive is
+    // neither held in memory nor hashed on a runtime thread.
+    let path = file_path.to_absolute_path_buf();
+    let digest = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        let mut file = File::open(&path)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = std::io::Read::read(&mut file, &mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(hasher.finalize())
+    })
+    .await??;
+    let actual_hash: Str = hex::encode(digest).into();
 
     if actual_hash != expected_hash {
         return Err(Error::HashMismatch {
@@ -512,6 +525,27 @@ mod tests {
 
     fn temp_target(dir: &TempDir) -> AbsolutePathBuf {
         AbsolutePathBuf::new(dir.path().join("archive.tar.gz")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn verifies_archive_hash_across_read_chunks() {
+        let dir = TempDir::new().unwrap();
+        let archive = temp_target(&dir);
+        // Spans several 64 KiB reads and ends in a partial one.
+        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&archive, &content).unwrap();
+        let expected = hex::encode(Sha256::digest(&content));
+
+        verify_file_hash(&archive, &expected, "archive.tar.gz").await.unwrap();
+
+        let wrong = "0".repeat(64);
+        match verify_file_hash(&archive, &wrong, "archive.tar.gz").await {
+            Err(Error::HashMismatch { expected: reported, actual, .. }) => {
+                assert_eq!(reported.as_str(), wrong);
+                assert_eq!(actual.as_str(), expected);
+            }
+            other => panic!("expected a hash mismatch, got {other:?}"),
+        }
     }
 
     #[tokio::test]
