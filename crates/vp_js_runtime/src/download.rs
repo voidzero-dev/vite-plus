@@ -378,6 +378,8 @@ fn parse_max_age(cache_control: &str) -> Option<u64> {
     None
 }
 
+const HASH_READ_CHUNK: usize = 64 * 1024;
+
 /// Verify file hash against expected SHA256 hash
 pub async fn verify_file_hash(
     file_path: &AbsolutePath,
@@ -392,7 +394,7 @@ pub async fn verify_file_hash(
     let digest = tokio::task::spawn_blocking(move || -> Result<_, Error> {
         let mut file = File::open(&path)?;
         let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; HASH_READ_CHUNK];
         loop {
             let read = std::io::Read::read(&mut file, &mut buffer)?;
             if read == 0 {
@@ -531,8 +533,8 @@ mod tests {
     async fn verifies_archive_hash_across_read_chunks() {
         let dir = TempDir::new().unwrap();
         let archive = temp_target(&dir);
-        // Spans several 64 KiB reads and ends in a partial one.
-        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let len = HASH_READ_CHUNK * 3 + HASH_READ_CHUNK / 2;
+        let content: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         std::fs::write(&archive, &content).unwrap();
         let expected = hex::encode(Sha256::digest(&content));
 
