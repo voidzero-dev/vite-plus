@@ -378,6 +378,12 @@ async fn execute_vite_task_command(
 /// Remote cache requests trust the same certificates as vp's other requests.
 /// vt asks only when it creates its first remote cache client.
 fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
+    // A CA variable or proxy that breaks vp's client usually breaks vt's client
+    // too, and vt reports only that the build failed. vp's error names the
+    // cause. vt calls this function once, so the warning prints once.
+    if let Err(err) = vp_shared::shared_http_client() {
+        vp_shared::output::warn(&format!("remote cache: {err}"));
+    }
     let tls = vp_shared::shared_tls_settings();
     vt::remote_cache::TlsConfig {
         extra_roots: tls.extra_roots,
