@@ -5272,11 +5272,6 @@ mod tests {
 
     const LOCK_WAIT_CHILD: &str = "VP_PM_CLI_LOCK_WAIT_CHILD";
 
-    /// Both install paths must wait for another installer's version lock
-    /// without blocking the async runtime, so a task that holds the lock in the
-    /// same runtime can still release it. The scenario runs in a child process
-    /// so a regression that hangs it cannot keep holding the environment lock
-    /// that other tests need.
     #[test]
     fn install_waits_for_the_version_lock_without_blocking_the_runtime() {
         use std::process::{Command, Stdio};
@@ -5314,7 +5309,7 @@ mod tests {
         );
         assert!(
             !timed_out,
-            "an install blocked the runtime while waiting for the version lock\n{log}"
+            "an install blocked the runtime while waiting for the version lock; the child process keeps the hang from holding the environment lock\n{log}"
         );
         assert!(output.status.success() && log.contains("1 passed"), "{log}");
     }
@@ -5328,13 +5323,13 @@ mod tests {
             (
                 PackageManagerType::Npm,
                 "11.0.0",
-                "npm".to_owned(),
+                "npm",
                 vec!["package/bin/npm-cli.js", "package/bin/npx-cli.js"],
             ),
             (
                 PackageManagerType::Pnpm,
                 "12.0.0",
-                get_pnpm_platform_package_name().unwrap().to_owned(),
+                get_pnpm_platform_package_name().unwrap(),
                 vec![if cfg!(windows) { "package/pnpm.exe" } else { "package/pnpm" }],
             ),
         ] {
@@ -5346,7 +5341,7 @@ mod tests {
                     .map(|path| (*path, b"mock executable".as_slice()))
                     .collect::<Vec<_>>(),
             );
-            mount_package(&server, &package, version, tarball);
+            mount_package(&server, package, version, tarball);
             let runtime =
                 tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(EnvConfig::with_vars_async(
