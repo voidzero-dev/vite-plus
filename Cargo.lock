@@ -8750,6 +8750,7 @@ dependencies = [
 name = "vp_shared"
 version = "0.0.0"
 dependencies = [
+ "base64-simd",
  "console",
  "cow-utils",
  "directories",

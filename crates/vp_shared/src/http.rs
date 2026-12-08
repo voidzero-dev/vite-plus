@@ -10,24 +10,32 @@
 //! - `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` — honored automatically by
 //!   reqwest. With the `system-proxy` feature enabled, macOS System Settings
 //!   proxies and Windows registry proxies are also picked up.
-//! - `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` — each may point to a PEM bundle.
-//!   Parsed via `reqwest::Certificate::from_pem_bundle` and merged into the
-//!   trust store as *additional* roots. Note: the system store is **kept**
-//!   (matches Node's `NODE_EXTRA_CA_CERTS` semantics, *not* OpenSSL/curl/git
-//!   which use `SSL_CERT_FILE` as the sole bundle). Users who need strict
-//!   isolation should enforce it at the network layer.
+//! - `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`: each may point to a PEM bundle.
+//!   vp parses both with `reqwest::Certificate::from_pem_bundle` and adds the
+//!   certificates as extra roots. On macOS and Windows the system store stays
+//!   in use, as with Node's `NODE_EXTRA_CA_CERTS`. On Linux and other non-Apple
+//!   Unix targets, rustls-platform-verifier loads the system roots through
+//!   rustls-native-certs, which reads only `SSL_CERT_FILE` and `SSL_CERT_DIR`
+//!   when either is set. There, these two variables replace the system store,
+//!   as in OpenSSL and curl, and `NODE_EXTRA_CA_CERTS` still adds roots.
 //! - `VP_INSECURE_TLS` — when set to a *truthy* value (`1`, `true`, `yes`,
 //!   `on`, case-insensitive), disables cert verification entirely. Diagnostic
 //!   escape hatch only; emits a loud stderr warning. Any other value
 //!   (including `0`, `false`, `no`, `off`, empty string) leaves verification
 //!   enabled.
 //!
-//! If the client cannot be built because the trust store is empty (Debian
-//! slim and distroless images ship no `ca-certificates` package), the build
-//! is retried once with the Mozilla root store compiled into vp, the same
-//! list Node ships. Like Node, the fallback is silent apart from a
-//! debug-level trace. A populated system store is used as-is; the bundled
-//! roots are never merged over it.
+//! On non-Apple Unix targets, the client build fails when no root certificate
+//! loads: Debian slim images ship no `ca-certificates` package. vp then retries
+//! the build once with the Mozilla root store compiled into vp, the same list
+//! Node ships. Like Node, the fallback is silent apart from a debug-level
+//! trace. A populated system store is used as-is; the bundled roots are never
+//! merged over it. If `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced the system
+//! store, vp does not fall back: the build fails and names the variable.
+//! macOS and Windows verify each chain through the OS (Security.framework,
+//! SChannel) during the handshake, so an empty store cannot fail the build,
+//! and their binaries do not contain the bundled roots. The retry happens only
+//! while the clients are built: vp never retries a rejected certificate with
+//! more roots.
 //!
 //! Note: both clients read env vars once when first built. In long-lived
 //! processes (e.g. the NAPI binding embedded in Node), later
@@ -43,9 +51,10 @@ use crate::{env_vars, error::format_error_chain, output};
 ///
 /// Building the client is where TLS and proxy configuration is first resolved,
 /// so every failure here is an environment condition the user can fix: an
-/// unusable proxy setting or an unparsable extra CA bundle. An empty system
-/// CA store no longer reaches this error; the bundled-roots fallback handles
-/// it. `cause` carries the full `source()` chain, flattened by
+/// unusable proxy setting, an unparsable extra CA bundle, or an
+/// `SSL_CERT_FILE` / `SSL_CERT_DIR` override that supplied no certificates.
+/// An empty system CA store does not reach this error; the bundled-roots
+/// fallback handles it. `cause` carries the full `source()` chain, flattened by
 /// [`crate::format_error_chain`] because `reqwest::Error` is not `Clone`.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error(
@@ -205,8 +214,7 @@ fn build_clients() -> Result<(reqwest::Client, reqwest::Client), HttpClientError
 
     match build_pair(extra_certs.clone(), insecure) {
         Ok(clients) => Ok(clients),
-        Err(err) => build_pair_with_bundled_roots(extra_certs, insecure)
-            .ok_or_else(|| HttpClientError { cause: format_error_chain(&err).into() }),
+        Err(err) => retry_with_bundled_roots(extra_certs, insecure, &err),
     }
 }
 
@@ -294,40 +302,77 @@ fn build_with(
 
 /// Retry the build with the Mozilla root store compiled into vp merged in.
 ///
-/// Succeeds exactly when the first build failed only because the trust store
-/// is empty: rustls-platform-verifier tolerates an empty system store once
-/// extra roots are present. Any other failure (malformed proxy, bad
-/// `SSL_CERT_FILE`) is still present on the retry, so the caller reports the
-/// original error.
-#[cfg(not(target_os = "windows"))]
-fn build_pair_with_bundled_roots(
+/// The retry succeeds exactly when the first build failed only because the
+/// trust store is empty: rustls-platform-verifier accepts an empty system
+/// store once extra roots are present. Any other failure (malformed proxy, bad
+/// `SSL_CERT_FILE`) is still present on the retry, so the original error is
+/// reported.
+///
+/// If `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced the system store, the empty
+/// store is the user's selection. vp then reports the variable and does not
+/// trust roots that the user left out.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn retry_with_bundled_roots(
     mut extra_certs: Vec<reqwest::Certificate>,
     insecure: bool,
-) -> Option<(reqwest::Client, reqwest::Client)> {
+    err: &reqwest::Error,
+) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
     extra_certs.extend(bundled_root_certs());
-    let clients = build_pair(extra_certs, insecure).ok()?;
+    let Ok(clients) = build_pair(extra_certs, insecure) else {
+        return Err(HttpClientError { cause: format_error_chain(err).into() });
+    };
+    if let Some(cause) = empty_trust_store_override() {
+        return Err(HttpClientError { cause });
+    }
     tracing::debug!(
         "system CA store is empty; using the bundled Mozilla root certificates for TLS \
          verification"
     );
-    Some(clients)
+    Ok(clients)
 }
 
-/// Windows uses native-tls over SChannel, whose store is never empty; the
-/// bundled roots stay out of the binary there.
-#[cfg(target_os = "windows")]
-fn build_pair_with_bundled_roots(
+/// Windows (SChannel) and Apple targets (Security.framework) verify each
+/// chain during the handshake, so an empty store cannot fail the build. The
+/// bundled roots stay out of these binaries.
+#[cfg(not(all(unix, not(target_vendor = "apple"))))]
+fn retry_with_bundled_roots(
     _extra_certs: Vec<reqwest::Certificate>,
     _insecure: bool,
-) -> Option<(reqwest::Client, reqwest::Client)> {
-    None
+    err: &reqwest::Error,
+) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
+    Err(HttpClientError { cause: format_error_chain(err).into() })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 fn bundled_root_certs() -> impl Iterator<Item = reqwest::Certificate> {
     webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok())
+}
+
+/// The error for a trust store that is empty because `SSL_CERT_FILE` or
+/// `SSL_CERT_DIR` replaced the system store, or `None` if neither did.
+///
+/// Uses the rules of rustls-native-certs: any `SSL_CERT_FILE` value, an empty
+/// one included, and an `SSL_CERT_DIR` with a non-empty entry make it read
+/// only those paths.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn empty_trust_store_override() -> Option<Str> {
+    let file = std::env::var_os(env_vars::SSL_CERT_FILE)
+        .map(|value| vt_str::format!("{}={value:?}", env_vars::SSL_CERT_FILE));
+    let dir = std::env::var_os(env_vars::SSL_CERT_DIR)
+        .filter(|value| std::env::split_paths(value).any(|path| !path.as_os_str().is_empty()))
+        .map(|value| vt_str::format!("{}={value:?}", env_vars::SSL_CERT_DIR));
+    Some(match (file, dir) {
+        (Some(file), Some(dir)) => vt_str::format!(
+            "{file} and {dir} replace the system CA store, but no CA certificates were loaded \
+             from them"
+        ),
+        (Some(var), None) | (None, Some(var)) => vt_str::format!(
+            "{var} replaces the system CA store, but no CA certificates were loaded from it"
+        ),
+        (None, None) => return None,
+    })
 }
 
 /// Returns `true` only for clearly affirmative env-var values
@@ -415,25 +460,28 @@ mod tests {
         );
     }
 
-    /// Every bundled root has to survive the DER conversion, or the fallback
-    /// silently ships a smaller trust store than intended.
-    #[cfg(not(target_os = "windows"))]
+    /// The fallback passes every bundled root to rustls-platform-verifier,
+    /// which adds extra roots strictly: one root that rustls rejects disables
+    /// the whole fallback. A root that fails the DER conversion would silently
+    /// shrink the trust store.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
-    fn bundled_roots_all_convert_to_reqwest_certificates() {
+    fn bundled_roots_are_all_valid_trust_anchors() {
         let total = webpki_root_certs::TLS_SERVER_ROOT_CERTS.len();
         assert!(total > 0);
         assert_eq!(bundled_root_certs().count(), total);
+        let mut store = rustls::RootCertStore::empty();
+        for root in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            store.add(root.clone()).expect("bundled root is a valid trust anchor");
+        }
+        assert_eq!(store.len(), total);
     }
 
     /// The bundled-roots retry must not paper over failures the bundle cannot
     /// fix: a bad `SSL_CERT_FILE` poisons the retry as well, and the original
     /// error surfaces. Exercises `build_clients` directly because
     /// `shared_http_client` caches its first outcome process-wide.
-    ///
-    /// Non-Windows only, like the fallback itself: native-tls rejects the bad
-    /// PEM at parse time (skipped with a warning), so the build succeeds and
-    /// there is no failure for a retry to mask.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     #[serial_test::serial(env)]
     fn bundled_roots_fallback_does_not_mask_other_build_failures() {
@@ -444,6 +492,39 @@ mod tests {
             "a bad extra CA bundle has to fail the build even with the bundled-roots retry in \
              place"
         );
+    }
+
+    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the system store on non-Apple
+    /// Unix targets. An override that supplies no certificates must fail the
+    /// build and name the variable, not fall back to the bundled roots. macOS
+    /// and Windows keep the system store, so the build succeeds there.
+    #[test]
+    #[serial_test::serial(env)]
+    fn empty_ca_override_fails_the_build_where_it_replaces_the_system_store() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let missing_file = dir.path().join("missing.pem");
+        for (var, value) in [
+            (env_vars::SSL_CERT_FILE, missing_file.as_os_str()),
+            (env_vars::SSL_CERT_DIR, dir.path().as_os_str()),
+        ] {
+            let result = temp_env::with_vars(
+                [env_vars::SSL_CERT_FILE, env_vars::SSL_CERT_DIR, env_vars::NODE_EXTRA_CA_CERTS]
+                    .map(|name| (name, (name == var).then_some(value))),
+                build_clients,
+            );
+            match result {
+                Err(err) if cfg!(all(unix, not(target_vendor = "apple"))) => {
+                    let message = err.to_string();
+                    assert!(message.contains(var), "{message}");
+                    assert!(message.contains("replaces the system CA store"), "{message}");
+                }
+                Err(err) => panic!("{var} must not replace the system store here: {err}"),
+                Ok(_) if cfg!(all(unix, not(target_vendor = "apple"))) => {
+                    panic!("an empty {var} override must fail the build");
+                }
+                Ok(_) => {}
+            }
+        }
     }
 
     #[test]
@@ -509,6 +590,100 @@ mod tests {
         params
     }
 
+    /// A self-signed CA for local TLS servers.
+    #[cfg(not(target_os = "windows"))]
+    fn test_ca(
+        common_name: &str,
+        alg: &'static rcgen::SignatureAlgorithm,
+    ) -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
+        use rcgen::{BasicConstraints, IsCa, KeyPair, KeyUsagePurpose};
+
+        let mut params = short_lived_cert_params(common_name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(alg).expect("CA key");
+        rcgen::CertifiedIssuer::self_signed(params, key).expect("CA certificate")
+    }
+
+    /// The certificate as a PEM bundle, the format of `SSL_CERT_FILE` and
+    /// `NODE_EXTRA_CA_CERTS`.
+    #[cfg(not(target_os = "windows"))]
+    fn pem_bundle(der: &[u8]) -> Vec<u8> {
+        let base64: Vec<u8> = base64_simd::STANDARD.encode_type(der);
+        let mut pem = b"-----BEGIN CERTIFICATE-----\n".to_vec();
+        for line in base64.chunks(64) {
+            pem.extend_from_slice(line);
+            pem.push(b'\n');
+        }
+        pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
+        pem
+    }
+
+    /// Serves one HTTPS request on `127.0.0.1` with a leaf certificate that
+    /// `ca` signs, and returns the URL. The thread ends after one connection.
+    #[cfg(not(target_os = "windows"))]
+    fn serve_https_once(
+        ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>,
+        leaf_alg: &'static rcgen::SignatureAlgorithm,
+    ) -> (Str, std::thread::JoinHandle<()>) {
+        use std::{
+            io::{Read, Write},
+            net::{IpAddr, Ipv4Addr},
+            sync::Arc,
+        };
+
+        use rcgen::{ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
+
+        let mut leaf_params = short_lived_cert_params("localhost");
+        leaf_params.subject_alt_names = vec![SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST))];
+        leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = KeyPair::generate_for(leaf_alg).expect("leaf key");
+        let leaf = leaf_params.signed_by(&leaf_key, ca).expect("leaf certificate");
+
+        // The server names its provider, so it can sign with a P-521 key
+        // whichever provider the client installed.
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], leaf_key.into())
+        .expect("server config");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let conn = rustls::ServerConnection::new(Arc::new(config)).expect("server connection");
+            let mut tls = rustls::StreamOwned::new(conn, stream);
+            let mut buf = [0_u8; 4096];
+            // A rejected handshake ends this read with an error. The client
+            // reports it, so the server only stops.
+            if tls.read(&mut buf).is_ok() {
+                let _ = tls.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        (vt_str::format!("https://{addr}/"), server)
+    }
+
+    /// Builds the shared clients as a real run does, with `var` set to
+    /// `bundle` and the other CA variables removed.
+    #[cfg(not(target_os = "windows"))]
+    fn clients_trusting(
+        var: &str,
+        bundle: &std::path::Path,
+    ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
+        temp_env::with_vars(
+            [env_vars::SSL_CERT_FILE, env_vars::SSL_CERT_DIR, env_vars::NODE_EXTRA_CA_CERTS]
+                .map(|name| (name, (name == var).then_some(bundle.as_os_str()))),
+            build_clients,
+        )
+    }
+
     /// Regression for #2792: TLS-intercepting proxies such as Cloudflare WARP
     /// Gateway present chains with ECDSA P-521 keys. The ring provider cannot
     /// verify P-521 or SHA-512 ECDSA signatures, so every request failed.
@@ -520,68 +695,18 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn client_accepts_ecdsa_p521_chain() {
-        use std::{
-            io::{Read, Write},
-            net::{IpAddr, Ipv4Addr},
-            sync::Arc,
-        };
-
-        use rcgen::{
-            BasicConstraints, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-            KeyUsagePurpose, SanType,
-        };
-
         // `build_with` skips the provider setup in `build_clients`.
         crate::ensure_tls_provider();
 
-        let mut ca_params = short_lived_cert_params("vp test root");
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512).expect("CA key");
-        let ca = CertifiedIssuer::self_signed(ca_params, ca_key).expect("CA certificate");
+        let ca = test_ca("vp test root", &rcgen::PKCS_ECDSA_P521_SHA512);
         let ca_cert = reqwest::Certificate::from_der(ca.der()).expect("CA as extra root");
 
         for (leaf_key_type, leaf_alg) in
             [("P-521", &rcgen::PKCS_ECDSA_P521_SHA512), ("P-256", &rcgen::PKCS_ECDSA_P256_SHA256)]
         {
-            let mut leaf_params = short_lived_cert_params("localhost");
-            leaf_params.subject_alt_names =
-                vec![SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST))];
-            leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-            leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-            let leaf_key = KeyPair::generate_for(leaf_alg).expect("leaf key");
-            let leaf = leaf_params.signed_by(&leaf_key, &ca).expect("leaf certificate");
-
-            // The server names its provider, so it can sign with a P-521 key
-            // whichever provider the client installed.
-            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("protocol versions")
-            .with_no_client_auth()
-            .with_single_cert(vec![leaf.der().clone()], leaf_key.into())
-            .expect("server config");
-
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-            let addr = listener.local_addr().expect("local addr");
-            let server = std::thread::spawn(move || {
-                let (stream, _) = listener.accept().expect("accept");
-                let conn =
-                    rustls::ServerConnection::new(Arc::new(config)).expect("server connection");
-                let mut tls = rustls::StreamOwned::new(conn, stream);
-                let mut buf = [0_u8; 4096];
-                // A rejected handshake ends this read with an error. The
-                // client reports it below, so the server only stops.
-                if tls.read(&mut buf).is_ok() {
-                    let _ = tls.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
-                    tls.conn.send_close_notify();
-                    let _ = tls.flush();
-                }
-            });
-
+            let (url, server) = serve_https_once(&ca, leaf_alg);
             let client = build_with(vec![ca_cert.clone()], false, true).expect("build client");
-            if let Err(err) = client.get(vt_str::format!("https://{addr}/").as_str()).send().await {
+            if let Err(err) = client.get(url.as_str()).send().await {
                 panic!(
                     "request to a server with a {leaf_key_type} leaf under a P-521 CA failed: {}",
                     format_error_chain(&err)
@@ -589,6 +714,53 @@ mod tests {
             }
             server.join().expect("server thread");
         }
+    }
+
+    /// `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` each make the shared clients
+    /// trust a CA. On Linux, `SSL_CERT_FILE` replaces the system store, and
+    /// the CA it names stays trusted.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn ca_variables_add_a_trust_anchor() {
+        let ca = test_ca("vp test extra root", &rcgen::PKCS_ECDSA_P256_SHA256);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bundle = dir.path().join("ca.pem");
+        std::fs::write(&bundle, pem_bundle(ca.der())).expect("write CA bundle");
+
+        for var in [env_vars::SSL_CERT_FILE, env_vars::NODE_EXTRA_CA_CERTS] {
+            let (client, _) = clients_trusting(var, &bundle).expect("build clients");
+            let (url, server) = serve_https_once(&ca, &rcgen::PKCS_ECDSA_P256_SHA256);
+            if let Err(err) = client.get(url.as_str()).send().await {
+                panic!("{var} did not make its CA a trust anchor: {}", format_error_chain(&err));
+            }
+            server.join().expect("server thread");
+        }
+    }
+
+    /// A certificate from a CA outside the trust store fails the request,
+    /// even when the clients trust an extra CA.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn certificate_from_an_untrusted_ca_is_rejected() {
+        let trusted = test_ca("vp test trusted root", &rcgen::PKCS_ECDSA_P256_SHA256);
+        let untrusted = test_ca("vp test untrusted root", &rcgen::PKCS_ECDSA_P256_SHA256);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bundle = dir.path().join("ca.pem");
+        std::fs::write(&bundle, pem_bundle(trusted.der())).expect("write CA bundle");
+
+        let (client, _) =
+            clients_trusting(env_vars::NODE_EXTRA_CA_CERTS, &bundle).expect("build clients");
+        let (url, server) = serve_https_once(&untrusted, &rcgen::PKCS_ECDSA_P256_SHA256);
+        let err = client
+            .get(url.as_str())
+            .send()
+            .await
+            .expect_err("a certificate from an untrusted CA must fail the request");
+        let message = format_error_chain(&err);
+        assert!(message.contains("certificate"), "{message}");
+        server.join().expect("server thread");
     }
 
     #[test]

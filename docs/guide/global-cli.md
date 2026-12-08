@@ -354,19 +354,26 @@ Use this variable to detect Vite+ even when an underlying package manager replac
 
 ### TLS/CA Configuration
 
-#### `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS`
+See [TLS and CA Certificates](/guide/tls) for the trust store that `vp` uses on each platform.
 
-- **Purpose**: Path to PEM bundle of extra CA certificates (`NODE_EXTRA_CA_CERTS` is the Node.js convention)
-- **Default**: System trust store
+#### `NODE_EXTRA_CA_CERTS`
+
+- **Purpose**: Path to a PEM bundle of extra CA certificates. On every platform, `vp` trusts them together with the system trust store, as Node.js does
+- **Default**: None
 - **Example**:
   ```bash
-  export SSL_CERT_FILE=/path/to/custom-ca.pem
+  export NODE_EXTRA_CA_CERTS=/path/to/custom-ca.pem
   ```
+
+#### `SSL_CERT_FILE` / `SSL_CERT_DIR`
+
+- **Purpose**: `SSL_CERT_FILE` is a path to a PEM bundle of CA certificates, and `SSL_CERT_DIR` is a `:`-separated list of certificate directories. On Windows and macOS, `vp` trusts the `SSL_CERT_FILE` certificates together with the system trust store and ignores `SSL_CERT_DIR`. On Linux, both variables replace the system trust store, as in OpenSSL and curl
+- **Default**: System trust store
 
 #### `VP_INSECURE_TLS`
 
 - **Purpose**: Disable HTTPS certificate verification
-- **Values**: Any non-empty value (`1`, `true`, `yes`)
+- **Values**: `1`, `true`, `yes`, or `on` (case-insensitive). Other values keep verification enabled
 - **Default**: None (verification enabled)
 - **Warning**: Diagnostic escape hatch only; do not use in production
 - **Example**:

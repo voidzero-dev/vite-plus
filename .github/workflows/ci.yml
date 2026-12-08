@@ -1430,6 +1430,16 @@ jobs:
               tsc --version
               vp uninstall -g typescript
 
+              # Without a CA store, the bundled Mozilla roots keep HTTPS working
+              # on musl. Drop the cached Node.js index so that the command
+              # connects, and check the trace line of the fallback.
+              data_dir=\$(VP_DUMP_DIRS=1 vp | awk '\$1 == \"data\" { print \$2 }')
+              rm -f \"\$data_dir/js_runtime/node/index_cache.json\"
+              mv /etc/ssl /etc/ssl.hidden
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 || { cat /tmp/fallback.log; exit 1; }
+              grep -F 'bundled Mozilla root certificates' /tmp/fallback.log || { cat /tmp/fallback.log; exit 1; }
+              mv /etc/ssl.hidden /etc/ssl
+
               git config --global --add safe.directory /workspace
               RUST_BACKTRACE=1 pnpm test:unit
             "
@@ -1440,6 +1450,8 @@ jobs:
   # is built inside a bookworm container so the binary's glibc floor matches
   # the runtime image, then runs in node:24-bookworm-slim (the image from the
   # report) where HTTPS must work through the bundled Mozilla roots fallback.
+  # The same image checks that SSL_CERT_FILE, which replaces the system store
+  # on Linux, is never widened with the bundled roots.
   certless-image-test:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -1478,11 +1490,19 @@ jobs:
       - name: Restore Cargo cache ownership
         run: sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo/registry" "$HOME/.cargo/git" target
 
+      # A CA that signed no server certificate, for the restricted trust store check.
+      - name: Create a private CA
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout /dev/null -subj "/CN=vp test private CA" -days 1 \
+            -out "$RUNNER_TEMP/private-ca.pem"
+
       - name: Run vp in node:24-bookworm-slim without a CA store
         run: |
           docker run --rm \
             -e VP_NODE_DIST_MIRROR \
             -v "${{ github.workspace }}/target/debug/vp:/usr/local/bin/vp:ro" \
+            -v "$RUNNER_TEMP/private-ca.pem:/private-ca.pem:ro" \
             node:24-bookworm-slim bash -c '
               set -ex
               # The image must actually lack the CA bundle, or this job stops
@@ -1490,9 +1510,38 @@ jobs:
               test ! -e /etc/ssl/certs/ca-certificates.crt
               # Exercise commands on the mounted build without installing a published package.
               touch /usr/local/bin/.vp-setup-complete
-              vp --version
+
+              # Run the failing checks first. Once the Node.js index is cached
+              # (`vp --version` also caches it), vp answers from the cache when
+              # a request fails.
+
+              # SSL_CERT_FILE replaces the system store on Linux. A file that
+              # supplies no certificates fails the client build and is named in
+              # the error; vp does not fall back to the bundled roots.
+              if SSL_CERT_FILE=/missing.pem vp env list-remote --lts > /tmp/missing.log 2>&1; then
+                cat /tmp/missing.log
+                exit 1
+              fi
+              grep -F "SSL_CERT_FILE=\"/missing.pem\" replaces the system CA store" /tmp/missing.log \
+                || { cat /tmp/missing.log; exit 1; }
+
+              # A populated trust store stays authoritative: with only the
+              # private CA, the certificate of the mirror is rejected.
+              if SSL_CERT_FILE=/private-ca.pem vp env list-remote --lts > /tmp/restricted.log 2>&1; then
+                cat /tmp/restricted.log
+                exit 1
+              fi
+              grep -Fi "certificate" /tmp/restricted.log || { cat /tmp/restricted.log; exit 1; }
+
               # HTTPS to the Node.js mirror through the shared client; exits nonzero
-              # without the bundled-roots fallback.
+              # without the bundled-roots fallback. The trace line shows that the
+              # bundled roots, not a CA file in the image, verified the server.
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 \
+                || { cat /tmp/fallback.log; exit 1; }
+              grep -F "bundled Mozilla root certificates" /tmp/fallback.log \
+                || { cat /tmp/fallback.log; exit 1; }
+              vp --version
+              # The index is cached now; this run checks its content.
               vp env list-remote --lts --json > /tmp/vp-versions.json
               node -e "const versions = require(\"/tmp/vp-versions.json\"); if (!versions.node?.length) process.exit(1)"
             '
