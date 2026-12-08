@@ -343,20 +343,20 @@ export function appendMissingGitignorePatterns(
   include: (pattern: string) => boolean = () => true,
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const missing: Array<string> = [];
+  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const hasNodeModules = hasNodeModulesGitignoreLine(content);
+  const missing = new Set<string>();
   for (const rawLine of templateContent.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (line === '' || line.startsWith('#') || missing.includes(line) || !include(line)) {
+    if (line === '' || line.startsWith('#') || missing.has(line) || !include(line)) {
       continue;
     }
-    const present = /^node_modules\/?$/.test(line)
-      ? hasNodeModulesGitignoreLine(content)
-      : hasGitignoreLine(content, line);
+    const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
     if (!present) {
-      missing.push(line);
+      missing.add(line);
     }
   }
-  if (missing.length > 0) {
+  if (missing.size > 0) {
     const separator = content.trim() === '' ? [] : [''];
     appendGitignoreLines(gitignorePath, content, [
       ...separator,
@@ -364,7 +364,7 @@ export function appendMissingGitignorePatterns(
       ...missing,
     ]);
   }
-  return missing;
+  return [...missing];
 }
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { displayRelative } from '../utils/path.ts';
 import { appendMissingGitignorePatterns } from './utils.ts';
 
 /** Operating system metadata files that do not make a directory a project. */
@@ -52,12 +53,7 @@ export function createStagingArea(targetPath: string): StagingArea {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-'));
   // create-vite writes the directory name into the `<title>` of `index.html`.
   const projectPath = path.join(root, path.basename(targetPath) || 'project');
-  let removed = false;
   const remove = () => {
-    if (removed) {
-      return;
-    }
-    removed = true;
     process.off('exit', remove);
     fs.rmSync(root, { recursive: true, force: true });
   };
@@ -72,11 +68,8 @@ export function createStagingArea(targetPath: string): StagingArea {
  * for example when the two paths are on different Windows drives.
  */
 export function relativeStagingDir(rootDir: string, projectPath: string): string | undefined {
-  const relativePath = path.relative(rootDir, projectPath);
-  if (path.isAbsolute(relativePath)) {
-    return undefined;
-  }
-  return relativePath.split(path.sep).join('/');
+  const relativePath = displayRelative(projectPath, rootDir);
+  return path.isAbsolute(relativePath) ? undefined : relativePath;
 }
 
 export interface MergeResult {

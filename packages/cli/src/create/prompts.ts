@@ -86,7 +86,7 @@ export function suggestAvailableTargetDir(defaultTargetDir: string, cwd: string)
   return suggestedTargetDir;
 }
 
-export interface CheckProjectDirOptions {
+interface CheckProjectDirOptions {
   /**
    * Whether the template can be scaffolded around existing files: Vite+
    * scaffolds it elsewhere and copies it in without replacing a file.
