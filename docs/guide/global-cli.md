@@ -358,7 +358,7 @@ See [TLS and CA Certificates](/guide/tls) for the trust store that `vp` uses on 
 
 #### `NODE_EXTRA_CA_CERTS`
 
-- **Purpose**: Path to a PEM bundle of extra CA certificates. On every platform, `vp` trusts them together with the system trust store. Node.js adds them to its own default CA list and reads the system trust store only with `--use-system-ca` or `NODE_USE_SYSTEM_CA=1`
+- **Purpose**: Path to a PEM bundle of extra CA certificates. On every platform, `vp` trusts them together with the system trust store. Node.js adds them to its own default CA list. To trust system CAs in addition to the bundled roots of Node.js, use `--use-system-ca` or set `NODE_USE_SYSTEM_CA=1`
 - **Default**: None
 - **Example**:
   ```bash

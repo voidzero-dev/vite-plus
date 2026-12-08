@@ -13,13 +13,13 @@
 //! - `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`: each may point to a PEM bundle.
 //!   vp parses both with `reqwest::Certificate::from_pem_bundle` and adds the
 //!   certificates as extra roots. On macOS and Windows the system store stays
-//!   in use. Node.js instead adds `NODE_EXTRA_CA_CERTS` to its bundled roots
-//!   and reads the system store only with `--use-system-ca`. On Linux and
-//!   other non-Apple Unix targets, rustls-platform-verifier loads the system
-//!   roots through rustls-native-certs, which reads only `SSL_CERT_FILE` and
-//!   `SSL_CERT_DIR` when either is set. There, these two variables replace the
-//!   system store, as in OpenSSL and curl, and `NODE_EXTRA_CA_CERTS` still
-//!   adds roots.
+//!   in use. By default, Node.js adds `NODE_EXTRA_CA_CERTS` to its bundled
+//!   roots instead; `--use-system-ca` or `NODE_USE_SYSTEM_CA=1` adds the
+//!   system CAs to them. On Linux and other non-Apple Unix targets,
+//!   rustls-platform-verifier loads the system roots through
+//!   rustls-native-certs, which reads only `SSL_CERT_FILE` and `SSL_CERT_DIR`
+//!   when either is set. There, these two variables replace the system store,
+//!   as in OpenSSL and curl, and `NODE_EXTRA_CA_CERTS` still adds roots.
 //! - `VP_INSECURE_TLS` — when set to a *truthy* value (`1`, `true`, `yes`,
 //!   `on`, case-insensitive), disables cert verification entirely. Diagnostic
 //!   escape hatch only; emits a loud stderr warning. Any other value

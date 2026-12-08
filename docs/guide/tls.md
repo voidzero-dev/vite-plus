@@ -22,7 +22,7 @@ Set `NODE_EXTRA_CA_CERTS` to a PEM file. On every platform, `vp` trusts the cert
 export NODE_EXTRA_CA_CERTS=/path/to/corporate-ca.pem
 ```
 
-Node.js also adds these certificates to its own default CA list, but this variable does not make Node.js trust the system store. Node.js reads the system store only with [`--use-system-ca`](https://nodejs.org/api/cli.html#--use-system-ca) or `NODE_USE_SYSTEM_CA=1`. A CA that is installed only in the macOS Keychain or the Windows certificate store can work for `vp` and fail in a tool that runs on Node.js.
+Node.js also adds these certificates to its own default CA list, but this variable does not make Node.js trust the system store. To trust system CAs in addition to the bundled roots of Node.js, use [`--use-system-ca`](https://nodejs.org/api/cli.html#--use-system-ca) or set `NODE_USE_SYSTEM_CA=1`. With the default settings, a CA that is installed only in the macOS Keychain or the Windows certificate store can work for `vp` and fail in a tool that runs on Node.js.
 
 `SSL_CERT_FILE` also names a PEM file, but its effect depends on the platform:
 
