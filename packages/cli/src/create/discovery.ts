@@ -9,14 +9,17 @@ import { isRelativePath } from './org-manifest.ts';
 import type { TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
-const GITHUB_TREE_URL_PREFIX = /^(?:https:\/\/)?github\.com\/[^/?#]+\/([^/?#]+)\/tree\/[^/?#]+/;
+const GITHUB_TREE_URL = /^(?:https:\/\/)?github\.com\/[^/?#]+\/(?<repo>[^/?#]+)\/tree\/[^/?#]+/;
+const GITLAB_REPO_URL = /^(?:https:\/\/)?gitlab\.com\/[^/#]+\/[^/#]+/;
 
 export function getDegitSource(url: string): string | null {
   // Keep the GitLab host for degit, which defaults to GitHub.
   if (/^gitlab:[^/#]+\/[^/#]+/.test(url)) {
     return url;
   }
-  if (/^(?:https:\/\/)?gitlab\.com\/[^/#]+\/[^/#]+/.test(url) || GITHUB_TREE_URL_PREFIX.test(url)) {
+
+  // Let degit resolve the ref and subdirectory from the full URL.
+  if (GITHUB_TREE_URL.test(url) || GITLAB_REPO_URL.test(url)) {
     return url.startsWith('https://') ? url : `https://${url}`;
   }
 
@@ -44,10 +47,11 @@ export function inferRemoteRepoName(templateName: string): string | null {
     return null;
   }
 
-  let repoPath = degitPath.split(/[?#]/, 1)[0].replace(GITHUB_TREE_URL_PREFIX, '$1');
+  let repoPath = degitPath.split(/[?#]/, 1)[0];
   if (repoPath.startsWith('https://gitlab.com/')) {
-    // GitLab tree URLs insert /-/tree/<ref> before the optional template subdirectory.
     repoPath = repoPath.replace(/\/-\/tree\/[^/]+/, '');
+  } else {
+    repoPath = repoPath.replace(GITHUB_TREE_URL, '$<repo>');
   }
   const repoName = repoPath
     .replace(/\/+$/, '')

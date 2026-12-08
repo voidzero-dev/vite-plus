@@ -318,25 +318,27 @@ describe('remote repository templates', () => {
   it.each([
     ['https://github.com/github/gitignore/tree/main', 'gitignore'],
     ['https://github.com/github/gitignore/tree/main/Global', 'Global'],
+    ['https://github.com/user/repo/tree/v1/templates/web', 'web'],
     ['gitlab:group/repo', 'repo'],
     ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
     ['https://gitlab.com/group/subgroup/repo#main', 'repo'],
     ['https://gitlab.com/group/subgroup/repo/-/tree/main?ref_type=heads', 'repo'],
     ['https://gitlab.com/group/subgroup/repo/-/tree/main/templates/web', 'web'],
     ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
-  ])('should pass %s unchanged to degit', (source, directory) => {
+  ])('should pass %s unchanged to degit and default to %s', (source, directory) => {
     const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());
     expect(template.command).toBe('degit');
     expect(template.args).toEqual([source, 'my-app']);
     expect(inferRemoteRepoName(source)).toBe(directory);
   });
 
-  it.each(['github.com/github/gitignore/tree/main/Global', 'gitlab.com/group/subgroup/repo'])(
-    'should resolve %s over HTTPS',
-    (source) => {
-      expect(getDegitSource(source)).toBe(`https://${source}`);
-    },
-  );
+  it.each([
+    ['github.com/github/gitignore/tree/main/Global', 'Global'],
+    ['gitlab.com/group/subgroup/repo', 'repo'],
+  ])('should add HTTPS to %s and default to %s', (source, directory) => {
+    expect(getDegitSource(source)).toBe(`https://${source}`);
+    expect(inferRemoteRepoName(source)).toBe(directory);
+  });
 
   it.each(['https://git.example.com/group/repo', 'gitlab://git.example.com/group/repo'])(
     'should skip unsupported remote source %s',
