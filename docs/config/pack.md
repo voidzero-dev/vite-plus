@@ -19,3 +19,25 @@ export default defineConfig({
   },
 });
 ```
+
+## Workspace
+
+Set `workspace` in the root `pack` block to build several packages of a monorepo with one `vp pack` command. A glob or an array of globs selects package directories, and `true` selects every directory below the root that has a `package.json`. By default, `vp pack` skips `node_modules`, `dist`, `test`, `tests`, `temp`, and `tmp` directories. Set `workspace.exclude` to change this list.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    workspace: ['packages/*'],
+  },
+});
+```
+
+Each selected package builds with the root `pack` block. When the package has its own `vite.config.ts` with a `pack` block, that block merges over the root block, as a package `tsdown.config.ts` does in tsdown. Set `workspace.config` to `false` to use only the root block. CLI flags merge over both blocks, so a nested flag such as `--env.KEY` adds to the `env` objects of the blocks. To also build the workspace root as a package, add `'.'` to the globs, as in `['.', 'packages/*']`. The root then builds with its `pack` block one time.
+
+`vp pack` builds a package only when an `entry` is set, for all formats or for one format in `format`, or when the package has a `src/index.ts` file. `vp pack --format esm` keeps the `format.esm` settings of each block, so a package with only an `esm` entry still builds. CLI flags take precedence over the settings of a format, so `vp pack src/cli.ts --format esm` builds `src/cli.ts`. So the workspace root needs no entry. The `name` in each `package.json` labels the log lines, and `vp pack --filter <name>` builds one package.
+
+When you run `vp pack` in a package directory without its own `vite.config.ts`, the package uses the root `pack` block, and `vp pack` builds only that package.
+
+Workspace mode builds the packages in parallel, without dependency order or task caching. `vp pack --concurrency <count>` limits the number of parallel builds for all packages together. To build packages that depend on each other, give each package a `vp pack` build script and run `vp run -r build`, which follows the [dependency order](/guide/run#recursive-r).

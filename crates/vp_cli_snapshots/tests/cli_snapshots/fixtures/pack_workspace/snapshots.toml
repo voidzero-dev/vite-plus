@@ -1,0 +1,53 @@
+[[case]]
+name = "pack_workspace_builds_each_package"
+vp = "local"
+comment = "The pack.workspace glob expands into one build per package; the entry-less root is skipped."
+# The builds run in parallel, so their log lines interleave
+# nondeterministically; the build step is hidden from the snapshot and the
+# per-package assertions carry the coverage.
+steps = [
+  { argv = ["vp", "pack"], comment = "builds every workspace package", snapshot = false },
+  { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
+  { argv = ["vpt", "stat-file", "packages/b/dist/index.mjs", "--assert", "file"], comment = "package b is built", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/c/lib/main.mjs", "--assert", "file"], comment = "package c is built with the entry and outDir from its own pack block", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
+  { argv = ["vpt", "stat-file", "dist", "--assert", "missing"], comment = "the entry-less root is not built", snapshot = false },
+]
+
+[[case]]
+name = "pack_workspace_filter"
+vp = "local"
+comment = "--filter picks a single workspace package by its package name."
+steps = [
+  { argv = ["vp", "pack", "--filter", "a"], comment = "builds only package a" },
+  { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
+  { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
+  { argv = ["vp", "pack", "--filter", "d"], comment = "builds only package d, which sets its entry for the esm format" },
+  { argv = ["vpt", "list-dir", "packages/d/dist"], comment = "package d is built" },
+]
+
+[[case]]
+name = "pack_workspace_member_package"
+vp = "local"
+comment = "A member package without its own vite.config.ts reads the shared root config and builds only itself with the root pack block."
+steps = [
+  { argv = ["vp", "pack"], cwd = "packages/a", comment = "builds only package a" },
+  { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },
+  { argv = ["vpt", "stat-file", "packages/b/dist", "--assert", "missing"], comment = "package b is not built", snapshot = false },
+]
+
+[[case]]
+name = "pack_workspace_format_flag"
+vp = "local"
+comment = "--format selects formats and keeps their settings from a package pack block. CLI flags take precedence over those settings."
+steps = [
+  { argv = ["vp", "pack", "--format", "esm"], comment = "builds every workspace package as esm", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/a/dist/index.mjs", "--assert", "file"], comment = "package a is built", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
+  { argv = ["vp", "pack", "--filter", "d", "--format", "esm"], comment = "builds only package d as esm" },
+  { argv = ["vp", "pack", "--format", "esm"], cwd = "packages/d", comment = "builds package d as esm from its own directory" },
+  { argv = ["vp", "pack", "src/cli.ts", "--filter", "d", "--format", "esm"], comment = "the file on the command line takes precedence over the esm entry of package d" },
+  { argv = ["vpt", "print-file", "packages/d/dist/cli.mjs"], comment = "the output has the export of src/cli.ts" },
+  { argv = ["vp", "pack", "src/cli.ts", "--format", "esm", "--out-dir", "staging"], cwd = "packages/d", comment = "--out-dir takes precedence over the outDir of the esm format" },
+  { argv = ["vpt", "stat-file", "packages/d/staging/cli.mjs", "--assert", "file"], comment = "the output is in the --out-dir directory", snapshot = false },
+]
