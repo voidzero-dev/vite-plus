@@ -51,6 +51,73 @@ export function findTsconfigFiles(projectPath: string): Array<string> {
   }
 }
 
+/** Collect project references first. TypeScript does not inherit references through extends. */
+export function findReferencedTsconfigFiles(projectPath: string): Array<string> {
+  const roots = findTsconfigFiles(projectPath);
+  if (roots.length === 0) {
+    return [];
+  }
+  const root = fs.realpathSync(projectPath);
+  const projects = new Set(roots.map((file) => path.join(root, path.basename(file))));
+  const bases = new Set<string>();
+  const configs = new Set<string>();
+  for (const files of [projects, bases]) {
+    for (const file of files) {
+      if (configs.has(file) || !isPackageConfig(root, file)) {
+        continue;
+      }
+      configs.add(file);
+      const config = readTsconfig(file);
+      if (!config) {
+        continue;
+      }
+      if (files === projects && Array.isArray(config.references)) {
+        for (const ref of config.references) {
+          if (isObjectValue(ref) && typeof ref.path === 'string') {
+            const target = path.resolve(path.dirname(file), ref.path);
+            projects.add(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
+          }
+        }
+      }
+      for (const specifier of [config.extends].flat()) {
+        if (typeof specifier === 'string' && isLocalExtends(specifier)) {
+          const base = resolveExtends(specifier, file);
+          if (base) {
+            bases.add(base);
+          }
+        }
+      }
+    }
+  }
+  return [...configs];
+}
+
+function isPackageConfig(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  const parts = relative.split(path.sep);
+  if (path.isAbsolute(relative) || parts[0] === '..' || parts.includes('node_modules')) {
+    return false;
+  }
+  let dir = root;
+  for (const part of parts.slice(0, -1)) {
+    dir = path.join(dir, part);
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return false;
+    }
+  }
+  try {
+    const target = fs.realpathSync(file);
+    if (target === file) {
+      return fs.statSync(file).isFile();
+    }
+    // Follow file links within the package, but avoid cycles through linked directories.
+    const parent = path.dirname(file);
+    return fs.realpathSync(parent) === parent && isPackageConfig(root, target);
+  } catch {
+    return false;
+  }
+}
+
 export function hasBaseUrlInTsconfig(projectPath: string): boolean {
   return findTsconfigFiles(projectPath).some((filePath) => hasBaseUrlInTsconfigFile(filePath));
 }
@@ -407,19 +474,25 @@ function readOption(file: string, option: string, ancestors: Set<string>): Optio
   return value;
 }
 
+function readTsconfig(file: string): JsonObject | undefined {
+  const errors: Array<ParseError> = [];
+  let tsconfig: unknown;
+  try {
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    tsconfig = parseJsonc(text, errors, { allowTrailingComma: true });
+  } catch {
+    return undefined;
+  }
+  return errors.length === 0 && isJsonObject(tsconfig) ? tsconfig : undefined;
+}
+
 function readOwnOrInheritedOption(
   file: string,
   option: string,
   ancestors: Set<string>,
 ): OptionValue {
-  const errors: Array<ParseError> = [];
-  let tsconfig: unknown;
-  try {
-    tsconfig = parseJsonc(fs.readFileSync(file, 'utf8'), errors, { allowTrailingComma: true });
-  } catch {
-    return UNREADABLE;
-  }
-  if (errors.length > 0 || !isJsonObject(tsconfig)) {
+  const tsconfig = readTsconfig(file);
+  if (!tsconfig) {
     return UNREADABLE;
   }
 
@@ -453,9 +526,13 @@ function readOwnOrInheritedOption(
   return undefined;
 }
 
+function isLocalExtends(specifier: string): boolean {
+  return path.isAbsolute(specifier) || /^\.{1,2}(?:[/\\]|$)/.test(specifier);
+}
+
 function resolveExtends(specifier: string, fromFile: string): string | undefined {
   const dir = path.dirname(fromFile);
-  if (path.isAbsolute(specifier) || specifier.startsWith('.')) {
+  if (isLocalExtends(specifier)) {
     const file = path.resolve(dir, specifier);
     for (const candidate of [file, `${file}.json`]) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
