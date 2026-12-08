@@ -24,6 +24,7 @@ import {
   readNearestPackageJson,
 } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
+import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
   cancelAndExit,
   defaultInteractive,
@@ -843,6 +844,33 @@ function completeVitestV5Migration(plan: VitestV5MigrationPlan, report: Migratio
   }
 }
 
+/**
+ * Run `vp install` for the migration. Migration applies the hook and agent
+ * choices itself, so the project's lifecycle scripts must not set them up.
+ * Pass `refreshLockfile` after the migration rewrites overrides, catalogs, or
+ * dependencies: the lockfile is then stale, pnpm and Yarn default to a frozen
+ * lockfile under CI, and npm and Bun need `--force` to re-resolve.
+ */
+function runMigrationInstall(
+  rootDir: string,
+  interactive: boolean,
+  packageManager: PackageManager | undefined,
+  options: { refreshLockfile: boolean },
+): Promise<CommandRunSummary> {
+  let installArgs: Array<string> | undefined;
+  if (options.refreshLockfile) {
+    installArgs =
+      packageManager === PackageManager.npm || packageManager === PackageManager.bun
+        ? ['--force']
+        : ['--no-frozen-lockfile'];
+  }
+  return runViteInstall(rootDir, interactive, installArgs, {
+    silent: true,
+    packageManager,
+    skipLifecycleSetup: true,
+  });
+}
+
 function applyRefreshedVitestV5Migration(plan: VitestV5MigrationPlan): VitestV5MigrationPlan {
   const refreshed = refreshVitestV5Migration(plan);
   if (refreshed.findings.some((finding) => finding.severity === 'block')) {
@@ -939,15 +967,11 @@ async function executeMigrationPlan(
 
   // 4. Run vp install to ensure the project is ready
   updateMigrationProgress('Installing dependencies');
-  const initialInstallSummary = await runViteInstall(
+  const initialInstallSummary = await runMigrationInstall(
     workspaceInfo.rootDir,
     interactive,
-    undefined,
-    {
-      silent: true,
-      packageManager: workspaceInfo.packageManager,
-      skipLifecycleSetup: true,
-    },
+    workspaceInfo.packageManager,
+    { refreshLockfile: false },
   );
 
   const importRuleConfig = await resolveImportRuleConfig(workspaceInfo.rootDir, report);
@@ -1116,28 +1140,16 @@ async function executeMigrationPlan(
   );
 
   // 12. Reinstall after migration
-  // The migration intentionally rewrites overrides/catalogs/deps, so the
-  // existing lockfile is guaranteed to be stale. Tell each package manager to
-  // re-resolve instead of refusing the install (pnpm/yarn default to
-  // frozen-lockfile under CI, npm/bun need an explicit --force).
-  const installArgs =
-    plan.packageManager === PackageManager.npm || plan.packageManager === PackageManager.bun
-      ? ['--force']
-      : ['--no-frozen-lockfile'];
   const npmReinstallPreparation =
     plan.packageManager === PackageManager.npm
       ? prepareNpmViteAliasReinstall(workspaceInfo.rootDir, getWorkspaceProjectPaths(workspaceInfo))
       : undefined;
   updateMigrationProgress('Installing dependencies');
-  const finalInstallSummary = await runViteInstall(
+  const finalInstallSummary = await runMigrationInstall(
     workspaceInfo.rootDir,
     interactive,
-    installArgs,
-    {
-      silent: true,
-      packageManager: workspaceInfo.packageManager,
-      skipLifecycleSetup: true,
-    },
+    workspaceInfo.packageManager,
+    { refreshLockfile: true },
   );
   if (finalInstallSummary.status === 'failed') {
     npmReinstallPreparation?.restore();
@@ -1789,20 +1801,11 @@ async function main() {
               getWorkspaceProjectPaths(workspaceInfoOptional),
             )
           : undefined;
-      const installSummary = await runViteInstall(
+      const installSummary = await runMigrationInstall(
         workspaceInfoOptional.rootDir,
         options.interactive,
-        // Migration steps rewrote package.json/config, so the lockfile is now
-        // stale; tell each package manager to re-resolve instead of refusing
-        // (pnpm/yarn default to frozen-lockfile under CI, npm/bun need --force).
-        packageManager === PackageManager.npm || packageManager === PackageManager.bun
-          ? ['--force']
-          : ['--no-frozen-lockfile'],
-        {
-          silent: true,
-          packageManager,
-          skipLifecycleSetup: true,
-        },
+        packageManager,
+        { refreshLockfile: true },
       );
       if (installSummary.status === 'failed') {
         clearMigrationProgress();

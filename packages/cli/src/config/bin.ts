@@ -18,8 +18,6 @@ import {
 async function main() {
   const lifecycleEvent = process.env.npm_lifecycle_event;
   const isLifecycleScript = lifecycleEvent === 'prepare' || lifecycleEvent === 'postinstall';
-  // `vp migrate` applies its own hook and agent choices, and it also fixes a
-  // stale Vitest alias before its last install.
   if (isLifecycleScript && process.env[SKIP_LIFECYCLE_CONFIG_ENV] === '1') {
     return;
   }

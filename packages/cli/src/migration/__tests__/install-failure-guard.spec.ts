@@ -9,6 +9,7 @@ vi.mock(import('../../utils/approve-builds.ts'), async (importOriginal) => ({
   detectGatedBuilds: vi.fn<typeof detectGatedBuilds>(),
 }));
 
+import type { PackageManager } from '../../types/index.ts';
 import { detectGatedBuilds } from '../../utils/approve-builds.ts';
 import {
   formatPendingBuildsWarning,
@@ -114,14 +115,8 @@ describe('handleInstallResult', () => {
   });
 });
 
-function reportWith(pendingBuilds: Array<string>) {
-  const report = createMigrationReport();
-  report.pendingBuilds = pendingBuilds;
-  return report;
-}
-
 describe('reconcilePendingBuilds', () => {
-  const installed = { status: 'installed', durationMs: 1 } as const;
+  const esbuildLock = "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n";
   let root: string;
 
   beforeEach(() => {
@@ -135,6 +130,23 @@ describe('reconcilePendingBuilds', () => {
   function write(file: string, content: string) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), content);
+  }
+
+  /** Reconcile earlier reports after a final install that reported `finalBuilds`. */
+  async function reconcile(
+    packageManager: PackageManager,
+    earlierBuilds: Array<string>,
+    finalBuilds?: Array<string>,
+  ) {
+    const report = createMigrationReport();
+    report.pendingBuilds = earlierBuilds;
+    await reconcilePendingBuilds(
+      { status: 'installed', durationMs: 1, pendingBuilds: finalBuilds },
+      report,
+      packageManager,
+      root,
+    );
+    return report.pendingBuilds;
   }
 
   it('drops npm packages that the final lockfile no longer has', async () => {
@@ -151,10 +163,10 @@ describe('reconcilePendingBuilds', () => {
         },
       }),
     );
-    const report = reportWith(['esbuild', 'needs-approval', '@esbuild/darwin-arm64', 'sharp']);
 
-    await reconcilePendingBuilds(installed, report, 'npm', root);
-    expect(report.pendingBuilds).toEqual(['needs-approval', '@esbuild/darwin-arm64', 'sharp']);
+    expect(
+      await reconcile('npm', ['esbuild', 'needs-approval', '@esbuild/darwin-arm64', 'sharp']),
+    ).toEqual(['needs-approval', '@esbuild/darwin-arm64', 'sharp']);
   });
 
   it('reads every pnpm lockfile document and drops approved builds', async () => {
@@ -181,16 +193,16 @@ describe('reconcilePendingBuilds', () => {
       'pnpm-workspace.yaml',
       'allowBuilds:\n  edgedriver: true\n  sharp: set this to true or false\n',
     );
-    const report = reportWith([
-      'esbuild',
-      '@esbuild/darwin-arm64',
-      'edgedriver',
-      'gated-build',
-      'sharp',
-    ]);
 
-    await reconcilePendingBuilds(installed, report, 'pnpm', root);
-    expect(report.pendingBuilds).toEqual(['@esbuild/darwin-arm64', 'gated-build', 'sharp']);
+    expect(
+      await reconcile('pnpm', [
+        'esbuild',
+        '@esbuild/darwin-arm64',
+        'edgedriver',
+        'gated-build',
+        'sharp',
+      ]),
+    ).toEqual(['@esbuild/darwin-arm64', 'gated-build', 'sharp']);
   });
 
   it('keeps an npm build installed under an alias', async () => {
@@ -204,12 +216,11 @@ describe('reconcilePendingBuilds', () => {
         },
       }),
     );
-    const report = reportWith(['core-js']);
 
-    await reconcilePendingBuilds(installed, report, 'npm', root);
-    expect(report.pendingBuilds).toEqual(['core-js']);
+    const pendingBuilds = await reconcile('npm', ['core-js']);
+    expect(pendingBuilds).toEqual(['core-js']);
     // npm approves the real package name; the alias returns ENOMATCH.
-    expect(formatPendingBuildsWarning(report.pendingBuilds, 'npm')).toContain(
+    expect(formatPendingBuildsWarning(pendingBuilds, 'npm')).toContain(
       '`vp pm approve-builds core-js`',
     );
   });
@@ -220,39 +231,28 @@ describe('reconcilePendingBuilds', () => {
     ['a version list with the locked version', "'esbuild@0.27.7 || 0.28.2': true", []],
     ['every version', 'esbuild: true', []],
   ])('matches a pnpm approval for %s', async (_, approvals, expected) => {
-    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write('pnpm-lock.yaml', esbuildLock);
     write('pnpm-workspace.yaml', `allowBuilds:\n  ${approvals}\n`);
-    const report = reportWith(['esbuild']);
 
-    await reconcilePendingBuilds(installed, report, 'pnpm', root);
-    expect(report.pendingBuilds).toEqual(expected);
+    expect(await reconcile('pnpm', ['esbuild'])).toEqual(expected);
   });
 
   it('matches versions in pnpm 10 onlyBuiltDependencies', async () => {
-    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write('pnpm-lock.yaml', esbuildLock);
     write(
       'package.json',
       JSON.stringify({ pnpm: { onlyBuiltDependencies: ['esbuild@0.27.7 || 0.28.1'] } }),
     );
-    const report = reportWith(['esbuild']);
 
-    await reconcilePendingBuilds(installed, report, 'pnpm', root);
-    expect(report.pendingBuilds).toEqual(['esbuild']);
+    expect(await reconcile('pnpm', ['esbuild'])).toEqual(['esbuild']);
   });
 
   it('keeps every build that the final install reports', async () => {
     // The approval names another version, so pnpm still blocks this one.
-    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write('pnpm-lock.yaml', esbuildLock);
     write('pnpm-workspace.yaml', 'allowBuilds:\n  esbuild@0.28.1: true\n');
-    const report = reportWith(['esbuild', 'removed']);
 
-    await reconcilePendingBuilds(
-      { ...installed, pendingBuilds: ['esbuild'] },
-      report,
-      'pnpm',
-      root,
-    );
-    expect(report.pendingBuilds).toEqual(['esbuild']);
+    expect(await reconcile('pnpm', ['esbuild', 'removed'], ['esbuild'])).toEqual(['esbuild']);
   });
 
   it('reads no lockfile when the final install reported every build', async () => {
@@ -260,12 +260,7 @@ describe('reconcilePendingBuilds', () => {
     const readFileSync = vi.spyOn(fs, 'readFileSync');
     try {
       for (const pendingBuilds of [[], ['esbuild']]) {
-        await reconcilePendingBuilds(
-          { ...installed, pendingBuilds },
-          reportWith(pendingBuilds),
-          'pnpm',
-          root,
-        );
+        await reconcile('pnpm', pendingBuilds, pendingBuilds);
       }
       expect(readFileSync).not.toHaveBeenCalled();
     } finally {
@@ -286,30 +281,24 @@ describe('reconcilePendingBuilds', () => {
         '',
       ].join('\n'),
     );
-    const report = reportWith(['esbuild', 'sharp']);
 
-    await reconcilePendingBuilds(installed, report, 'yarn', root);
-    expect(report.pendingBuilds).toEqual(['esbuild']);
+    expect(await reconcile('yarn', ['esbuild', 'sharp'])).toEqual(['esbuild']);
   });
 
   it('keeps every report without a readable lockfile', async () => {
-    const report = reportWith(['esbuild']);
-
-    await reconcilePendingBuilds(installed, report, 'pnpm', root);
-    expect(report.pendingBuilds).toEqual(['esbuild']);
+    expect(await reconcile('pnpm', ['esbuild'])).toEqual(['esbuild']);
   });
 
   it('asks Bun for the packages it still blocks', async () => {
     vi.mocked(detectGatedBuilds).mockResolvedValue(['needs-approval']);
-    const report = reportWith([]);
 
-    await reconcilePendingBuilds(installed, report, 'bun', root);
+    expect(await reconcile('bun', [])).toEqual(['needs-approval']);
     expect(detectGatedBuilds).toHaveBeenCalledWith(root, 'bun', undefined);
-    expect(report.pendingBuilds).toEqual(['needs-approval']);
   });
 
   it('reports nothing after a failed install', async () => {
-    const report = reportWith(['esbuild']);
+    const report = createMigrationReport();
+    report.pendingBuilds = ['esbuild'];
 
     await reconcilePendingBuilds({ status: 'failed', durationMs: 1 }, report, 'npm', root);
     expect(report.pendingBuilds).toEqual([]);
@@ -344,14 +333,17 @@ describe('formatPendingBuildsWarning', () => {
 // from a unit test. These source guards keep them routed through the helper.
 describe('migration bin install sites', () => {
   const binSource = fs.readFileSync(binPath, 'utf8');
+  const installs = Array.from(
+    binSource.matchAll(/const (\w+) = await runMigrationInstall\(/g),
+    (match) => match[1],
+  );
 
   it('routes every install result through `handleInstallResult`', () => {
-    const installs = Array.from(
-      binSource.matchAll(/const (\w+) = await runViteInstall\(/g),
-      (match) => match[1],
-    );
+    // Only `runMigrationInstall` calls `runViteInstall`, so every install
+    // keeps lifecycle scripts from setting up hooks and agent files.
+    expect(binSource.match(/runViteInstall\(/g)).toHaveLength(1);
     // Every call is captured, so an install whose result is ignored fails here.
-    expect(installs).toHaveLength(binSource.match(/runViteInstall\(/g)?.length ?? 0);
+    expect(installs).toHaveLength(binSource.match(/await runMigrationInstall\(/g)?.length ?? 0);
     expect(installs.length).toBeGreaterThan(0);
     for (const name of installs) {
       expect(binSource).toMatch(new RegExp(`handleInstallResult\\(\\s*${name},`));
@@ -362,22 +354,11 @@ describe('migration bin install sites', () => {
 
   it('reconciles pending builds after every final install', () => {
     // Earlier installs can report builds that the migration later removed.
-    const installs = binSource.match(/runViteInstall\(/g)?.length ?? 0;
-    const finalInstalls = Array.from(
-      binSource.matchAll(/const (\w+) = await runViteInstall\(/g),
-      (match) => match[1],
-    ).filter((name) => name !== 'initialInstallSummary');
-    expect(finalInstalls).toHaveLength(installs - 1);
+    const finalInstalls = installs.filter((name) => name !== 'initialInstallSummary');
+    expect(finalInstalls).toHaveLength(installs.length - 1);
     for (const name of finalInstalls) {
       expect(binSource).toMatch(new RegExp(`reconcilePendingBuilds\\(\\s*${name},`));
     }
-  });
-
-  it('keeps project lifecycle scripts from setting up hooks during every install', () => {
-    // Migration applies the hook and agent choices itself.
-    const installs = binSource.match(/runViteInstall\(/g)?.length ?? 0;
-    expect(installs).toBeGreaterThan(0);
-    expect(binSource.match(/skipLifecycleSetup: true/g)?.length ?? 0).toBe(installs);
   });
 
   it('defers Vitest compatibility writes until all tool migration abort gates pass', () => {

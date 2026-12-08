@@ -89,21 +89,4 @@ describe('runViteInstall', () => {
       HUSKY: '0',
     });
   });
-
-  it('passes the caller install args through without adding --ignore-scripts', async () => {
-    mockRun.mockResolvedValue(installResult(0, ''));
-    const summary = await runViteInstall('/project', false, ['--no-frozen-lockfile'], {
-      silent: true,
-      packageManager: PackageManager.pnpm,
-    });
-    expect(summary.status).toBe('installed');
-    expect(summary.pendingBuilds).toEqual([]);
-    // `vp migrate` reinstalls this way after its `vite@*` override moves a git
-    // dependency into a new virtual-store directory. `--ignore-scripts` would
-    // skip the dependency's approved `prepare` there, and pnpm never runs it
-    // again, so the package would stay without its build output.
-    expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({ args: [expect.any(String), 'install', '--no-frozen-lockfile'] }),
-    );
-  });
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseAllDocuments } from 'yaml';
 
 import { PackageManager } from '../types/index.ts';
-import { detectGatedBuilds } from '../utils/approve-builds.ts';
+import { approveBuildsCommand, detectGatedBuilds } from '../utils/approve-builds.ts';
 import { isJsonObject, readJsonFile } from '../utils/json.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { warnMsg } from '../utils/terminal.ts';
@@ -35,11 +35,9 @@ export function handleInstallResult(
   if (installSummary.status === 'installed') {
     // pnpm 10 and Yarn report a skipped build only on the install that adds
     // the package, so keep every report until `reconcilePendingBuilds`.
-    for (const name of installSummary.pendingBuilds ?? []) {
-      if (!report.pendingBuilds.includes(name)) {
-        report.pendingBuilds.push(name);
-      }
-    }
+    report.pendingBuilds = [
+      ...new Set([...report.pendingBuilds, ...(installSummary.pendingBuilds ?? [])]),
+    ];
     return installSummary.durationMs;
   }
   if (installSummary.status === 'failed') {
@@ -85,12 +83,12 @@ export async function reconcilePendingBuilds(
     return;
   }
   const locked = readLockedPackages(rootDir, packageManager);
-  const approvals: BuildApprovals =
-    packageManager === PackageManager.pnpm ? readPnpmBuildApprovals(rootDir) : new Map();
+  const approvals =
+    packageManager === PackageManager.pnpm ? readPnpmBuildApprovals(rootDir) : undefined;
   report.pendingBuilds = report.pendingBuilds.filter(
     (name) =>
       current.has(name) ||
-      ((!locked || locked.has(name)) && !coversVersions(approvals.get(name), locked?.get(name))),
+      ((!locked || locked.has(name)) && !coversVersions(approvals?.get(name), locked?.get(name))),
   );
 }
 
@@ -270,9 +268,7 @@ export function formatPendingBuildsWarning(
   if (packageManager === PackageManager.yarn) {
     return `${skipped} To run them, set \`dependenciesMeta.<package>.built: true\` in the root package.json and run \`vp install\`.`;
   }
-  // npm and bun need the package names. pnpm opens a picker without them.
-  if (packageManager === PackageManager.npm || packageManager === PackageManager.bun) {
-    return `${skipped} Run \`vp pm approve-builds ${pendingBuilds.join(' ')}\` to approve them.`;
-  }
-  return `${skipped} Run \`vp pm approve-builds\` to approve or deny them.`;
+  // The pnpm picker can also deny builds.
+  const decision = packageManager === PackageManager.pnpm ? 'approve or deny them' : 'approve them';
+  return `${skipped} Run \`${approveBuildsCommand(pendingBuilds, packageManager)}\` to ${decision}.`;
 }
