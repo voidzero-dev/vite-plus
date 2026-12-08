@@ -41,6 +41,11 @@ export interface MigrationReport {
   vitePeerDependencyRuleRemoved: boolean;
   vitestPeerDependencyRuleRemoved: boolean;
   dependencyUpgrades: Array<DependencyVersionChange>;
+  /**
+   * Packages whose build scripts the package manager skipped during the
+   * migration's installs, without duplicates. They need an approval decision.
+   */
+  pendingBuilds: Array<string>;
   warnings: Array<string>;
   manualSteps: Array<string>;
 }
@@ -75,6 +80,7 @@ export function createMigrationReport(): MigrationReport {
     vitePeerDependencyRuleRemoved: false,
     vitestPeerDependencyRuleRemoved: false,
     dependencyUpgrades: [],
+    pendingBuilds: [],
     warnings: [],
     manualSteps: [],
   };
