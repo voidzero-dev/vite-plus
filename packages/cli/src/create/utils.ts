@@ -26,7 +26,7 @@ import { getRandomProjectName } from './random-name.ts';
 
 export interface CreateCompletion {
   /** One line per step that failed, in the order the steps ran. */
-  failures: string[];
+  failures: Array<string>;
   /** Command worth suggesting next: recovery when the project is not usable. */
   nextCommand: string;
   /** Non-zero when the scaffolded project cannot be run as it stands. */
@@ -63,7 +63,7 @@ export function resolveCreateCompletion(options: {
   const installFailed = options.installSummary?.status === 'failed';
   const fmtFailed = options.fmtSummary?.status === 'failed';
 
-  const failures: string[] = [];
+  const failures: Array<string> = [];
   if (installFailed) {
     failures.push('Dependencies were not installed');
   }

@@ -5,7 +5,7 @@ import { getNextCommand, showCreateSummary } from '../summary.js';
 // `terminal.ts` reaches the NAPI binding for the Vite+ header, so stub it
 // outright rather than importing the real module. Styling is not asserted.
 const terminal = vi.hoisted(() => ({
-  log: vi.fn(),
+  log: vi.fn<(message: string) => void>(),
   accent: (text: string) => text,
   formatDuration: (durationMs: number) => `${durationMs}ms`,
 }));
@@ -29,7 +29,7 @@ const baseOptions = {
 // `showCreateSummary` writes through `log`, so assert on the joined output
 // rather than the exact styling of any one line.
 function output() {
-  return terminal.log.mock.calls.map((call) => String(call[0])).join('\n');
+  return terminal.log.mock.calls.map((call) => call[0]).join('\n');
 }
 
 describe('getNextCommand', () => {
