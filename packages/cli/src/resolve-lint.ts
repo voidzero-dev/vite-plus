@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 
 import type { JsCommandResolvedResult } from '../binding/index.js';
+import { configNodeEnv } from './utils/config-node-env.ts';
 import {
   CONFIG_METADATA_ENV,
   DEFAULT_ENVS,
@@ -27,6 +28,7 @@ export async function lint(): Promise<JsCommandResolvedResult> {
       // oxlint loads vite.config.ts only to read the `lint` block, so skip the
       // user's Vite plugin factory (lazyPlugins) while it evaluates the config.
       [CONFIG_METADATA_ENV]: '1',
+      NODE_ENV: configNodeEnv(),
     },
   };
 }

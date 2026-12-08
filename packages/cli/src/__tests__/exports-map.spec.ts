@@ -51,7 +51,10 @@ function missingExports(names: Array<string>, entries: Array<[string, unknown]>)
 function withTypeProject<T>(
   files: Array<string>,
   check: (project: Project) => T,
-  sources: Record<string, string> = {},
+  {
+    sources,
+    skipLibCheck = true,
+  }: { sources?: Record<string, string>; skipLibCheck?: boolean } = {},
 ): T {
   const config = path.join(cliPkgDir, '__test_exports__.json').replaceAll('\\', '/');
   const virtualFiles = {
@@ -62,7 +65,7 @@ function withTypeProject<T>(
         noEmit: true,
         strict: true,
         exactOptionalPropertyTypes: true,
-        skipLibCheck: true,
+        skipLibCheck,
         types: [],
         module: 'nodenext',
         target: 'esnext',
@@ -97,7 +100,7 @@ function projectDiagnostics({ program }: Project): Array<string> {
 function typeDiagnostics(source: string, separator: string = path.sep): Array<string> {
   const filename = path.join(cliPkgDir, '__test_exports__.mts').replaceAll(/[\\/]/g, separator);
   return withTypeProject([filename], projectDiagnostics, {
-    [filename.replaceAll('\\', '/')]: source,
+    sources: { [filename.replaceAll('\\', '/')]: source },
   });
 }
 
@@ -144,6 +147,40 @@ alias({ contextOptions: { reducedMotion: 'bogus' } });
       fs.rmSync(directory, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('resolves the types referenced by the built vite-plus/config declaration', () => {
+    const entry = path.join(cliPkgDir, 'dist/config.d.ts');
+    withTypeProject(
+      [entry],
+      ({ program }) => {
+        // Only check this entry. Optional peers can cause errors in third-party declarations.
+        const diagnostics = program.getSemanticDiagnostics(entry);
+        expect(diagnostics.map((diagnostic) => diagnostic.text)).toEqual([]);
+      },
+      { skipLibCheck: false },
+    );
+  });
+
+  it('checks loadUserConfig inputs and selected fields through the public entry', () => {
+    expect(
+      typeDiagnostics(`
+import { loadUserConfig } from 'vite-plus/config';
+const selected = await loadUserConfig({ fields: ['fmt', 'lint'] });
+const semi: boolean | undefined = selected?.config.fmt?.semi;
+// @ts-expect-error The formatter option is a boolean.
+const invalidSemi: string | undefined = selected?.config.fmt?.semi;
+// @ts-expect-error Only known config fields can be selected.
+await loadUserConfig({ fields: ['unknownField'] });
+// @ts-expect-error Vite only accepts "build" or "serve".
+await loadUserConfig({ configEnv: { command: 'invalid', mode: 'test' } });
+selected?.config.lint?.rules;
+// @ts-expect-error The run field was not requested.
+selected?.config.run;
+const full = await loadUserConfig();
+full?.config.run?.tasks;
+`),
+    ).toEqual([]);
+  });
 
   it('accepts lazyPlugins in a config with exactOptionalPropertyTypes', () => {
     expect(

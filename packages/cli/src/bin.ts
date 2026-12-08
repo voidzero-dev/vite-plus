@@ -182,9 +182,13 @@ if (maybePrintCommandHelp(args)) {
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      // Only task/config-metadata commands need this resolver. Importing it
-      // eagerly also loads Vitest and Vite before `vp dev` starts Vite in
-      // this process.
+      // Keep config loading off the startup path for unrelated commands.
+      resolveCheckConfig: async (err, cwd) => {
+        const { resolveCheckConfig } = await import('./resolve-vite-config.js');
+        const config = await resolveCheckConfig(err, cwd);
+        restoreBlockingStdin();
+        return config;
+      },
       resolveUniversalViteConfig: async (err, cwd) => {
         const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
         const config = await resolveUniversalViteConfig(err, cwd);
