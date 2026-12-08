@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { minimatch } from 'minimatch';
@@ -165,19 +166,60 @@ export function discoverWorkspacePackages(
 }
 
 /**
+ * Whether Yarn may hand commands to another release through `yarnPath`.
+ * Mirrors `may_delegate` in crates/vp_pm_cli/src/yarn_path.rs without running Yarn.
+ */
+function yarnMayDelegate(rootDir: string): boolean {
+  const rcNames = ['.yarnrc.yml', '.yarnrc'];
+  for (const [name, value] of Object.entries(process.env)) {
+    // Berry matches `YARN_*` names without regard to case.
+    const upperName = name.toUpperCase();
+    if (upperName === 'YARN_YARN_PATH') {
+      return true;
+    }
+    if (upperName === 'YARN_RC_FILENAME' && value) {
+      rcNames.push(value);
+    }
+  }
+  const dirs: Array<string> = [];
+  for (let dir = path.resolve(rootDir); ; dir = path.dirname(dir)) {
+    dirs.push(dir);
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  dirs.push(os.homedir());
+  return dirs.some((dir) =>
+    rcNames.some((name) => {
+      try {
+        const content = fs.readFileSync(path.join(dir, name), 'utf8');
+        // Classic spells the setting `yarn-path`, Berry spells it `yarnPath`.
+        return content.includes('yarnPath') || content.includes('yarn-path');
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+
+/**
  * The version spec that links a workspace package. npm and Yarn Classic reject
  * the `workspace:` protocol, but they link a same-named workspace package for `*`.
  */
 export function workspaceDependencySpec(
   packageManager: PackageManager,
   packageManagerVersion: string,
+  rootDir: string,
 ): string {
   if (packageManager === PackageManager.npm) {
     return '*';
   }
   if (packageManager === PackageManager.yarn) {
     const version = coerce(packageManagerVersion);
-    return version && isGreaterThanOrEqual(version, '2.0.0') ? 'workspace:*' : '*';
+    // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
+    const berry =
+      (version !== null && isGreaterThanOrEqual(version, '2.0.0')) || yarnMayDelegate(rootDir);
+    return berry ? 'workspace:*' : '*';
   }
   return 'workspace:*';
 }
@@ -193,6 +235,7 @@ export function updatePackageJsonWithDeps(
   const spec = workspaceDependencySpec(
     workspaceInfo.packageManager,
     workspaceInfo.packageManagerVersion,
+    workspaceInfo.rootDir,
   );
   editJsonFile<{ [key in DependencyType]?: Record<string, string> }>(packageJsonPath, (pkg) => {
     if (!pkg[dependencyType]) {

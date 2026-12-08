@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { makeWorkspaceInfo } from '../../create/__tests__/workspace-fixture.ts';
 import { DependencyType, PackageManager } from '../../types/index.ts';
@@ -187,6 +187,22 @@ describe('discoverWorkspacePackages', () => {
 });
 
 describe('workspaceDependencySpec', () => {
+  let home: string;
+
+  beforeEach(() => {
+    // Keep the real home directory's Yarn settings out of the result.
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-home-'));
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    vi.stubEnv('YARN_YARN_PATH', undefined);
+    vi.stubEnv('YARN_RC_FILENAME', undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
   it.each([
     [PackageManager.pnpm, '10.18.0', 'workspace:*'],
     [PackageManager.bun, '1.3.11', 'workspace:*'],
@@ -196,7 +212,37 @@ describe('workspaceDependencySpec', () => {
     [PackageManager.yarn, '1.22.22', '*'],
     [PackageManager.yarn, 'latest', '*'],
   ])('uses the spec %s %s understands', (packageManager, version, expected) => {
-    expect(workspaceDependencySpec(packageManager, version)).toBe(expected);
+    expect(workspaceDependencySpec(packageManager, version, tmpDir)).toBe(expected);
+  });
+
+  // A yarnPath can run Yarn Berry behind a Yarn 1 launcher, so keep the protocol Berry needs.
+  it.each([
+    ['.yarnrc.yml', 'yarnPath: .yarn/releases/yarn-4.12.0.cjs\n'],
+    ['.yarnrc', 'yarn-path ".yarn/releases/yarn-1.22.21.cjs"\n'],
+  ])('keeps workspace:* when %s can delegate Yarn 1', (file, content) => {
+    fs.writeFileSync(path.join(tmpDir, file), content);
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
+  });
+
+  it('finds a delegating Yarn setting in a parent directory or the home directory', () => {
+    const rootDir = path.join(tmpDir, 'repo');
+    fs.mkdirSync(rootDir);
+    fs.writeFileSync(path.join(tmpDir, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir)).toBe('workspace:*');
+
+    fs.rmSync(path.join(tmpDir, '.yarnrc.yml'));
+    fs.writeFileSync(path.join(home, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir)).toBe('workspace:*');
+  });
+
+  it('honors YARN_YARN_PATH and YARN_RC_FILENAME', () => {
+    vi.stubEnv('YARN_YARN_PATH', 'yarn.cjs');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
+
+    vi.stubEnv('YARN_YARN_PATH', undefined);
+    vi.stubEnv('YARN_RC_FILENAME', '.custom.yml');
+    fs.writeFileSync(path.join(tmpDir, '.custom.yml'), 'yarnPath: yarn.cjs\n');
+    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir)).toBe('workspace:*');
   });
 });
 
