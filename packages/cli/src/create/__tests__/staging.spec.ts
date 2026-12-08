@@ -172,6 +172,38 @@ describe('mergeIntoTarget', () => {
     );
   });
 
+  it('leaves out negations that would re-include an existing entry', () => {
+    write(
+      sourceDir,
+      '.gitignore',
+      '.vscode/*\n!.vscode/settings.json\n!.vscode/extensions.json\n!.idea/*.xml\n!.env.example\n',
+    );
+    write(sourceDir, '.vscode/extensions.json', 'template');
+    write(sourceDir, '.vscode/settings.json', 'template');
+    write(targetDir, '.gitignore', '.idea/\n');
+    write(targetDir, '.vscode/settings.json', 'mine');
+    write(targetDir, '.idea/workspace.xml', 'mine');
+
+    const result = mergeIntoTarget(sourceDir, targetDir);
+
+    expect(result.written).toEqual(['.vscode/extensions.json']);
+    expect(result.skipped).toEqual(['.vscode/settings.json']);
+    expect(result.gitignorePatterns).toEqual([
+      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json', '!.env.example'] },
+    ]);
+  });
+
+  it('checks negations against the directory of a nested .gitignore', () => {
+    write(sourceDir, 'app/.gitignore', '*.local\n!keep.local\n!new.local\n');
+    write(sourceDir, 'app/new.local', 'template');
+    write(targetDir, 'app/.gitignore', '');
+    write(targetDir, 'app/keep.local', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+      { path: 'app/.gitignore', patterns: ['*.local', '!new.local'] },
+    ]);
+  });
+
   it.skipIf(process.platform === 'win32')('does not follow a symlink in the target', () => {
     const outsideDir = path.join(rootDir, 'outside');
     fs.mkdirSync(outsideDir);

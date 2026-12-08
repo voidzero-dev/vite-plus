@@ -94,11 +94,14 @@ export interface MergeResult {
 /**
  * Copy the scaffolded project at `sourceDir` into `targetDir` and never replace
  * an entry that `targetDir` already has. Directories on both sides are merged.
- * An existing `.gitignore` gets the template patterns that it does not have.
+ * An existing `.gitignore` gets the template patterns that it does not have,
+ * except negations that would re-include an entry that the target already had.
  * Symbolic links in the target are not followed.
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
   const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
+  // Merged after the copy, when `written` tells which entries the copy created.
+  const gitignores: Array<{ displayPath: string; sourcePath: string; targetPath: string }> = [];
   const mergeDir = (relativeDir: string) => {
     const entries = fs.readdirSync(path.join(sourceDir, relativeDir), { withFileTypes: true });
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
@@ -113,13 +116,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
       } else if (entry.isDirectory() && targetStats.isDirectory()) {
         mergeDir(relativePath);
       } else if (entry.name === '.gitignore' && entry.isFile() && targetStats.isFile()) {
-        const patterns = appendMissingGitignorePatterns(
-          targetPath,
-          fs.readFileSync(sourcePath, 'utf8'),
-        );
-        if (patterns.length > 0) {
-          result.gitignorePatterns.push({ path: displayPath, patterns });
-        }
+        gitignores.push({ displayPath, sourcePath, targetPath });
       } else {
         result.skipped.push(displayPath);
       }
@@ -127,7 +124,51 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   };
   fs.mkdirSync(targetDir, { recursive: true });
   mergeDir('');
+
+  const isCreated = (relativePath: string) =>
+    result.written.some(
+      (written) => relativePath === written || relativePath.startsWith(`${written}/`),
+    );
+  for (const { displayPath, sourcePath, targetPath } of gitignores) {
+    const gitignoreDir = path.posix.dirname(displayPath);
+    const patterns = appendMissingGitignorePatterns(
+      targetPath,
+      fs.readFileSync(sourcePath, 'utf8'),
+      (pattern) => {
+        if (!pattern.startsWith('!')) {
+          return true;
+        }
+        const negatedPath = path.posix.join(gitignoreDir, negatedPathPrefix(pattern));
+        return (
+          isCreated(negatedPath) ||
+          fs.lstatSync(path.join(targetDir, negatedPath), { throwIfNoEntry: false }) === undefined
+        );
+      },
+    );
+    if (patterns.length > 0) {
+      result.gitignorePatterns.push({ path: displayPath, patterns });
+    }
+  }
   return result;
+}
+
+/**
+ * The path that a negation pattern names, relative to its `.gitignore`, up to
+ * the first segment with a wildcard. A pattern that starts with a wildcard
+ * names the directory of the `.gitignore` itself.
+ */
+function negatedPathPrefix(pattern: string): string {
+  const segments: Array<string> = [];
+  for (const segment of pattern
+    .slice(1)
+    .replaceAll(/^\/|\/$/g, '')
+    .split('/')) {
+    if (/[*?[\\]/.test(segment)) {
+      break;
+    }
+    segments.push(segment);
+  }
+  return segments.join('/');
 }
 
 // Each call fails when the destination exists, so a path that appears during

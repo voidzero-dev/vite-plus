@@ -27,4 +27,5 @@ steps = [
   { argv = ["vpt", "print-file", "editor-app/.vscode/settings.json"], comment = "the existing VS Code settings are unchanged", continue-on-failure = true },
   { argv = ["git", "check-ignore", ".vscode/settings.json"], cwd = "editor-app", comment = "the existing VS Code settings stay ignored", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "editor-app/.vscode/extensions.json", "--assert", "file"], comment = "the missing extensions.json is created", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--untracked-files=all", "--", ".vscode"], cwd = "editor-app", comment = "Git can stage the new extensions.json but not the existing settings", continue-on-failure = true },
 ]

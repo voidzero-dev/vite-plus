@@ -379,11 +379,12 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
 
     it('unignores only the config files that the copy created', () => {
       writeVsCodeSettings();
-      writeGitignore('.vscode/*\n');
+      writeGitignore('.vscode/\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
-      expect(gitignore()).toBe('.vscode/*\n!.vscode/extensions.json\n');
+      const expected = '.vscode/\n!.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
+      expect(gitignore()).toBe(expected);
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
-      expect(gitignore()).toBe('.vscode/*\n!.vscode/extensions.json\n');
+      expect(gitignore()).toBe(expected);
     });
   });
 });

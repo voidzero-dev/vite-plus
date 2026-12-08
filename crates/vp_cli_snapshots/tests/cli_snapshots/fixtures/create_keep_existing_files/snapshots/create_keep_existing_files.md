@@ -174,3 +174,11 @@ the missing extensions.json is created
 ```
 editor-app/.vscode/extensions.json: file
 ```
+
+## `cd editor-app && git status --porcelain --untracked-files=all -- .vscode`
+
+Git can stage the new extensions.json but not the existing settings
+
+```
+?? .vscode/extensions.json
+```

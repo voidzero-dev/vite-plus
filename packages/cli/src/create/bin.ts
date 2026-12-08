@@ -1012,6 +1012,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     return true;
   };
 
+  // Without hook setup, a scaffold around existing files keeps lifecycle scripts
+  // such as `prepare: vp config` from taking over the Git hooks of the target.
+  const getInstallOptions = (merged: MergeResult | undefined, hooksSetUp: boolean) =>
+    merged && !hooksSetUp ? { ...installOptions, skipLifecycleSetup: true } : installOptions;
+
   // A scaffold around existing files formats only the files that it added.
   const formatProject = async (projectPath: string, merged: MergeResult | undefined) => {
     if (merged && merged.written.length === 0) {
@@ -1205,7 +1210,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await writeAgentGuidance(fullPath);
       trackVsCodeConfigs(fullPath, merged);
     }
-    if (shouldSetupHooks && canSetUpHooks(merged)) {
+    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
+    if (hooksSetUp) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, workspaceInfo.packages);
     }
     updateCreateProgress('Installing dependencies');
@@ -1213,7 +1219,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       fullPath,
       options.interactive,
       installArgs,
-      installOptions,
+      getInstallOptions(merged, hooksSetUp),
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     await formatProject(fullPath, merged);
@@ -1594,7 +1600,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await writeAgentGuidance(fullPath);
       trackVsCodeConfigs(fullPath, merged);
     }
-    if (shouldSetupHooks && canSetUpHooks(merged)) {
+    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
+    if (hooksSetUp) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo);
     }
     updateCreateProgress('Installing dependencies');
@@ -1602,7 +1609,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       fullPath,
       options.interactive,
       installArgs,
-      installOptions,
+      getInstallOptions(merged, hooksSetUp),
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     await formatProject(fullPath, merged);
