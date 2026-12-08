@@ -63,14 +63,17 @@ FROM debian:bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Official Node.js 25+ Linux builds need libatomic, which slim images do not
-# include (nodejs/node#60790). Node.js 24 and older do not need this step.
+# Official Node.js Linux builds started loading libatomic.so.1 in 25.0.0
+# (nodejs/node#60790), and Debian slim images do not include it. The step is
+# harmless for Node.js 24 and older.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libatomic1 \
   && rm -rf /var/lib/apt/lists/*
 
 # The exact Node.js from .node-version (official, signature-verified build).
 COPY --from=build /tmp/node /usr/local/bin/node
+# Fail the build if this image cannot start Node.js (a missing shared library).
+RUN node --version
 
 COPY --from=build /app/dist ./dist
 COPY --from=deps /app/node_modules ./node_modules
@@ -88,17 +91,24 @@ Install production dependencies in their own `deps` stage as shown. Running `vp 
 :::
 
 ::: tip Smaller still
-For a shell-less, minimal-CVE runtime, swap the runtime base for distroless (`gcr.io/distroless/cc`) and keep an `ENTRYPOINT` in vector form. It is glibc based, so the copied Node.js binary remains compatible.
+For a shell-less, minimal-CVE runtime, use distroless (`gcr.io/distroless/cc-debian13`) as the runtime base. It is glibc based, so the copied Node.js binary remains compatible. It has no shell and no package manager, so the `apt-get` step cannot run there. Replace the top of the runtime stage, from its `FROM` line through the `node --version` check, with the lines below, and keep the rest of the stage:
 
-Distroless has no package manager and does not include `libatomic`, which Node.js 25 and later need. Copy it from the build stage alongside Node.js:
+```dockerfile [Dockerfile]
+FROM gcr.io/distroless/cc-debian13 AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
 
-```dockerfile
-# build stage
-RUN cp /usr/lib/*-linux-gnu/libatomic.so.1 /tmp/libatomic.so.1
+# distroless has no apt-get, so take libatomic.so.1 from the build stage.
+# The wildcard matches the x86_64 or aarch64 library directory.
+COPY --from=build /usr/lib/*-linux-gnu/libatomic.so.1 /usr/lib/
 
-# runtime stage
-COPY --from=build /tmp/libatomic.so.1 /usr/lib/
+# The exact Node.js from .node-version (official, signature-verified build).
+COPY --from=build /tmp/node /usr/local/bin/node
+# Exec form, because the image has no shell.
+RUN ["/usr/local/bin/node", "--version"]
 ```
+
+The toolchain image includes `libatomic.so.1`, so the build stage can supply it. `CMD` already uses exec form, which a shell-less image requires.
 
 :::
 
@@ -185,4 +195,5 @@ docker run --rm -it -v "$PWD:/app" -w /app ghcr.io/voidzero-dev/vite-plus vp bui
 - **Non-root user**: the image runs as the non-root `vp` user, so copy sources with `COPY --chown=vp:vp ...` as shown. Without it, `COPY` writes root-owned files that `vp install` cannot update (permission denied). The `vp` user has passwordless `sudo` for the occasional root step (installing extra apt packages or `playwright install --with-deps`), so you rarely need to switch the image user. The production runtime stage is a separate, vp-free base image, so this convenience does not reach your deployed image.
 - **Native addons**: the image includes a C/C++ build toolchain (`build-essential`, `python3`), so native dependencies such as `better-sqlite3` compile during `vp install`.
 - **glibc**: the image is glibc based so it uses the official, signature-verified Node.js builds.
-- **Custom base image**: to add `vp` to your own base image instead, run the installer: `curl -fsSL https://vite.plus | bash` (set `VP_VERSION` to pin a version).
+- **libatomic**: official Node.js Linux builds started loading `libatomic.so.1` in Node.js 25.0.0 ([BUILDING.md](https://github.com/nodejs/node/blob/v26.14.0/BUILDING.md#official-binary-platforms-and-toolchains), [nodejs/node#60790](https://github.com/nodejs/node/issues/60790)). On a base image without it, `node` exits with `error while loading shared libraries: libatomic.so.1`. The toolchain image includes the library, and the runtime stage installs it. Node.js 24 and older do not load it. To check whether your Node.js version needs the step, remove it: the `node --version` check fails the build when the library is missing.
+- **Custom base image**: to add `vp` to your own base image instead, run the installer: `curl -fsSL https://vite.plus | bash` (set `VP_VERSION` to pin a version). If the base image has no `libatomic`, install it too (`libatomic1` on Debian and Ubuntu, `libatomic` on Fedora and RHEL): the installer completes without it, but Node.js 25 and later cannot start.
