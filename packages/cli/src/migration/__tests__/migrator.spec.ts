@@ -49,6 +49,8 @@ const {
   readRulesYaml,
   detectVitePlusBootstrapPending,
   ensureVitePlusBootstrap,
+  createPackageSourceScanCache,
+  usesWebdriverioProvider,
   finalizeCoreMigrationForExistingVitePlus,
   detectNodeVersionManagerFile,
   migrateNodeVersionManagerFile,
@@ -10799,6 +10801,60 @@ describe('source-tree scan read amplification (#2420)', () => {
     // One read for the workspace-wide decisions, and one read after the config
     // merge of each package.
     expect([...new Set(counts.values())]).toEqual([2]);
+  });
+
+  it('stops the package scan of a monorepo migration when its signals have matched', () => {
+    const fileCount = 6;
+    const { workspace, sourceFiles } = writeFullMissMonorepo(fileCount, { vite: '^7.0.0' });
+    // Each package file matches browser mode, the Playwright provider, and the
+    // retained `vitest` module signal. No file matches the WebdriverIO provider.
+    const packageFiles = workspace.packages.map((pkg) =>
+      sourceFiles.filter((file) => file.startsWith(path.join(tmpDir, pkg.path) + path.sep)),
+    );
+    for (const file of packageFiles.flat()) {
+      fs.writeFileSync(
+        file,
+        [
+          "import { playwright } from '@vitest/browser-playwright';",
+          '',
+          "declare module 'vitest' {",
+          '  interface ProvidedContext {',
+          '    port: number;',
+          '  }',
+          '}',
+          '',
+          'export const provider = playwright();',
+          '',
+        ].join('\n'),
+      );
+    }
+
+    const counts = countReadsPerSourceFile(sourceFiles, () => {
+      rewriteMonorepo(workspace, true, true);
+    });
+
+    // The workspace-wide checks read the WebdriverIO signal, which never
+    // matches, so they read each file once. The package rewrite does not read
+    // that signal. Its scan stops after the first file, which matches the three
+    // signals that the rewrite reads.
+    for (const files of packageFiles) {
+      const reads = files.map((file) => counts.get(file));
+      expect(reads.filter((count) => count === 2)).toHaveLength(1);
+      expect(reads.filter((count) => count === 1)).toHaveLength(fileCount - 1);
+    }
+  });
+
+  it('scans for the WebdriverIO provider when a cache leaves that signal out', () => {
+    const [sourceFile] = writeFullMissProject(1);
+    fs.writeFileSync(
+      sourceFile,
+      "import { webdriverio } from '@vitest/browser-webdriverio';\nexport const provider = webdriverio();\n",
+    );
+
+    expect(usesWebdriverioProvider(tmpDir, createPackageSourceScanCache())).toBe(true);
+    expect(
+      usesWebdriverioProvider(tmpDir, createPackageSourceScanCache({ webdriverioProvider: false })),
+    ).toBe(true);
   });
 
   it('reads each source file once during the bootstrap of an existing Vite+ workspace', () => {

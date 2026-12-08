@@ -477,9 +477,11 @@ export function usesWebdriverioProvider(
   projectPath: string,
   sourceScans?: PackageSourceScanCache,
 ): boolean {
-  return sourceScans
+  // A cache that does not collect this signal cannot answer. Scan for it then.
+  const cached = sourceScans?.collectsWebdriverioProvider
     ? packageSourceScanSignals(projectPath, sourceScans).webdriverioProvider
-    : sourceTreeReferencesAny(projectPath, WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS);
+    : undefined;
+  return cached ?? sourceTreeReferencesAny(projectPath, WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS);
 }
 
 // Source-scan signal per opt-in browser provider, used to inject the (opt-in,
@@ -517,12 +519,15 @@ export interface PackageSourceScanSignals {
   readonly retainedModule: boolean;
   /** @see collectProviderSourceModes */
   readonly providerSourceModes: Readonly<Record<string, boolean>>;
-  /** @see usesWebdriverioProvider */
-  readonly webdriverioProvider: boolean;
+  /**
+   * `undefined` when the cache does not collect this signal.
+   * @see usesWebdriverioProvider
+   */
+  readonly webdriverioProvider: boolean | undefined;
 }
 
 /**
- * Collect every per-package source signal in one traversal of the package tree.
+ * Collect the per-package source signals in one traversal of the package tree.
  *
  * `usesVitestBrowserMode`, `usesWebdriverioProvider`, each provider scan in
  * `collectProviderSourceModes`, and `sourceTreeReferencesRetainedVitestModule`
@@ -530,56 +535,84 @@ export interface PackageSourceScanSignals {
  * source file once per signal. This function reads each file once, and every
  * result equals the result of the separate call.
  *
+ * The traversal stops when every signal that it collects has matched. A signal
+ * without a reader can keep it going to the last file, so the caller leaves out
+ * the WebdriverIO provider signal when no reader needs it.
+ *
  * A tsconfig that already settles the retained-module signal keeps its
  * short-circuit: the scan then skips the source predicate for that signal.
  */
-function collectPackageSourceScanSignals(projectPath: string): PackageSourceScanSignals {
+function collectPackageSourceScanSignals(
+  projectPath: string,
+  withWebdriverioProvider: boolean,
+): PackageSourceScanSignals {
   const retainedFromTsconfig = findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig);
 
-  const predicates = [
-    hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS),
-    hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS),
-    ...OPT_IN_BROWSER_PROVIDERS.map((provider) =>
-      hintMatcher(BROWSER_PROVIDER_SPECIFIER_HINTS[provider]),
-    ),
-  ];
-  if (!retainedFromTsconfig) {
-    predicates.push(matchesRetainedVitestModule);
-  }
-
-  const [browserMode, webdriverioProvider, ...rest] = sourceTreeMatchesEach(
-    projectPath,
-    predicates,
+  // Each enrolled predicate gets the index of its result.
+  const predicates: Array<(content: string) => boolean> = [];
+  const enroll = (predicate: (content: string) => boolean): number =>
+    predicates.push(predicate) - 1;
+  const browserModeIndex = enroll(hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS));
+  const providerIndexes = OPT_IN_BROWSER_PROVIDERS.map((provider) =>
+    enroll(hintMatcher(BROWSER_PROVIDER_SPECIFIER_HINTS[provider])),
   );
+  const retainedModuleIndex = retainedFromTsconfig
+    ? undefined
+    : enroll(matchesRetainedVitestModule);
+  const webdriverioProviderIndex = withWebdriverioProvider
+    ? enroll(hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS))
+    : undefined;
+
+  const matches = sourceTreeMatchesEach(projectPath, predicates);
   const providerSourceModes: Record<string, boolean> = {};
   for (const [index, provider] of OPT_IN_BROWSER_PROVIDERS.entries()) {
-    providerSourceModes[provider] = rest[index];
+    providerSourceModes[provider] = matches[providerIndexes[index]];
   }
 
   return {
-    browserMode,
-    retainedModule: retainedFromTsconfig || rest[OPT_IN_BROWSER_PROVIDERS.length] === true,
+    browserMode: matches[browserModeIndex],
+    retainedModule: retainedModuleIndex === undefined || matches[retainedModuleIndex],
     providerSourceModes,
-    webdriverioProvider,
+    webdriverioProvider:
+      webdriverioProviderIndex === undefined ? undefined : matches[webdriverioProviderIndex],
   };
 }
 
 /**
- * Source signals by package path. Use one cache for a stretch of work that
+ * The source signals of one phase. Use one cache for a stretch of work that
  * changes no scanned source file. Each package is then scanned once, for any
  * number of signals and callers.
  */
-export type PackageSourceScanCache = Map<string, PackageSourceScanSignals>;
+export interface PackageSourceScanCache {
+  /** Signals by package path. */
+  readonly signals: Map<string, PackageSourceScanSignals>;
+  /** Whether the scans collect the WebdriverIO provider signal. */
+  readonly collectsWebdriverioProvider: boolean;
+}
+
+/**
+ * Make an empty cache for one phase. Pass `webdriverioProvider: false` when no
+ * reader of the phase needs that signal. The scan of a package can then stop
+ * when the other signals have matched.
+ */
+export function createPackageSourceScanCache(
+  options: { webdriverioProvider?: boolean } = {},
+): PackageSourceScanCache {
+  return {
+    signals: new Map(),
+    collectsWebdriverioProvider: options.webdriverioProvider ?? true,
+  };
+}
 
 /** Read the signals of one package from `cache`. The first read scans the package. */
 export function packageSourceScanSignals(
   projectPath: string,
   cache: PackageSourceScanCache,
 ): PackageSourceScanSignals {
-  let signals = cache.get(projectPath);
+  let signals = cache.signals.get(projectPath);
   if (signals === undefined) {
-    signals = collectPackageSourceScanSignals(projectPath);
-    cache.set(projectPath, signals);
+    signals = collectPackageSourceScanSignals(projectPath, cache.collectsWebdriverioProvider);
+    cache.signals.set(projectPath, signals);
   }
   return signals;
 }

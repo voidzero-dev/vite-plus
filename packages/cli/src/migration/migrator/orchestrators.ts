@@ -7,7 +7,6 @@ import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
 import { VITE_PLUS_NAME, VITE_PLUS_VERSION, isForceOverrideMode } from '../../utils/constants.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile } from '../../utils/json.ts';
-import type { PackageSourceScanCache } from '../migrator.ts';
 import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
@@ -18,6 +17,7 @@ import {
   collectRetainedImportDependencies,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
+  createPackageSourceScanCache,
   dropDeadOxlintPluginsDependency,
   dropRemovePackageOverrideKeys,
   ensurePackageJsonOverrides,
@@ -61,6 +61,7 @@ import {
   setDirectViteEdge,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
+  usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
   workspaceUsesWebdriverio,
   workspaceSupportsCatalog,
@@ -112,9 +113,12 @@ export function rewriteStandaloneProject(
   // One scan of the source tree supplies every source signal that this function
   // and its helpers read. The signals do not depend on package.json, and no
   // scanned source file changes before the last read.
-  const sourceScans: PackageSourceScanCache = new Map();
-  const { providerSourceModes, browserMode, retainedModule, webdriverioProvider } =
-    packageSourceScanSignals(projectPath, sourceScans);
+  const sourceScans = createPackageSourceScanCache();
+  const { providerSourceModes, browserMode, retainedModule } = packageSourceScanSignals(
+    projectPath,
+    sourceScans,
+  );
+  const webdriverioProvider = usesWebdriverioProvider(projectPath, sourceScans);
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, undefined, sourceScans);
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
@@ -401,7 +405,7 @@ export function rewriteMonorepo(
   // Every read comes before `rewriteRootWorkspacePackageJson`, the first step
   // that can change a scanned source file. Each package rewrite scans again,
   // after its config merge.
-  const sourceScans: PackageSourceScanCache = new Map();
+  const sourceScans = createPackageSourceScanCache();
   const workspaceShouldAllowBrowserBuilds = workspaceUsesWebdriverio(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -640,7 +644,9 @@ export function rewriteMonorepoProject(
     // One scan, after the config merge above, supplies the source signals for
     // `rewritePackageJson` and `projectUsesVitestDirectly`. The signals do not
     // depend on package.json, and no scanned source file changes between the reads.
-    const sourceScans: PackageSourceScanCache = new Map();
+    // No reader here needs the WebdriverIO provider signal, so the scan leaves it
+    // out and stops when the other signals have matched.
+    const sourceScans = createPackageSourceScanCache({ webdriverioProvider: false });
     const { browserMode, retainedModule, providerSourceModes } = packageSourceScanSignals(
       projectPath,
       sourceScans,

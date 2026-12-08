@@ -25,6 +25,7 @@ import {
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
+  createPackageSourceScanCache,
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
@@ -690,7 +691,7 @@ export function detectVitePlusBootstrapPending(
   }
   // This function writes no file, so one scan per package supplies every source
   // signal that the checks below read.
-  const sourceScans: PackageSourceScanCache = new Map();
+  const sourceScans = createPackageSourceScanCache();
   // Match the actual reconcile so an already-installed provider whose catalog
   // entry the migration will add is reported pending (its spec must become
   // `catalog:`). See #2005.
@@ -996,7 +997,7 @@ export function ensureVitePlusBootstrap(
   // This function writes only package.json files and package-manager config.
   // The source scan reads neither, so one scan per package supplies every
   // source signal below.
-  const sourceScans: PackageSourceScanCache = new Map();
+  const sourceScans = createPackageSourceScanCache();
   // Shared override/catalog sinks are workspace-wide, so keep vitest managed
   // when any package needs it. Each package's direct vitest dependency is
   // reconciled independently below.
