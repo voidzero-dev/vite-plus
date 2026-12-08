@@ -413,8 +413,8 @@ mod tests {
     /// making the version detection independent of a system Node.js on PATH.
     ///
     /// Returns `None` on Windows: a spawned `Command::new("node")` resolves only
-    /// a real `node.exe` there, which a test cannot fabricate, so the inherited
-    /// PATH must provide a system Node.js on that platform.
+    /// `node.exe` there, so a fake script cannot stand in for it. The test then
+    /// uses the inherited PATH and skips when it has no system Node.js.
     #[cfg(unix)]
     fn create_fake_node_dir() -> Option<tempfile::TempDir> {
         let temp = tempfile::tempdir().unwrap();
@@ -434,6 +434,17 @@ mod tests {
         None
     }
 
+    /// Whether PATH has a `node` outside Vite+, using the search that the Vite+
+    /// shim runs under `VP_BYPASS`.
+    #[cfg(windows)]
+    fn has_node_outside_vite_plus() -> bool {
+        let (Some(path), Ok(cwd)) = (std::env::var_os("PATH"), vt_path::current_dir()) else {
+            return false;
+        };
+        let query = vp_command::ExternalToolQuery { path: &path, bypass: &[], self_exe: None };
+        vp_command::find_external_tool("node", &query, &cwd).is_some()
+    }
+
     // The spawned `node` inherits this process's environment, so hold
     // temp_env's lock with PATH/VP_HOME pinned to known values: no concurrent
     // with_vars scope can swap them mid-test and make a vp shim on PATH
@@ -451,6 +462,13 @@ mod tests {
         temp_env::with_vars(
             [("PATH", path.as_deref()), (vp_shared::env_vars::VP_HOME, vp_home.as_deref())],
             || {
+                // A Windows machine that gets Node.js only through Vite+ has no
+                // system `node.exe`. CI installs one, so CI still runs the checks.
+                #[cfg(windows)]
+                if !has_node_outside_vite_plus() {
+                    eprintln!("skipping: PATH has no system node.exe outside Vite+");
+                    return;
+                }
                 let version = detect_system_node_version();
                 assert!(version.is_some(), "expected node to be installed");
                 let version = version.unwrap();
