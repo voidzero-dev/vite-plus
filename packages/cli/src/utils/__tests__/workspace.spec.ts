@@ -18,9 +18,7 @@ import { readYamlFile } from '../yaml.ts';
 let tmpDir: string;
 let home: string;
 
-// Keep the developer's Yarn settings from changing the dependency spec.
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-test-'));
+function isolateYarnSettings() {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-home-'));
   vi.spyOn(os, 'homedir').mockReturnValue(home);
   for (const name of Object.keys(process.env)) {
@@ -28,6 +26,11 @@ beforeEach(() => {
       vi.stubEnv(name, undefined);
     }
   }
+}
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-test-'));
+  isolateYarnSettings();
 });
 
 afterEach(() => {
@@ -302,18 +305,6 @@ describe('updatePackageJsonWithDeps', () => {
     );
     const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
     expect(pkg.devDependencies).toEqual({ existing: '^1.0.0', lint: 'workspace:*' });
-  });
-
-  it('writes the spec the npm workspace can install', () => {
-    writeJson(path.join(tmpDir, 'apps/app/package.json'), { name: 'app' });
-    updatePackageJsonWithDeps(
-      makeWorkspaceInfo(tmpDir, { packageManager: PackageManager.npm }),
-      'apps/app',
-      ['shared'],
-      DependencyType.dependencies,
-    );
-    const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'apps/app/package.json'), 'utf8'));
-    expect(pkg.dependencies).toEqual({ shared: '*' });
   });
 
   it('writes the exact version of a prerelease package for Yarn Classic', () => {

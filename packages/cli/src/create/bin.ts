@@ -1277,12 +1277,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       .split(path.sep)
       .join('/');
     const otherPackages = workspaceInfo.packages.filter((pkg) => pkg.path !== projectPackagePath);
-    // Yarn Classic would resolve a versionless workspace package from the registry instead.
-    const versionlessPackages = isYarnClassicWorkspace(workspaceInfo)
-      ? otherPackages.filter((pkg) => !pkg.version)
-      : [];
-    const dependencyCandidates = otherPackages.filter((pkg) => !versionlessPackages.includes(pkg));
-    if (options.interactive && versionlessPackages.length > 0) {
+    const yarnClassic = options.interactive && isYarnClassicWorkspace(workspaceInfo);
+    const versionlessPackages = yarnClassic ? otherPackages.filter((pkg) => !pkg.version) : [];
+    const dependencyCandidates = otherPackages.filter((pkg) => !yarnClassic || pkg.version);
+    if (versionlessPackages.length > 0) {
       pauseCreateProgress();
       promptLog.info(
         `Yarn Classic links a workspace package only when it has a version, so these cannot be added as dependencies: ${versionlessPackages.map((pkg) => accent(pkg.name)).join(', ')}`,
