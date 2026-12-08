@@ -131,14 +131,19 @@ metadata: &metadata
     expect(fixture.plan().projects[0].sourceVersion).toBe('4.1.11');
   });
 
-  // pnpm 12 writes its own packageManagerDependencies importer into a first
-  // document; the project importers stay in the second one.
-  const pnpm12ManagerDocument = `---
+  // pnpm 12 can write a boot document with pnpm itself before the project
+  // document. Both use the `.` importer and have their own packages/snapshots.
+  const pnpm12BootDocument = `---
 lockfileVersion: '9.0'
 importers:
   .:
+    configDependencies: {}
     packageManagerDependencies:
       pnpm: { specifier: 12.11.2, version: 12.11.2 }
+packages:
+  pnpm@12.11.2: { resolution: { integrity: sha512-test } }
+snapshots:
+  pnpm@12.11.2: {}
 `;
 
   it.each(['^4 || ^5', 'latest', '*'] as const)(
@@ -147,7 +152,7 @@ importers:
       const fixture = project('pnpm', spec);
       fs.writeFileSync(
         fixture.file,
-        `${pnpm12ManagerDocument}---
+        `${pnpm12BootDocument}---
 lockfileVersion: '9.0'
 importers:
   .:
@@ -162,7 +167,7 @@ importers:
     },
   );
 
-  it('follows pnpm 12 package snapshots across lockfile documents', () => {
+  it('follows pnpm 12 package snapshots in the project document', () => {
     const fixture = project('pnpm');
     fs.writeFileSync(
       path.join(fixture.root, 'package.json'),
@@ -173,7 +178,7 @@ importers:
     );
     fs.writeFileSync(
       fixture.file,
-      `${pnpm12ManagerDocument}---
+      `${pnpm12BootDocument}---
 lockfileVersion: '9.0'
 importers:
   .:
@@ -189,11 +194,11 @@ snapshots:
     expect(fixture.plan().projects[0].sourceVersion).toBe('4.1.11');
   });
 
-  it('rejects a stale pnpm 12 importer edge in the second document', () => {
+  it('rejects a stale pnpm 12 importer edge in the project document', () => {
     const fixture = project('pnpm');
     fs.writeFileSync(
       fixture.file,
-      `${pnpm12ManagerDocument}---
+      `${pnpm12BootDocument}---
 lockfileVersion: '9.0'
 importers:
   .:
@@ -206,9 +211,21 @@ importers:
     );
   });
 
-  it('rejects a pnpm 12 lockfile whose second document is malformed', () => {
+  it.each([
+    [
+      'boot',
+      `${pnpm12BootDocument.replace('pnpm: {', 'pnpm: [')}---
+lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      vitest: { specifier: '^4 || ^5', version: 4.1.11 }
+`,
+    ],
+    ['project', `${pnpm12BootDocument}---\nlockfileVersion: '9.0'\n{ invalid\n`],
+  ])('rejects a pnpm 12 lockfile with a malformed %s document', (_, content) => {
     const fixture = project('pnpm');
-    fs.writeFileSync(fixture.file, `${pnpm12ManagerDocument}lockfileVersion: '9.0'\n{ invalid`);
+    fs.writeFileSync(fixture.file, content);
     expect(fixture.plan().projects[0].sourceVersion).toBeUndefined();
   });
 

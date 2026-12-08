@@ -202,7 +202,6 @@ function lockedSourceVersion(
       : undefined;
   }
   try {
-    // pnpm 12 splits the lockfile into multiple YAML documents: parse them all.
     const lock = readLockfile.manifest(path.join(root, 'pnpm-lock.yaml'), parsePnpmLockfile);
     const importer = record(
       record(lock?.importers)?.[path.relative(root, directory).replaceAll('\\', '/') || '.'],
