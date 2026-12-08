@@ -1,0 +1,8 @@
+{
+  "name": "plain-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "devDependencies": {
+    "missing-package": "workspace:*"
+  }
+}

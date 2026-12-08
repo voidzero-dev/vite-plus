@@ -1,0 +1,19 @@
+[[case]]
+name = "create_install_failure"
+vp = "global"
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The root package depends on a workspace package that does not exist, so the install fails. `vp create` reports the failure, gives the commands that finish the setup, and exits with code 1."
+steps = [
+  { argv = ["vp", "create", "vite:library", "--no-interactive"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/vite-plus-library/vite.config.ts"], comment = "The format step did not run: the config keeps the layout that the scaffold wrote." },
+]
+
+[[case]]
+name = "create_install_failure_from_package_manager"
+vp = "local"
+unset-env = ["VP_SKIP_INSTALL"]
+env = { npm_config_user_agent = "pnpm/10.33.0 npm/? node/v24.0.0 linux x64" }
+comment = "`pnpm create vite-plus` sets the user agent of pnpm. The global CLI can be absent, so the recovery commands go through pnpm."
+steps = [
+  ["vp", "create", "vite:library", "--no-interactive"],
+]

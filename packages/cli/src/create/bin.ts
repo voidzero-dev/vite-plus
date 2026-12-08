@@ -717,8 +717,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const vpRunCommand = launcherPackageManager
     ? formatLocalVpCommand(packageManager, 'vp run')
     : 'vp run';
-  // A failed install leaves no local `vp` to reach, so those launches recover with the package manager itself.
-  const vpInstallCommand = launcherPackageManager ? `${packageManager} install` : 'vp install';
+  // `vp create` skips the format step after a failed install, so the recovery command runs both.
+  // A launch through a package manager has no local `vp` until that package manager installs it.
+  const vpRecoveryCommand = launcherPackageManager
+    ? `${packageManager} install && ${formatLocalVpCommand(packageManager, 'vp fmt')}`
+    : 'vp install && vp fmt';
 
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
     editor: options.editor,
@@ -954,15 +957,20 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const getInstallOptions = (merged: MergeResult | undefined, hooksSetUp: boolean) =>
     merged && !hooksSetUp ? { ...installOptions, skipLifecycleSetup: true } : installOptions;
 
-  // A scaffold around existing files formats only the files that it added.
-  const formatProject = async (projectPath: string, merged: MergeResult | undefined) => {
-    if (merged && merged.written.length === 0) {
+  // `vp fmt` loads `vite.config.ts`, and that file imports packages from `node_modules`.
+  // After a failed install the import fails too, so skip the format step and let the
+  // summary report the install as the one cause.
+  // An empty `paths` list also skips the step: without paths, `vp fmt` formats the full directory.
+  const formatProject = async (
+    cwd: string,
+    install: CommandRunSummary | undefined,
+    paths?: Array<string>,
+  ): Promise<CommandRunSummary | undefined> => {
+    if (install?.status === 'failed' || paths?.length === 0) {
       return undefined;
     }
     updateCreateProgress('Formatting code');
-    return runViteFmt(projectPath, options.interactive, merged?.written, {
-      silent: compactOutput,
-    });
+    return runViteFmt(cwd, options.interactive, paths, { silent: compactOutput });
   };
 
   // Establish the destination's intended Git root before hook preflight.
@@ -1055,7 +1063,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       getInstallOptions(merged, hooksSetUp),
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
-    const fmtSummary = await formatProject(fullPath, merged);
+    // A scaffold around existing files formats only the files that it added.
+    const fmtSummary = await formatProject(fullPath, installSummary, merged?.written);
     return { installSummary, fmtSummary };
   };
 
@@ -1167,7 +1176,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(workPath, bundled.scope, compactOutput);
     }
     workspaceInfo.rootDir = fullPath;
-    const { installSummary, fmtSummary: monorepoFmtSummary } = await finishProject(
+    const { installSummary, fmtSummary } = await finishProject(
       staging,
       fullPath,
       workspaceInfo.packages,
@@ -1177,9 +1186,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
       gitInitialized,
       installSummary,
-      fmtSummary: monorepoFmtSummary,
+      fmtSummary,
       runCommand: vpRunCommand,
-      installCommand: vpInstallCommand,
+      recoveryCommand: vpRecoveryCommand,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       projectDir,
@@ -1503,15 +1512,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installOptions,
     );
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
-    updateCreateProgress('Formatting code');
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
     const fmtPaths = registeredConfigPath
       ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
       : [projectDir];
-    fmtSummary = await runViteFmt(workspaceInfo.rootDir, options.interactive, fmtPaths, {
-      silent: compactOutput,
-    });
+    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, fmtPaths);
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {
@@ -1549,7 +1555,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     installSummary,
     fmtSummary,
     runCommand: vpRunCommand,
-    installCommand: vpInstallCommand,
+    recoveryCommand: vpRecoveryCommand,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,

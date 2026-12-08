@@ -2,7 +2,6 @@ import { styleText } from 'node:util';
 
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { accent, formatDuration, log } from '../utils/terminal.ts';
-import { resolveCreateCompletion } from './utils.ts';
 
 export function getNextCommand(projectDir: string, command: string) {
   if (!projectDir || projectDir === '.') {
@@ -17,22 +16,23 @@ function formatProjectDirArgument(projectDir: string) {
 }
 
 /**
- * Report how `vp create` finished.
+ * Print the result of `vp create`.
  *
- * Scaffolding, installing and formatting are separate steps, and the last two
- * can fail after the project directory exists. The summary therefore states
- * which steps failed, suggests the command that has to succeed first, and
- * raises the exit code so a script or CI job sees the failure.
+ * A failed install leaves the project without `node_modules`. The summary
+ * reports that, suggests `recoveryCommand` in place of `runCommand`, and sets
+ * exit code 1. A format failure leaves a project that runs, so it shows as a
+ * warning and the exit code stays 0.
  */
 export function showCreateSummary(options: {
   description?: string;
   gitInitialized: boolean;
   installSummary?: CommandRunSummary;
+  /** Absent when the format step did not run. */
   fmtSummary?: CommandRunSummary;
   /** Command that runs the project, such as `vp run` or `pnpm exec vp run`. */
   runCommand: string;
-  /** Command that installs the dependencies, such as `vp install` or `pnpm install`. */
-  installCommand: string;
+  /** Commands that finish the setup after a failed install, such as `vp install && vp fmt`. */
+  recoveryCommand: string;
   packageManager: string;
   packageManagerVersion: string;
   projectDir: string;
@@ -43,18 +43,12 @@ export function showCreateSummary(options: {
     installSummary,
     fmtSummary,
     runCommand,
-    installCommand,
+    recoveryCommand,
     packageManager,
     packageManagerVersion,
     projectDir,
   } = options;
-
-  const completion = resolveCreateCompletion({
-    installSummary,
-    fmtSummary,
-    runCommand,
-    installCommand,
-  });
+  const installFailed = installSummary?.status === 'failed';
 
   log(
     `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${
@@ -71,11 +65,10 @@ export function showCreateSummary(options: {
       )}`,
     );
   }
-  // The scaffold itself succeeded, so the directory is still reported as
-  // created — but a failed install or format must not be summarized as a
-  // project that is ready to run.
-  for (const failure of completion.failures) {
-    log(`${styleText('red', '✗')} ${failure}`);
+  if (installFailed) {
+    log(`${styleText('red', '✗')} Dependencies were not installed`);
+  } else if (fmtSummary?.status === 'failed') {
+    log(`${styleText('yellow', '!')} Code was not formatted`);
   }
   if (gitInitialized) {
     const git =
@@ -84,11 +77,11 @@ export function showCreateSummary(options: {
     log(`${styleText('blue', '→')} Git (optional): ${accent(gitCommand)}`);
   }
   log(
-    `${styleText('blue', '→')} Next: ${accent(getNextCommand(projectDir, completion.nextCommand))}`,
+    `${styleText('blue', '→')} Next: ${accent(
+      getNextCommand(projectDir, installFailed ? recoveryCommand : runCommand),
+    )}`,
   );
-  // Only ever raise the exit code: `handleIgnoredBuilds` may already have set
-  // it for a gated build that failed to run.
-  if (completion.exitCode !== 0) {
-    process.exitCode = completion.exitCode;
+  if (installFailed) {
+    process.exitCode = 1;
   }
 }
