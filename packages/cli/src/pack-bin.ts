@@ -174,8 +174,7 @@ cli
         }
         // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
         if (merged.dts) {
-          const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
-          merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
+          merged.plugins = [merged.plugins, externalDtsTypeOnlyPlugin()];
         }
         // --from-vite reads the file again for top-level plugins and aliases.
         // Defer factories so tsdown only initializes the plugins it consumes.
