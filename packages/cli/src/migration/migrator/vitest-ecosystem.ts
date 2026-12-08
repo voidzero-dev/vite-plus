@@ -510,10 +510,8 @@ export function projectUsesVitestDirectly(
   // a vitest-ecosystem dep.
   requiredVitestPeer?: boolean,
   preserveNuxtVitestImports = true,
-  // Source signals shared with the other readers of the same phase. No scan
-  // runs when a dependency check above decides the result. The first read of a
-  // package collects all its signals, so that scan continues after the signal
-  // for this check matches.
+  // The scan that the source checks below share with the other readers of the
+  // same phase.
   sourceScans?: PackageSourceScanCache,
 ): boolean {
   return (

@@ -15,6 +15,7 @@ import {
   collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
   collectRetainedImportDependencies,
+  collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
   createPackageSourceScanCache,
@@ -39,7 +40,6 @@ import {
   migratePnpmOverridesToWorkspaceYaml,
   migratePnpmSettingsToWorkspaceYaml,
   migrateTaskCacheConfigInViteConfig,
-  packageSourceScanSignals,
   pnpmRequiresWorkspacePackages,
   pnpmSupportsWorkspaceSettings,
   prepareOxlintConfigs,
@@ -59,8 +59,10 @@ import {
   rewriteTsconfigTypes,
   rewriteYarnrcYml,
   setDirectViteEdge,
+  sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
+  usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
   workspaceUsesWebdriverio,
@@ -110,21 +112,20 @@ export function rewriteStandaloneProject(
     projectPath,
     workspaceInfo.packages,
   );
-  // One scan of the source tree supplies every source signal that this function
-  // and its helpers read. The signals do not depend on package.json, and no
+  // This function and its helpers read the source signals through one shared
+  // scan of the source tree. The signals do not depend on package.json, and no
   // scanned source file changes before the last read.
   const sourceScans = createPackageSourceScanCache();
-  const { providerSourceModes, browserMode, retainedModule } = packageSourceScanSignals(
-    projectPath,
-    sourceScans,
-  );
-  const webdriverioProvider = usesWebdriverioProvider(projectPath, sourceScans);
+  const providerSourceModes = collectProviderSourceModes(projectPath, sourceScans);
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, undefined, sourceScans);
+  const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
   );
-  const retainedVitestModule = retainedImportDependencies.vitest.has(projectPath) || retainedModule;
+  const retainedVitestModule =
+    retainedImportDependencies.vitest.has(projectPath) ||
+    sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
@@ -166,7 +167,8 @@ export function rewriteStandaloneProject(
     scripts?: Record<string, string>;
     pnpm?: PnpmPackageJsonSettings;
   }>(packageJsonPath, (pkg) => {
-    shouldAllowBrowserProviderBuilds = hasOwnWebdriverioDependency(pkg) || webdriverioProvider;
+    shouldAllowBrowserProviderBuilds =
+      hasOwnWebdriverioDependency(pkg) || usesWebdriverioProvider(projectPath, sourceScans);
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
     usesVitest =
       retainedVitestModule ||
@@ -401,10 +403,10 @@ export function rewriteMonorepo(
   const usePnpmWorkspaceSettings = pnpmSupportsWorkspaceSettings(
     workspaceInfo.downloadPackageManager.version,
   );
-  // Source signals for the workspace-wide decisions below, one scan per package.
-  // Every read comes before `rewriteRootWorkspacePackageJson`, the first step
-  // that can change a scanned source file. Each package rewrite scans again,
-  // after its config merge.
+  // The workspace-wide decisions below share one scan per package. Every read
+  // comes before `rewriteRootWorkspacePackageJson`, the first step that can
+  // change a scanned source file. Each package rewrite scans again, after its
+  // config merge.
   const sourceScans = createPackageSourceScanCache();
   const workspaceShouldAllowBrowserBuilds = workspaceUsesWebdriverio(
     workspaceInfo.rootDir,
@@ -641,25 +643,21 @@ export function rewriteMonorepoProject(
     installConfig?: { hoistingLimits?: string };
   }>(packageJsonPath, (pkg) => {
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    // One scan, after the config merge above, supplies the source signals for
-    // `rewritePackageJson` and `projectUsesVitestDirectly`. The signals do not
-    // depend on package.json, and no scanned source file changes between the reads.
-    // No reader here needs the WebdriverIO provider signal, so the scan leaves it
-    // out and stops when the other signals have matched.
-    const sourceScans = createPackageSourceScanCache({ webdriverioProvider: false });
-    const { browserMode, retainedModule, providerSourceModes } = packageSourceScanSignals(
-      projectPath,
-      sourceScans,
-    );
+    // The reads below share one scan, which starts after the config merge above.
+    // The signals do not depend on package.json, and no scanned source file
+    // changes between the reads.
+    const sourceScans = createPackageSourceScanCache();
+    const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
     const retainedVitestModule =
-      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) || retainedModule;
+      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
+      sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
     // rewrite scripts in package.json
     extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
       skipStagedMigration,
       catalogDependencyResolver,
       vitestBrowserMode: browserMode,
-      providerSourceModes,
+      providerSourceModes: collectProviderSourceModes(projectPath, sourceScans),
       usesVitestDirectly:
         retainedVitestModule ||
         projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, sourceScans),
