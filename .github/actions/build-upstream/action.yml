@@ -155,9 +155,11 @@ runs:
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
       run: |
         pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} -x
+      # No TARGET_CC: aws-lc-sys copies it over the CC_<target> that cargo-zigbuild
+      # points at zig cc. Host clang then compiles against glibc headers and leaves
+      # glibc-only symbols such as __isoc23_sscanf that musl lacks.
       env:
         INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
         INPUTS_TARGET: ${{ inputs.target }}
@@ -190,10 +192,12 @@ runs:
       shell: bash
       run: |
         pnpm exec napi build -x --target ${INPUTS_TARGET} --profile "$INPUTS_PROFILE" -p vp_global_cli
+      # No TARGET_CC: aws-lc-sys copies it over the CC_<target> that cargo-zigbuild
+      # points at zig cc. Host clang then compiles against glibc headers and leaves
+      # glibc-only symbols such as __isoc23_sscanf that musl lacks.
       env:
         CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
         INPUTS_TARGET: ${{ inputs.target }}
