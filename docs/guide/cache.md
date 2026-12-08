@@ -83,7 +83,7 @@ tasks: {
 
 To pass a variable to the task **without** affecting cache behavior, use [`cache.untrackedEnv`](/config/run#cache-untrackedenv). This is useful for variables like `CI` or `GITHUB_ACTIONS` that should be available in the task, but do not affect caching behavior.
 
-`package.json` scripts cannot set `cache.env` or `cache.untrackedEnv`. If a cached script needs other variables, move the command from `package.json` to a [task](/config/run#run-tasks) with an explicit `command`. Task names and script names cannot overlap.
+`package.json` scripts cannot set `cache.env` or `cache.untrackedEnv`. Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking), such as `vp build`, still track the variables that they report, so a cached `vp build` script does not need a task. If the command in a cached script must inherit other variables directly, move the command from `package.json` to a [task](/config/run#run-tasks) with an explicit `command`. Task names and script names cannot overlap.
 
 See [Run Config](/config/run#cache-env) for details on wildcard patterns and the full list of automatically passed-through variables.
 
