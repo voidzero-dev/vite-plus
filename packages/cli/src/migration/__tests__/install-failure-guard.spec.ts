@@ -193,6 +193,86 @@ describe('reconcilePendingBuilds', () => {
     expect(report.pendingBuilds).toEqual(['@esbuild/darwin-arm64', 'gated-build', 'sharp']);
   });
 
+  it('keeps an npm build installed under an alias', async () => {
+    write(
+      'package-lock.json',
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': {},
+          'node_modules/legacy-polyfills': { name: 'core-js', version: '3.39.0' },
+        },
+      }),
+    );
+    const report = reportWith(['core-js']);
+
+    await reconcilePendingBuilds(installed, report, 'npm', root);
+    expect(report.pendingBuilds).toEqual(['core-js']);
+    // npm approves the real package name; the alias returns ENOMATCH.
+    expect(formatPendingBuildsWarning(report.pendingBuilds, 'npm')).toContain(
+      '`vp pm approve-builds core-js`',
+    );
+  });
+
+  it.each([
+    ['older versions only', 'esbuild@0.27.7: true\n  esbuild@0.28.1: true', ['esbuild']],
+    ['the locked version', 'esbuild@0.28.2: true', []],
+    ['a version list with the locked version', "'esbuild@0.27.7 || 0.28.2': true", []],
+    ['every version', 'esbuild: true', []],
+  ])('matches a pnpm approval for %s', async (_, approvals, expected) => {
+    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write('pnpm-workspace.yaml', `allowBuilds:\n  ${approvals}\n`);
+    const report = reportWith(['esbuild']);
+
+    await reconcilePendingBuilds(installed, report, 'pnpm', root);
+    expect(report.pendingBuilds).toEqual(expected);
+  });
+
+  it('matches versions in pnpm 10 onlyBuiltDependencies', async () => {
+    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write(
+      'package.json',
+      JSON.stringify({ pnpm: { onlyBuiltDependencies: ['esbuild@0.27.7 || 0.28.1'] } }),
+    );
+    const report = reportWith(['esbuild']);
+
+    await reconcilePendingBuilds(installed, report, 'pnpm', root);
+    expect(report.pendingBuilds).toEqual(['esbuild']);
+  });
+
+  it('keeps every build that the final install reports', async () => {
+    // The approval names another version, so pnpm still blocks this one.
+    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\npackages:\n  esbuild@0.28.2: {}\n");
+    write('pnpm-workspace.yaml', 'allowBuilds:\n  esbuild@0.28.1: true\n');
+    const report = reportWith(['esbuild', 'removed']);
+
+    await reconcilePendingBuilds(
+      { ...installed, pendingBuilds: ['esbuild'] },
+      report,
+      'pnpm',
+      root,
+    );
+    expect(report.pendingBuilds).toEqual(['esbuild']);
+  });
+
+  it('reads no lockfile when the final install reported every build', async () => {
+    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+    const readFileSync = vi.spyOn(fs, 'readFileSync');
+    try {
+      for (const pendingBuilds of [[], ['esbuild']]) {
+        await reconcilePendingBuilds(
+          { ...installed, pendingBuilds },
+          reportWith(pendingBuilds),
+          'pnpm',
+          root,
+        );
+      }
+      expect(readFileSync).not.toHaveBeenCalled();
+    } finally {
+      readFileSync.mockRestore();
+    }
+  });
+
   it('keeps Yarn reports from the first install while the lockfile resolves them', async () => {
     write(
       'yarn.lock',

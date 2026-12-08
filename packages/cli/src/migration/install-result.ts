@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseAllDocuments } from 'yaml';
 
 import { PackageManager } from '../types/index.ts';
-import { detectGatedBuilds, stripPackageVersion } from '../utils/approve-builds.ts';
+import { detectGatedBuilds } from '../utils/approve-builds.ts';
 import { isJsonObject, readJsonFile } from '../utils/json.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { warnMsg } from '../utils/terminal.ts';
@@ -57,13 +57,14 @@ export function handleInstallResult(
 
 /**
  * After the last install of a migration, keep only the builds that still need
- * a decision. An earlier install can report a package that the migration then
- * removed (Vite 7 brings esbuild, the Vite+ core does not) or approved
- * (WebdriverIO drivers). Read the remaining packages from the lockfile of the
- * last install. The `node_modules` tree is no proof, because pnpm keeps removed
- * packages in `node_modules/.pnpm` until `modulesCacheMaxAge` passes. Bun
- * prints only a count, so ask Bun for the names. Without a successful install,
- * the state is unknown and nothing is reported.
+ * a decision. The final install's own report is current. An earlier install
+ * can report a package that the migration then removed (Vite 7 brings esbuild,
+ * the Vite+ core does not) or approved (WebdriverIO drivers), so check those
+ * reports against the lockfile of the last install. The `node_modules` tree is
+ * no proof, because pnpm keeps removed packages in `node_modules/.pnpm` until
+ * `modulesCacheMaxAge` passes. Bun prints only a count, so ask Bun for the
+ * names. Without a successful install, the state is unknown and nothing is
+ * reported.
  */
 export async function reconcilePendingBuilds(
   installSummary: CommandRunSummary,
@@ -79,13 +80,25 @@ export async function reconcilePendingBuilds(
     report.pendingBuilds = await detectGatedBuilds(rootDir, packageManager, undefined);
     return;
   }
-  const locked = readLockedPackageNames(rootDir, packageManager);
-  const approved =
-    packageManager === PackageManager.pnpm ? readApprovedPnpmBuilds(rootDir) : new Set();
+  const current = new Set(installSummary.pendingBuilds);
+  if (report.pendingBuilds.every((name) => current.has(name))) {
+    return;
+  }
+  const locked = readLockedPackages(rootDir, packageManager);
+  const approvals: BuildApprovals =
+    packageManager === PackageManager.pnpm ? readPnpmBuildApprovals(rootDir) : new Map();
   report.pendingBuilds = report.pendingBuilds.filter(
-    (name) => !approved.has(name) && (!locked || locked.has(name)),
+    (name) =>
+      current.has(name) ||
+      ((!locked || locked.has(name)) && !coversVersions(approvals.get(name), locked?.get(name))),
   );
 }
+
+/** Package names, each with the versions or sources that the lockfile resolves. */
+type LockedPackages = Map<string, Set<string>>;
+
+/** Package names, each with its approved versions, or `true` for every version. */
+type BuildApprovals = Map<string, Set<string> | true>;
 
 function readFileIfExists<T>(file: string, read: (file: string) => T): T | undefined {
   try {
@@ -95,21 +108,32 @@ function readFileIfExists<T>(file: string, read: (file: string) => T): T | undef
   }
 }
 
-/** `@scope/name@1.0.0` and `name@file:a.tgz` both start with the package name. */
-function nameFromSpecifier(specifier: string): string {
+/** Split `@scope/name@1.0.0` or `name@file:a.tgz` into the name and the rest. */
+function splitSpecifier(specifier: string): { name: string; version: string } {
   const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
-  return at > 0 ? specifier.slice(0, at) : specifier;
+  return at > 0
+    ? { name: specifier.slice(0, at), version: specifier.slice(at + 1) }
+    : { name: specifier, version: '' };
+}
+
+function addLocked(locked: LockedPackages, name: string, version: unknown) {
+  const versions = locked.get(name) ?? new Set();
+  if (typeof version === 'string' && version) {
+    versions.add(version);
+  }
+  locked.set(name, versions);
 }
 
 /**
- * Read the package names in the lockfile, or undefined when the lockfile is
- * missing or unknown. Only pnpm >= 10, npm >= 12, and Yarn Berry skip build
- * scripts, so only their lockfile formats matter here.
+ * Read the packages in the lockfile, or undefined when the lockfile is missing
+ * or unknown. Only pnpm >= 10, npm >= 12, and Yarn Berry skip build scripts, so
+ * only their lockfile formats matter here.
  */
-function readLockedPackageNames(
+function readLockedPackages(
   rootDir: string,
   packageManager: PackageManager | undefined,
-): Set<string> | undefined {
+): LockedPackages | undefined {
+  const locked: LockedPackages = new Map();
   if (packageManager === PackageManager.pnpm) {
     // pnpm 12 writes its own version into a first YAML document.
     const documents = readFileIfExists(path.join(rootDir, 'pnpm-lock.yaml'), (file) =>
@@ -118,13 +142,15 @@ function readLockedPackageNames(
     if (!documents?.length || documents.some((document) => document.errors.length > 0)) {
       return undefined;
     }
-    return new Set(
-      documents.flatMap((document) => {
-        const lock: unknown = document.toJS();
-        const packages = isYamlMapping(lock) ? lock.packages : undefined;
-        return isYamlMapping(packages) ? Object.keys(packages).map(nameFromSpecifier) : [];
-      }),
-    );
+    for (const document of documents) {
+      const lock: unknown = document.toJS();
+      const packages = isYamlMapping(lock) ? lock.packages : undefined;
+      for (const key of isYamlMapping(packages) ? Object.keys(packages) : []) {
+        const { name, version } = splitSpecifier(key);
+        addLocked(locked, name, version);
+      }
+    }
+    return locked;
   }
   if (packageManager === PackageManager.npm) {
     const shrinkwrap = path.join(rootDir, 'npm-shrinkwrap.json');
@@ -137,14 +163,18 @@ function readLockedPackageNames(
       return undefined;
     }
     // Keys are install paths such as `node_modules/vite/node_modules/esbuild`.
-    const names = new Set<string>();
-    for (const key of Object.keys(packages)) {
+    // An `npm:` alias installs under the alias path, and `name` keeps the real
+    // package name that npm reports and approves.
+    for (const [key, entry] of Object.entries(packages)) {
       const at = key.lastIndexOf('node_modules/');
-      if (at !== -1) {
-        names.add(key.slice(at + 'node_modules/'.length));
+      if (at === -1 || !isJsonObject(entry)) {
+        continue;
       }
+      const name =
+        typeof entry.name === 'string' ? entry.name : key.slice(at + 'node_modules/'.length);
+      addLocked(locked, name, entry.version);
     }
-    return names;
+    return locked;
   }
   if (packageManager === PackageManager.yarn) {
     const lock = readFileIfExists(path.join(rootDir, 'yarn.lock'), readYamlFile);
@@ -153,42 +183,74 @@ function readLockedPackageNames(
       return undefined;
     }
     // Each entry resolves to a locator such as `esbuild@npm:0.25.0`.
-    const names = new Set<string>();
     for (const entry of Object.values(lock)) {
       if (isYamlMapping(entry) && typeof entry.resolution === 'string') {
-        names.add(nameFromSpecifier(entry.resolution));
+        const { name, version } = splitSpecifier(entry.resolution);
+        addLocked(locked, name, version);
       }
     }
-    return names;
+    return locked;
   }
   return undefined;
 }
 
-function readApprovedPnpmBuilds(rootDir: string): Set<string> {
-  const approved = new Set<string>();
+/**
+ * Read pnpm build approvals: `esbuild`, `esbuild@0.28.2`, or
+ * `esbuild@0.27.7 || 0.28.2`. A version-specific approval leaves the build
+ * scripts of other versions blocked.
+ */
+function readPnpmBuildApprovals(rootDir: string): BuildApprovals {
+  const approvals: BuildApprovals = new Map();
+  const approve = (specifier: string) => {
+    const { name, version } = splitSpecifier(specifier);
+    const versions = version
+      .split('||')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const approved = approvals.get(name);
+    if (versions.length === 0 || approved === true) {
+      approvals.set(name, true);
+    } else {
+      approvals.set(name, new Set([...(approved ?? []), ...versions]));
+    }
+  };
   const addSettings = (settings: unknown) => {
     if (!isYamlMapping(settings)) {
       return;
     }
     const { allowBuilds, onlyBuiltDependencies } = settings;
     if (isYamlMapping(allowBuilds)) {
-      for (const [key, value] of Object.entries(allowBuilds)) {
+      for (const [specifier, value] of Object.entries(allowBuilds)) {
         if (value === true) {
-          approved.add(stripPackageVersion(key));
+          approve(specifier);
         }
       }
     }
     if (Array.isArray(onlyBuiltDependencies)) {
-      for (const name of onlyBuiltDependencies) {
-        if (typeof name === 'string') {
-          approved.add(name);
+      for (const specifier of onlyBuiltDependencies) {
+        if (typeof specifier === 'string') {
+          approve(specifier);
         }
       }
     }
   };
   addSettings(readFileIfExists(path.join(rootDir, 'pnpm-workspace.yaml'), readYamlFile));
   addSettings(readFileIfExists(path.join(rootDir, 'package.json'), readJsonFile)?.pnpm);
-  return approved;
+  return approvals;
+}
+
+/** Without known versions, only an approval for every version counts. */
+function coversVersions(
+  approval: Set<string> | true | undefined,
+  versions: Set<string> | undefined,
+): boolean {
+  if (approval === true) {
+    return true;
+  }
+  if (!approval || !versions?.size) {
+    return false;
+  }
+  return Array.from(versions).every((version) => approval.has(version));
 }
 
 /**
