@@ -2,7 +2,7 @@
 
 `vp` verifies HTTPS certificates against the trust store of the operating system. This page describes where each platform finds trusted certificates and how to add a corporate CA.
 
-These rules apply to the HTTPS requests that `vp` sends itself: Node.js and package manager downloads, package registry requests, and `vp upgrade`. Tools that run on Node.js, such as npm, pnpm, and Vite, follow the [Node.js settings](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) instead.
+These rules apply to the HTTPS requests that `vp` sends itself: Node.js and package manager downloads, package registry requests, [remote cache](/guide/remote-caching) requests, and `vp upgrade`. Tools that run on Node.js, such as npm, pnpm, and Vite, follow the [Node.js settings](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) instead.
 
 ## Platforms
 
@@ -44,5 +44,3 @@ To use the trust store of the distribution instead, install the `ca-certificates
 ## Rejected certificates
 
 `vp` does not retry a rejected certificate with other trusted certificates. To diagnose a TLS problem, set `VP_LOG=vp_shared=debug`: `vp` then logs the CA files that it loaded and whether it used the built-in certificates. `VP_INSECURE_TLS=1` disables certificate verification. Use it only to diagnose a problem, never in production.
-
-[Remote cache](/guide/remote-caching) requests use the system trust store and do not read `NODE_EXTRA_CA_CERTS`. On Linux, they read `SSL_CERT_FILE` and `SSL_CERT_DIR` like other requests, and they have no built-in fallback.

@@ -365,6 +365,7 @@ async fn execute_vite_task_command(
         user_config_loader: &mut config_loader,
         program_name: Str::from("vp"),
         extra_untracked_env: vp_untracked_env_vars(),
+        remote_cache_tls: Arc::new(remote_cache_tls),
     })?;
 
     // Main execution (consumes session). vite-task prints any errors itself
@@ -372,6 +373,16 @@ async fn execute_vite_task_command(
     let status = session.main(command).await;
 
     Ok(status)
+}
+
+/// Remote cache requests trust the same certificates as vp's other requests.
+/// vt asks only when it creates its first remote cache client.
+fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
+    let tls = vp_shared::shared_tls_settings();
+    vt::remote_cache::TlsConfig {
+        extra_roots: tls.extra_roots,
+        danger_accept_invalid_certs: tls.danger_accept_invalid_certs,
+    }
 }
 
 fn execute_toolchain_command(

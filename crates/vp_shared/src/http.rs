@@ -37,6 +37,10 @@
 //! while the clients are built: vp never retries a rejected certificate with
 //! more roots.
 //!
+//! [`shared_tls_settings`] returns the certificates and the `VP_INSECURE_TLS`
+//! switch that the clients were built with, for HTTP clients that vp does not
+//! build here, such as the remote cache client of `vp run`.
+//!
 //! Note: both clients read env vars once when first built. In long-lived
 //! processes (e.g. the NAPI binding embedded in Node), later
 //! `process.env.SSL_CERT_FILE = ...` mutations do *not* re-configure them.
@@ -63,6 +67,23 @@ use crate::{env_vars, error::format_error_chain, output};
 )]
 pub struct HttpClientError {
     cause: Str,
+}
+
+/// How the shared clients verify certificates, beyond the system store.
+#[derive(Clone, Debug, Default)]
+pub struct TlsSettings {
+    /// Certificates trusted as roots together with the system store: those in
+    /// the bundles that `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` name, and
+    /// the bundled Mozilla roots when the system store was empty.
+    pub extra_roots: Vec<reqwest::Certificate>,
+    /// `VP_INSECURE_TLS` turned off certificate verification.
+    pub danger_accept_invalid_certs: bool,
+}
+
+/// The outcome of building the shared clients, and what they trust.
+struct SharedClients {
+    clients: Result<(reqwest::Client, reqwest::Client), HttpClientError>,
+    tls: TlsSettings,
 }
 
 /// Per-request total timeout. Long enough for slow tarball downloads on
@@ -193,29 +214,43 @@ pub fn shared_http_client_without_redirects() -> Result<&'static reqwest::Client
     Ok(&shared_clients()?.1)
 }
 
-fn shared_clients() -> Result<&'static (reqwest::Client, reqwest::Client), HttpClientError> {
-    static CLIENTS: OnceLock<Result<(reqwest::Client, reqwest::Client), HttpClientError>> =
-        OnceLock::new();
-    CLIENTS.get_or_init(build_clients).as_ref().map_err(Clone::clone)
+/// How the shared clients verify certificates, beyond the system store.
+///
+/// Builds the clients on the first call, like [`shared_http_client`], so it
+/// warns about the same variables once. If the build failed, the settings
+/// hold what the variables configured, without the bundled roots.
+pub fn shared_tls_settings() -> TlsSettings {
+    shared().tls.clone()
 }
 
-fn build_clients() -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
+fn shared_clients() -> Result<&'static (reqwest::Client, reqwest::Client), HttpClientError> {
+    shared().clients.as_ref().map_err(Clone::clone)
+}
+
+fn shared() -> &'static SharedClients {
+    static SHARED: OnceLock<SharedClients> = OnceLock::new();
+    SHARED.get_or_init(build_clients)
+}
+
+fn build_clients() -> SharedClients {
     crate::ensure_tls_provider();
 
-    let extra_certs = extra_certs_from_env();
-
-    let insecure = is_env_truthy(env_vars::VP_INSECURE_TLS);
-    if insecure {
+    let mut tls = TlsSettings {
+        extra_roots: extra_certs_from_env(),
+        danger_accept_invalid_certs: is_env_truthy(env_vars::VP_INSECURE_TLS),
+    };
+    if tls.danger_accept_invalid_certs {
         output::warn(
             "VP_INSECURE_TLS is set — TLS certificate verification is disabled. \
              Do not use this in production.",
         );
     }
 
-    match build_pair(extra_certs.clone(), insecure) {
+    let clients = match build_pair(tls.extra_roots.clone(), tls.danger_accept_invalid_certs) {
         Ok(clients) => Ok(clients),
-        Err(err) => retry_with_bundled_roots(extra_certs, insecure, &err),
-    }
+        Err(err) => retry_with_bundled_roots(&mut tls, &err),
+    };
+    SharedClients { clients, tls }
 }
 
 /// Extra root certs named by `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS`.
@@ -311,14 +346,16 @@ fn build_with(
 /// If `SSL_CERT_FILE` or `SSL_CERT_DIR` replaced the system store, the empty
 /// store is the user's selection. vp then reports the variable and does not
 /// trust roots that the user left out.
+///
+/// On success, adds the bundled roots to `tls`.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn retry_with_bundled_roots(
-    mut extra_certs: Vec<reqwest::Certificate>,
-    insecure: bool,
+    tls: &mut TlsSettings,
     err: &reqwest::Error,
 ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
-    extra_certs.extend(bundled_root_certs());
-    let Ok(clients) = build_pair(extra_certs, insecure) else {
+    let mut extra_roots = tls.extra_roots.clone();
+    extra_roots.extend(bundled_root_certs());
+    let Ok(clients) = build_pair(extra_roots.clone(), tls.danger_accept_invalid_certs) else {
         return Err(HttpClientError { cause: format_error_chain(err).into() });
     };
     if let Some(cause) = empty_trust_store_override() {
@@ -328,6 +365,7 @@ fn retry_with_bundled_roots(
         "system CA store is empty; using the bundled Mozilla root certificates for TLS \
          verification"
     );
+    tls.extra_roots = extra_roots;
     Ok(clients)
 }
 
@@ -336,8 +374,7 @@ fn retry_with_bundled_roots(
 /// bundled roots stay out of these binaries.
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 fn retry_with_bundled_roots(
-    _extra_certs: Vec<reqwest::Certificate>,
-    _insecure: bool,
+    _tls: &mut TlsSettings,
     err: &reqwest::Error,
 ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
     Err(HttpClientError { cause: format_error_chain(err).into() })
@@ -485,7 +522,7 @@ mod tests {
     #[test]
     #[serial_test::serial(env)]
     fn bundled_roots_fallback_does_not_mask_other_build_failures() {
-        let result = with_invalid_ssl_cert_file("fallback", build_clients);
+        let result = with_invalid_ssl_cert_file("fallback", || build_clients().clients);
 
         assert!(
             result.is_err(),
@@ -510,7 +547,7 @@ mod tests {
             let result = temp_env::with_vars(
                 [env_vars::SSL_CERT_FILE, env_vars::SSL_CERT_DIR, env_vars::NODE_EXTRA_CA_CERTS]
                     .map(|name| (name, (name == var).then_some(value))),
-                build_clients,
+                || build_clients().clients,
             );
             match result {
                 Err(err) if cfg!(all(unix, not(target_vendor = "apple"))) => {
@@ -673,10 +710,7 @@ mod tests {
     /// Builds the shared clients as a real run does, with `var` set to
     /// `bundle` and the other CA variables removed.
     #[cfg(not(target_os = "windows"))]
-    fn clients_trusting(
-        var: &str,
-        bundle: &std::path::Path,
-    ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
+    fn build_trusting(var: &str, bundle: &std::path::Path) -> SharedClients {
         temp_env::with_vars(
             [env_vars::SSL_CERT_FILE, env_vars::SSL_CERT_DIR, env_vars::NODE_EXTRA_CA_CERTS]
                 .map(|name| (name, (name == var).then_some(bundle.as_os_str()))),
@@ -729,7 +763,7 @@ mod tests {
         std::fs::write(&bundle, pem_bundle(ca.der())).expect("write CA bundle");
 
         for var in [env_vars::SSL_CERT_FILE, env_vars::NODE_EXTRA_CA_CERTS] {
-            let (client, _) = clients_trusting(var, &bundle).expect("build clients");
+            let (client, _) = build_trusting(var, &bundle).clients.expect("build clients");
             let (url, server) = serve_https_once(&ca, &rcgen::PKCS_ECDSA_P256_SHA256);
             if let Err(err) = client.get(url.as_str()).send().await {
                 panic!("{var} did not make its CA a trust anchor: {}", format_error_chain(&err));
@@ -751,7 +785,7 @@ mod tests {
         std::fs::write(&bundle, pem_bundle(trusted.der())).expect("write CA bundle");
 
         let (client, _) =
-            clients_trusting(env_vars::NODE_EXTRA_CA_CERTS, &bundle).expect("build clients");
+            build_trusting(env_vars::NODE_EXTRA_CA_CERTS, &bundle).clients.expect("build clients");
         let (url, server) = serve_https_once(&untrusted, &rcgen::PKCS_ECDSA_P256_SHA256);
         let err = client
             .get(url.as_str())
@@ -761,6 +795,44 @@ mod tests {
         let message = format_error_chain(&err);
         assert!(message.contains("certificate"), "{message}");
         server.join().expect("server thread");
+    }
+
+    /// A client that vp builds elsewhere from the TLS settings, as `vp run`
+    /// builds its remote cache client, trusts the CA that each variable names.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn tls_settings_carry_the_ca_variables() {
+        let ca = test_ca("vp test extra root", &rcgen::PKCS_ECDSA_P256_SHA256);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bundle = dir.path().join("ca.pem");
+        std::fs::write(&bundle, pem_bundle(ca.der())).expect("write CA bundle");
+
+        for var in [env_vars::SSL_CERT_FILE, env_vars::NODE_EXTRA_CA_CERTS] {
+            let tls = build_trusting(var, &bundle).tls;
+            assert!(!tls.danger_accept_invalid_certs);
+            let client = reqwest::Client::builder()
+                .tls_certs_merge(tls.extra_roots)
+                .build()
+                .expect("build client");
+            let (url, server) = serve_https_once(&ca, &rcgen::PKCS_ECDSA_P256_SHA256);
+            if let Err(err) = client.get(url.as_str()).send().await {
+                panic!("the TLS settings left out the CA of {var}: {}", format_error_chain(&err));
+            }
+            server.join().expect("server thread");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn tls_settings_follow_vp_insecure_tls() {
+        for (value, insecure) in [(Some("1"), true), (Some("0"), false), (None, false)] {
+            let shared = temp_env::with_vars([(env_vars::VP_INSECURE_TLS, value)], build_clients);
+            assert_eq!(
+                shared.tls.danger_accept_invalid_certs, insecure,
+                "VP_INSECURE_TLS={value:?}"
+            );
+        }
     }
 
     #[test]
