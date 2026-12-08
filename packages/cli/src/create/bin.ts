@@ -75,6 +75,7 @@ import { widenTsconfigInclude } from '../utils/tsconfig.ts';
 import {
   detectWorkspace,
   discoverWorkspacePackages,
+  isYarnClassicWorkspace,
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
@@ -1275,9 +1276,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       .relative(workspaceInfo.rootDir, fullPath)
       .split(path.sep)
       .join('/');
-    const dependencyCandidates = workspaceInfo.packages.filter(
-      (pkg) => pkg.path !== projectPackagePath,
-    );
+    const otherPackages = workspaceInfo.packages.filter((pkg) => pkg.path !== projectPackagePath);
+    // Yarn Classic would resolve a versionless workspace package from the registry instead.
+    const versionlessPackages = isYarnClassicWorkspace(workspaceInfo)
+      ? otherPackages.filter((pkg) => !pkg.version)
+      : [];
+    const dependencyCandidates = otherPackages.filter((pkg) => !versionlessPackages.includes(pkg));
+    if (options.interactive && versionlessPackages.length > 0) {
+      pauseCreateProgress();
+      promptLog.info(
+        `Yarn Classic links a workspace package only when it has a version, so these cannot be added as dependencies: ${versionlessPackages.map((pkg) => accent(pkg.name)).join(', ')}`,
+      );
+      resumeCreateProgress();
+    }
     if (dependencyCandidates.length > 0) {
       if (options.interactive) {
         pauseCreateProgress();

@@ -204,24 +204,32 @@ function yarnMayDelegate(rootDir: string): boolean {
 }
 
 /**
+ * Whether the workspace runs Yarn Classic, which rejects the `workspace:` protocol
+ * and links a workspace package only when its version satisfies the dependency range.
+ */
+export function isYarnClassicWorkspace(
+  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
+): boolean {
+  return (
+    workspaceInfo.packageManager === PackageManager.yarn &&
+    !versionAtLeast(workspaceInfo.packageManagerVersion, '2.0.0', []) &&
+    // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
+    !yarnMayDelegate(workspaceInfo.rootDir)
+  );
+}
+
+/**
  * The version spec that links a workspace package. npm and Yarn Classic reject
  * the `workspace:` protocol, but they link a same-named workspace package for `*`.
  */
 export function workspaceDependencySpec(
-  packageManager: PackageManager,
-  packageManagerVersion: string,
-  rootDir: string,
+  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
   packageVersion: string | undefined,
 ): string {
-  if (packageManager === PackageManager.npm) {
+  if (workspaceInfo.packageManager === PackageManager.npm) {
     return '*';
   }
-  if (packageManager === PackageManager.yarn) {
-    // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
-    const berry = versionAtLeast(packageManagerVersion, '2.0.0', []) || yarnMayDelegate(rootDir);
-    if (berry) {
-      return 'workspace:*';
-    }
+  if (isYarnClassicWorkspace(workspaceInfo)) {
     // Yarn Classic's `*` excludes prereleases and would resolve a same-named registry package.
     return packageVersion && isPrerelease(packageVersion) ? packageVersion : '*';
   }
@@ -245,9 +253,7 @@ export function updatePackageJsonWithDeps(
     }
     for (const dep of dependencies) {
       pkg[dependencyType][dep] = workspaceDependencySpec(
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
-        workspaceInfo.rootDir,
+        workspaceInfo,
         workspaceInfo.packages.find((workspacePackage) => workspacePackage.name === dep)?.version,
       );
     }

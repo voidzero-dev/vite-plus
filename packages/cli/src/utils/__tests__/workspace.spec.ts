@@ -16,13 +16,25 @@ import {
 import { readYamlFile } from '../yaml.ts';
 
 let tmpDir: string;
+let home: string;
 
+// Keep the developer's Yarn settings from changing the dependency spec.
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-test-'));
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-home-'));
+  vi.spyOn(os, 'homedir').mockReturnValue(home);
+  for (const name of Object.keys(process.env)) {
+    if (/^yarn_(yarn_path|rc_filename)$/i.test(name)) {
+      vi.stubEnv(name, undefined);
+    }
+  }
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
 });
 
 function writeJson(p: string, data: unknown) {
@@ -187,24 +199,6 @@ describe('discoverWorkspacePackages', () => {
 });
 
 describe('workspaceDependencySpec', () => {
-  let home: string;
-
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-home-'));
-    vi.spyOn(os, 'homedir').mockReturnValue(home);
-    for (const name of Object.keys(process.env)) {
-      if (/^yarn_(yarn_path|rc_filename)$/i.test(name)) {
-        vi.stubEnv(name, undefined);
-      }
-    }
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
   it.each([
     [PackageManager.pnpm, '10.18.0', '1.0.0', 'workspace:*'],
     [PackageManager.bun, '1.3.11', '1.0.0', 'workspace:*'],
@@ -218,9 +212,12 @@ describe('workspaceDependencySpec', () => {
   ])(
     'uses the spec %s %s understands for a %s package',
     (packageManager, version, packageVersion, expected) => {
-      expect(workspaceDependencySpec(packageManager, version, tmpDir, packageVersion)).toBe(
-        expected,
-      );
+      expect(
+        workspaceDependencySpec(
+          { packageManager, packageManagerVersion: version, rootDir: tmpDir },
+          packageVersion,
+        ),
+      ).toBe(expected);
     },
   );
 
@@ -229,38 +226,53 @@ describe('workspaceDependencySpec', () => {
     ['.yarnrc', 'yarn-path ".yarn/releases/yarn-1.22.21.cjs"\n'],
   ])('keeps workspace:* when %s can delegate Yarn 1', (file, content) => {
     fs.writeFileSync(path.join(tmpDir, file), content);
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
-      'workspace:*',
-    );
+    expect(
+      workspaceDependencySpec(
+        { packageManager: PackageManager.yarn, packageManagerVersion: '1.22.22', rootDir: tmpDir },
+        '1.0.0',
+      ),
+    ).toBe('workspace:*');
   });
 
   it('finds a delegating Yarn setting in a parent directory or the home directory', () => {
     const rootDir = path.join(tmpDir, 'repo');
     fs.mkdirSync(rootDir);
     fs.writeFileSync(path.join(tmpDir, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir, '1.0.0')).toBe(
-      'workspace:*',
-    );
+    expect(
+      workspaceDependencySpec(
+        { packageManager: PackageManager.yarn, packageManagerVersion: '1.22.22', rootDir },
+        '1.0.0',
+      ),
+    ).toBe('workspace:*');
 
     fs.rmSync(path.join(tmpDir, '.yarnrc.yml'));
     fs.writeFileSync(path.join(home, '.yarnrc.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', rootDir, '1.0.0')).toBe(
-      'workspace:*',
-    );
+    expect(
+      workspaceDependencySpec(
+        { packageManager: PackageManager.yarn, packageManagerVersion: '1.22.22', rootDir },
+        '1.0.0',
+      ),
+    ).toBe('workspace:*');
   });
 
   it('honors YARN_YARN_PATH and YARN_RC_FILENAME', () => {
     vi.stubEnv('YARN_YARN_PATH', 'yarn.cjs');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
-      'workspace:*',
-    );
+    expect(
+      workspaceDependencySpec(
+        { packageManager: PackageManager.yarn, packageManagerVersion: '1.22.22', rootDir: tmpDir },
+        '1.0.0',
+      ),
+    ).toBe('workspace:*');
 
     vi.stubEnv('YARN_YARN_PATH', undefined);
     vi.stubEnv('YARN_RC_FILENAME', '.custom.yml');
     fs.writeFileSync(path.join(tmpDir, '.custom.yml'), 'yarnPath: yarn.cjs\n');
-    expect(workspaceDependencySpec(PackageManager.yarn, '1.22.22', tmpDir, '1.0.0')).toBe(
-      'workspace:*',
-    );
+    expect(
+      workspaceDependencySpec(
+        { packageManager: PackageManager.yarn, packageManagerVersion: '1.22.22', rootDir: tmpDir },
+        '1.0.0',
+      ),
+    ).toBe('workspace:*');
   });
 });
 
