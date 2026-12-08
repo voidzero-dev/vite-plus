@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ParseError } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { normalize, normalizeRange, satisfies } from 'verkit';
-import { parseDocument } from 'yaml';
+import { parseAllDocuments, parseDocument } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
 import type { YamlMapping } from '../../utils/yaml-value.ts';
@@ -62,6 +62,18 @@ function parseYarnLockfile(text: string) {
     }
   }
   return { modern: false as const, entries };
+}
+
+/** Return the project document of a pnpm lockfile. pnpm 12 can write a boot
+ * document first, with pnpm itself and config dependencies under the same `.`
+ * importer. The project's dependency graph is always the last document:
+ * https://pnpm.io/lockfile. A parse error in any document rejects the lockfile. */
+export function parsePnpmLockfile(source: string): YamlMapping | undefined {
+  const documents = parseAllDocuments(source);
+  if (documents.some((document) => document.errors.length)) {
+    return undefined;
+  }
+  return record(documents.at(-1)?.toJS());
 }
 
 function declaredVitest(pkg: unknown): string | undefined {
