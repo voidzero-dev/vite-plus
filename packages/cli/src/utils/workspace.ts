@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { minimatch } from 'minimatch';
 import { globSync } from 'tinyglobby';
-import { coerce, isGreaterThanOrEqual } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
@@ -12,6 +11,7 @@ import type { DependencyType } from '../types/index.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
+import { versionAtLeast } from './catalog.ts';
 import { editJsonFile, readJsonFile } from './json.ts';
 import { getScopeFromPackageName } from './package.ts';
 import { editYamlFile, readYamlFile } from './yaml.ts';
@@ -215,10 +215,8 @@ export function workspaceDependencySpec(
     return '*';
   }
   if (packageManager === PackageManager.yarn) {
-    const version = coerce(packageManagerVersion);
     // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
-    const berry =
-      (version !== null && isGreaterThanOrEqual(version, '2.0.0')) || yarnMayDelegate(rootDir);
+    const berry = versionAtLeast(packageManagerVersion, '2.0.0', []) || yarnMayDelegate(rootDir);
     return berry ? 'workspace:*' : '*';
   }
   return 'workspace:*';

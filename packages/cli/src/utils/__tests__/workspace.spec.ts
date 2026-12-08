@@ -190,11 +190,13 @@ describe('workspaceDependencySpec', () => {
   let home: string;
 
   beforeEach(() => {
-    // Keep the real home directory's Yarn settings out of the result.
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-workspace-home-'));
     vi.spyOn(os, 'homedir').mockReturnValue(home);
-    vi.stubEnv('YARN_YARN_PATH', undefined);
-    vi.stubEnv('YARN_RC_FILENAME', undefined);
+    for (const name of Object.keys(process.env)) {
+      if (/^yarn_(yarn_path|rc_filename)$/i.test(name)) {
+        vi.stubEnv(name, undefined);
+      }
+    }
   });
 
   afterEach(() => {
@@ -207,7 +209,6 @@ describe('workspaceDependencySpec', () => {
     [PackageManager.pnpm, '10.18.0', 'workspace:*'],
     [PackageManager.bun, '1.3.11', 'workspace:*'],
     [PackageManager.yarn, '4.19.0', 'workspace:*'],
-    // npm and Yarn Classic reject the workspace: protocol but link `*` by name.
     [PackageManager.npm, '11.19.1', '*'],
     [PackageManager.yarn, '1.22.22', '*'],
     [PackageManager.yarn, 'latest', '*'],
@@ -215,7 +216,6 @@ describe('workspaceDependencySpec', () => {
     expect(workspaceDependencySpec(packageManager, version, tmpDir)).toBe(expected);
   });
 
-  // A yarnPath can run Yarn Berry behind a Yarn 1 launcher, so keep the protocol Berry needs.
   it.each([
     ['.yarnrc.yml', 'yarnPath: .yarn/releases/yarn-4.12.0.cjs\n'],
     ['.yarnrc', 'yarn-path ".yarn/releases/yarn-1.22.21.cjs"\n'],
