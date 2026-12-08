@@ -185,6 +185,23 @@ describe('expandWorkspaceConfigs', () => {
     expect(configs[0].format).toEqual({ esm: { entry: ['src/main.ts'] } });
   });
 
+  it('keeps the root format entry that --format selects', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/main.ts': 'export const a = 1;',
+    });
+
+    // `vp pack --format esm` with the format entry in the root block
+    const configs = await expandWorkspaceConfigs(
+      { cwd: root, workspace: ['packages/*'], format: { esm: { entry: ['src/main.ts'] } } },
+      { flags: { format: 'esm' } },
+    );
+
+    expect(packageNames(configs, root)).toEqual(['packages/a']);
+    expect(configs[0].format).toEqual({ esm: { entry: ['src/main.ts'] } });
+  });
+
   it('throws when no package matches the workspace', async () => {
     const root = createProject({ 'package.json': packageJson('root') });
 

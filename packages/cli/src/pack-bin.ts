@@ -5,6 +5,7 @@ import path from 'node:path';
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
 import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
+import { createConcurrencyExecutor } from 'vite/pack/internal';
 
 import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig } from './pack-config.ts';
@@ -76,43 +77,6 @@ function externalDtsTypeOnlyPlugin() {
         return undefined;
       },
     },
-  };
-}
-
-/**
- * Copy of tsdown's `createConcurrencyExecutor`, which `vite/pack` does not
- * export. tsdown's `resolveConfig` creates one executor and gives it to the
- * `resolveUserConfig` call of each config, so `--concurrency` limits the builds
- * of all configs together.
- */
-function createConcurrencyExecutor(concurrency: number | undefined) {
-  if (concurrency === undefined) {
-    return <T>(task: () => Promise<T>): Promise<T> => task();
-  }
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new TypeError('`--concurrency` must be a positive integer');
-  }
-  const queue: Array<() => void> = [];
-  let active = 0;
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (active >= concurrency) {
-      // A task that ends gives its slot to this task, so `active` stays the same.
-      await new Promise<void>((resolve) => {
-        queue.push(resolve);
-      });
-    } else {
-      active++;
-    }
-    try {
-      return await task();
-    } finally {
-      const next = queue.shift();
-      if (next) {
-        next();
-      } else {
-        active--;
-      }
-    }
   };
 }
 

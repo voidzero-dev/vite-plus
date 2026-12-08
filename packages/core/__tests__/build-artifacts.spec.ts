@@ -154,6 +154,15 @@ describe('build artifacts', () => {
     );
   });
 
+  it('exposes tsdown/internal as pack/internal for vp pack', () => {
+    // `vp pack` expands `pack.workspace` with these functions.
+    const exportList =
+      /export \{[^}]*\bcreateConcurrencyExecutor\b[^}]*\bresolveWorkspace\b[^}]*\}/;
+    for (const file of ['tsdown/internal.js', 'tsdown/internal-types.d.ts']) {
+      expect(fs.readFileSync(path.join(distDir, file), 'utf8')).toMatch(exportList);
+    }
+  });
+
   it('should include the Vite bin script pointing at the bundled CLI', () => {
     const binPath = path.join(distDir, 'vite/bin/vite.js');
     expect(fs.existsSync(binPath), `${binPath} should exist`).toBe(true);
