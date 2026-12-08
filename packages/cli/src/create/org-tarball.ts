@@ -6,7 +6,7 @@ import { getVpDirs } from '../../binding/index.js';
 import { errorCode } from '../utils/error.ts';
 import type { JsonValue } from '../utils/json-value.ts';
 import { parseJsonValue } from '../utils/json-value.ts';
-import { fetchNpmResource } from '../utils/npm-config.ts';
+import { fetchNpmResource, redactUrlCredentials } from '../utils/npm-config.ts';
 import type { OrgManifest } from './org-manifest.ts';
 import { parseOrgTarball } from './org-tarball-reader.ts';
 
@@ -96,21 +96,22 @@ const MAX_TARBALL_BYTES = 50 * 1024 * 1024;
 
 async function downloadTarball(url: string): Promise<Uint8Array> {
   const response = await fetchNpmResource(url, { timeoutMs: 30_000 });
+  const shownUrl = redactUrlCredentials(url);
   if (!response.ok) {
-    throw new Error(`failed to download tarball (${response.status}): ${url}`);
+    throw new Error(`failed to download tarball (${response.status}): ${shownUrl}`);
   }
   // Cheap pre-check when the server reports Content-Length; streaming loop
   // below is authoritative for servers that omit the header.
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_TARBALL_BYTES) {
-    throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${url}`);
+    throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${shownUrl}`);
   }
   // Stream the body so a 1 GB response is rejected before it's fully
   // buffered. Real-world create-* packages are tens of KB, so the cap is
   // only ever a safety net for malicious or misconfigured publishers.
   const reader = response.body?.getReader();
   if (!reader) {
-    throw new Error(`tarball response has no body: ${url}`);
+    throw new Error(`tarball response has no body: ${shownUrl}`);
   }
   const chunks: Array<Uint8Array> = [];
   let total = 0;
@@ -122,7 +123,7 @@ async function downloadTarball(url: string): Promise<Uint8Array> {
     total += value.byteLength;
     if (total > MAX_TARBALL_BYTES) {
       await reader.cancel();
-      throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${url}`);
+      throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${shownUrl}`);
     }
     chunks.push(value);
   }
@@ -161,7 +162,7 @@ export async function readPackageJsonFromTarball(
     try {
       return parseJsonValue(text);
     } catch {
-      throw new Error(`invalid package.json in tarball: ${tarballUrl}`);
+      throw new Error(`invalid package.json in tarball: ${redactUrlCredentials(tarballUrl)}`);
     }
   }
   return null;

@@ -1,4 +1,13 @@
 import { resolveNpmAuthorization, resolveNpmRegistry } from '../../binding/index.js';
+import { errorMessage } from './error.ts';
+
+/**
+ * Replace URL credentials in `text` with `***`, matching the Rust
+ * `RedactedUrl`, so registry tokens in `user:token@host` URLs stay out of output.
+ */
+export function redactUrlCredentials(text: string): string {
+  return text.replaceAll(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#@]+@/gi, '$1***@');
+}
 
 /**
  * Resolve the npm registry base URL for the given scope (or the default
@@ -28,6 +37,27 @@ export function getNpmAuthHeader(registryOrUrl: string): string | undefined {
  * merges in the discovered auth header on top).
  */
 export async function fetchNpmResource(
+  url: string,
+  init: Omit<RequestInit, 'signal'> & { timeoutMs: number },
+): Promise<Response> {
+  try {
+    return await fetchWithAuthRetry(url, init);
+  } catch (error) {
+    if (error instanceof Error) {
+      // Node's fetch rejects credential URLs with an error that repeats the URL.
+      const text = error.cause ? `${error.message}: ${errorMessage(error.cause)}` : error.message;
+      const redacted = redactUrlCredentials(text);
+      if (redacted !== text) {
+        // The original stack and cause repeat the credentials, so neither is kept.
+        // oxlint-disable-next-line preserve-caught-error
+        throw new Error(redacted);
+      }
+    }
+    throw error;
+  }
+}
+
+async function fetchWithAuthRetry(
   url: string,
   init: Omit<RequestInit, 'signal'> & { timeoutMs: number },
 ): Promise<Response> {

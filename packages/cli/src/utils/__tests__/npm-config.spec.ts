@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getNpmAuthHeader, getNpmRegistry } from '../npm-config.ts';
+import {
+  fetchNpmResource,
+  getNpmAuthHeader,
+  getNpmRegistry,
+  redactUrlCredentials,
+} from '../npm-config.ts';
 
 describe('getNpmRegistry / getNpmAuthHeader', () => {
   let homeDir: string;
@@ -69,5 +74,26 @@ describe('getNpmRegistry / getNpmAuthHeader', () => {
     fs.writeFileSync(path.join(projectDir, '.npmrc'), '//private.example.com/:_authToken=SECRET\n');
     expect(getNpmAuthHeader('https://private.example.com/some/path')).toBe('Bearer SECRET');
     expect(getNpmAuthHeader('https://other.example.com/pkg')).toBeUndefined();
+  });
+});
+
+describe('URL credential redaction', () => {
+  it('masks userinfo and keeps the rest of the URL', () => {
+    expect(redactUrlCredentials('failed: https://user:token@reg.example/@scope/create?x=a@b')).toBe(
+      'failed: https://***@reg.example/@scope/create?x=a@b',
+    );
+    expect(redactUrlCredentials('https://registry.npmjs.org/@scope/create')).toBe(
+      'https://registry.npmjs.org/@scope/create',
+    );
+  });
+
+  it('keeps credentials out of fetch errors', async () => {
+    // Node's fetch rejects credential URLs locally, so this makes no network request.
+    await expect(
+      fetchNpmResource('https://user:token@reg.example/pkg', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('https://***@reg.example/pkg'),
+      stack: expect.not.stringContaining('token'),
+    });
   });
 });
