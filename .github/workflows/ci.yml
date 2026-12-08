@@ -197,13 +197,17 @@ jobs:
 
       # Unset the empty RUSTFLAGS from `cargo xwin env` so Cargo merges
       # xwin's target flags with the Windows flags in .cargo/config.toml.
+      # The vendored `rolldown` package's tests use the `RewriteSameSizeWithOldMtime`
+      # variant only under `cfg(unix)`, so `-D warnings` rejects them on Windows.
+      # Excluding the package skips its tests; its library still gets checked as
+      # a dependency. Remove the exclusion after Rolldown fixes the warning.
       - name: Check Windows target
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
           cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
-          cargo check --all-targets --all-features --target x86_64-pc-windows-msvc
+          cargo check --workspace --exclude rolldown --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
       # vp_cli_snapshots is excluded there too: its snapshot suite needs a

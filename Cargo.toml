@@ -197,7 +197,7 @@ fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "17fbb2e96
 futures = "0.3.32"
 futures-util = "0.3.31"
 glob = "0.3.3"
-globstar = "0.0.6"
+globstar = "0.0.7"
 heck = "0.5.0"
 hex = "0.4.3"
 html5gum = "0.9.0"
@@ -339,7 +339,7 @@ xxhash-rust = "0.8.16"
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # oxc crates with the same version
-oxc = { version = "0.160.0", features = [
+oxc = { version = "0.161.0", features = [
   "ast_visit",
   "transformer",
   "minifier",
@@ -351,19 +351,19 @@ oxc = { version = "0.160.0", features = [
   "regular_expression",
   "cfg",
 ] }
-oxc_allocator = { version = "0.160.0", features = ["pool"] }
-oxc_ast = "0.160.0"
-oxc_ecmascript = "0.160.0"
+oxc_allocator = { version = "0.161.0", features = ["pool"] }
+oxc_ast = "0.161.0"
+oxc_ecmascript = "0.161.0"
 # Only `vp_static_config` uses the parser directly. It reads plain config values, so the
 # global `vp` skips the regular expression parser. The `oxc` crate enables it for the binding.
-oxc_parser = { version = "0.160.0", default-features = false }
-oxc_span = "0.160.0"
-oxc_napi = "0.160.0"
-oxc_str = "0.160.0"
-oxc_minify_napi = "0.160.0"
-oxc_parser_napi = "0.160.0"
-oxc_transform_napi = "0.160.0"
-oxc_traverse = "0.160.0"
+oxc_parser = { version = "0.161.0", default-features = false }
+oxc_span = "0.161.0"
+oxc_napi = "0.161.0"
+oxc_str = "0.161.0"
+oxc_minify_napi = "0.161.0"
+oxc_parser_napi = "0.161.0"
+oxc_transform_napi = "0.161.0"
+oxc_traverse = "0.161.0"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
@@ -381,6 +381,7 @@ oxc-node = { path = "./oxc-node", default-features = false, features = ["yarn_pn
 # rolldown crates
 rolldown = { path = "./rolldown/crates/rolldown" }
 rolldown_binding = { path = "./rolldown/crates/rolldown_binding" }
+rolldown_cache_store = { path = "./rolldown/crates/rolldown_cache_store" }
 rolldown_common = { path = "./rolldown/crates/rolldown_common" }
 rolldown_dev = { path = "./rolldown/crates/rolldown_dev" }
 rolldown_dev_common = { path = "./rolldown/crates/rolldown_dev_common" }

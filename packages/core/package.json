@@ -1,6 +1,6 @@
 {
   "name": "@voidzero-dev/vite-plus-core",
-  "version": "8.4.1000",
+  "version": "8.4.2000",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -104,7 +104,7 @@
     "lightningcss": "catalog:",
     "postcss": "^8.5.34",
     "tsrs": "catalog:",
-    "yuku": "0.29.0"
+    "yuku": "0.30.1"
   },
   "devDependencies": {
     "@ast-grep/napi": "^0.51.0",
@@ -114,7 +114,7 @@
     "@oxc-node/cli": "catalog:",
     "@tsdown/css": "catalog:",
     "@tsdown/exe": "catalog:",
-    "@vitejs/devtools": "^0.8.3",
+    "@vitejs/devtools": "^0.9.1",
     "es-module-lexer": "^3.0.0",
     "hookable": "^6.0.1",
     "oxc-parser": "catalog:",
@@ -137,9 +137,9 @@
   "peerDependencies": {
     "@arethetypeswrong/core": "^0.18.1",
     "@types/node": "^20.19.0 || >=22.12.0",
-    "@vitejs/devtools": "^0.7.1 || ^0.8.0",
+    "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0",
     "@volar/typescript": "~2.4.0",
-    "@vue/language-core": "~3.2.0 || ~3.3.0",
+    "@vue/language-core": "^3.2.0",
     "esbuild": "^0.27.0 || ^0.28.0",
     "jiti": ">=1.21.0",
     "less": "^4.0.0",
@@ -153,7 +153,7 @@
     "typescript": "^5.0.0 || ^6.0.0 || ^7.0.0 || ~7.1.0-0",
     "unplugin-unused": ">=0.5.0",
     "unrun": "*",
-    "vue-tsc": "~3.2.0 || ~3.3.0",
+    "vue-tsc": "^3.2.0",
     "yaml": "^2.4.2"
   },
   "peerDependenciesMeta": {
@@ -226,9 +226,9 @@
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
   },
   "bundledVersions": {
-    "vite": "8.4.1",
-    "rolldown": "1.3.4",
-    "tsdown": "0.23.8"
+    "vite": "8.4.2",
+    "rolldown": "1.4.0",
+    "tsdown": "0.23.9"
   },
   "vitePlusVersion": "1.9.0"
 }

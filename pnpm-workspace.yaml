@@ -9,10 +9,10 @@ catalog:
   '@clack/core': ^1.5.1
   '@cloudflare/oxlint-config': ^0.2.0
   '@e18e/eslint-plugin': ^0.8.1
-  '@emnapi/core': 2.0.0-beta.2
-  '@emnapi/runtime': 2.0.0-beta.2
+  '@emnapi/core': 2.0.0-beta.3
+  '@emnapi/runtime': 2.0.0-beta.3
   '@napi-rs/cli': ^3.10.12
-  '@napi-rs/wasm-runtime': 1.2.6
+  '@napi-rs/wasm-runtime': 1.2.7
   '@nkzw/safe-word-list': ^3.1.0
   '@oxc-node/cli': ^1.0.3
   '@oxc-node/core': ^1.0.3
@@ -21,8 +21,8 @@ catalog:
   # Kept at the oxlint version by .github/scripts/upgrade-deps.ts
   '@oxlint/plugins': =1.97.0
   '@rolldown/pluginutils': ^1.0.0
-  '@tsdown/css': =0.23.8
-  '@tsdown/exe': =0.23.8
+  '@tsdown/css': =0.23.9
+  '@tsdown/exe': =0.23.9
   '@types/cross-spawn': ^6.0.6
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2
@@ -42,7 +42,7 @@ catalog:
   cross-spawn: ^7.0.5
   detect-indent: ^7.0.2
   detect-newline: ^4.0.1
-  emnapi: 2.0.0-beta.2
+  emnapi: 2.0.0-beta.3
   execa: ^9.2.0
   fresh-import: ^0.2.1
   glob: ^14.0.0
@@ -61,13 +61,13 @@ catalog:
   pirates: ^4.0.7
   playwright: ^1.57.0
   remeda: ^2.60.0
-  rolldown-plugin-dts: ^0.30.3
+  rolldown-plugin-dts: ^0.30.5
   rollup: ^4.63.0
   semver: ^7.8.0
   signal-exit: 4.1.0
   source-map: 0.8.0
   tinyglobby: ^0.2.15
-  tsdown: =0.23.8
+  tsdown: =0.23.9
   tsrs: =7.1.0-rc.1
   typescript: ~7.0.2
   valibot: 1.5.0
@@ -131,6 +131,13 @@ minimumReleaseAgeExclude:
   - '@vitejs/devtools-*'
   - resolve.exports@2.0.4
   - napi-windows-process-start-time@0.1.0
+  - yuku@0.30.1
+  - '@yuku-toolchain/darwin-arm64@0.30.1'
+  - '@yuku-toolchain/darwin-x64@0.30.1'
+  - '@yuku-toolchain/linux-arm64@0.30.1'
+  - '@yuku-toolchain/linux-x64@0.30.1'
+  - '@yuku-toolchain/win32-arm64@0.30.1'
+  - '@yuku-toolchain/win32-x64@0.30.1'
 overrides:
   # tsrs provides the type-aware backend for Oxlint, including the vendored Vite workspace.
   oxlint-tsgolint: '-'

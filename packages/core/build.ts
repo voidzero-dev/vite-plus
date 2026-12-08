@@ -68,6 +68,9 @@ try {
     { cause: error },
   );
 }
+// The copy and build steps below only add files. Remove the previous output so
+// chunks from an earlier Rolldown or Vite checkout do not ship in the package.
+await rm(join(projectDir, 'dist'), { recursive: true, force: true });
 await bundleRolldownPluginutils();
 await bundleRolldown();
 await buildVite();
@@ -248,14 +251,6 @@ async function buildVite() {
           );
         }),
       ];
-    }
-
-    if (config.experimental) {
-      config.experimental.nativeMagicString = true;
-    } else {
-      config.experimental = {
-        nativeMagicString: true,
-      };
     }
 
     if (!hasSingleOutput(config)) {
@@ -573,25 +568,23 @@ async function bundleTsdown() {
 
 async function brandTsdown() {
   const tsdownDistDir = join(projectDir, 'dist/tsdown');
-  const buildFiles = await glob(toPosixPath(join(tsdownDistDir, 'build-*.js')), { absolute: true });
-  // The logger code lives in a shared chunk whose name depends on rolldown's
-  // chunking (e.g. `main-*.js` or `debug-*.js`), so scan every chunk for it.
-  const loggerCandidateFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), {
-    absolute: true,
-  });
-  if (buildFiles.length === 0) {
-    throw new Error('brandTsdown: no build chunk found in dist/tsdown/');
+  // Rolldown's chunking decides which shared chunk holds the patched code: the
+  // missing-entry message (`build-*.js` or `options-*.js`) and the logger
+  // (`main-*.js` or `debug-*.js`). Scan every chunk.
+  const chunkFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
+  if (chunkFiles.length === 0) {
+    throw new Error('brandTsdown: no chunk found in dist/tsdown/');
   }
 
   const search = '"tsdown <your-file>"';
   const replacement = '"vp pack <your-file>"';
   let patched = false;
 
-  for (const buildFile of buildFiles) {
-    const content = await readFile(buildFile, 'utf8');
+  for (const chunkFile of chunkFiles) {
+    const content = await readFile(chunkFile, 'utf8');
     if (content.includes(search)) {
-      await writeFile(buildFile, content.replace(search, replacement), 'utf8');
-      console.log(`Branded tsdown → vp pack in ${buildFile}`);
+      await writeFile(chunkFile, content.replace(search, replacement), 'utf8');
+      console.log(`Branded tsdown → vp pack in ${chunkFile}`);
       patched = true;
     }
   }
@@ -617,7 +610,7 @@ async function brandTsdown() {
   ];
   let loggerPatched = false;
 
-  for (const candidateFile of loggerCandidateFiles) {
+  for (const candidateFile of chunkFiles) {
     let content = await readFile(candidateFile, 'utf8');
     let changed = false;
     for (const { search, replacement } of loggerPatches) {

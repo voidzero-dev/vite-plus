@@ -1,7 +1,6 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Expression, ObjectExpression, ObjectProperty, PropertyKey, PropertyKind, Statement,
-    UnaryOperator,
+    Expression, ObjectExpression, ObjectProperty, PropertyKey, Statement, UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -75,10 +74,9 @@ fn literal_config_object<'a>(body: &'a [Statement<'a>]) -> Option<&'a ObjectExpr
     Some(config)
 }
 
+// Methods and accessors are `ObjectPropertyKind::MethodProperty`, which
+// `as_property` rejects, so `property` is always a `key: value` or shorthand entry.
 fn literal_key<'a>(property: &'a ObjectProperty<'_>) -> Option<&'a str> {
-    if property.kind != PropertyKind::Init || property.method {
-        return None;
-    }
     let key = match &property.key {
         PropertyKey::StaticIdentifier(id) => id.name.as_str(),
         PropertyKey::StaticStringLiteral(lit) => lit.value.as_str()?,
