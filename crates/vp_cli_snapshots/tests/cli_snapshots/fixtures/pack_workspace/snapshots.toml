@@ -29,7 +29,7 @@ steps = [
 [[case]]
 name = "pack_workspace_member_package"
 vp = "local"
-comment = "A member package without its own vite.config.ts reads the root pack block through traverseUp and builds only itself."
+comment = "A member package without its own vite.config.ts reads the shared root config and builds only itself with the root pack block."
 steps = [
   { argv = ["vp", "pack"], cwd = "packages/a", comment = "builds only package a" },
   { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a is built" },

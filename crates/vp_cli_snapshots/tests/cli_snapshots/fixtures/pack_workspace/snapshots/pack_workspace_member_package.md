@@ -1,6 +1,6 @@
 # pack_workspace_member_package
 
-A member package without its own vite.config.ts reads the root pack block through traverseUp and builds only itself.
+A member package without its own vite.config.ts reads the shared root config and builds only itself with the root pack block.
 
 ## `cd packages/a && vp pack`
 
