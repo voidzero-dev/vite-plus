@@ -47,7 +47,7 @@ pub use package_manager::{
     resolve_package_manager_version, resolve_package_manager_version_for_cwd,
     system_version_for_project,
 };
-pub use request::HttpClient;
+pub use request::{HttpClient, is_not_found};
 pub use resolution::{
     AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, ConfigCommand, DedupeArgs, DeprecateArgs,
     DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand, LinkArgs, ListArgs, LoginArgs,
