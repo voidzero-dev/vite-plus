@@ -51,6 +51,13 @@ rustls = { workspace = true }
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 webpki-root-certs = { workspace = true }
 
+# On Android, rustls-platform-verifier requires an Android app's JVM and
+# Context (unavailable in a CLI or N-API addon) and reqwest rejects
+# `tls_certs_merge`. Load filesystem CA roots with rustls-native-certs and
+# pass them to rustls via `tls_certs_only` instead.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-native-certs = { workspace = true }
+
 [dev-dependencies]
 dunce = { workspace = true }
 indicatif = { workspace = true, features = ["in_memory"] }
