@@ -47,19 +47,18 @@ for (const flag of [
 }
 
 // Read "staged" from vite.config.ts and pass it as an inline config object to lint-staged.
-let staged;
+let stagedConfig;
 try {
-  staged = await findStagedConfig(args.cwd ?? process.cwd());
+  stagedConfig = await findStagedConfig(args.cwd ?? undefined);
 } catch (error) {
   // Surface real errors (syntax errors, missing imports, etc.)
   // instead of masking them as "no config found"
   log(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
-if (staged) {
-  options.config = staged.config;
-  // Run from the config's directory, so root rules see the whole repository.
-  options.cwd = staged.dir;
+if (stagedConfig) {
+  options.config = stagedConfig;
+  options.cwd = process.cwd();
 } else {
   printHeader();
   errorMsg('No "staged" config found in vite.config.ts. Please add a staged config:');

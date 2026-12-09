@@ -15,16 +15,22 @@ export async function resolveStagedConfig(cwd: string): Promise<StagedConfig | u
 /**
  * Find the nearest config that defines `staged`, from `cwd` up to the monorepo root,
  * so a package without its own rules uses the root rules, as a Git hook would.
+ * The config, its task functions and the commands then share one working directory:
+ * an explicit `cwd`, or else the directory of the config found.
  */
-export async function findStagedConfig(
-  cwd: string,
-): Promise<{ config: StagedConfig; dir: string } | undefined> {
-  const start = path.resolve(cwd);
+export async function findStagedConfig(cwd?: string): Promise<StagedConfig | undefined> {
+  if (cwd) {
+    process.chdir(cwd);
+  }
+  const start = process.cwd();
   const root = findMonorepoRoot(start) ?? start;
   for (let dir = start; ; dir = path.dirname(dir)) {
+    if (!cwd) {
+      process.chdir(dir);
+    }
     const config = await resolveStagedConfig(dir);
     if (config) {
-      return { config, dir };
+      return config;
     }
     if (dir === root || path.dirname(dir) === dir) {
       return undefined;

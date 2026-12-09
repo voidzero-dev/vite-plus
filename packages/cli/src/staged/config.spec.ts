@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,14 +14,17 @@ vi.mock(import('@voidzero-dev/vite-task-client'), async (importOriginal) => ({
 }));
 
 let dir: string;
+const initialCwd = process.cwd();
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), 'vp-staged-'));
+  // Real path, to compare with `process.cwd()` where the temp dir is a symlink (macOS).
+  dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'vp-staged-')));
   vi.stubEnv('VP_SKIP_STATIC_CONFIG', undefined);
   vi.stubEnv('NODE_ENV', undefined);
 });
 
 afterEach(async () => {
+  process.chdir(initialCwd);
   vi.unstubAllEnvs();
   vi.mocked(getEnv).mockReset();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -101,25 +104,53 @@ it('does not inherit staged rules from a parent directory', async () => {
 });
 
 describe('findStagedConfig in a monorepo', () => {
-  it('uses the root rules from a package without a config', async () => {
+  it('uses the root rules from a package without a config, and runs from the root', async () => {
     writeMonorepo(dir);
     const app = writePackage(dir, 'app');
-    expect(await findStagedConfig(path.join(app, 'src'))).toEqual({
-      config: { '*': 'vp fmt' },
-      dir,
-    });
+    process.chdir(path.join(app, 'src'));
+    expect(await findStagedConfig()).toEqual({ '*': 'vp fmt' });
+    expect(process.cwd()).toBe(dir);
+  });
+
+  it('evaluates the root config and its tasks from the root', async () => {
+    writeMonorepo(dir);
+    writeFileSync(
+      path.join(dir, 'vite.config.ts'),
+      `export default () => ({ staged: { [process.cwd()]: () => process.cwd() } });`,
+    );
+    process.chdir(writePackage(dir, 'app'));
+    const rules = await findStagedConfig();
+    assert(typeof rules === 'object');
+    const [[pattern, task]] = Object.entries(rules);
+    assert(typeof task === 'function');
+    expect([pattern, await task([])]).toEqual([dir, dir]);
+  });
+
+  it('keeps an explicit cwd when using the root rules', async () => {
+    writeMonorepo(dir);
+    const app = writePackage(dir, 'app');
+    expect(await findStagedConfig(app)).toEqual({ '*': 'vp fmt' });
+    expect(process.cwd()).toBe(app);
+  });
+
+  it('rejects an explicit cwd that does not exist', async () => {
+    writeMonorepo(dir);
+    await expect(findStagedConfig(path.join(dir, 'packages', 'appp'))).rejects.toThrow('ENOENT');
   });
 
   it('skips a package config that does not define staged', async () => {
     writeMonorepo(dir);
-    const lib = writePackage(dir, 'lib', '{ build: { minify: false } }');
-    expect(await findStagedConfig(lib)).toEqual({ config: { '*': 'vp fmt' }, dir });
+    process.chdir(writePackage(dir, 'lib', '{ build: { minify: false } }'));
+    expect(await findStagedConfig()).toEqual({ '*': 'vp fmt' });
+    expect(process.cwd()).toBe(dir);
   });
 
   it('prefers the package rules', async () => {
     writeMonorepo(dir);
     const web = writePackage(dir, 'web', "{ staged: { '*.ts': 'vp lint' } }");
-    expect(await findStagedConfig(web)).toEqual({ config: { '*.ts': 'vp lint' }, dir: web });
+    process.chdir(web);
+    expect(await findStagedConfig()).toEqual({ '*.ts': 'vp lint' });
+    expect(process.cwd()).toBe(web);
   });
 
   it('does not look above the monorepo root', async () => {
@@ -127,8 +158,8 @@ describe('findStagedConfig in a monorepo', () => {
     const root = path.join(dir, 'repo');
     writeMonorepo(root);
     rmSync(path.join(root, 'vite.config.ts'));
-    const app = writePackage(root, 'app');
-    expect(await findStagedConfig(app)).toBeUndefined();
+    process.chdir(writePackage(root, 'app'));
+    expect(await findStagedConfig()).toBeUndefined();
   });
 });
 
