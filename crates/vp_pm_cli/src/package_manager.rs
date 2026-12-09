@@ -4101,9 +4101,8 @@ mod tests {
                     );
                 }
                 let launcher = if cfg!(windows) { format!("{shim}.cmd") } else { shim.to_owned() };
-                // Hold the env lock so no test swaps PATH mid-run, but keep the
-                // caller's VP_HOME: `node` may itself be a Vite+ shim.
-                let output = EnvConfig::with_vars(std::iter::empty::<(&str, &str)>(), |_| {
+                // The launcher runs `node` from PATH, which can be a Vite+ shim.
+                let output = EnvConfig::with_path_tools(|| {
                     Command::new(bin_prefix.join(launcher).as_path()).arg("--version").output()
                 })
                 .unwrap();
