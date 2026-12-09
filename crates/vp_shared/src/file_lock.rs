@@ -67,9 +67,17 @@ mod tests {
 
         let contender = File::open(&path).unwrap();
         assert!(matches!(contender.try_lock(), Err(fs::TryLockError::WouldBlock)));
-        drop(second);
-        assert!(contender.try_lock().is_ok());
         drop(contender);
+        drop(second);
+        // The lock belongs to the open file description. A parallel test that
+        // starts a child process while `second` is open gives the child a copy
+        // of the descriptor, and the copy keeps the lock until the exec or exit
+        // of the child closes it. Wait for the release, as for `first` above.
+        let third = tokio::time::timeout(Duration::from_secs(5), lock_exclusive(&path))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(third);
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep contents");
     }
 
