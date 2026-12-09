@@ -26,9 +26,9 @@ pnpm
 note: Run `vp env clean` to free disk space from unused managed runtimes and package manager caches.
 ```
 
-## `vp env default pnpm@10.18.0+sha512.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`
+## `vp env default pnpm@10.18.0+sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfb`
 
-a failed install leaves the previous default
+a hash that the pnpm tarball does not match fails the install and leaves the previous default
 
 **Exit code:** 1
 
@@ -36,7 +36,7 @@ a failed install leaves the previous default
 VITE+ - The Unified Toolchain for the Web
 
 Installing pnpm <version>...
-error: Failed to install pnpm <version>: Hash mismatch for pnpm@10.18.0: expected sha512.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000, got sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfa
+error: Failed to install pnpm <version>: Hash mismatch for pnpm@10.18.0: expected sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfb, got sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfa
 The `packageManager` hash covers the npm package tarball. Corepack hashes the same artifact. The default was not changed. Use --no-install to set it without downloading.
 ```
 
