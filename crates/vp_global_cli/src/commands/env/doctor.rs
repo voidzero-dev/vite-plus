@@ -599,14 +599,19 @@ async fn check_path(scope: EnvScope) -> bool {
             &style("not in PATH").red().to_string(),
         );
         print_hint(&format!("Expected: {bin_display}"));
-        vp_shared::output::print_stdout_line(format_args!(""));
-        print_path_fix(&vp_shared::EnvConfig::get().dirs.config);
-        return false;
     }
 
     let fallback = vp_shared::EnvConfig::get().dirs.fallback_bin();
-    if !paths.iter().any(|path| path == fallback.as_path()) {
+    let fallback_in_path = paths.iter().any(|path| path == fallback.as_path());
+    if !fallback_in_path {
         print_check(&style(output::CROSS).red().to_string(), "Fallback dir", "not in PATH");
+        print_hint(&format!(
+            "Expected: {}",
+            abbreviate_home(&fallback.as_path().display().to_string())
+        ));
+    }
+    if !bin_in_path || !fallback_in_path {
+        vp_shared::output::print_stdout_line(format_args!(""));
         print_path_fix(&vp_shared::EnvConfig::get().dirs.config);
         return false;
     }
@@ -707,7 +712,7 @@ fn print_path_fix(env_dir: &vt_path::AbsolutePath) {
         let _ = env_dir;
         vp_shared::output::print_stdout_line(format_args!(
             "  {}",
-            style("Add the bin directory to your PATH via:").dim()
+            style("Add the missing directories to your user PATH via:").dim()
         ));
         vp_shared::output::print_stdout_line(format_args!(
             "  System Properties -> Environment Variables -> Path"
