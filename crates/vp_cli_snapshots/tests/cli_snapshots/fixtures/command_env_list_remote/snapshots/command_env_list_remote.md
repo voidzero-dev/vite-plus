@@ -44,7 +44,7 @@ Default Node.js version: lts
   Set via: <home>/.vite-plus/config.json
 ```
 
-## `vp env default pnpm@10.18.0`
+## `vp env default pnpm@10.18.0 --no-install`
 
 Package-manager default updates identify the selected family and version
 
@@ -52,6 +52,7 @@ Package-manager default updates identify the selected family and version
 VITE+ - The Unified Toolchain for the Web
 
 ✓ Default pnpm version set to 10.18.0
+note: Defaults will be downloaded on first use.
 ```
 
 ## `node -e 'const {execFileSync}=require('\''node:child_process'\''); const {node}=JSON.parse(execFileSync('\''vp'\'',['\''env'\'','\''list-remote'\'','\''--lts'\'','\''--json'\''],{encoding:'\''utf8'\''})); console.log('\''installed marked:'\'', node.some(v=>v.installed)); console.log('\''current marked:'\'', node.some(v=>v.current)); console.log('\''default marked:'\'', node.some(v=>v.default));'`
