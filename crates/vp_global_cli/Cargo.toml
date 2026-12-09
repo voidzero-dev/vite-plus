@@ -1,6 +1,6 @@
 [package]
 name = "vp_global_cli"
-version = "1.9.0"
+version = "1.10.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -51,6 +51,9 @@ vt_str = { workspace = true }
 vt_workspace = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+winreg = { workspace = true }
 
 [dev-dependencies]
 httpmock = { workspace = true }

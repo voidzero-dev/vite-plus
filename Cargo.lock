@@ -8424,7 +8424,7 @@ dependencies = [
 
 [[package]]
 name = "vite-plus-cli"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8562,7 +8562,7 @@ dependencies = [
 
 [[package]]
 name = "vp_global_cli"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -8606,6 +8606,7 @@ dependencies = [
  "vt_pty_terminal_test_client",
  "vt_str",
  "vt_workspace",
+ "winreg 0.56.0",
 ]
 
 [[package]]
@@ -8622,7 +8623,6 @@ dependencies = [
  "vp_shared",
  "vt_path",
  "which",
- "winreg 0.56.0",
 ]
 
 [[package]]
@@ -8744,6 +8744,8 @@ dependencies = [
  "vp_shared",
  "vt_path",
  "vt_str",
+ "winreg 0.56.0",
+ "winsafe",
 ]
 
 [[package]]

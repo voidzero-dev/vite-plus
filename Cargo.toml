@@ -335,6 +335,7 @@ wax = "0.7.0"
 webpki-root-certs = "1.0.10"
 which = "8.0.6"
 winreg = "0.56.0"
+winsafe = "0.0.29"
 xxhash-rust = "0.8.16"
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
