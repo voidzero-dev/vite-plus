@@ -218,8 +218,59 @@ function chunk<T>(values: Array<T>, size: number) {
   return chunks;
 }
 
-/** Put each changed file back to its content in the `before` snapshot. */
-export async function restoreChanges(gitRoot: string, before: string, changes: Array<TreeChange>) {
+type LineEnding = 'lf' | 'crlf';
+
+/**
+ * Read the line endings of the text files in the work tree. `git restore`
+ * converts line endings by `core.autocrlf` and the `eol` attributes, so it can
+ * write a file back with other line endings than the file had before.
+ */
+export async function readLineEndings(gitRoot: string): Promise<Map<string, LineEnding>> {
+  const result = await git(gitRoot, [
+    'ls-files',
+    '-z',
+    '--eol',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+  ]);
+  const lineEndings = new Map<string, LineEnding>();
+  if (result.exitCode !== 0) {
+    return lineEndings;
+  }
+  // Each entry is `i/<eol> w/<eol> attr/<attributes>\t<path>`. Files with mixed
+  // line endings, binary files, and symlinks have no `w/lf` or `w/crlf`.
+  for (const entry of result.stdout.split('\0')) {
+    const tab = entry.indexOf('\t');
+    const ending = /\bw\/(lf|crlf)\b/.exec(entry.slice(0, tab))?.[1];
+    if (tab !== -1 && (ending === 'lf' || ending === 'crlf')) {
+      lineEndings.set(entry.slice(tab + 1), ending);
+    }
+  }
+  return lineEndings;
+}
+
+/** Give a restored text file back the line endings that it had before the generator ran. */
+function restoreLineEnding(filePath: string, ending: LineEnding) {
+  // latin1 maps each byte to one character, so the other bytes stay the same.
+  const content = fs.readFileSync(filePath, 'latin1');
+  const restored =
+    ending === 'lf' ? content.replaceAll('\r\n', '\n') : content.replaceAll(/\r?\n/g, '\r\n');
+  if (restored !== content) {
+    fs.writeFileSync(filePath, restored, 'latin1');
+  }
+}
+
+/**
+ * Put each changed file back to its content in the `before` snapshot, with
+ * the line endings that `readLineEndings` recorded before the generator ran.
+ */
+export async function restoreChanges(
+  gitRoot: string,
+  before: string,
+  changes: Array<TreeChange>,
+  lineEndings: Map<string, LineEnding> = new Map(),
+) {
   const existed = changes.flatMap((change) => (change.status === 'A' ? [] : [change.path]));
   for (const paths of chunk(existed, PATHS_PER_GIT_COMMAND)) {
     const result = await git(gitRoot, [
@@ -231,6 +282,12 @@ export async function restoreChanges(gitRoot: string, before: string, changes: A
     ]);
     if (result.exitCode !== 0) {
       fail('Could not restore the previous files', [result.stderr]);
+    }
+  }
+  for (const filePath of existed) {
+    const ending = lineEndings.get(filePath);
+    if (ending) {
+      restoreLineEnding(path.join(gitRoot, filePath), ending);
     }
   }
   for (const change of changes) {
@@ -755,6 +812,8 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       : ` (${generator.specifier})`;
   promptLog.step(`Re-applying ${name}${source} to ${accent(targetLabel)}`);
   promptLog.info(`Running: ${muted(`${templateInfo.command} ${templateInfo.args.join(' ')}`)}`);
+  // Only an interactive run can restore the previous files.
+  const lineEndings = options.interactive ? await readLineEndings(gitRoot) : undefined;
   const before = await snapshotTree(gitRoot);
   const headBefore = await gitHead(gitRoot);
   const hooksDir = createPushBlockingHooksDir();
@@ -841,7 +900,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
         ],
       });
       if (isCancel(choice)) {
-        await restoreChanges(gitRoot, before, changes);
+        await restoreChanges(gitRoot, before, changes, lineEndings);
         cancelAndExit('Cancelled. Restored the previous files');
       }
       if (choice === 'diff') {
@@ -849,7 +908,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
         continue;
       }
       if (choice === 'restore') {
-        await restoreChanges(gitRoot, before, changes);
+        await restoreChanges(gitRoot, before, changes, lineEndings);
         log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
         return;
       }
