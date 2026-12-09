@@ -789,30 +789,27 @@ function mergeAndRemoveJsonConfig(
   // same decision before its conversion, see `migratePrettierToOxfmt`.
   const replaceDefaults = keyExists && hasOnlyInjectedDefaults(fullViteConfigPath, configKey);
   if (keyExists && !replaceDefaults) {
+    const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+    if (importsAnyPath(viteConfigSource, [`./${jsonConfigPath}`])) {
+      if (!silent) {
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
+        );
+      }
+      return false;
+    }
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
     // keeps that true for later runs, until the user merges the rules.
     if (
       configKey === 'lint' &&
       (report?.eslintMigrated ||
-        fs
-          .readFileSync(fullViteConfigPath, 'utf8')
-          .split(/\r?\n/)
-          .includes(pendingOxlintMigrationMarker(jsonConfigPath)))
+        viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath)))
     ) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
-      return false;
-    }
-    // The existing key can read this file through an import, so removing it would break the config.
-    if (importsAnyPath(fs.readFileSync(fullViteConfigPath, 'utf8'), [`./${jsonConfigPath}`])) {
-      if (!silent) {
-        promptLog.info(
-          `${displayRelative(fullViteConfigPath)} imports ${displayRelative(fullJsonConfigPath)} — kept it`,
-        );
-      }
       return false;
     }
     if (!deferRemoval) {

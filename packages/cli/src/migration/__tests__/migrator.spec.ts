@@ -10150,10 +10150,10 @@ export default defineConfig({
   );
 
   it.each([
-    ['pack', 'tsdown.config.json'],
-    ['fmt', '.oxfmtrc.json'],
-    ['lint', '.oxlintrc.json'],
-  ] as const)('keeps %s config imported from %s', (configKey, filename) => {
+    ['pack', 'tsdown.config.json', mergeTsdownConfigFile],
+    ['fmt', '.oxfmtrc.json', mergeViteConfigFiles],
+    ['lint', '.oxlintrc.json', mergeViteConfigFiles],
+  ] as const)('keeps %s config imported from %s', (configKey, filename, merge) => {
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
     const viteConfigSource = `import { defineConfig } from 'vite-plus';
 import config from './${filename}' with { type: 'json' };
@@ -10164,17 +10164,16 @@ export default defineConfig({
 `;
     fs.writeFileSync(viteConfigPath, viteConfigSource);
     fs.writeFileSync(path.join(tmpDir, filename), JSON.stringify({}));
-    const report = createMigrationReport();
+    const firstReport = createMigrationReport();
+    const rerunReport = createMigrationReport();
 
-    const merged =
-      configKey === 'pack'
-        ? mergeTsdownConfigFile(tmpDir, true, report)
-        : mergeViteConfigFiles(tmpDir, true, report);
+    merge(tmpDir, true, firstReport);
+    merge(tmpDir, true, rerunReport);
 
-    expect(merged).not.toBe(true);
     expect(fs.existsSync(path.join(tmpDir, filename))).toBe(true);
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(viteConfigSource);
-    expect(report.warnings).toEqual([]);
+    expect(firstReport.warnings).toEqual([]);
+    expect(rerunReport.warnings).toEqual([]);
   });
 
   it('preserves converted ESLint rules when the lint block has user settings', () => {
