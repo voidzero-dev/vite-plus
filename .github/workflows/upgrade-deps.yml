@@ -159,6 +159,11 @@ jobs:
               and keeps catalog entries referenced by the retained workspace packages.
               It updates `pnpm-workspace.yaml` and syncs the root `Cargo.toml` oxc crate
               versions to match `rolldown/Cargo.toml`.
+            - `@oxc-project/types` and `@oxc-project/runtime` follow the exact pins in
+              the Rolldown catalog, because they pair with the oxc crates that this
+              workspace compiles. Core bundles Rolldown's declarations, which import
+              the types, and `vpx` loads the runtime helpers that the vendored oxc-node
+              transformer emits. Do not raise them to the newest Oxc release.
             - Build-upstream action: `./.github/actions/build-upstream/action.yml`
             - Package manager: `pnpm`. Preserve toolchain versions selected by the
               upgrade script under its compatibility policy. Other shared dependencies

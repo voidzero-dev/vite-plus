@@ -103,7 +103,6 @@
     "build": "oxnode -C dev ./build.ts"
   },
   "dependencies": {
-    "@oxc-project/runtime": "catalog:",
     "@oxc-project/types": "catalog:",
     "lightningcss": "catalog:",
     "postcss": "^8.5.34",

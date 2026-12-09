@@ -471,6 +471,16 @@ export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: Pack
   corePkg.peerDependencies[VITE_DEVTOOLS_PACKAGE] = peerRange;
 }
 
+// These packages pair with the oxc crates that this workspace compiles, and
+// `syncCargoOxcVersions` keeps those crates at Rolldown's version. The catalog
+// follows Rolldown's exact pin instead of the newest Oxc release:
+// - `@oxc-project/types` describes the AST that the Rolldown binding returns.
+//   Core bundles Rolldown's declarations, which import it, so a project's
+//   `rolldown` of the same release shares this copy.
+// - `@oxc-project/runtime` provides the helpers that the vendored oxc-node
+//   transformer emits for `vpx`.
+const ROLLDOWN_OXC_PACKAGES = ['@oxc-project/runtime', '@oxc-project/types'];
+
 // Oxc-related packages that should use the higher version on conflict
 const OXC_PACKAGE_PREFIXES = [
   '@oxc-node/',
@@ -699,6 +709,16 @@ export function mergePnpmWorkspaces(
         upstreamCatalogPackages.add(pkg);
       }
     }
+  }
+  for (const pkg of ROLLDOWN_OXC_PACKAGES) {
+    if (!catalog[pkg]) {
+      continue;
+    }
+    const rolldownVersion = rolldown.catalog?.[pkg];
+    if (!rolldownVersion) {
+      throw new Error(`Rolldown must declare ${pkg} in its catalog`);
+    }
+    catalog[pkg] = rolldownVersion;
   }
 
   // Remove vite from catalog
