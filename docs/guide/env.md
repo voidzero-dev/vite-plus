@@ -96,6 +96,8 @@ VP_PNPM_VERSION=10.20.0 pnpm --version
 
 The overrides apply in managed mode. A package manager can also perform its own version switching after Vite+ launches it; for example, pnpm 11+'s [`pmOnFail`](https://pnpm.io/settings/cli#pmonfail) defaults to `download` and may switch back to the version in `package.json`. To let Vite+ control the pnpm version, set `pmOnFail: ignore` in the project's `pnpm-workspace.yaml`. In pnpm 10, the corresponding setting is `managePackageManagerVersions`.
 
+When `devEngines.packageManager` declares a semver range, a pnpm selection first resolves to the pnpm version recorded in the first document of `pnpm-lock.yaml` (`importers["."].packageManagerDependencies.pnpm.version`) when that version satisfies the range. This matches the version pnpm itself would switch to on startup, so the same version is not downloaded twice and offline runs do not depend on pnpm's cache. If the lockfile entry is missing or outside the range, Vite+ falls back to the highest already-installed satisfying version, then the latest release satisfying the range.
+
 A project selection applies only to its matching shims. For example, pnpm controls `pnpm`, `pnpx`, `pn`, and `pnx`; invoking `npm` still resolves npm independently. Without a matching project selection, a named shim uses its configured default version and otherwise uses the latest release without prompting. The npm shim falls back to Node's bundled npm. `vp env use npm` selects standalone npm's latest release for the current shell when no project version or global default is configured.
 
 Package-manager specs follow npm's order: an exact version, then a semver range, then a dist-tag. `default` is an alias of `latest`, except for npm, where it selects the npm on `PATH`.
