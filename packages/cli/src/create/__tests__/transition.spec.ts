@@ -10,6 +10,7 @@ import {
   installedGenerators,
   parseGitStatus,
   parseTreeChanges,
+  readLineEndings,
   resolveInstalledGenerator,
   restoreChanges,
   snapshotTree,
@@ -256,4 +257,52 @@ describe('tree snapshots', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each<{ autocrlf: string; files: Record<string, string> }>([
+    {
+      autocrlf: 'true',
+      // `vp fmt` writes LF; a git checkout writes CRLF.
+      files: { 'formatted.json': '{\n  "a": 1\n}\n', 'checked-out.txt': 'a\r\nb\r\n' },
+    },
+    {
+      autocrlf: 'input',
+      // git stores LF and checks out LF, but this file keeps CRLF in the work tree.
+      files: { 'windows.txt': 'a\r\nb\r\n' },
+    },
+  ])(
+    'restore the line endings of each file with core.autocrlf=$autocrlf',
+    async ({ autocrlf, files }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-eol-'));
+      try {
+        gitIn(dir, ['init', '-q']);
+        gitIn(dir, ['config', 'core.autocrlf', autocrlf]);
+        for (const [name, content] of Object.entries(files)) {
+          fs.writeFileSync(path.join(dir, name), content.replaceAll('\r\n', '\n'));
+        }
+        gitIn(dir, ['add', '-A']);
+        gitIn(dir, ['commit', '-qm', 'init']);
+        for (const [name, content] of Object.entries(files)) {
+          fs.writeFileSync(path.join(dir, name), content);
+        }
+        // Refresh the index for the new work tree files. The blobs stay the same.
+        gitIn(dir, ['add', '-A']);
+        expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+
+        const lineEndings = await readLineEndings(dir);
+        const before = await snapshotTree(dir);
+        for (const name of Object.keys(files)) {
+          fs.writeFileSync(path.join(dir, name), 'generated\n');
+        }
+        const changes = await treeChanges(dir, before, await snapshotTree(dir));
+        await restoreChanges(dir, before, changes, lineEndings);
+
+        for (const [name, content] of Object.entries(files)) {
+          expect(fs.readFileSync(path.join(dir, name), 'latin1')).toBe(content);
+        }
+        expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

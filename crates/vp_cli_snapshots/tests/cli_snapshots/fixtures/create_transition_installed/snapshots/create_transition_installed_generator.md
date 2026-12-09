@@ -27,9 +27,6 @@ and writes one file.
 ## `git init -q`
 
 
-## `git config core.autocrlf false`
-
-
 ## `git add -A`
 
 
