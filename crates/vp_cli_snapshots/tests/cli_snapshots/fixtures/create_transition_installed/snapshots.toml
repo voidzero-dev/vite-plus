@@ -15,6 +15,9 @@ steps = [
   { argv = ["vpt", "cp", "-r", "generators/left-pad", "node_modules/left-pad"], snapshot = false },
   { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
   { argv = ["git", "init", "-q"], snapshot = false },
+  # Windows runners set core.autocrlf=true, and git never checked out these LF
+  # files, so a restore would write them back with CRLF.
+  { argv = ["git", "config", "core.autocrlf", "false"], snapshot = false },
   { argv = ["git", "add", "-A"], snapshot = false },
   { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
   { argv = ["vp", "create", "@acme/generator", "--transition", "--no-interactive"], comment = "a package name runs the installed generator at its installed version", continue-on-failure = true },
@@ -51,6 +54,9 @@ steps = [
   { argv = ["vpt", "cp", "-r", "generators/create-acme-lib", "node_modules/create-acme-lib"], snapshot = false },
   { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
   { argv = ["git", "init", "-q"], snapshot = false },
+  # Windows runners set core.autocrlf=true, and git never checked out these LF
+  # files, so a restore would write them back with CRLF.
+  { argv = ["git", "config", "core.autocrlf", "false"], snapshot = false },
   { argv = ["git", "add", "-A"], snapshot = false },
   { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
   # The runner's pnpm progress redaction (`PNPM_PROGRESS_RE` in redact.rs)
