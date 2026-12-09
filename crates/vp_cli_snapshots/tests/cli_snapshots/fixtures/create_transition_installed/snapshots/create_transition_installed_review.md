@@ -23,6 +23,9 @@ back the previous files.
 ## `git init -q`
 
 
+## `git config core.autocrlf false`
+
+
 ## `git add -A`
 
 
