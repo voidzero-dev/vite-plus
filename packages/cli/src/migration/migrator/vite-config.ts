@@ -203,6 +203,13 @@ export default defineConfig({});
   return configs.viteConfig;
 }
 
+function importsAnyPath(source: string, importPaths: ReadonlyArray<string>): boolean {
+  return importPaths.some(
+    (importPath) =>
+      source.includes(`from '${importPath}'`) || source.includes(`from "${importPath}"`),
+  );
+}
+
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -243,12 +250,7 @@ export function mergeTsdownConfigFile(
       .replace(/\.mts$/, '.mjs')
       .replace(/\.cts$/, '.cjs')
       .replace(/\.ts$/, '.js');
-    const importsTsdownConfig = [tsdownRelativePath, runtimeImportPath].some(
-      (importPath) =>
-        viteConfigContent.includes(`from '${importPath}'`) ||
-        viteConfigContent.includes(`from "${importPath}"`),
-    );
-    if (!importsTsdownConfig) {
+    if (!importsAnyPath(viteConfigContent, [tsdownRelativePath, runtimeImportPath])) {
       infoMigration(
         `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
         report,
@@ -802,6 +804,15 @@ function mergeAndRemoveJsonConfig(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
+      return false;
+    }
+    // The existing key can read this file through an import, so removing it would break the config.
+    if (importsAnyPath(fs.readFileSync(fullViteConfigPath, 'utf8'), [`./${jsonConfigPath}`])) {
+      if (!silent) {
+        promptLog.info(
+          `${displayRelative(fullViteConfigPath)} imports ${displayRelative(fullJsonConfigPath)} — kept it`,
+        );
+      }
       return false;
     }
     if (!deferRemoval) {

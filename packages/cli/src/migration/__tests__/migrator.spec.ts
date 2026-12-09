@@ -66,6 +66,7 @@ const {
   injectLintTypeCheckDefaults,
   ensureSvelteRuneGlobals,
   mergeViteConfigFiles,
+  mergeTsdownConfigFile,
   rewriteEslintPackageJson,
   collectInstalledPackageNames,
   sanitizeMigratedOxlintConfig,
@@ -10147,6 +10148,34 @@ export default defineConfig({
       expect(report.mergedConfigCount).toBe(2);
     },
   );
+
+  it.each([
+    ['pack', 'tsdown.config.json'],
+    ['fmt', '.oxfmtrc.json'],
+    ['lint', '.oxlintrc.json'],
+  ] as const)('keeps %s config imported from %s', (configKey, filename) => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const viteConfigSource = `import { defineConfig } from 'vite-plus';
+import config from './${filename}' with { type: 'json' };
+
+export default defineConfig({
+  ${configKey}: config,
+});
+`;
+    fs.writeFileSync(viteConfigPath, viteConfigSource);
+    fs.writeFileSync(path.join(tmpDir, filename), JSON.stringify({}));
+    const report = createMigrationReport();
+
+    const merged =
+      configKey === 'pack'
+        ? mergeTsdownConfigFile(tmpDir, true, report)
+        : mergeViteConfigFiles(tmpDir, true, report);
+
+    expect(merged).not.toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, filename))).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(viteConfigSource);
+    expect(report.warnings).toEqual([]);
+  });
 
   it('preserves converted ESLint rules when the lint block has user settings', () => {
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
