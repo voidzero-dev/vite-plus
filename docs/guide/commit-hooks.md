@@ -92,6 +92,8 @@ Both automatic and explicit replacement preserve global and worktree-scoped hook
 
 You can also set `VP_GIT_HOOKS=0` to disable hook installation from lifecycle scripts such as `prepare` or `postinstall`.
 
+When Git is not installed, for example in an Alpine or `node:*-slim` container image, `vp config` prints `skip install (git command not found)`, skips the dispatcher, and exits 0, so a `prepare` script does not fail the install. `vp hooks enable`, `vp hooks disable`, and `vp hooks status` exit 1 there.
+
 Project-owned hook scripts such as `.vite-hooks/pre-commit` should be committed to the repository. The generated dispatcher and shims under `.vite-hooks/_` are ignored and recreated by `vp config` or `vp hooks enable`. Neither command creates or modifies project hook scripts or staged-file configuration.
 
 ### `vp staged`
