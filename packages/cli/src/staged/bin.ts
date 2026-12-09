@@ -15,7 +15,7 @@ import lintStaged from 'lint-staged';
 import { parseStagedArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
-import { resolveStagedConfig } from './config.ts';
+import { findStagedConfig } from './config.ts';
 import { createStagedLogger } from './logger.ts';
 
 const args = unwrapCliParseOutcome(parseStagedArgs(process.argv.slice(3)));
@@ -47,17 +47,19 @@ for (const flag of [
 }
 
 // Read "staged" from vite.config.ts and pass it as an inline config object to lint-staged.
-let stagedConfig;
+let staged;
 try {
-  stagedConfig = await resolveStagedConfig(args.cwd ?? process.cwd());
+  staged = await findStagedConfig(args.cwd ?? process.cwd());
 } catch (error) {
   // Surface real errors (syntax errors, missing imports, etc.)
   // instead of masking them as "no config found"
   log(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
-if (stagedConfig) {
-  options.config = stagedConfig;
+if (staged) {
+  options.config = staged.config;
+  // Run from the config's directory, so root rules see the whole repository.
+  options.cwd = staged.dir;
 } else {
   printHeader();
   errorMsg('No "staged" config found in vite.config.ts. Please add a staged config:');
@@ -68,7 +70,7 @@ if (stagedConfig) {
   log('  });');
   process.exit(1);
 }
-for (const flag of ['cwd', 'diff', 'diffFilter'] as const) {
+for (const flag of ['diff', 'diffFilter'] as const) {
   const value = args[flag];
   if (value !== undefined && value !== null) {
     options[flag] = value;

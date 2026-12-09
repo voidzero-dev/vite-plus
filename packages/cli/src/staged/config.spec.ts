@@ -1,12 +1,12 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
-import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveStagedConfig } from './config.ts';
+import { findStagedConfig, resolveStagedConfig } from './config.ts';
 
 vi.mock(import('@voidzero-dev/vite-task-client'), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -29,6 +29,23 @@ afterEach(async () => {
 
 function writeLiteralRules(): void {
   writeFileSync(path.join(dir, 'vite.config.ts'), "export default { staged: { '*': 'vp fmt' } };");
+}
+
+function writeMonorepo(root: string): void {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(path.join(root, 'package.json'), '{ "name": "repo", "private": true }');
+  writeFileSync(path.join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+  writeFileSync(path.join(root, 'vite.config.ts'), "export default { staged: { '*': 'vp fmt' } };");
+}
+
+function writePackage(root: string, name: string, config?: string): string {
+  const pkg = path.join(root, 'packages', name);
+  mkdirSync(path.join(pkg, 'src'), { recursive: true });
+  writeFileSync(path.join(pkg, 'package.json'), `{ "name": "${name}" }`);
+  if (config !== undefined) {
+    writeFileSync(path.join(pkg, 'vite.config.ts'), `export default ${config};`);
+  }
+  return pkg;
 }
 
 it('reads literal rules in declaration order', async () => {
@@ -79,6 +96,40 @@ it('does not inherit staged rules from a parent directory', async () => {
   const child = path.join(dir, 'child');
   mkdirSync(child);
   expect(await resolveStagedConfig(child)).toBeUndefined();
+  // Outside a monorepo, the lookup stays in the given directory.
+  expect(await findStagedConfig(child)).toBeUndefined();
+});
+
+describe('findStagedConfig in a monorepo', () => {
+  it('uses the root rules from a package without a config', async () => {
+    writeMonorepo(dir);
+    const app = writePackage(dir, 'app');
+    expect(await findStagedConfig(path.join(app, 'src'))).toEqual({
+      config: { '*': 'vp fmt' },
+      dir,
+    });
+  });
+
+  it('skips a package config that does not define staged', async () => {
+    writeMonorepo(dir);
+    const lib = writePackage(dir, 'lib', '{ build: { minify: false } }');
+    expect(await findStagedConfig(lib)).toEqual({ config: { '*': 'vp fmt' }, dir });
+  });
+
+  it('prefers the package rules', async () => {
+    writeMonorepo(dir);
+    const web = writePackage(dir, 'web', "{ staged: { '*.ts': 'vp lint' } }");
+    expect(await findStagedConfig(web)).toEqual({ config: { '*.ts': 'vp lint' }, dir: web });
+  });
+
+  it('does not look above the monorepo root', async () => {
+    writeLiteralRules();
+    const root = path.join(dir, 'repo');
+    writeMonorepo(root);
+    rmSync(path.join(root, 'vite.config.ts'));
+    const app = writePackage(root, 'app');
+    expect(await findStagedConfig(app)).toBeUndefined();
+  });
 });
 
 it('keeps a top-level task function from an async config', async () => {
