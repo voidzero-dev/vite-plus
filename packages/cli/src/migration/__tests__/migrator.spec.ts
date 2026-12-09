@@ -10165,6 +10165,7 @@ export default defineConfig({
     fs.writeFileSync(viteConfigPath, viteConfigSource);
     fs.writeFileSync(path.join(tmpDir, filename), JSON.stringify({}));
     const firstReport = createMigrationReport();
+    firstReport.eslintMigrated = true;
     const rerunReport = createMigrationReport();
 
     merge(tmpDir, true, firstReport);
@@ -10179,13 +10180,13 @@ export default defineConfig({
   it.each([
     [
       'a comment',
-      "// import config from './.oxlintrc.json';",
-      "{ rules: { 'no-console': 'error' } }",
+      "// import config from './.oxlintrc.json';\nconst config = { rules: { 'no-console': 'error' } };",
+      'config',
     ],
     [
       'a string',
-      'const note = "from \'./.oxlintrc.json\'";',
-      "{ rules: { 'no-console': 'error' } }",
+      "const note = \"from './.oxlintrc.json'\";\nconst config = { rules: { 'no-console': 'error' } };",
+      'config',
     ],
     [
       'an import that lint reads in part',

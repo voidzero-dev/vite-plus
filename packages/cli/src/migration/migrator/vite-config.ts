@@ -834,8 +834,7 @@ function mergeAndRemoveJsonConfig(
     const imports = configImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
-    // keeps that true for later runs, until the user merges the rules. A lint
-    // block that reads the whole imported file already uses those rules.
+    // keeps that true for later runs, until the user merges the rules.
     if (
       configKey === 'lint' &&
       (report?.eslintMigrated ||
