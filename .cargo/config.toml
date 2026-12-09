@@ -1,6 +1,10 @@
 [env]
 # Required by rolldown_workspace crate - points to the rolldown subproject root
 WORKSPACE_DIR = { value = "rolldown", relative = true }
+# A test can run `node`, `npm` or `vp` from PATH. On a developer machine these
+# can be shims of an installed Vite+, and a shim can run first-use setup. This
+# keeps that setup out of the developer's shell profiles.
+VP_SELF_SETUP_NO_MODIFY_PATH = "1"
 
 [build]
 rustflags = ["--cfg", "tokio_unstable"] # also update .github/workflows/ci.yml

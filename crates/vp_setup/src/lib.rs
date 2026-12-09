@@ -22,6 +22,8 @@ pub mod lockfile;
 pub mod platform;
 pub mod registry;
 pub mod support;
+#[cfg(windows)]
+pub mod windows_path;
 
 /// Node.js version used to install the global CLI's dependencies by default.
 pub const DEFAULT_INSTALL_NODE_VERSION: &str = include_str!("../../../.node-version").trim_ascii();
