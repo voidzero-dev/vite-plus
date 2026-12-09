@@ -10177,16 +10177,29 @@ export default defineConfig({
   });
 
   it.each([
-    ['a comment', "// import config from './.oxlintrc.json';"],
-    ['a string', 'const note = "from \'./.oxlintrc.json\'";'],
-  ])('warns about converted ESLint rules when the import path is only in %s', (_, line) => {
+    [
+      'a comment',
+      "// import config from './.oxlintrc.json';",
+      "{ rules: { 'no-console': 'error' } }",
+    ],
+    [
+      'a string',
+      'const note = "from \'./.oxlintrc.json\'";',
+      "{ rules: { 'no-console': 'error' } }",
+    ],
+    [
+      'an import that lint reads in part',
+      "import config from './.oxlintrc.json';",
+      "{ ignorePatterns: config.ignorePatterns, rules: { 'no-console': 'error' } }",
+    ],
+  ])('warns about converted ESLint rules when the JSON path is in %s', (_, line, lintValue) => {
     fs.writeFileSync(
       path.join(tmpDir, 'vite.config.ts'),
       `import { defineConfig } from 'vite-plus';
 ${line}
 
 export default defineConfig({
-  lint: { rules: { 'no-console': 'error' } },
+  lint: ${lintValue},
 });
 `,
     );

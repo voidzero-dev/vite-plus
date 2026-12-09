@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { ObjectExpression } from '@oxc-project/types';
+import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { braceExpand } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
@@ -203,15 +203,33 @@ export default defineConfig({});
   return configs.viteConfig;
 }
 
-function importsAnyPath(
+function configImports(
   filename: string,
   source: string,
   importPaths: ReadonlyArray<string>,
-): boolean {
-  return parseSource(filename, source).program.body.some(
-    (statement) =>
+): Array<ImportDeclaration> {
+  return parseSource(filename, source).program.body.filter(
+    (statement): statement is ImportDeclaration =>
       statement.type === 'ImportDeclaration' && importPaths.includes(statement.source.value),
   );
+}
+
+/** Whether the `configKey` value is the default binding of one of `imports`, so it reads the whole file. */
+function readsWholeImport(
+  viteConfigPath: string,
+  configKey: string,
+  imports: ReadonlyArray<ImportDeclaration>,
+): boolean {
+  const bindings = imports.flatMap((declaration) =>
+    declaration.specifiers.flatMap((specifier) =>
+      specifier.type === 'ImportDefaultSpecifier' ? [specifier.local.name] : [],
+    ),
+  );
+  if (bindings.length === 0) {
+    return false;
+  }
+  const value = existingConfigValue(viteConfigPath, configKey);
+  return value !== undefined && bindings.includes(value.text.trim());
 }
 
 /**
@@ -255,10 +273,8 @@ export function mergeTsdownConfigFile(
       .replace(/\.cts$/, '.cjs')
       .replace(/\.ts$/, '.js');
     if (
-      !importsAnyPath(fullViteConfigPath, viteConfigContent, [
-        tsdownRelativePath,
-        runtimeImportPath,
-      ])
+      configImports(fullViteConfigPath, viteConfigContent, [tsdownRelativePath, runtimeImportPath])
+        .length === 0
     ) {
       infoMigration(
         `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
@@ -732,6 +748,30 @@ export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: strin
   if (!injected) {
     return false;
   }
+  const value = existingConfigValue(viteConfigPath, configKey);
+  if (!value) {
+    return false;
+  }
+  try {
+    // Vite+ prepends its blocks, so one that follows a spread was written by
+    // the user to override it. Replacing that block could move it before the
+    // spread, where the spread wins over the converted settings.
+    if (followsSpread(parseSource(viteConfigPath, value.source).program, value.start) !== false) {
+      return false;
+    }
+    const existing = staticValue(value.text);
+    const expected = staticValue(JSON.stringify(injected));
+    return !!existing && !!expected && sameStaticValue(existing, expected);
+  } catch {
+    return false;
+  }
+}
+
+/** The source text of the existing `configKey` value and where it starts in the file. */
+function existingConfigValue(
+  viteConfigPath: string,
+  configKey: string,
+): { source: string; start: number; text: string } | undefined {
   // shortcut: a placeholder upsert marks the range of the existing value, so
   // this uses the same key lookup as the replacement. Add a binding that
   // returns the value when another caller needs to read one.
@@ -756,21 +796,13 @@ export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: strin
     !source.startsWith(before) ||
     !source.endsWith(after)
   ) {
-    return false;
+    return undefined;
   }
-  try {
-    // Vite+ prepends its blocks, so one that follows a spread was written by
-    // the user to override it. Replacing that block could move it before the
-    // spread, where the spread wins over the converted settings.
-    if (followsSpread(parseSource(viteConfigPath, source).program, before.length) !== false) {
-      return false;
-    }
-    const existing = staticValue(source.slice(before.length, source.length - after.length));
-    const expected = staticValue(JSON.stringify(injected));
-    return !!existing && !!expected && sameStaticValue(existing, expected);
-  } catch {
-    return false;
-  }
+  return {
+    source,
+    start: before.length,
+    text: source.slice(before.length, source.length - after.length),
+  };
 }
 
 function mergeAndRemoveJsonConfig(
@@ -799,26 +831,29 @@ function mergeAndRemoveJsonConfig(
   const replaceDefaults = keyExists && hasOnlyInjectedDefaults(fullViteConfigPath, configKey);
   if (keyExists && !replaceDefaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-    if (importsAnyPath(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`])) {
-      if (!silent) {
-        promptLog.info(
-          `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
-        );
-      }
-      return false;
-    }
+    const imports = configImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
-    // keeps that true for later runs, until the user merges the rules.
+    // keeps that true for later runs, until the user merges the rules. A lint
+    // block that reads the whole imported file already uses those rules.
     if (
       configKey === 'lint' &&
       (report?.eslintMigrated ||
-        viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath)))
+        viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath))) &&
+      !readsWholeImport(fullViteConfigPath, configKey, imports)
     ) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
+      return false;
+    }
+    if (imports.length > 0) {
+      if (!silent) {
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
+        );
+      }
       return false;
     }
     if (!deferRemoval) {
