@@ -36,11 +36,11 @@ For product behavior changes, find nearby tests before editing and add or update
 
 For repository automation and test-support scripts (for example, `.github/scripts/`), do not add unit tests unless the user explicitly requests them. Validate changes with focused script runs and existing checks instead.
 
-On a machine with Homebrew `vp`, `node`, `npm`, and `pnpm` on `PATH` are Vite+ shims. A shim that sees a new `VP_HOME` runs first-use setup for that root and adds a `# Vite+ bin` block to the shell profiles. Before you run these tools, unset a `VP_HOME` that points to a temporary directory. Whenever you set a temporary `VP_HOME`, also set `VP_SELF_SETUP_NO_MODIFY_PATH=1`; Rust tests that spawn tools from `PATH` use `EnvConfig::with_path_tools`. To repair a machine, delete the profile blocks that source an `env` file under a temporary directory, and point the fish and Nushell `vite-plus` snippets back at the real installation.
-
 Choose checks for the changed layer:
 
 For local CLI installation, use a fresh absolute temporary `VP_HOME` and set `VP_SELF_SETUP_NO_MODIFY_PATH=1`. Keep installation, checks, and `PATH` changes inside one subshell; remove the temporary installation on exit. Follow the [isolated installation procedure](CONTRIBUTING.md#isolated-cli-installation). Test shell setup through the snapshot runner's isolated homes.
+
+The `node`, `npm`, `pnpm`, and `vp` commands on `PATH` can be shims of an installed Vite+. A shim that gets a new `VP_HOME` can run first-use setup for that root and write the shell profiles. Before you run these commands, unset a `VP_HOME` that points to a temporary directory. Each time you set a temporary `VP_HOME`, also set `VP_SELF_SETUP_NO_MODIFY_PATH=1`. In Rust tests, spawn tools from `PATH` inside `EnvConfig::with_path_tools`. See [stale `VP_HOME` and shell profiles](CONTRIBUTING.md#stale-vp_home-and-shell-profiles) for the cause and the repair.
 
 | Change                         | Validation                                                                                                                         |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |

@@ -491,7 +491,12 @@ impl EnvConfig {
     /// On a developer machine, `node` on `PATH` can be a Vite+ shim. A shim that
     /// gets an unknown `VP_HOME` can run first-use setup. This function also
     /// sets `VP_SELF_SETUP_NO_MODIFY_PATH=1`, so that setup cannot write the
-    /// user's shell profiles.
+    /// user's shell profiles. `.cargo/config.toml` sets the same variable for
+    /// each test that cargo starts.
+    ///
+    /// The child keeps the `VP_HOME` of the caller: an installation in a custom
+    /// root needs it. Thus a `VP_HOME` that the test or the developer's shell
+    /// sets still reaches the child.
     ///
     /// ```rust
     /// use vp_shared::{EnvConfig, env_vars};
@@ -904,9 +909,10 @@ mod tests {
         let parallel_test = std::thread::spawn(move || {
             EnvConfig::with_vars([(env_vars::VP_HOME, "/parallel/test/home")], |_| {
                 entered_tx.send(()).unwrap();
-                // Keep the variable until the spawn ends. If the spawn waits
-                // for this scope, end the scope after the timeout.
-                let _ = spawned_rx.recv_timeout(Duration::from_millis(500));
+                // Keep the variable until the spawn ends. A correct spawn
+                // waits for this scope, so the timeout ends the scope. A spawn
+                // that does not wait starts at once, in less than the timeout.
+                let _ = spawned_rx.recv_timeout(Duration::from_millis(100));
             });
         });
         entered_rx.recv().unwrap();
