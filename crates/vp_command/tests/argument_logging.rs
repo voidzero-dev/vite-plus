@@ -12,6 +12,7 @@ use std::{
 };
 
 use vp_command::{run_command, run_command_with_fspy};
+use vp_shared::EnvConfig;
 use vt_path::AbsolutePathBuf;
 
 const SECRET: &str = "synthetic-otp-424242";
@@ -50,12 +51,14 @@ async fn spawn_logs_omit_argument_values_but_forward_them() {
     // `node -e` exposes trailing args as `process.argv[1..]`.
     let script = "require('fs').writeFileSync(process.argv[2], process.argv[1])";
 
-    let status =
-        run_command("node", ["-e", script, SECRET, "plain.txt"], &envs, &cwd).await.unwrap();
+    let (status, result) = EnvConfig::with_path_tools_async(|| async {
+        let status = run_command("node", ["-e", script, SECRET, "plain.txt"], &envs, &cwd).await;
+        let result =
+            run_command_with_fspy("node", ["-e", script, SECRET, "fspy.txt"], &envs, &cwd).await;
+        (status.unwrap(), result.unwrap())
+    })
+    .await;
     assert!(status.success());
-    let result = run_command_with_fspy("node", ["-e", script, SECRET, "fspy.txt"], &envs, &cwd)
-        .await
-        .unwrap();
     assert!(result.status.success());
 
     for file in ["plain.txt", "fspy.txt"] {
