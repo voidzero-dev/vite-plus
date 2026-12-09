@@ -139,14 +139,21 @@ Apply the required build environment first. Run the installation and its checks 
 
 The `node`, `npm`, `pnpm`, and `vp` commands on `PATH` can be shims of your installed Vite+. An installation that a package manager owns, such as Homebrew, runs first-use setup for each new root. If such a shim starts with a temporary `VP_HOME`, setup installs into that root and adds a `# Vite+ bin` block to your shell profiles. The block sources `<VP_HOME>/env`, which exports `VP_HOME`, so each new shell starts with that stale value.
 
-`.cargo/config.toml` sets `VP_SELF_SETUP_NO_MODIFY_PATH=1` for the tests that cargo starts, and Rust tests spawn tools from `PATH` inside `EnvConfig::with_path_tools`. Outside cargo, set `VP_SELF_SETUP_NO_MODIFY_PATH=1` each time you set a temporary `VP_HOME`.
+`.cargo/config.toml` sets `VP_SELF_SETUP_NO_MODIFY_PATH=1` for the tests that cargo starts, and Rust tests spawn tools from `PATH` inside `EnvConfig::with_path_tools`. Outside cargo, set `VP_SELF_SETUP_NO_MODIFY_PATH=1` each time you set a temporary `VP_HOME`. `VP_SELF_SETUP_NO_MODIFY_PATH` stops shell profile writes, and `VP_HOME` selects the installation directory, so keep both set for the full [isolated installation](#isolated-cli-installation).
 
 To repair a machine:
 
 1. Run `unset VP_HOME` in the current shell.
-2. Find the blocks: `grep -n '# Vite+ bin' ~/.zshenv ~/.zshrc ~/.bashrc ~/.profile`.
+2. Find the blocks in the Zsh and Bash profiles:
+
+   ```sh
+   grep -s -n -A1 '# Vite+ bin' "${ZDOTDIR:-$HOME}/.zshenv" "${ZDOTDIR:-$HOME}/.zshrc" ~/.bash_profile ~/.bashrc ~/.profile
+   ```
+
 3. Delete each block whose `env` path is in a temporary directory. Keep the block of your real installation.
-4. Open `~/.config/fish/conf.d/vite-plus.fish` and `vite-plus.nu` in the Nushell vendor autoload directory. Point them at the `env.fish` and `env.nu` of your real installation.
+4. Fish and Nushell each have one snippet file. Open `${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/vite-plus.fish`, and `vite-plus.nu` in the directory that `nu -c '$nu.vendor-autoload-dirs | last'` prints. Point them at the `env.fish` and `env.nu` of your real installation.
+
+Setup reads `ZDOTDIR` and `XDG_CONFIG_HOME` only when they hold absolute paths.
 
 ## Validate the local build against a real project
 
