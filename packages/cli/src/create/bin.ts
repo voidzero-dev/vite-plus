@@ -605,8 +605,32 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       : `vite-plus-${selectedTemplateName.split(':')[1]}`;
 
   if (isDirectScaffoldTemplate && (!targetDir || targetDir === '.')) {
+    if (!targetDir) {
+      const defaultPackageName =
+        selectedTemplateName === BuiltinTemplate.monorepo
+          ? getRandomProjectName({ fallbackName: 'vite-plus-monorepo' })
+          : getRandomProjectName({
+              scope: workspaceInfoOptional.monorepoScope,
+              fallbackName: directScaffoldFallbackName,
+            });
+      // "." is offered only outside a monorepo, where it means the same as `--directory .`
+      const selected = await promptPackageNameAndTargetDir(
+        defaultPackageName,
+        options.interactive,
+        !isMonorepo,
+      );
+      if (selected.useCurrentDir) {
+        targetDir = '.';
+      } else {
+        packageName = selected.packageName;
+        targetDir =
+          selectedParentDir && selectedTemplateName !== BuiltinTemplate.monorepo
+            ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
+            : selected.targetDir;
+      }
+    }
     if (targetDir === '.') {
-      // Current directory: auto-derive package name from cwd, no prompt
+      // Current directory (`--directory .` or "." at the prompt): derive the package name from cwd
       packageName = deriveDefaultPackageName(
         cwd,
         workspaceInfoOptional.monorepoScope,
@@ -635,23 +659,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         targetDir = cwdRelativeToRoot;
       }
       promptLog.info(`Using package name: ${accent(packageName)}`);
-    } else if (selectedTemplateName === BuiltinTemplate.monorepo) {
-      const selected = await promptPackageNameAndTargetDir(
-        getRandomProjectName({ fallbackName: 'vite-plus-monorepo' }),
-        options.interactive,
-      );
-      packageName = selected.packageName;
-      targetDir = selected.targetDir;
-    } else {
-      const defaultPackageName = getRandomProjectName({
-        scope: workspaceInfoOptional.monorepoScope,
-        fallbackName: directScaffoldFallbackName,
-      });
-      const selected = await promptPackageNameAndTargetDir(defaultPackageName, options.interactive);
-      packageName = selected.packageName;
-      targetDir = selectedParentDir
-        ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
-        : selected.targetDir;
     }
   }
 

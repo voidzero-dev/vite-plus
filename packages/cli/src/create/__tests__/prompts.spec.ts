@@ -12,7 +12,10 @@ const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
     vi.fn<(options: { options: Array<{ label: string; value: string }> }) => Promise<string>>(),
   mockText:
     vi.fn<
-      (options: { validate?: (value: string | undefined) => string | undefined }) => Promise<string>
+      (options: {
+        message?: string;
+        validate?: (value: string | undefined) => string | undefined;
+      }) => Promise<string>
     >(),
 }));
 
@@ -33,8 +36,13 @@ vi.mock('../../utils/terminal.ts', () => ({
   accent: (value: string) => value,
 }));
 
-const { checkProjectDirExists, isTargetDirAvailable, promptTargetDir, suggestAvailableTargetDir } =
-  await import('../prompts.ts');
+const {
+  checkProjectDirExists,
+  isTargetDirAvailable,
+  promptPackageNameAndTargetDir,
+  promptTargetDir,
+  suggestAvailableTargetDir,
+} = await import('../prompts.ts');
 
 const tempDirs: Array<string> = [];
 
@@ -49,6 +57,78 @@ function makeTempDir() {
   tempDirs.push(dir);
   return dir;
 }
+
+describe('package name prompt', () => {
+  beforeEach(() => {
+    mockText.mockReset();
+  });
+
+  it('offers "." for the current directory when allowed', async () => {
+    let message: string | undefined;
+    let validate: ((value: string | undefined) => string | undefined) | undefined;
+    mockText.mockImplementation((options) => {
+      message = options.message;
+      validate = options.validate;
+      return Promise.resolve('.');
+    });
+
+    await expect(promptPackageNameAndTargetDir('random-name', true, true)).resolves.toEqual({
+      useCurrentDir: true,
+    });
+    expect(message).toContain('"."');
+    expect(validate?.('.')).toBeUndefined();
+  });
+
+  it('rejects "." with the plain message when the current directory is not allowed', async () => {
+    let message: string | undefined;
+    let validate: ((value: string | undefined) => string | undefined) | undefined;
+    mockText.mockImplementation((options) => {
+      message = options.message;
+      validate = options.validate;
+      return Promise.resolve('random-name');
+    });
+
+    await expect(promptPackageNameAndTargetDir('random-name', true, false)).resolves.toEqual({
+      useCurrentDir: false,
+      packageName: 'random-name',
+      targetDir: 'random-name',
+    });
+    expect(message).toBe('Package name:');
+    expect(validate?.('.')).toBeTypeOf('string');
+  });
+
+  it.each([true, false])(
+    'keeps the placeholder for an empty input and rejects invalid names (allowCurrentDir: %s)',
+    async (allowCurrentDir) => {
+      let validate: ((value: string | undefined) => string | undefined) | undefined;
+      mockText.mockImplementation((options) => {
+        validate = options.validate;
+        return Promise.resolve('random-name');
+      });
+
+      await expect(
+        promptPackageNameAndTargetDir('random-name', true, allowCurrentDir),
+      ).resolves.toEqual({
+        useCurrentDir: false,
+        packageName: 'random-name',
+        targetDir: 'random-name',
+      });
+      expect(validate?.('')).toBeUndefined();
+      expect(validate?.('..')).toBeTypeOf('string');
+      expect(validate?.('Invalid Name')).toBeTypeOf('string');
+    },
+  );
+
+  it('places a scoped package in a directory named after the package', async () => {
+    mockText.mockResolvedValue('@scope/my-app');
+
+    await expect(promptPackageNameAndTargetDir('random-name', true, true)).resolves.toEqual({
+      useCurrentDir: false,
+      packageName: '@scope/my-app',
+      targetDir: 'my-app',
+    });
+  });
+});
 
 describe('target directory helpers', () => {
   beforeEach(() => {
