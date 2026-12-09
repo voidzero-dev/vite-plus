@@ -38,7 +38,9 @@ Setup runs the release's pinned pnpm. In system-first mode, it uses the system N
 
 Open a new terminal after setup so the shims are available on `PATH`. Later invocations reuse the completed setup.
 
-Setup adds a `# Vite+ bin` block to your shell profiles. If a profile already has this block, setup updates the block instead of adding another one. If `VP_HOME`, `VP_BIN_DIR`, `VP_DATA_DIR`, or `VP_CACHE_DIR` is set, setup does not change your shell profiles and prints a note. Run `vp env doctor` with the same variables to see the command that loads that installation.
+Setup adds a `# Vite+ bin` block to your shell profiles. If a profile already has this block, setup updates the block instead of adding another one. If `VP_BIN_DIR`, `VP_DATA_DIR`, or `VP_CACHE_DIR` is set, setup does not change your shell profiles and prints a note. Run `vp env doctor` with the same variables to see the command that loads that installation.
+
+Homebrew `vp` ignores `VP_HOME`, which selects the single-root layout of the script installer. It keeps its data in the [default directories](/guide/global-cli#vp-home), or in `~/.vite-plus` after a switch from the script installer. `vp env doctor` reports a `VP_HOME` that is set.
 Use [`vp env on` and `vp env off`](/guide/env) to change which tools `vp` manages, even if dependency installation failed.
 
 ## Custom npm registry
@@ -83,6 +85,8 @@ Run the `brew tap` and `brew install` commands above. Then invoke Homebrew's exe
 ```bash
 "$(brew --prefix)/bin/vp" env setup --refresh
 ```
+
+If your script install uses a custom `VP_HOME`, Homebrew `vp` does not use that installation and does not move its data. Remove the `VP_HOME` export from your shell profile, then run the command above to set up the default directories.
 
 ### Switch from Homebrew Core
 

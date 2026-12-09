@@ -52,8 +52,9 @@ if (kind === 'xdg') {
   const legacy = path.join(env.HOME, '.vite-plus');
   fs.mkdirSync(legacy, { recursive: true });
   fs.symlinkSync('activation-test', path.join(legacy, 'current'));
-} else {
-  env.VP_HOME = path.join(root, kind === 'external' ? 'home' : 'home ' + special);
+} else if (kind !== 'external') {
+  // Homebrew vp (the external kind) ignores VP_HOME and uses the split layout under HOME.
+  env.VP_HOME = path.join(root, 'home ' + special);
 }
 /** @returns {import('node:child_process').SpawnSyncReturns<string>} */
 function captureVp(args, extra = {}) {

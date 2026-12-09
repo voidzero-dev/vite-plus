@@ -130,15 +130,18 @@ class Vp < Formula
   end
 
   test do
-    ENV["VP_HOME"] = testpath/"vp-home"
+    # vp ignores VP_HOME and keeps its data in the default directories under HOME.
+    ENV["HOME"] = testpath
+    %w[XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME].each { |name| ENV.delete(name) }
     ENV["VP_NODE_MANAGER"] = "yes"
     ENV["VP_PM_MANAGER"] = "yes"
     ENV["VP_SELF_SETUP_NO_MODIFY_PATH"] = "1"
-    ENV.prepend_path "PATH", testpath/"vp-home/bin"
-    ENV.append_path "PATH", testpath/"vp-home/fallback-bin"
+    data = testpath/".local/share/vite-plus"
+    ENV.prepend_path "PATH", data/"bin"
+    ENV.append_path "PATH", data/"fallback-bin"
     assert_match version.to_s, shell_output("#{bin}/vp --version")
     assert_match "Homebrew", shell_output("#{bin}/vp env doctor node")
-    assert_path_exists testpath/"vp-home/cli-packages/#{version}"
-    refute_path_exists testpath/"vp-home/current"
+    assert_path_exists data/"cli-packages/#{version}"
+    refute_path_exists data/"current"
   end
 end

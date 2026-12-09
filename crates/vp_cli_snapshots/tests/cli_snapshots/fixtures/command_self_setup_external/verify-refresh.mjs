@@ -25,14 +25,18 @@ function createBundle(source, prefix, label) {
   return bin;
 }
 
-function createEnvironment(directory) {
+// Homebrew vp ignores VP_HOME and uses the split layout under HOME. Other
+// external binaries keep the single-root layout that VP_HOME selects.
+function createEnvironment(directory, { homebrew = false } = {}) {
   const home = path.join(directory, 'home');
   const vpHome = path.join(home, '.vite-plus');
+  const data = homebrew ? path.join(home, '.local/share/vite-plus') : vpHome;
+  const config = homebrew ? path.join(home, '.config/vite-plus') : vpHome;
   const system = path.join(directory, 'system/bin');
-  const runtime = path.join(vpHome, 'js_runtime/node', process.versions.node, 'bin');
+  const runtime = path.join(data, 'js_runtime/node', process.versions.node, 'bin');
   fs.mkdirSync(system, { recursive: true });
   fs.mkdirSync(runtime, { recursive: true });
-  fs.writeFileSync(path.join(vpHome, '.vp-owned'), 'vite-plus-owned-directory\n');
+  fs.writeFileSync(path.join(data, '.vp-owned'), 'vite-plus-owned-directory\n');
   fs.symlinkSync(process.execPath, path.join(system, 'node'));
   fs.symlinkSync(process.execPath, path.join(runtime, 'node'));
   fs.writeFileSync(path.join(directory, '.node-version'), process.versions.node);
@@ -43,15 +47,17 @@ function createEnvironment(directory) {
   return {
     ...env,
     HOME: home,
-    VP_HOME: vpHome,
+    ...(homebrew ? {} : { VP_HOME: vpHome }),
+    TEST_VP_DATA: data,
+    TEST_VP_CONFIG: config,
     VP_SELF_SETUP_NO_MODIFY_PATH: '1',
     NPM_CONFIG_REGISTRY: 'http://127.0.0.1:9',
     PATH: [
-      path.join(vpHome, 'bin'),
+      path.join(data, 'bin'),
       path.join(directory, 'brew/bin'),
       system,
       env.PATH,
-      path.join(vpHome, 'fallback-bin'),
+      path.join(data, 'fallback-bin'),
     ].join(path.delimiter),
   };
 }
@@ -67,7 +73,7 @@ function run(binary, args, cwd, env, expectedStatus = 0) {
 }
 
 function readSettings(env) {
-  return JSON.parse(fs.readFileSync(path.join(env.VP_HOME, 'config.json'), 'utf8'));
+  return JSON.parse(fs.readFileSync(path.join(env.TEST_VP_CONFIG, 'config.json'), 'utf8'));
 }
 
 function verifyHomebrewSources(source) {
@@ -88,7 +94,7 @@ function verifyHomebrewSources(source) {
         source: { tap, path: `/tap/Formula/${name}.rb` },
       }),
     );
-    const env = createEnvironment(directory);
+    const env = createEnvironment(directory, { homebrew: true });
     run(binary, ['--help'], directory, { ...env, VP_NODE_MANAGER: 'no', VP_PM_MANAGER: 'no' });
     const invoke = (args, expectedStatus = 0) => {
       const result = spawnSync(binary, args, { cwd: directory, env, encoding: 'utf8' });
@@ -121,7 +127,7 @@ function verifyHomebrewSources(source) {
     const notice = `The ${sourceLabel} package remains installed. Run \`brew uninstall ${formula}\` to remove it.`;
     assert.ok(removed.includes(notice), removed);
     assert.ok(fs.existsSync(binary));
-    assert.ok(!fs.existsSync(env.VP_HOME));
+    assert.ok(!fs.existsSync(env.TEST_VP_DATA) && !fs.existsSync(env.TEST_VP_CONFIG));
     console.log(notice);
   }
 }
@@ -132,10 +138,10 @@ function verifyDoctor(source) {
   const binary = createBundle(source, prefix, 'bundled CLI');
   const receipt = path.join(prefix, 'INSTALL_RECEIPT.json');
   fs.writeFileSync(receipt, '{"homebrew_version":"7.0.2"}');
-  const env = createEnvironment(directory);
+  const env = createEnvironment(directory, { homebrew: true });
   const publicBin = path.join(directory, 'brew/bin');
-  const shimBin = path.join(env.VP_HOME, 'bin');
-  const fallbackBin = path.join(env.VP_HOME, 'fallback-bin');
+  const shimBin = path.join(env.TEST_VP_DATA, 'bin');
+  const fallbackBin = path.join(env.TEST_VP_DATA, 'fallback-bin');
   const systemBin = path.join(directory, 'system/bin');
   fs.mkdirSync(publicBin, { recursive: true });
   fs.symlinkSync(binary, path.join(publicBin, 'vp'));
@@ -263,12 +269,11 @@ function verifyHomebrewCollision(source) {
       const link = '../Cellar/vite-plus/old/bin/vp';
       fs.mkdirSync(publicBin, { recursive: true });
       fs.symlinkSync(link, publicBinary);
-      const env = { ...createEnvironment(directory), ...mixed };
+      const env = { ...createEnvironment(directory, { homebrew: true }), ...mixed };
       const data = path.join(directory, 'data');
       fs.mkdirSync(data);
       const splitEnv = {
         ...env,
-        VP_HOME: undefined,
         VP_BIN_DIR: path.join(directory, 'user-bin'),
         VP_DATA_DIR: data,
         VP_CACHE_DIR: path.join(directory, 'cache'),
@@ -311,14 +316,14 @@ function verifyHomebrewMigration(source) {
     const publicBinary = path.join(directory, 'brew/bin/vp');
     fs.mkdirSync(path.dirname(publicBinary), { recursive: true });
     fs.symlinkSync(previous, publicBinary);
-    const env = { ...createEnvironment(directory), ...mixed };
+    const env = { ...createEnvironment(directory, { homebrew: true }), ...mixed };
     run(publicBinary, ['--help'], directory, env);
     fs.unlinkSync(publicBinary);
     fs.symlinkSync(replacement, publicBinary);
     if (refresh) run(publicBinary, ['--help'], directory, env);
 
-    const bin = path.join(env.VP_HOME, 'bin');
-    const configs = path.join(env.VP_HOME, 'bins');
+    const bin = path.join(env.TEST_VP_DATA, 'bin');
+    const configs = path.join(env.TEST_VP_DATA, 'bins');
     fs.mkdirSync(configs);
     const links = {
       absolute: previous,

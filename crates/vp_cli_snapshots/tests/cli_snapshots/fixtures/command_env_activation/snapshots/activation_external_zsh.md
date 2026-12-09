@@ -9,23 +9,23 @@ Setup:
   Preparing vite-plus environment.
 
 Created Shims:
-  <workspace>/activation/home/bin/node
-  <workspace>/activation/home/fallback-bin/npm
-  <workspace>/activation/home/fallback-bin/npx
-  <workspace>/activation/home/fallback-bin/pnpm
-  <workspace>/activation/home/fallback-bin/pnpx
-  <workspace>/activation/home/fallback-bin/pn
-  <workspace>/activation/home/fallback-bin/pnx
-  <workspace>/activation/home/fallback-bin/yarn
-  <workspace>/activation/home/fallback-bin/yarnpkg
-  <workspace>/activation/home/fallback-bin/bun
-  <workspace>/activation/home/fallback-bin/bunx
-  <workspace>/activation/home/bin/vpx
-  <workspace>/activation/home/bin/vpr
+  <workspace>/activation/user/.local/share/vite-plus/bin/node
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/npm
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/npx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnpm
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnpx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pn
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/yarn
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/yarnpkg
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/bun
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/bunx
+  <workspace>/activation/user/.local/share/vite-plus/bin/vpx
+  <workspace>/activation/user/.local/share/vite-plus/bin/vpr
 
 Next Steps:
   Activate Vite+ in this terminal:
-  . "<workspace>/activation/home/env"
+  . "<workspace>/activation/user/.config/vite-plus/env"
 
   Add the command to your .zshrc file to activate future Zsh terminals.
 
@@ -45,25 +45,25 @@ Setup:
   Preparing vite-plus environment.
 
 Skipped Shims:
-  <workspace>/activation/home/bin/node
-  <workspace>/activation/home/fallback-bin/npm
-  <workspace>/activation/home/fallback-bin/npx
-  <workspace>/activation/home/fallback-bin/pnpm
-  <workspace>/activation/home/fallback-bin/pnpx
-  <workspace>/activation/home/fallback-bin/pn
-  <workspace>/activation/home/fallback-bin/pnx
-  <workspace>/activation/home/fallback-bin/yarn
-  <workspace>/activation/home/fallback-bin/yarnpkg
-  <workspace>/activation/home/fallback-bin/bun
-  <workspace>/activation/home/fallback-bin/bunx
-  <workspace>/activation/home/bin/vpx
-  <workspace>/activation/home/bin/vpr
+  <workspace>/activation/user/.local/share/vite-plus/bin/node
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/npm
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/npx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnpm
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnpx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pn
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/pnx
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/yarn
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/yarnpkg
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/bun
+  <workspace>/activation/user/.local/share/vite-plus/fallback-bin/bunx
+  <workspace>/activation/user/.local/share/vite-plus/bin/vpx
+  <workspace>/activation/user/.local/share/vite-plus/bin/vpr
 
   Use --refresh to update existing shims.
 
 Next Steps:
   Activate Vite+ in this terminal:
-  . "<workspace>/activation/home/env"
+  . "<workspace>/activation/user/.config/vite-plus/env"
 
   Or open a new terminal to load your configured shell profile.
 
@@ -73,9 +73,9 @@ $ command -v node
 <workspace>/activation/system/node
 $ node --version
 system-node
-$ . "<workspace>/activation/home/env"
+$ . "<workspace>/activation/user/.config/vite-plus/env"
 $ command -v node
-<workspace>/activation/home/bin/node
+<workspace>/activation/user/.local/share/vite-plus/bin/node
 $ node --version
 <version>
 $ vp env list node

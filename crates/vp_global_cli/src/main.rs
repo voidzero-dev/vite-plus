@@ -386,6 +386,11 @@ fn main() -> ExitCode {
         }
     }
 
+    // Resolve Vite+ directories without VP_HOME when Homebrew owns this binary.
+    //
+    // SAFETY: as above, this runs before the async runtime creates threads.
+    unsafe { homebrew::drop_vp_home() };
+
     tokio::runtime::Runtime::new().expect("failed to build tokio runtime").block_on(run())
 }
 

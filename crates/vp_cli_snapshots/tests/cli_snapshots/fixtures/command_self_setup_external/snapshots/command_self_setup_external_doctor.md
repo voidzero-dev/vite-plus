@@ -6,8 +6,8 @@
 Homebrew with shims on PATH
     CLI source        Homebrew
     CLI binary        <workspace>/doctor/cellar/vite-plus/0.3.2/bin/vp
-  ✓ vp                ~/.vite-plus/bin/vp
-  ✓ Shim dir          ~/.vite-plus/bin
+  ✓ vp                ~/.local/share/vite-plus/bin/vp
+  ✓ Shim dir          ~/.local/share/vite-plus/bin
 Homebrew without shims on PATH
     CLI source        Homebrew
     CLI binary        <workspace>/doctor/cellar/vite-plus/0.3.2/bin/vp
@@ -17,8 +17,8 @@ Missing vp in the shim directory
     CLI source        Homebrew
     CLI binary        <workspace>/doctor/cellar/vite-plus/0.3.2/bin/vp
   ✗ vp                not in PATH
-  ✓ Shim dir          ~/.vite-plus/bin
+  ✓ Shim dir          ~/.local/share/vite-plus/bin
 External package without a Homebrew receipt
-  ✓ vp                ~/.vite-plus/bin/vp
-  ✓ Shim dir          ~/.vite-plus/bin
+  ✓ vp                ~/.local/share/vite-plus/bin/vp
+  ✓ Shim dir          ~/.local/share/vite-plus/bin
 ```

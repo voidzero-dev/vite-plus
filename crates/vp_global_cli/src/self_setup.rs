@@ -511,8 +511,9 @@ fn node_management_override() -> Option<config::ShimMode> {
 /// requested also skips the change when `VP_HOME` or a `VP_*_DIR` variable
 /// selects the directories. That override belongs to the process that set it,
 /// such as a test or a one-off command. Persisting it would send every new
-/// shell to that root, and a package-managed binary (Homebrew) runs this setup
-/// once for each new root.
+/// shell to that root, and an externally owned binary runs this setup once for
+/// each new root. Homebrew `vp` never sees `VP_HOME` here, because `main`
+/// removes it.
 fn may_modify_shell() -> bool {
     if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() == Ok("1") {
         return false;

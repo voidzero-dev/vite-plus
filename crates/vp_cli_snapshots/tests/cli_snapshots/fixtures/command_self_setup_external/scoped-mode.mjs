@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Homebrew vp uses the split layout under each scope's HOME.
 function verify(home, node, managers) {
-  const vp = path.join(home, 'vp');
-  const config = JSON.parse(fs.readFileSync(path.join(vp, 'config.json'), 'utf8'));
+  const vp = path.join(home, '.local/share/vite-plus');
+  const configFile = path.join(home, '.config/vite-plus/config.json');
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   // Managed Node.js is the default and may be omitted from the saved config.
   assert.equal(config.nodeShimMode ?? 'managed', node);
   assert.deepEqual(config.packageManagerShimModes, managers);

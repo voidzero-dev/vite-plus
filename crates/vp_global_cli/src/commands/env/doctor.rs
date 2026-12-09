@@ -111,6 +111,10 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         print_check(" ", "CLI source", homebrew.source_label());
         print_check(" ", "CLI formula", &homebrew.formula);
         print_check(" ", "CLI binary", &abbreviate_home(&homebrew.binary.to_string()));
+        if let Some(home) = crate::homebrew::ignored_vp_home() {
+            print_warning("VP_HOME", &format!("{} (ignored)", home.to_string_lossy()));
+            print_hint("Homebrew vp uses the default Vite+ directories. Unset VP_HOME.");
+        }
         if let Some(package) = crate::homebrew::user_package_dir()? {
             let display = abbreviate_home(&package.to_string());
             let problem =

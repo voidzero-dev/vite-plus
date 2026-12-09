@@ -1,6 +1,6 @@
 # command_self_setup_external_homebrew_env_forbidden
 
-## `vpt mkdir -p brew-prefix/bin home empty`
+## `vpt mkdir -p brew-prefix/bin user/.config/vite-plus empty`
 
 
 ## `vpt cp $VP_HOME/bin/vp brew-prefix/bin/vp`
@@ -11,10 +11,10 @@
 A Homebrew formula without bundled dependencies installs them into the user package directory
 
 
-## `vpt write-file home/config.json '{"nodeShimMode":"managed","packageManagerShimModes":{"bun":"managed","npm":"managed","pnpm":"managed","yarn":"managed"}}'`
+## `vpt write-file user/.config/vite-plus/config.json '{"nodeShimMode":"managed","packageManagerShimModes":{"bun":"managed","npm":"managed","pnpm":"managed","yarn":"managed"}}'`
 
 
-## `VP_HOME=${workspace}/home VP_ENV_FORBIDDEN=1 PATH=${workspace}/empty ./brew-prefix/bin/vp --help`
+## `HOME=${workspace}/user VP_ENV_FORBIDDEN=1 PATH=${workspace}/empty ./brew-prefix/bin/vp --help`
 
 Without a system node and pnpm, setup fails before it saves preferences or creates the package directory
 
@@ -24,14 +24,14 @@ Without a system node and pnpm, setup fails before it saves preferences or creat
 error: Setup error: VP_ENV_FORBIDDEN=1: Vite+ installs its dependencies with the system 'node', but no 'node' is on PATH; install it with your system package manager
 ```
 
-## `vpt print-file home/config.json`
+## `vpt print-file user/.config/vite-plus/config.json`
 
 ```
 {"nodeShimMode":"managed","packageManagerShimModes":{"bun":"managed","npm":"managed","pnpm":"managed","yarn":"managed"}}
 ```
 
-## `vpt stat-file home/cli-packages --assert missing`
+## `vpt stat-file user/.local/share/vite-plus/cli-packages --assert missing`
 
 ```
-home/cli-packages: missing
+user/.local/share/vite-plus/cli-packages: missing
 ```

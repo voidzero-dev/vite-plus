@@ -1,7 +1,12 @@
 //! Identify Homebrew ownership without requiring `brew` on PATH or a fixed prefix.
 
-use std::{path::Path, sync::OnceLock};
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    sync::OnceLock,
+};
 
+use vp_shared::env_vars;
 use vt_path::AbsolutePathBuf;
 
 pub(crate) struct Installation {
@@ -36,6 +41,39 @@ pub(crate) fn current() -> Option<&'static Installation> {
 
 pub(crate) fn owns_current_exe() -> bool {
     current().is_some()
+}
+
+/// The nonempty `VP_HOME` value that [`drop_vp_home`] removed.
+static IGNORED_VP_HOME: OnceLock<OsString> = OnceLock::new();
+
+/// Remove `VP_HOME` from the environment of a Homebrew `vp`.
+///
+/// `VP_HOME` selects the single-root layout of the script installer. A
+/// Homebrew installation uses the default directories, so a `VP_HOME` that a
+/// test or an old script install exports must not start another installation.
+/// The removal also keeps the variable from child processes, such as the
+/// JavaScript CLI, which resolve directories with the same rules.
+///
+/// # Safety
+///
+/// Call this function only while the process has one thread.
+pub(crate) unsafe fn drop_vp_home() {
+    if !owns_current_exe() {
+        return;
+    }
+    let Some(value) = std::env::var_os(env_vars::VP_HOME) else {
+        return;
+    };
+    // SAFETY: the caller guarantees that no other thread reads the environment.
+    unsafe { std::env::remove_var(env_vars::VP_HOME) };
+    if !value.is_empty() {
+        let _ = IGNORED_VP_HOME.set(value);
+    }
+}
+
+/// The `VP_HOME` value that this Homebrew `vp` ignores, if any.
+pub(crate) fn ignored_vp_home() -> Option<&'static OsStr> {
+    IGNORED_VP_HOME.get().map(OsString::as_os_str)
 }
 
 fn installation(binary: &Path) -> Option<Installation> {

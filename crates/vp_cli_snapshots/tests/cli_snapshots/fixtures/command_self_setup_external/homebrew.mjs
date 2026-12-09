@@ -238,13 +238,20 @@ function environment(
   // a seed. Authenticated scenarios seed so setup reuses pnpm instead of failing
   // the integrity pin on a fake download.
   seedPnpm = auth,
+  // Homebrew vp ignores VP_HOME. Without a script install, it uses the split
+  // layout under HOME. After a script install, it keeps the single root in
+  // ~/.vite-plus, which it detects by the `current` entry there.
+  layout = 'split',
 ) {
   const home = path.join(root, name);
-  const vpHome = path.join(home, '.vite-plus');
+  const legacy = path.join(home, '.vite-plus');
+  const data = layout === 'legacy' ? legacy : path.join(home, '.local/share/vite-plus');
+  const config = layout === 'legacy' ? legacy : path.join(home, '.config/vite-plus');
   fs.mkdirSync(home, { recursive: true });
+  if (layout === 'legacy') fs.mkdirSync(path.join(legacy, 'current'), { recursive: true });
   if (seedRuntime) {
     for (const version of seedInstallRuntime ? [runtimeNode, installNode] : [runtimeNode]) {
-      const nodeRoot = path.join(vpHome, 'js_runtime/node', version);
+      const nodeRoot = path.join(data, 'js_runtime/node', version);
       fs.mkdirSync(path.join(nodeRoot, 'bin'), { recursive: true });
       fs.mkdirSync(path.join(nodeRoot, 'lib/node_modules'), { recursive: true });
       fs.writeFileSync(path.join(nodeRoot, 'bin/node'), nodeScript(version), { mode: 0o755 });
@@ -257,9 +264,9 @@ function environment(
       }
     }
     // Existing installations already have their tool and dependency-install runtimes.
-    fs.writeFileSync(path.join(vpHome, '.vp-owned'), 'vite-plus-owned-directory\n');
+    fs.writeFileSync(path.join(data, '.vp-owned'), 'vite-plus-owned-directory\n');
   }
-  if (seedPnpm) seedStubPnpm(vpHome);
+  if (seedPnpm) seedStubPnpm(data);
   fs.writeFileSync(
     path.join(home, '.npmrc'),
     `registry=${url}/registry/\n${auth ? `//127.0.0.1:${server.address().port}/registry/:_authToken=\${NPM_TOKEN}\n` : ''}`,
@@ -267,7 +274,8 @@ function environment(
   return {
     ...originalEnv,
     HOME: home,
-    VP_HOME: vpHome,
+    TEST_VP_DATA: data,
+    TEST_VP_CONFIG: config,
     VP_SELF_SETUP_NO_MODIFY_PATH: '1',
     VP_NODE_DIST_MIRROR: url,
     VP_NODE_MANAGER: 'yes',
@@ -281,12 +289,12 @@ function environment(
     npm_config_fetch_retries: '0',
     npm_config_cache: path.join(home, 'npm-cache'),
     PATH: [
-      path.join(vpHome, 'bin'),
+      path.join(data, 'bin'),
       path.join(root, 'brew/bin'),
       path.dirname(node),
       '/usr/bin',
       '/bin',
-      path.join(vpHome, 'fallback-bin'),
+      path.join(data, 'fallback-bin'),
     ].join(path.delimiter),
   };
 }
@@ -316,12 +324,12 @@ function bashModeEnvironment(name) {
 }
 
 function readConfig(env) {
-  return JSON.parse(fs.readFileSync(path.join(env.VP_HOME, 'config.json'), 'utf8'));
+  return JSON.parse(fs.readFileSync(path.join(env.TEST_VP_CONFIG, 'config.json'), 'utf8'));
 }
 
 // Completion scripts can run before the shell adds Homebrew to PATH.
 async function checkShellStartup(env) {
-  const vp = path.join(env.VP_HOME, 'bin/vp');
+  const vp = path.join(env.TEST_VP_DATA, 'bin/vp');
   assert.equal(fs.readlinkSync(vp), publicVp);
   const startup = { ...env, PATH: '/usr/bin:/bin' };
   async function check(shell, args) {
@@ -331,7 +339,7 @@ async function checkShellStartup(env) {
     assert.match(result.stdout, /vp v\d+\./);
   }
 
-  await check('/bin/bash', ['-c', '. "$VP_HOME/env"; type -P vp; vp --version']);
+  await check('/bin/bash', ['-c', '. "$TEST_VP_CONFIG/env"; type -P vp; vp --version']);
   const fish = process.env.PATH.split(path.delimiter)
     .filter(path.isAbsolute)
     .map((dir) => path.join(dir, 'fish'))
@@ -340,13 +348,13 @@ async function checkShellStartup(env) {
     await check(fish, [
       '--no-config',
       '-c',
-      'source "$VP_HOME/env.fish"; command -s vp; vp --version',
+      'source "$TEST_VP_CONFIG/env.fish"; command -s vp; vp --version',
     ]);
   }
 }
 
 function userPackage(env) {
-  const versions = path.join(env.VP_HOME, 'cli-packages');
+  const versions = path.join(env.TEST_VP_DATA, 'cli-packages');
   const version = fs.readdirSync(versions)[0];
   return path.join(versions, version, fs.readdirSync(path.join(versions, version))[0]);
 }
@@ -366,23 +374,22 @@ try {
     bashModeEnvironment('scoped-mode');
   delete scoped.VP_PM_MANAGER;
   fs.symlinkSync(path.join(npmRoot, 'bin/npm-cli.js'), path.join(tools, 'npm'));
-  // Setup under a scoped VP_HOME leaves shell profiles alone and still applies the change.
+  // A read-only profile may prevent automatic activation, but must not block the change.
   fs.writeFileSync(readOnlyProfile, '# managed externally\n', { mode: 0o444 });
   const changed = await run(publicVp, ['env', 'on', 'pnpm'], scoped);
-  assert.match(changed.stderr, /Skipped shell profile changes/);
-  assert.equal(fs.readFileSync(readOnlyProfile, 'utf8'), '# managed externally\n');
-  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'env')));
-  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'fallback-bin/npm')));
-  assert.ok(!fs.existsSync(path.join(scoped.VP_HOME, 'bin/npm')));
-  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'bin/pnpm')));
+  if (process.getuid() !== 0) assert.match(changed.stderr, /Could not configure shell profiles/);
+  assert.ok(fs.existsSync(path.join(scoped.TEST_VP_CONFIG, 'env')));
+  assert.ok(fs.existsSync(path.join(scoped.TEST_VP_DATA, 'fallback-bin/npm')));
+  assert.ok(!fs.existsSync(path.join(scoped.TEST_VP_DATA, 'bin/npm')));
+  assert.ok(fs.existsSync(path.join(scoped.TEST_VP_DATA, 'bin/pnpm')));
 
   for (const shared of [false, true]) {
     const name = shared ? 'shared-mode' : 'fresh-mode';
     const { env: fresh, systemBin, profile } = bashModeEnvironment(name);
     fs.symlinkSync(node, path.join(systemBin, 'node'));
     fs.writeFileSync(profile, '# existing profile\n');
-    fs.mkdirSync(fresh.VP_HOME);
-    const keep = path.join(fresh.VP_HOME, 'keep');
+    fs.mkdirSync(fresh.TEST_VP_DATA, { recursive: true });
+    const keep = path.join(fresh.TEST_VP_DATA, 'keep');
     if (shared) fs.writeFileSync(keep, 'unmanaged');
     const before = [registryRequests, indexRequests, installs];
     await run(publicVp, ['env', 'on', 'pnpm'], fresh);
@@ -394,22 +401,21 @@ try {
       yarn: 'system_first',
       bun: 'system_first',
     });
-    assert.equal(fs.existsSync(path.join(fresh.VP_HOME, '.vp-owned')), !shared);
-    assert.ok(fs.existsSync(path.join(fresh.VP_HOME, 'env')));
-    // The scoped VP_HOME stays out of the user's profile; its env file activates it.
-    assert.equal(fs.readFileSync(profile, 'utf8'), '# existing profile\n');
+    assert.equal(fs.existsSync(path.join(fresh.TEST_VP_DATA, '.vp-owned')), !shared);
+    assert.ok(fs.existsSync(path.join(fresh.TEST_VP_CONFIG, 'env')));
+    assert.ok(fs.readFileSync(profile, 'utf8').includes(path.join(fresh.TEST_VP_CONFIG, 'env')));
     const shell = await run(
       'bash',
-      ['-c', '. "$VP_HOME/env"; command -v pnpm; command -v node'],
+      ['-c', '. "$HOME/.bashrc"; command -v pnpm; command -v node'],
       fresh,
     );
     assert.deepEqual(shell.stdout.trim().split('\n'), [
-      path.join(fresh.VP_HOME, 'bin/pnpm'),
+      path.join(fresh.TEST_VP_DATA, 'bin/pnpm'),
       path.join(systemBin, 'node'),
     ]);
     await run(publicVp, ['implode', '--yes'], fresh);
     if (shared) assert.equal(fs.readFileSync(keep, 'utf8'), 'unmanaged');
-    else assert.ok(!fs.existsSync(fresh.VP_HOME));
+    else assert.ok(!fs.existsSync(fresh.TEST_VP_DATA) && !fs.existsSync(fresh.TEST_VP_CONFIG));
     assert.deepEqual([registryRequests, indexRequests, installs], before);
   }
   const env = environment('user');
@@ -417,7 +423,7 @@ try {
   rejectInstall = true;
   await run(publicVp, ['--help'], env, root, 1);
   assert.equal(indexRequests, 0, 'dependency setup must use the release pin without resolving LTS');
-  const settingsFile = path.join(env.VP_HOME, 'config.json');
+  const settingsFile = path.join(env.TEST_VP_CONFIG, 'config.json');
   const preferences = fs.readFileSync(settingsFile, 'utf8');
   assert.ok(!fs.existsSync(path.join(userPackage(env), 'node_modules/.vp-install-complete')));
   const failureLog = fs.readFileSync(path.join(userPackage(env), '../upgrade.log'), 'utf8');
@@ -442,14 +448,14 @@ try {
     createHash('sha256').update(lockfile).digest('hex'),
   );
   console.log('First use copies the release lockfile and records a successful frozen install.');
-  assert.ok(!fs.existsSync(path.join(env.VP_HOME, 'current')));
-  assert.equal(fs.readlinkSync(path.join(env.VP_HOME, 'bin/vp')), publicVp);
-  assert.equal(fs.readlinkSync(path.join(env.VP_HOME, 'fallback-bin/npm')), publicVp);
+  assert.ok(!fs.existsSync(path.join(env.TEST_VP_DATA, 'current')));
+  assert.equal(fs.readlinkSync(path.join(env.TEST_VP_DATA, 'bin/vp')), publicVp);
+  assert.equal(fs.readlinkSync(path.join(env.TEST_VP_DATA, 'fallback-bin/npm')), publicVp);
   console.log(
     'Authenticated first use retries once, preserves preferences, and serializes concurrent setup.',
   );
 
-  const cli = await run(path.join(env.VP_HOME, 'bin/vp'), ['sync-versions', '--json'], env);
+  const cli = await run(path.join(env.TEST_VP_DATA, 'bin/vp'), ['sync-versions', '--json'], env);
   assert.equal(cli.stdout.trim(), 'homebrew user CLI');
   const savedBinary = fs.readFileSync(env.TEST_CLI_BINARY, 'utf8');
   assert.equal(savedBinary, publicVp);
@@ -459,18 +465,18 @@ try {
   unlock(old);
   fs.rmSync(old, { recursive: true });
   await run(savedBinary, ['--help'], env);
-  await run(path.join(env.VP_HOME, 'bin/vp'), ['--help'], env);
+  await run(path.join(env.TEST_VP_DATA, 'bin/vp'), ['--help'], env);
   const runtime = await run(
-    path.join(env.VP_HOME, 'bin/node'),
+    path.join(env.TEST_VP_DATA, 'bin/node'),
     ['-p', 'process.env.TEST_NODE_VERSION'],
     env,
   );
   assert.equal(runtime.stdout.trim(), runtimeNode, 'normal Node selection must still resolve LTS');
   for (const shim of ['pn', 'pnx']) {
-    const output = await run(path.join(env.VP_HOME, 'bin', shim), ['--version'], env);
+    const output = await run(path.join(env.TEST_VP_DATA, 'bin', shim), ['--version'], env);
     assert.equal(output.stdout.trim(), 'pinned pnpm tool');
   }
-  await run(path.join(env.VP_HOME, 'fallback-bin/npm'), ['--version'], env);
+  await run(path.join(env.TEST_VP_DATA, 'fallback-bin/npm'), ['--version'], env);
   assert.equal(fs.readFileSync(settingsFile, 'utf8'), preferences);
   assert.equal(installs, 2);
   console.log('CLI, Node, npm, pn, and pnx shims survive Cellar replacement and removal.');
@@ -550,13 +556,13 @@ try {
   assert.ok(doctor.stdout.includes('CLI dependencies'));
   assert.ok(!doctor.stdout.includes('(incomplete)'));
   console.log('Doctor reports missing or corrupt dependency receipts without registry access.');
-  const secondUser = environment('second-user');
+  const secondUser = environment('second-user', true, true, true, true, 'legacy');
   // Model migration from a script install with a managed global package.
-  const previous = path.join(secondUser.VP_HOME, 'current/bin/vp');
+  const previous = path.join(secondUser.TEST_VP_DATA, 'current/bin/vp');
   fs.mkdirSync(path.dirname(previous), { recursive: true });
   fs.copyFileSync(source, previous);
-  fs.mkdirSync(path.join(secondUser.VP_HOME, 'bins'));
-  const metadata = path.join(secondUser.VP_HOME, 'bins/global-tool.json');
+  fs.mkdirSync(path.join(secondUser.TEST_VP_DATA, 'bins'));
+  const metadata = path.join(secondUser.TEST_VP_DATA, 'bins/global-tool.json');
   fs.writeFileSync(
     metadata,
     JSON.stringify({
@@ -567,8 +573,8 @@ try {
       source: 'vp',
     }),
   );
-  fs.mkdirSync(path.join(secondUser.VP_HOME, 'bin'));
-  const globalShim = path.join(secondUser.VP_HOME, 'bin/global-tool');
+  fs.mkdirSync(path.join(secondUser.TEST_VP_DATA, 'bin'));
+  const globalShim = path.join(secondUser.TEST_VP_DATA, 'bin/global-tool');
   fs.symlinkSync(previous, globalShim);
   await run(publicVp, ['--help'], secondUser);
   assert.equal(installs, 8);
@@ -577,7 +583,7 @@ try {
   assert.ok(fs.existsSync(metadata) && fs.existsSync(previous));
   const removed = await run(publicVp, ['implode', '--yes'], env);
   assert.ok((removed.stdout + removed.stderr).includes('brew uninstall voidzero-dev/vite-plus/vp'));
-  assert.ok(!fs.existsSync(env.VP_HOME));
+  assert.ok(!fs.existsSync(env.TEST_VP_DATA) && !fs.existsSync(env.TEST_VP_CONFIG));
   assert.equal(fs.readFileSync(path.join(env.HOME, '.npmrc'), 'utf8'), userNpmrc);
   assert.ok(fs.existsSync(publicVp));
   assert.ok(fs.existsSync(userPackage(secondUser)));
@@ -589,18 +595,18 @@ try {
   await run(publicVp, ['--help'], cached);
   const cachedReceipt = path.join(userPackage(cached), 'node_modules/.vp-install-complete');
   const packageRoot = path.join(
-    cached.VP_HOME,
+    cached.TEST_VP_DATA,
     'packages/cached-tool/lib/node_modules/cached-tool',
   );
   fs.mkdirSync(packageRoot, { recursive: true });
-  fs.mkdirSync(path.join(cached.VP_HOME, 'bins'), { recursive: true });
+  fs.mkdirSync(path.join(cached.TEST_VP_DATA, 'bins'), { recursive: true });
   fs.writeFileSync(
     path.join(packageRoot, 'package.json'),
     JSON.stringify({ name: 'cached-tool', version: '1.0.0', bin: { 'cached-tool': 'cli.js' } }),
   );
   fs.writeFileSync(path.join(packageRoot, 'cli.js'), "console.log('cached global tool');");
   fs.writeFileSync(
-    path.join(cached.VP_HOME, 'packages/cached-tool.json'),
+    path.join(cached.TEST_VP_DATA, 'packages/cached-tool.json'),
     JSON.stringify({
       name: 'cached-tool',
       version: '1.0.0',
@@ -612,7 +618,7 @@ try {
     }),
   );
   fs.writeFileSync(
-    path.join(cached.VP_HOME, 'bins/cached-tool.json'),
+    path.join(cached.TEST_VP_DATA, 'bins/cached-tool.json'),
     JSON.stringify({
       name: 'cached-tool',
       package: 'cached-tool',
@@ -621,7 +627,7 @@ try {
       source: 'vp',
     }),
   );
-  fs.symlinkSync(publicVp, path.join(cached.VP_HOME, 'bin/cached-tool'));
+  fs.symlinkSync(publicVp, path.join(cached.TEST_VP_DATA, 'bin/cached-tool'));
   const cachedNode = await run(node, ['--version'], cached);
   const checkCachedTools = async () => {
     const before = { installs, registryRequests };
@@ -630,7 +636,7 @@ try {
       ['pnpm', 'pinned pnpm tool'],
       ['cached-tool', 'cached global tool'],
     ]) {
-      const result = await run(path.join(cached.VP_HOME, 'bin', tool), ['--version'], cached);
+      const result = await run(path.join(cached.TEST_VP_DATA, 'bin', tool), ['--version'], cached);
       assert.equal(result.stdout.trim(), expected);
       assert.equal(result.stderr, '');
     }
@@ -658,7 +664,7 @@ try {
   await checkCachedTools();
   for (const tool of ['vp', 'vpr', 'vpx']) {
     const before = installs;
-    await run(path.join(cached.VP_HOME, 'bin', tool), ['--help'], cached, root, 1);
+    await run(path.join(cached.TEST_VP_DATA, 'bin', tool), ['--help'], cached, root, 1);
     assert.equal(installs, before + 1, `${tool} must still repair its CLI dependencies`);
   }
   for (const installerEnv of [
@@ -667,7 +673,7 @@ try {
   ]) {
     const before = installs;
     await run(
-      path.join(cached.VP_HOME, 'bin/node'),
+      path.join(cached.TEST_VP_DATA, 'bin/node'),
       ['--version'],
       { ...cached, ...installerEnv },
       root,
@@ -717,15 +723,15 @@ try {
     assert.equal(installs, before.installs + 1);
     assert.equal(indexRequests, before.indexRequests, 'exact setup overrides must not resolve LTS');
     assert.equal(fs.readFileSync(selected.VP_SETUP_NODE_VERSION_FILE, 'utf8'), requested);
-    assert.ok(fs.existsSync(path.join(selected.VP_HOME, 'js_runtime/node', expected)));
+    assert.ok(fs.existsSync(path.join(selected.TEST_VP_DATA, 'js_runtime/node', expected)));
     if (requested !== expected) {
       assert.ok((result.stdout + result.stderr).includes('using a separate installation runtime'));
-      assert.ok(!fs.existsSync(path.join(selected.VP_HOME, 'js_runtime/node', requested)));
+      assert.ok(!fs.existsSync(path.join(selected.TEST_VP_DATA, 'js_runtime/node', requested)));
     } else {
-      assert.ok(!fs.existsSync(path.join(selected.VP_HOME, 'js_runtime/node', installNode)));
+      assert.ok(!fs.existsSync(path.join(selected.TEST_VP_DATA, 'js_runtime/node', installNode)));
     }
     const runtime = await run(
-      path.join(selected.VP_HOME, 'bin/node'),
+      path.join(selected.TEST_VP_DATA, 'bin/node'),
       ['-p', 'process.env.TEST_NODE_VERSION'],
       selected,
     );
@@ -747,11 +753,11 @@ try {
   assert.match(version.stdout, /Node\.js\s+Not found/);
 
   // A parent command can leave a managed runtime first on PATH.
-  const managedBin = path.join(withoutNode.VP_HOME, 'js_runtime/node', runtimeNode, 'bin');
+  const managedBin = path.join(withoutNode.TEST_VP_DATA, 'js_runtime/node', runtimeNode, 'bin');
   fs.mkdirSync(managedBin, { recursive: true });
   fs.writeFileSync(
     path.join(managedBin, 'node'),
-    `#!/bin/sh\n: > "$VP_HOME/node-ran"\necho v${runtimeNode}\n`,
+    `#!/bin/sh\n: > "$TEST_VP_DATA/node-ran"\necho v${runtimeNode}\n`,
     { mode: 0o755 },
   );
   const forbidden = await run(publicVp, ['--version'], {
@@ -759,10 +765,10 @@ try {
     VP_ENV_FORBIDDEN: '1',
     PATH: [managedBin, withoutNode.PATH].join(path.delimiter),
   });
-  assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'node-ran')));
+  assert.ok(!fs.existsSync(path.join(withoutNode.TEST_VP_DATA, 'node-ran')));
   assert.match(forbidden.stdout, /Node\.js\s+Not found/);
   assert.deepEqual(requests, []);
-  assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'cli-packages')));
+  assert.ok(!fs.existsSync(path.join(withoutNode.TEST_VP_DATA, 'cli-packages')));
 
   for (const [systemNode, expected] of [
     ['26.13.1', '26.13.1'],
@@ -790,8 +796,8 @@ exec "$TEST_SYSTEM_NODE" "$@"
       assert.ok(result.stdout.includes(`v${systemNode}`), result.stdout);
     }
     assert.deepEqual(requests, []);
-    assert.ok(!fs.existsSync(path.join(fresh.VP_HOME, 'cli-packages')));
-    seedStubPnpm(fresh.VP_HOME);
+    assert.ok(!fs.existsSync(path.join(fresh.TEST_VP_DATA, 'cli-packages')));
+    seedStubPnpm(fresh.TEST_VP_DATA);
     await run(publicVp, ['--help'], fresh);
     assert.equal(installs, before.installs + 1);
     if (expected === systemNode) {
@@ -824,11 +830,11 @@ exec "$TEST_SYSTEM_NODE" "$@"
       const pnpmMode = tool === 'pnpm' ? 'managed' : 'system_first';
       assert.equal(config.packageManagerShimModes.pnpm, pnpmMode);
       const [active, inactive] = mode === 'on' ? ['bin', 'fallback-bin'] : ['fallback-bin', 'bin'];
-      assert.equal(fs.readlinkSync(path.join(fresh.VP_HOME, active, tool)), publicVp);
-      assert.ok(!fs.existsSync(path.join(fresh.VP_HOME, inactive, tool)));
+      assert.equal(fs.readlinkSync(path.join(fresh.TEST_VP_DATA, active, tool)), publicVp);
+      assert.ok(!fs.existsSync(path.join(fresh.TEST_VP_DATA, inactive, tool)));
     }
     checkMode();
-    seedStubPnpm(fresh.VP_HOME);
+    seedStubPnpm(fresh.TEST_VP_DATA);
     await run(publicVp, ['--help'], fresh);
     assert.equal(installs, before + 1);
     checkMode();
@@ -837,14 +843,13 @@ exec "$TEST_SYSTEM_NODE" "$@"
   for (const split of [false, true]) {
     // seedPnpm = false: the fresh-root assertions below require an empty start, so
     // the stub pnpm is seeded inside the loop, after that check, instead.
-    const fresh = environment(`fresh-${split ? 'split' : 'single'}`, true, false, false, false);
-    const data = split ? path.join(fresh.HOME, 'data') : fresh.VP_HOME;
-    const cache = split ? path.join(fresh.HOME, 'cache') : path.join(data, 'cache');
+    const fresh = environment(`fresh-${split ? 'split' : 'default'}`, true, false, false, false);
+    const data = split ? path.join(fresh.HOME, 'data') : fresh.TEST_VP_DATA;
+    const cache = path.join(fresh.HOME, split ? 'cache' : '.cache/vite-plus');
     const bin = split ? path.join(fresh.HOME, 'bin') : path.join(data, 'bin');
-    const config = split ? path.join(fresh.HOME, 'config/vite-plus') : data;
-    const state = split ? path.join(fresh.HOME, 'state/vite-plus') : data;
+    const config = split ? path.join(fresh.HOME, 'config/vite-plus') : fresh.TEST_VP_CONFIG;
+    const state = path.join(fresh.HOME, split ? 'state/vite-plus' : '.local/state/vite-plus');
     if (split) {
-      delete fresh.VP_HOME;
       Object.assign(fresh, {
         VP_BIN_DIR: bin,
         VP_DATA_DIR: data,
@@ -985,7 +990,9 @@ exec "$TEST_SYSTEM_NODE" "$@"
       'brew uninstall voidzero-dev/vite-plus/vp',
     ),
   );
-  assert.ok(!fs.existsSync(unauthenticated.VP_HOME));
+  assert.ok(
+    !fs.existsSync(unauthenticated.TEST_VP_DATA) && !fs.existsSync(unauthenticated.TEST_VP_CONFIG),
+  );
   assert.ok(fs.existsSync(publicVp));
   assert.equal(registryRequests, requestsBeforeRecovery, 'recovery must not retry npm setup');
   console.log(
