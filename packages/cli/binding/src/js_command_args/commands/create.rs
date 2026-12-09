@@ -147,6 +147,7 @@ struct CreateCliArgs {
         long,
         action = ArgAction::SetTrue,
         conflicts_with_all = [
+            "keep_existing",
             "agent",
             "no_agent",
             "editor",
@@ -396,7 +397,8 @@ mod tests {
     #[test]
     fn rejects_new_project_options_with_transition() {
         for option in [
-            &["--agent", "claude"][..],
+            &["--keep-existing"][..],
+            &["--agent", "claude"],
             &["--no-agent"],
             &["--editor", "vscode"],
             &["--no-editor"],
