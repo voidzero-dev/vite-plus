@@ -1,0 +1,74 @@
+[[case]]
+name = "create_transition_installed_generator"
+vp = "local"
+comment = """
+Re-applies generators that the project installs from npm. The packages under
+`generators/` stand in for published Bingo generators: the setup steps copy
+them into `node_modules`, and each bin prints the arguments from `vp create`
+and writes one file.
+"""
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-generator", "node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-ts-generator", "node_modules/@acme/ts-generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/create-acme-lib", "node_modules/create-acme-lib"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/left-pad", "node_modules/left-pad"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["vp", "create", "@acme/generator", "--transition", "--no-interactive"], comment = "a package name runs the installed generator at its installed version", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "tsconfig.json"], continue-on-failure = true },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "apply @acme/generator"], snapshot = false },
+  { argv = ["vp", "create", "@acme/generator", "--transition", "--no-interactive"], comment = "the project is up to date after the first run", continue-on-failure = true },
+  { argv = ["vp", "create", "acme-lib", "--transition", "--no-interactive"], comment = "a short name finds the installed create- package", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], continue-on-failure = true },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "apply create-acme-lib"], snapshot = false },
+  { argv = ["vp", "create", "--transition", "--no-interactive"], comment = "non-interactive mode needs a name and lists the Bingo generators that package.json depends on", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/missing", "--transition", "--no-interactive"], comment = "a package that is not installed fails with an install hint", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/generator@2.0.0", "--transition", "--no-interactive"], comment = "a versioned name fails: the transition runs the installed version", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme:base", "--transition", "--no-interactive"], comment = "an org template name fails with a hint to pass its package", continue-on-failure = true },
+  { argv = ["vp", "create", "left-pad", "--transition", "--no-interactive"], comment = "an installed package without a bingo dependency is not a generator", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/ts-generator", "--transition", "--no-interactive"], comment = "a TypeScript bin under node_modules fails before it runs", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], comment = "the failed runs changed no files", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_transition_installed_review"
+vp = "local"
+comment = """
+Without a name, interactive mode lists the installed Bingo generators. After the
+generator runs, the review prompt shows the diff, and the restore choice puts
+back the previous files.
+"""
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-generator", "node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-ts-generator", "node_modules/@acme/ts-generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/create-acme-lib", "node_modules/create-acme-lib"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  # The runner's pnpm progress redaction (`PNPM_PROGRESS_RE` in redact.rs)
+  # removes the leading `+` from the added lines of the diff.
+  { argv = ["vp", "create", "--transition"], comment = "pick @acme/generator, show the diff, then restore the previous files", interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:select:1" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:select:1" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:select:2" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["git", "status", "--short"], comment = "the restore leaves no changes" },
+  { argv = ["vpt", "print-file", "tsconfig.json"] },
+]
