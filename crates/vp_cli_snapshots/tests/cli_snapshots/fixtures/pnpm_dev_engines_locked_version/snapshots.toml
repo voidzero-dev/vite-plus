@@ -1,0 +1,36 @@
+# Both cases install fake pnpm 12.7.0 and 12.28.0 from pnpm-installs/. Each
+# fake binary prints its own version, so a step shows which one Vite+ launched.
+# pnpm-lock.yaml locks 12.7.0, and package.json declares the range ^12.0.0.
+
+[[case]]
+name = "pnpm_range_launches_locked_version"
+vp = "global"
+comment = "A devEngines pnpm range selects the version that pnpm-lock.yaml locks, because pnpm switches to that version on startup."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["vp", "env", "current", "pm"], comment = "current selects the locked 12.7.0, not the highest installed 12.28.0" },
+  { argv = ["vp", "env", "which", "pnpm"], comment = "which reports the locked version" },
+  { argv = ["pnpm", "install"], comment = "the pnpm shim launches the locked version" },
+  { argv = ["vpx", "lockfile-probe"], comment = "the dlx fallback of vpx builds the package manager from devEngines and launches the locked version" },
+]
+
+[[case]]
+name = "pnpm_range_ignores_lock_when_pnpm_keeps_its_version"
+vp = "global"
+comment = "When pnpm does not switch to the locked version, the lock must not narrow the range."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "install"], envs = [["PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", "false"]], comment = "with version management off, pnpm keeps 12.28.0" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "pmOnFail: ignore\n"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "pmOnFail: ignore also keeps 12.28.0" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "lockfile: false\n"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "lockfile: false also keeps 12.28.0" },
+]
