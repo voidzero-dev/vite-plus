@@ -3,6 +3,8 @@
 mod external;
 mod runtime;
 mod shell;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 use std::{path::Path, process::ExitCode};
 
@@ -441,21 +443,16 @@ async fn run(
         }
     }
 
-    if !in_place {
-        // Prepare the payload first, then let the old uninstaller clean its shell entries before writing ours.
-        if deploy {
-            remove_previous_install(previous_install.as_deref()).await?;
-        }
-        configure_shell().await;
-        if user_package.is_none() && !reuse_preferences {
-            save_management_preferences(node_override, default_mode).await?;
-        }
+    // Let the old uninstaller clean its shell entries before writing ours.
+    if deploy {
+        remove_previous_install(previous_install.as_deref()).await?;
     }
-
-    // Existing Windows installs also need the fallback directory in their persistent PATH.
-    #[cfg(windows)]
-    if in_place && std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1") {
-        shell::configure().await?;
+    // Existing Windows installs also need the fallback directory on PATH.
+    if !in_place || cfg!(windows) {
+        configure_shell().await?;
+    }
+    if !in_place && user_package.is_none() && !reuse_preferences {
+        save_management_preferences(node_override, default_mode).await?;
     }
 
     // 2. Activate a standalone download; an upgrade hook must not overwrite rollback history.
@@ -504,15 +501,30 @@ fn node_management_override() -> Option<config::ShimMode> {
         .or_else(|| shim_mode(env.node_manager))
 }
 
-async fn configure_shell() {
-    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() != Ok("1")
-        && let Err(error) = shell::configure().await
-    {
+async fn configure_shell() -> Result<(), Error> {
+    if std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref() == Ok("1") {
+        return Ok(());
+    }
+    let dirs = &EnvConfig::get().dirs;
+    // The persistent PATH is required on Windows. A failed write must leave
+    // setup retryable, even if a shell profile can be configured.
+    #[cfg(windows)]
+    vp_setup::windows_path::add_to_user_path(
+        &dirs.bin.to_string(),
+        Some(&dirs.fallback_bin().to_string()),
+    )
+    .map_err(|error| Error::Other(format!("Could not configure user PATH: {error}").into()))?;
+
+    if let Err(error) = shell::configure_profiles().await {
+        #[cfg(windows)]
+        output::warn(&format!("Could not configure shell profiles: {error}."));
+        #[cfg(not(windows))]
         output::warn(&format!(
             "Could not configure shell profiles: {error}. Add {} to PATH manually.",
-            EnvConfig::get().dirs.bin.as_path().display()
+            dirs.bin.as_path().display()
         ));
     }
+    Ok(())
 }
 
 /// Serialize Homebrew mode changes with first-start setup without installing dependencies.
@@ -553,7 +565,7 @@ async fn prepare_mode_change(scope: EnvScope, binary: &Path) -> Result<config::C
     setup::ensure_vp_link(binary, &dirs.bin).await?;
     if !dirs.config.join("env").as_path().try_exists()? {
         setup::create_env_files().await?;
-        configure_shell().await;
+        configure_shell().await?;
     }
     // An unscoped command already specifies the mode for every tool.
     if scope == EnvScope::All {
