@@ -203,10 +203,14 @@ export default defineConfig({});
   return configs.viteConfig;
 }
 
-function importsAnyPath(source: string, importPaths: ReadonlyArray<string>): boolean {
-  return importPaths.some(
-    (importPath) =>
-      source.includes(`from '${importPath}'`) || source.includes(`from "${importPath}"`),
+function importsAnyPath(
+  filename: string,
+  source: string,
+  importPaths: ReadonlyArray<string>,
+): boolean {
+  return parseSource(filename, source).program.body.some(
+    (statement) =>
+      statement.type === 'ImportDeclaration' && importPaths.includes(statement.source.value),
   );
 }
 
@@ -250,7 +254,12 @@ export function mergeTsdownConfigFile(
       .replace(/\.mts$/, '.mjs')
       .replace(/\.cts$/, '.cjs')
       .replace(/\.ts$/, '.js');
-    if (!importsAnyPath(viteConfigContent, [tsdownRelativePath, runtimeImportPath])) {
+    if (
+      !importsAnyPath(fullViteConfigPath, viteConfigContent, [
+        tsdownRelativePath,
+        runtimeImportPath,
+      ])
+    ) {
       infoMigration(
         `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
         report,
@@ -790,7 +799,7 @@ function mergeAndRemoveJsonConfig(
   const replaceDefaults = keyExists && hasOnlyInjectedDefaults(fullViteConfigPath, configKey);
   if (keyExists && !replaceDefaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-    if (importsAnyPath(viteConfigSource, [`./${jsonConfigPath}`])) {
+    if (importsAnyPath(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`])) {
       if (!silent) {
         promptLog.info(
           `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,

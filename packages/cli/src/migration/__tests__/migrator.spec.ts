@@ -10176,6 +10176,35 @@ export default defineConfig({
     expect(rerunReport.warnings).toEqual([]);
   });
 
+  it.each([
+    ['a comment', "// import config from './.oxlintrc.json';"],
+    ['a string', 'const note = "from \'./.oxlintrc.json\'";'],
+  ])('warns about converted ESLint rules when the import path is only in %s', (_, line) => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { defineConfig } from 'vite-plus';
+${line}
+
+export default defineConfig({
+  lint: { rules: { 'no-console': 'error' } },
+});
+`,
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.oxlintrc.json'),
+      JSON.stringify({ rules: { eqeqeq: 'error' } }),
+    );
+    const report = createMigrationReport();
+    report.eslintMigrated = true;
+
+    mergeViteConfigFiles(tmpDir, true, report);
+
+    expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(true);
+    expect(report.warnings).toEqual([
+      expect.stringMatching(/already has a lint config\. Merge it manually\.$/),
+    ]);
+  });
+
   it('preserves converted ESLint rules when the lint block has user settings', () => {
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
     fs.writeFileSync(
