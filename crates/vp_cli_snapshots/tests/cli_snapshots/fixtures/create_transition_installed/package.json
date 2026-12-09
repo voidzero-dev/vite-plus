@@ -1,0 +1,12 @@
+{
+  "name": "acme-app",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.0.6",
+  "devDependencies": {
+    "@acme/generator": "1.2.3",
+    "@acme/ts-generator": "1.0.0",
+    "create-acme-lib": "1.0.0",
+    "left-pad": "1.3.0"
+  }
+}
