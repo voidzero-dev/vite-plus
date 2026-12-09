@@ -600,6 +600,7 @@ mod tests {
     }
 
     mod run_command_tests {
+        use vp_shared::EnvConfig;
 
         use super::*;
 
@@ -613,7 +614,10 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command("npm", &["--version"], &envs, &temp_dir_path).await;
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command("npm", &["--version"], &envs, &temp_dir_path)
+            })
+            .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
         }
 
@@ -637,6 +641,8 @@ mod tests {
     }
 
     mod run_command_with_fspy_tests {
+        use vp_shared::EnvConfig;
+
         use super::*;
 
         #[tokio::test]
@@ -649,9 +655,10 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result =
+            let result = EnvConfig::with_path_tools_async(|| {
                 run_command_with_fspy("node", &["-p", "process.cwd()"], &envs, &temp_dir_path)
-                    .await;
+            })
+            .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();
             assert!(cmd_result.status.success());
@@ -667,12 +674,17 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command_with_fspy(
-                "node",
-                &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');'done'"],
-                &envs,
-                &temp_dir_path,
-            )
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy(
+                    "node",
+                    &[
+                        "-p",
+                        "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');'done'",
+                    ],
+                    &envs,
+                    &temp_dir_path,
+                )
+            })
             .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();
@@ -702,12 +714,14 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command_with_fspy(
-                "node",
-                &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}'); fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'); 'done'"],
-                &envs,
-                &temp_dir_path,
-            )
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy(
+                    "node",
+                    &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}'); fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'); 'done'"],
+                    &envs,
+                    &temp_dir_path,
+                )
+            })
             .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();

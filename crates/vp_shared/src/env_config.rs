@@ -479,6 +479,38 @@ impl EnvConfig {
         let home = tempfile::tempdir().expect("failed to create a temporary VP_HOME");
         Self::with_vars_async([(env_vars::VP_HOME, home.path())], f).await
     }
+
+    /// Run `f` in a test that spawns a real tool from `PATH`, such as `node`
+    /// or `npm`.
+    ///
+    /// A child process copies the process environment when it starts. Tests on
+    /// other threads change that environment with [`with_vars`](Self::with_vars).
+    /// This function holds the same `temp_env` lock for the scope, so the child
+    /// cannot inherit the `VP_HOME` of another test.
+    ///
+    /// On a developer machine, `node` on `PATH` can be a Vite+ shim. A shim that
+    /// gets an unknown `VP_HOME` can run first-use setup. This function also
+    /// sets `VP_SELF_SETUP_NO_MODIFY_PATH=1`, so that setup cannot write the
+    /// user's shell profiles.
+    ///
+    /// ```rust
+    /// use vp_shared::{EnvConfig, env_vars};
+    ///
+    /// EnvConfig::with_path_tools(|| {
+    ///     assert_eq!(std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref(), Ok("1"));
+    /// });
+    /// ```
+    pub fn with_path_tools<R>(f: impl FnOnce() -> R) -> R {
+        Self::with_vars([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f())
+    }
+
+    /// Async form of [`with_path_tools`](Self::with_path_tools).
+    ///
+    /// Like [`with_vars_async`](Self::with_vars_async), this function requires
+    /// a current-thread runtime. This is the `#[tokio::test]` default.
+    pub async fn with_path_tools_async<R, Fut: Future<Output = R>>(f: impl FnOnce() -> Fut) -> R {
+        Self::with_vars_async([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f()).await
+    }
 }
 
 #[cfg(test)]
@@ -857,5 +889,40 @@ mod tests {
     #[test]
     fn test_from_env_runs_without_panic() {
         let _config = EnvConfig::from_env();
+    }
+
+    /// A tool spawned from `PATH` must not get the `VP_HOME` of a parallel
+    /// test. A Vite+ shim that gets a temporary `VP_HOME` can run first-use
+    /// setup, which writes the user's shell profiles.
+    #[cfg(unix)]
+    #[test]
+    fn path_tools_ignore_parallel_vp_home() {
+        use std::{sync::mpsc, time::Duration};
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (spawned_tx, spawned_rx) = mpsc::channel::<()>();
+        let parallel_test = std::thread::spawn(move || {
+            EnvConfig::with_vars([(env_vars::VP_HOME, "/parallel/test/home")], |_| {
+                entered_tx.send(()).unwrap();
+                // Keep the variable until the spawn ends. If the spawn waits
+                // for this scope, end the scope after the timeout.
+                let _ = spawned_rx.recv_timeout(Duration::from_millis(500));
+            });
+        });
+        entered_rx.recv().unwrap();
+
+        let output = EnvConfig::with_path_tools(|| {
+            std::process::Command::new("sh")
+                .args(["-c", r#"printf '%s|%s' "${VP_HOME-}" "${VP_SELF_SETUP_NO_MODIFY_PATH-}""#])
+                .output()
+                .unwrap()
+        });
+        let _ = spawned_tx.send(());
+        parallel_test.join().unwrap();
+
+        let child_env = String::from_utf8(output.stdout).unwrap();
+        let (vp_home, no_modify_path) = child_env.split_once('|').unwrap();
+        assert_ne!(vp_home, "/parallel/test/home");
+        assert_eq!(no_modify_path, "1");
     }
 }
