@@ -1,4 +1,5 @@
 mod analysis;
+mod fingerprint;
 
 use std::{sync::Arc, time::Instant};
 
@@ -7,10 +8,13 @@ use vp_shared::output;
 use vt::ExitStatus;
 use vt_path::AbsolutePathBuf;
 
-use self::analysis::{
-    LintMessageKind, analyze_fmt_check_output, analyze_lint_output, format_count, format_elapsed,
-    json_bool, lint_config_type_check_enabled, print_error_block, print_pass_line,
-    print_stdout_block, print_summary_line,
+use self::{
+    analysis::{
+        LintMessageKind, analyze_fmt_check_output, analyze_lint_output, format_count,
+        format_elapsed, json_bool, lint_config_type_check_enabled, print_error_block,
+        print_pass_line, print_stdout_block, print_summary_line,
+    },
+    fingerprint::FileFingerprints,
 };
 use crate::cli::{
     CapturedCommandOutput, EnvMap, SubcommandResolver, SynthesizableSubcommand,
@@ -174,6 +178,12 @@ pub(crate) async fn execute_check(
         }
     }
 
+    // The files as the first format pass left them. Only a list of plain files
+    // (the `vp staged` case) is tracked, and only after that pass succeeded.
+    let formatted_files = (fix && !no_fmt && lint_enabled && status == ExitStatus::SUCCESS)
+        .then(|| FileFingerprints::read(cwd, &paths))
+        .flatten();
+
     if run_lint_phase {
         let lint_message_kind = LintMessageKind::from_flags(lint_enabled, type_check_enabled);
         let mut args = config_args(resolved_vite_config.lint.is_some());
@@ -281,32 +291,37 @@ pub(crate) async fn execute_check(
     }
 
     // Re-run fmt after lint --fix, since lint fixes can break formatting
-    // (e.g. the curly rule adding braces to if-statements).
+    // (e.g. the curly rule adding braces to if-statements). Files that the
+    // linter left unchanged are still formatted, so that pass is skipped.
     if fix && !no_fmt && lint_enabled {
-        let mut args = fmt_config_args;
-        if suppress_unmatched {
-            args.push("--no-error-on-unmatched-pattern".to_string());
-        }
-        if has_paths {
-            args.extend(paths.into_iter());
-        }
-        let captured = resolve_and_capture_output(
-            resolver,
-            SynthesizableSubcommand::Fmt { args },
-            envs,
-            cwd,
-            false,
-        )
-        .await?;
-        let (refmt_status, combined_output) = combine_output(captured);
-        status = refmt_status;
-        if status != ExitStatus::SUCCESS {
-            print_error_block(
-                "Formatting could not finish after lint fixes",
-                &combined_output,
-                "Formatting failed after lint fixes were applied",
-            );
-            return Ok(first_failure.unwrap_or(status));
+        let lint_changed_nothing = formatted_files
+            .is_some_and(|formatted| FileFingerprints::read(cwd, &paths) == Some(formatted));
+        if !lint_changed_nothing {
+            let mut args = fmt_config_args;
+            if suppress_unmatched {
+                args.push("--no-error-on-unmatched-pattern".to_string());
+            }
+            if has_paths {
+                args.extend(paths.into_iter());
+            }
+            let captured = resolve_and_capture_output(
+                resolver,
+                SynthesizableSubcommand::Fmt { args },
+                envs,
+                cwd,
+                false,
+            )
+            .await?;
+            let (refmt_status, combined_output) = combine_output(captured);
+            status = refmt_status;
+            if status != ExitStatus::SUCCESS {
+                print_error_block(
+                    "Formatting could not finish after lint fixes",
+                    &combined_output,
+                    "Formatting failed after lint fixes were applied",
+                );
+                return Ok(first_failure.unwrap_or(status));
+            }
         }
         flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
     }
