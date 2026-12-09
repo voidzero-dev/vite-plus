@@ -866,7 +866,6 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       {
         silent: !options.verbose,
         packageManager: workspaceInfo.packageManager,
-        packageManagerVersion: workspaceInfo.packageManagerVersion,
         packageManagerOverride: workspaceInfo.packageManagerOverride,
       },
     );
