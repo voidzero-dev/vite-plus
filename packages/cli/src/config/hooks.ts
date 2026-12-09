@@ -118,6 +118,8 @@ export const HOOK_STUB_SCRIPT = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n';
 export interface InstallResult {
   message: string;
   isError: boolean;
+  /** `git-not-found`: the `git` binary is not installed. `vp config` skips the hooks step for it. */
+  reason?: 'git-not-found';
 }
 
 export interface UnsafeHookInstallPath {
@@ -145,8 +147,14 @@ export function normalizeHooksPath(hooksPath: string): string {
 
 function gitRevParse(...flags: Array<string>): string | InstallResult {
   const result = spawnSync('git', ['rev-parse', ...flags]);
+  const spawnError: NodeJS.ErrnoException | undefined = result.error;
+  if (spawnError?.code === 'ENOENT') {
+    return { message: 'git command not found', isError: true, reason: 'git-not-found' };
+  }
   if (result.status === null || result.status === undefined) {
-    return { message: 'git command not found', isError: true };
+    // git is installed, but a signal stopped it or the OS refused to start it.
+    const cause = spawnError?.message ?? result.signal ?? 'no exit status';
+    return { message: `failed to run git rev-parse (${cause})`, isError: true };
   }
   if (result.status !== 0) {
     return { message: ".git can't be found", isError: false };

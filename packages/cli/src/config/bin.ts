@@ -46,11 +46,17 @@ async function main() {
   } else if (!skipHooks) {
     const location = resolveHooksLocation(dir);
     if ('isError' in location) {
-      if (location.message) {
-        log(location.message);
-      }
-      if (location.isError) {
-        process.exit(1);
+      if (location.reason === 'git-not-found') {
+        // A container image without git (alpine, node:*-slim) runs `prepare: vp config`
+        // on each install. Nothing there can run a Git hook, so skip the hooks step.
+        log(`skip install (${location.message})`);
+      } else {
+        if (location.message) {
+          log(location.message);
+        }
+        if (location.isError) {
+          process.exit(1);
+        }
       }
     } else {
       const isFirstHooksRun = !existsSync(join(location.baseDir, location.dir, '_', 'pre-commit'));
