@@ -409,22 +409,73 @@ mod tests {
         .await;
     }
 
+    /// Create a temporary directory holding a fake `node` that prints `v24.0.0`,
+    /// making the version detection independent of a system Node.js on PATH.
+    ///
+    /// Returns `None` on Windows: a spawned `Command::new("node")` resolves only
+    /// `node.exe` there, so a fake script cannot stand in for it. The test then
+    /// uses the inherited PATH and skips when it has no system Node.js.
+    #[cfg(unix)]
+    fn create_fake_node_dir() -> Option<tempfile::TempDir> {
+        let temp = tempfile::tempdir().unwrap();
+        // Link a checked-in executable instead of writing a script: a process
+        // spawned concurrently by another test can inherit a freshly written
+        // script's write descriptor and make the exec fail with ETXTBSY on Linux.
+        std::os::unix::fs::symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-node.sh"),
+            temp.path().join("node"),
+        )
+        .unwrap();
+        Some(temp)
+    }
+
+    #[cfg(windows)]
+    fn create_fake_node_dir() -> Option<tempfile::TempDir> {
+        None
+    }
+
+    /// Whether PATH has a `node` outside Vite+, using the search that the Vite+
+    /// shim runs under `VP_BYPASS`.
+    #[cfg(windows)]
+    fn has_node_outside_vite_plus() -> bool {
+        let (Some(path), Ok(cwd)) = (std::env::var_os("PATH"), vt_path::current_dir()) else {
+            return false;
+        };
+        let query = vp_command::ExternalToolQuery { path: &path, bypass: &[], self_exe: None };
+        vp_command::find_external_tool("node", &query, &cwd).is_some()
+    }
+
     // The spawned `node` inherits this process's environment, so hold
-    // temp_env's lock with PATH/VP_HOME re-pinned to their current values:
-    // no concurrent with_vars scope can swap them mid-test and make a vp shim
-    // on PATH resolve incorrectly.
+    // temp_env's lock with PATH/VP_HOME pinned to known values: no concurrent
+    // with_vars scope can swap them mid-test and make a vp shim on PATH
+    // resolve incorrectly.
     #[test]
     fn detect_system_node_version_returns_version() {
-        let path = std::env::var_os("PATH");
+        // Without a real system `node`, the Vite+ shim on PATH would exit 1
+        // under VP_BYPASS and no version would be detected.
+        let fake_bin = create_fake_node_dir();
+        let path = match fake_bin.as_ref() {
+            Some(temp) => Some(std::env::join_paths([temp.path()]).unwrap()),
+            None => std::env::var_os("PATH"),
+        };
         let vp_home = std::env::var_os(vp_shared::env_vars::VP_HOME);
         temp_env::with_vars(
             [("PATH", path.as_deref()), (vp_shared::env_vars::VP_HOME, vp_home.as_deref())],
             || {
+                // A Windows machine that gets Node.js only through Vite+ has no
+                // system `node.exe`. CI installs one, so CI still runs the checks.
+                #[cfg(windows)]
+                if !has_node_outside_vite_plus() {
+                    eprintln!("skipping: PATH has no system node.exe outside Vite+");
+                    return;
+                }
                 let version = detect_system_node_version();
                 assert!(version.is_some(), "expected node to be installed");
                 let version = version.unwrap();
                 assert!(!version.starts_with('v'), "version should not have v prefix");
                 assert!(version.contains('.'), "expected semver-like version, got: {version}");
+                #[cfg(unix)]
+                assert_eq!(version, "24.0.0");
             },
         );
     }

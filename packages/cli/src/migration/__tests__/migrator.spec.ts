@@ -49,6 +49,11 @@ const {
   readRulesYaml,
   detectVitePlusBootstrapPending,
   ensureVitePlusBootstrap,
+  createPackageSourceScanCache,
+  collectProviderSourceModes,
+  sourceTreeReferencesRetainedVitestModule,
+  usesVitestBrowserMode,
+  usesWebdriverioProvider,
   finalizeCoreMigrationForExistingVitePlus,
   detectNodeVersionManagerFile,
   migrateNodeVersionManagerFile,
@@ -10684,5 +10689,227 @@ describe('collectMigrationSetupPlan non-interactive editor conflicts', () => {
 
     expect(plan.editorConflictDecisions.get('externalDependencies.xml')).toBe('skip');
     expect(plan.editorConflictDecisions.get('workspace.xml')).toBe('skip');
+  });
+});
+
+// Counts the reads of each file through `fs.readFileSync` while `run()`
+// executes. Returns the counts of each group of files in ascending order,
+// because the order of a directory listing depends on the file system.
+function countSourceFileReads(groups: Array<Array<string>>, run: () => void): Array<Array<number>> {
+  const reads = vi.spyOn(fs, 'readFileSync');
+  run();
+  const counts = new Map<unknown, number>();
+  for (const [file] of reads.mock.calls) {
+    counts.set(file, (counts.get(file) ?? 0) + 1);
+  }
+  reads.mockRestore();
+  return groups.map((files) =>
+    files.map((file) => counts.get(file) ?? 0).toSorted((a, b) => a - b),
+  );
+}
+
+function writeSourceFiles(dir: string, fileCount: number): Array<string> {
+  const srcDir = path.join(dir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  const sourceFiles: Array<string> = [];
+  for (let index = 0; index < fileCount; index++) {
+    const filePath = path.join(srcDir, `mod-${index}.ts`);
+    fs.writeFileSync(filePath, `export const value${index} = ${index};\n`);
+    sourceFiles.push(filePath);
+  }
+  return sourceFiles;
+}
+
+describe('source-tree scan read amplification (#2420)', () => {
+  // Matches browser mode, the Playwright provider, and the retained `vitest`
+  // module signal. Does not match the WebdriverIO provider.
+  const PLAYWRIGHT_SETUP_SOURCE = [
+    "import { playwright } from '@vitest/browser-playwright';",
+    '',
+    "declare module 'vitest' {",
+    '  interface ProvidedContext {',
+    '    port: number;',
+    '  }',
+    '}',
+    '',
+    'export const provider = playwright();',
+    '',
+  ].join('\n');
+
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-scan-reads-'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // No file matches a source signal, and no dependency or tsconfig file settles
+  // a signal without a scan. Each signal reader thus scans to the last file.
+  function writeFullMissProject(fileCount: number): Array<string> {
+    writePkgAt(tmpDir, { name: 'scan-reads', devDependencies: { vite: '^7.0.0' } });
+    return writeSourceFiles(tmpDir, fileCount);
+  }
+
+  // The same full-miss sources in the workspace root and in two packages.
+  function writeFullMissMonorepo(fileCount: number, rootDevDependencies: Record<string, string>) {
+    const packages = ['a', 'b'].map((name) => ({ name, path: `packages/${name}` }));
+    writePkgAt(tmpDir, { name: 'scan-reads', private: true, devDependencies: rootDevDependencies });
+    fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    const rootFiles = writeSourceFiles(tmpDir, fileCount);
+    const packageFiles = packages.map((pkg) => {
+      const dir = path.join(tmpDir, pkg.path);
+      writePkgAt(dir, { name: pkg.name, devDependencies: { vite: '^7.0.0' } });
+      return writeSourceFiles(dir, fileCount);
+    });
+    return {
+      workspace: {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        workspacePatterns: ['packages/*'],
+        packages,
+      },
+      sourceFiles: [...rootFiles, ...packageFiles.flat()],
+      packageFiles,
+    };
+  }
+
+  it('reads each source file once during a standalone migration', () => {
+    const sourceFiles = writeFullMissProject(3);
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+
+    const [reads] = countSourceFileReads([sourceFiles], () => {
+      rewriteStandaloneProject(tmpDir, workspaceInfo, true, true);
+    });
+
+    expect(reads).toEqual([1, 1, 1]);
+  });
+
+  it('reads each source file once per phase during a monorepo migration', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(3, { vite: '^7.0.0' });
+
+    const [reads] = countSourceFileReads([sourceFiles], () => {
+      rewriteMonorepo(workspace, true, true);
+    });
+
+    // One read for the workspace-wide decisions, and one read after the config
+    // merge of each package.
+    expect(reads).toEqual(sourceFiles.map(() => 2));
+  });
+
+  it('stops the scan of a package at the file that settles the signals in use', () => {
+    const { workspace, packageFiles } = writeFullMissMonorepo(3, { vite: '^7.0.0' });
+    for (const file of packageFiles.flat()) {
+      fs.writeFileSync(file, PLAYWRIGHT_SETUP_SOURCE);
+    }
+
+    const reads = countSourceFileReads(packageFiles, () => {
+      rewriteMonorepo(workspace, true, true);
+    });
+
+    // The workspace-wide decisions look for the WebdriverIO provider, which no
+    // file matches, so they read each file once. A package rewrite does not
+    // look for it, so its scan stops after the first file.
+    expect(reads).toEqual([
+      [1, 1, 2],
+      [1, 1, 2],
+    ]);
+  });
+
+  it('does not scan for a signal that a dependency declaration settles', () => {
+    const { workspace, packageFiles } = writeFullMissMonorepo(3, {
+      vite: '^7.0.0',
+      webdriverio: '^9.0.0',
+      '@vitest/browser-webdriverio': '^4.0.0',
+    });
+    for (const file of packageFiles.flat()) {
+      fs.writeFileSync(file, PLAYWRIGHT_SETUP_SOURCE);
+    }
+
+    const reads = countSourceFileReads(packageFiles, () => {
+      rewriteMonorepo(workspace, true, true);
+    });
+
+    // The root declares the WebdriverIO provider, so no decision looks for it in
+    // the source. The scans of the two phases stop after the first file.
+    expect(reads).toEqual([
+      [0, 0, 2],
+      [0, 0, 2],
+    ]);
+  });
+
+  it('gives each reader the answer and the reads of its own scan in any request order', () => {
+    const files = Object.entries({
+      'plain.ts': 'export {};\n',
+      'retained.ts': "declare module 'vitest' {}\n",
+      'browser.ts': "import '@vitest/browser/context';\n",
+      'playwright.ts': "import '@vitest/browser-playwright';\n",
+      'webdriverio.ts': "import '@vitest/browser-webdriverio';\n",
+      'last.ts': 'export {};\n',
+    }).map(([name, content]) => {
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, content);
+      return file;
+    });
+    const readers = [
+      usesVitestBrowserMode,
+      usesWebdriverioProvider,
+      sourceTreeReferencesRetainedVitestModule,
+      collectProviderSourceModes,
+    ];
+
+    for (const first of readers.keys()) {
+      const order = [...readers.slice(first), ...readers.slice(0, first)];
+      for (const last of order.keys()) {
+        const requests = order.slice(0, last + 1);
+        let separateAnswers: Array<unknown> = [];
+        const [separateReads] = countSourceFileReads([files], () => {
+          separateAnswers = requests.map((reader) => reader(tmpDir));
+        });
+        const sourceScans = createPackageSourceScanCache();
+        let sharedAnswers: Array<unknown> = [];
+        const [sharedReads] = countSourceFileReads([files], () => {
+          sharedAnswers = requests.map((reader) => reader(tmpDir, sourceScans));
+        });
+
+        expect(sharedAnswers).toEqual(separateAnswers);
+        // The shared scan reads each file that a separate scan reads, one time.
+        expect(sharedReads).toEqual(separateReads.map((count) => Math.min(count, 1)));
+      }
+    }
+  });
+
+  it('reads each source file once during the bootstrap of an existing Vite+ workspace', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(3, {
+      vite: '^7.0.0',
+      'vite-plus': 'latest',
+    });
+
+    const [reads] = countSourceFileReads([sourceFiles], () => {
+      ensureVitePlusBootstrap(workspace);
+    });
+
+    expect(reads).toEqual(sourceFiles.map(() => 1));
+  });
+
+  it('reads each source file once during the bootstrap check of a settled workspace', () => {
+    const { workspace, sourceFiles } = writeFullMissMonorepo(3, {
+      vite: '^7.0.0',
+      'vite-plus': 'latest',
+    });
+    const { rootDir, packageManager, packages, packageManagerVersion } = workspace;
+    ensureVitePlusBootstrap(workspace);
+
+    // Nothing is pending, so the check does not stop early.
+    const [reads] = countSourceFileReads([sourceFiles], () => {
+      expect(
+        detectVitePlusBootstrapPending(rootDir, packageManager, packages, packageManagerVersion),
+      ).toBe(false);
+    });
+
+    expect(reads).toEqual(sourceFiles.map(() => 1));
   });
 });

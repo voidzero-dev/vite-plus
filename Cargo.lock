@@ -8424,7 +8424,7 @@ dependencies = [
 
 [[package]]
 name = "vite-plus-cli"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8562,7 +8562,7 @@ dependencies = [
 
 [[package]]
 name = "vp_global_cli"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "clap",
  "clap_complete",

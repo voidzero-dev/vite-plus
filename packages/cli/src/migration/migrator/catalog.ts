@@ -50,7 +50,6 @@ import {
   rewriteMonorepoProject,
   shouldDropProviderOverrideKey,
   pnpmPeerDependencyRuleKeys,
-  workspaceUsesWebdriverioProvider,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
@@ -1247,15 +1246,13 @@ export function rewriteRootWorkspacePackageJson(
   supportCatalog = true,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   retainedImportDependencies?: RetainedImportDependencies,
+  usesWebdriverioProvider = false,
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
-  const managed = managedOverridePackages(
-    workspaceUsesVitest,
-    workspaceUsesWebdriverioProvider(projectPath, packages),
-  );
+  const managed = managedOverridePackages(workspaceUsesVitest, usesWebdriverioProvider);
 
   let movedPnpmSettings: JsonObject | undefined;
   editJsonFile<{

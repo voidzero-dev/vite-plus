@@ -5,7 +5,7 @@ import path from 'node:path';
 import { cac } from 'cac';
 import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
 import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
-import { createConcurrencyExecutor } from 'vite/pack/internal';
+import { camelizeFlags, createConcurrencyExecutor } from 'vite/pack/internal';
 
 import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig } from './pack-config.ts';
@@ -16,7 +16,7 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
-import { camelizeFlags, mergeFlags } from './pack-flags.ts';
+import { mergeFlags } from './pack-flags.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
