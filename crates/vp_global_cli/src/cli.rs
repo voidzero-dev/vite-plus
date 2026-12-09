@@ -330,6 +330,10 @@ Examples:
         /// Clear defaults instead of setting them
         #[arg(long)]
         unset: bool,
+
+        /// Set the defaults without downloading them first
+        #[arg(long)]
+        no_install: bool,
     },
 
     /// Enable managed mode for Node.js, package managers, or one package manager
