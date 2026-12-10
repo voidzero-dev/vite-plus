@@ -76,12 +76,12 @@ dist/assets/index.js  <size> kB │ gzip: <size> kB
 
 ✗ Build failed in <duration>
 error during build:
-Build failed with 1 error:
+  Build failed with 1 error:
 
-[plugin vite-plus:dotenv-scan-build-output]
-RolldownError: `varlock scan` failed on dist: it found sensitive values from the env config, or it could not load the config. See its output above. If a reported value is not a secret, such as a host name, mark its item `@public` in .env.schema. To skip this check, set `dotenv.scanBuildOutput: false` in vite.config.ts.
-  errors: [Getter/Setter]
-}
+  [plugin vite-plus:dotenv-scan-build-output]
+  RolldownError: `varlock scan` failed on dist: it found sensitive values from the env config, or it could not load the config. See its output above. If a reported value is not a secret, such as a host name, mark its item `@public` in .env.schema. To skip this check, set `dotenv.scanBuildOutput: false` in vite.config.ts.
+    errors: [Getter/Setter]
+  }
 ```
 
 ## `vpt write-file .env 'VITE_API_URL=not-a-url
@@ -132,10 +132,11 @@ without @currentEnv, varlock does not load .env.production, so the build stops
 
 ```
 error during build:
-[Error: The build stopped: Vite mode "production" has .env.production, but varlock does not load it, because .env.schema has no @currentEnv. Vite would still read it for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load it, add `# @currentEnv=$APP_ENV` to the .env.schema header and a `@public` `APP_ENV` item to the schema, and run `APP_ENV=production vp build`. To build without varlock, set `dotenv.schema: false` in vite.config.ts.] {
-  plugin: 'vite-plus:dotenv-mode-files',
-  hook: 'config'
-}
+  Plugin: vite-plus:dotenv-mode-files
+  [Error: The build stopped: Vite mode "production" has .env.production, but varlock does not load it, because .env.schema has no @currentEnv. Vite would still read it for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load it, add `# @currentEnv=$APP_ENV` to the .env.schema header and a `@public` `APP_ENV` item to the schema, and run `APP_ENV=production vp build`. To build without varlock, set `dotenv.schema: false` in vite.config.ts.] {
+    plugin: 'vite-plus:dotenv-mode-files',
+    hook: 'config'
+  }
 ```
 
 ## `vpt rm .env.production`
@@ -169,10 +170,10 @@ Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRE
 ✓ 1 modules transformed.
 ✗ Build failed in <duration>
 error during build:
-Build failed with 1 error:
+  Build failed with 1 error:
 
-[plugin vite:build-html] <workspace>/index.html
-Error: index.html reads %VITE_SECRET_TOKEN%, which Vite+ removed from import.meta.env (see the warning above), so the page would get the value anyway. Mark a value that is not a secret `@public` in .env.schema, or remove it from index.html.
-  errors: [Getter/Setter]
-}
+  [plugin vite:build-html] <workspace>/index.html
+  Error: index.html reads %VITE_SECRET_TOKEN%, which Vite+ removed from import.meta.env (see the warning above), so the page would get the value anyway. Mark a value that is not a secret `@public` in .env.schema, or remove it from index.html.
+    errors: [Getter/Setter]
+  }
 ```
