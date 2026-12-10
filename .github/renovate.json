@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>Boshen/renovate"],
-  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR.",
+  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR. The shared preset sets updatePinnedDependencies to false, so Renovate skips an exact version unless a package rule enables it. Maintainers update the other exact pins by hand.",
   "gitIgnoredAuthors": ["278573678+voidzero-guard[bot]@users.noreply.github.com"],
   "skipArtifactsUpdate": true,
   "ignorePaths": [
@@ -58,6 +58,39 @@
       "description": "Raise the Cargo.toml requirement on every crate update. Under the preset's rangeStrategy auto, Renovate updates only Cargo.lock when the new version fits the existing requirement, but skipArtifactsUpdate stops it from writing Cargo.lock, and the renovate-lockfiles workflow runs cargo metadata, which keeps any locked version Cargo.toml still allows. With the requirement raised, cargo metadata moves the lock to the new version.",
       "matchManagers": ["cargo"],
       "rangeStrategy": "bump"
+    },
+    {
+      "description": "Update the exact pnpm version in the root and docs packageManager fields.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["packageManager"],
+      "matchDepNames": ["pnpm"],
+      "updatePinnedDependencies": true
+    },
+    {
+      "description": "Update the exact versions that the custom managers extract.",
+      "matchManagers": ["custom.regex"],
+      "updatePinnedDependencies": true
+    },
+    {
+      "description": "Update SHA-pinned actions and pinned workflow container images. Renovate reads the action release from the comment after the SHA.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action", "container"],
+      "updatePinnedDependencies": true
+    },
+    {
+      "description": "Update cargo-zigbuild for musl builds. Require review, as for the Windows build toolchain.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchDepNames": ["cargo-zigbuild"],
+      "groupName": "cargo-zigbuild",
+      "updatePinnedDependencies": true,
+      "automerge": false
+    },
+    {
+      "description": "Update the community WebdriverIO provider, which has its own release schedule.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@vitest/browser-webdriverio"],
+      "updatePinnedDependencies": true
     },
     {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
