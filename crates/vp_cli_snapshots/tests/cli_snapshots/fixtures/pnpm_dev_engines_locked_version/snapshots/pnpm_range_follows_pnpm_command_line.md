@@ -66,6 +66,22 @@ a flag after the script name belongs to the script, so pnpm switches to 12.7.0
 pnpm@12.7.0 run build --no-lockfile
 ```
 
+## `pnpm build --no-lockfile`
+
+pnpm runs a word that is not a command as a script, so the flag belongs to the script also
+
+```
+pnpm@12.7.0 build --no-lockfile
+```
+
+## `pnpm --no-lockfile build`
+
+before the script name, the flag belongs to pnpm
+
+```
+pnpm@12.28.0 --no-lockfile build
+```
+
 ## `vp env exec --node 22.23.4 pnpm install --no-lockfile`
 
 a selected Node.js version keeps the flags of the pnpm command

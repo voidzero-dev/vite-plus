@@ -3,7 +3,8 @@
 # launched. pnpm-lock.yaml locks 12.7.0, and package.json declares the range
 # ^12.0.0. docs/ is a separate workspace with the same range and no lockfile.
 # member/ declares no package manager. A case makes it a workspace member with
-# pnpm-workspace.yaml. The expected versions agree with pnpm 12.28.0 in the
+# pnpm-workspace.yaml. app/ and out/ are projects of their own that pin pnpm
+# 12.28.0 and 12.7.0. The expected versions agree with pnpm 12.28.0 in the
 # same project.
 
 [[case]]
@@ -56,6 +57,8 @@ steps = [
   { argv = ["pnpm", "dlx", "lockfile-probe"], comment = "pnpm does not switch for dlx" },
   { argv = ["vpx", "lockfile-probe"], comment = "the dlx fallback of vpx does not switch" },
   { argv = ["pnpm", "run", "build", "--no-lockfile"], comment = "a flag after the script name belongs to the script, so pnpm switches to 12.7.0" },
+  { argv = ["pnpm", "build", "--no-lockfile"], comment = "pnpm runs a word that is not a command as a script, so the flag belongs to the script also" },
+  { argv = ["pnpm", "--no-lockfile", "build"], comment = "before the script name, the flag belongs to pnpm" },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install", "--no-lockfile"], comment = "a selected Node.js version keeps the flags of the pnpm command" },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install"], comment = "without the flag, the same command runs the locked 12.7.0" },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "--package-manager", "pnpm@12.28.0", "pnpm", "install"], comment = "an explicit package manager has priority over the locked version" },
@@ -74,11 +77,30 @@ steps = [
   { argv = ["pnpm", "-C", "docs", "install"], comment = "docs has no lockfile, so the root lockfile does not select the version" },
   { argv = ["pnpm", "--dir=docs", "install"], comment = "--dir is the long form of -C" },
   { argv = ["pnpm", "-C", "..", "install"], cwd = "docs", comment = "from docs, -C selects the root project, which locks 12.7.0" },
+  { argv = ["pnpm", "build", "--dir", "docs"], comment = "after a script name, --dir is an argument of the script, so the root project selects the version" },
+  { argv = ["pnpm", "run", "build", "--dir", "docs"], comment = "pnpm run does the same" },
+  { argv = ["pnpm", "--dir", "docs", "build"], comment = "before the script name, --dir selects the docs project" },
   { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - member\n"], snapshot = false },
   { argv = ["pnpm", "install"], cwd = "member", comment = "a workspace member uses the lockfile of the workspace" },
   { argv = ["pnpm", "install", "--ignore-workspace"], cwd = "member", comment = "--ignore-workspace makes the member a standalone project without a lockfile" },
   { argv = ["vp", "install", "--", "--ignore-workspace"], cwd = "member", comment = "vp install passes the flag to pnpm" },
   { argv = ["pnpm", "install", "--ignore-workspace"], comment = "at the root, the standalone project has the lockfile" },
+]
+
+[[case]]
+name = "pnpm_script_arguments_do_not_select_project"
+vp = "global"
+comment = "app pins pnpm 12.28.0 and out pins pnpm 12.7.0. The arguments of a script in app do not select the pnpm of out."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "build", "--dir", "../out"], cwd = "app", comment = "build is a script of app, so --dir is an argument of the script and the pin of app selects pnpm" },
+  { argv = ["pnpm", "run", "build", "--dir", "../out"], cwd = "app", comment = "pnpm run does the same" },
+  { argv = ["pnpm", "--dir", "../out", "build"], cwd = "app", comment = "before the script name, --dir is an option of pnpm and selects the pin of out" },
+  { argv = ["pnpm", "install", "--dir", "../out"], cwd = "app", comment = "install is a command of pnpm, so pnpm reads the option after it" },
 ]
 
 [[case]]

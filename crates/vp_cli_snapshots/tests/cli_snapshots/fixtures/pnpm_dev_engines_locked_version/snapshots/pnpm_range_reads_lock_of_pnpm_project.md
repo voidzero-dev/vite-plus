@@ -32,6 +32,30 @@ from docs, -C selects the root project, which locks 12.7.0
 pnpm@12.7.0 -C .. install
 ```
 
+## `pnpm build --dir docs`
+
+after a script name, --dir is an argument of the script, so the root project selects the version
+
+```
+pnpm@12.7.0 build --dir docs
+```
+
+## `pnpm run build --dir docs`
+
+pnpm run does the same
+
+```
+pnpm@12.7.0 run build --dir docs
+```
+
+## `pnpm --dir docs build`
+
+before the script name, --dir selects the docs project
+
+```
+pnpm@12.28.0 --dir docs build
+```
+
 ## `vpt write-file pnpm-workspace.yaml 'packages:
   - member
 '`

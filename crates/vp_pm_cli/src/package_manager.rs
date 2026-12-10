@@ -4602,7 +4602,7 @@ mod tests {
         // pnpm does not switch to the locked 12.7.0 when its command line stops
         // the use of the lockfile, changes the policy, names an exempt command,
         // or names a different project.
-        let cases: [(&[&str], &str); 12] = [
+        let cases: [(&[&str], &str); 15] = [
             (&["install"], "12.7.0"),
             (&["install", "--no-lockfile"], "12.28.0"),
             (&["add", "is-number", "--no-lockfile"], "12.28.0"),
@@ -4611,6 +4611,9 @@ mod tests {
             (&["add", "-g", "is-number"], "12.28.0"),
             // the flag belongs to the script
             (&["run", "build", "--no-lockfile"], "12.7.0"),
+            (&["build", "--no-lockfile"], "12.7.0"),
+            (&["build", "--dir", "docs"], "12.7.0"),
+            (&["--no-lockfile", "build"], "12.28.0"),
             // a query of the global configuration, then of the project
             (&["config", "get", "registry"], "12.28.0"),
             (&["config", "get", "registry", "--location", "project"], "12.7.0"),

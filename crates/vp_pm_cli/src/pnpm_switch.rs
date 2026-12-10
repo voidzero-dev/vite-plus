@@ -87,7 +87,7 @@ const VERSION_EXEMPT_COMMANDS: [&str; 18] = [
 ];
 
 /// Words that come before the command that pnpm runs.
-const COMMAND_PREFIXES: [&str; 3] = ["recursive", "multi", "m"];
+const COMMAND_PREFIXES: [&str; 4] = ["recursive", "multi", "m", "pm"];
 
 /// Commands that run one script. Their arguments belong to the script.
 const SCRIPT_SHORTCUTS: [&str; 5] = ["test", "t", "tst", "start", "stop"];
@@ -100,6 +100,119 @@ const FOREIGN_COMMANDS: [&str; 4] = ["run", "run-script", "exec", "create"];
 /// the project version for them, unless `--location project` selects the
 /// project.
 const GLOBAL_CONFIG_COMMANDS: [&str; 4] = ["config", "c", "get", "set"];
+
+/// The other commands and aliases of pnpm 12.28.0. pnpm reads the options of
+/// these commands. A first word that is not a command of pnpm names a script:
+/// `pnpm build` is `pnpm run build`, and the arguments after `build` belong to
+/// the script.
+const PNPM_COMMANDS: [&str; 106] = [
+    "access",
+    "add",
+    "adduser",
+    "approve",
+    "approve-builds",
+    "audit",
+    "bin",
+    "bugs",
+    "c",
+    "cache",
+    "catalog",
+    "change",
+    "ci",
+    "clean",
+    "clean-install",
+    "config",
+    "create",
+    "dedupe",
+    "deploy",
+    "deprecate",
+    "dislink",
+    "dist-tag",
+    "dist-tags",
+    "docs",
+    "exec",
+    "fetch",
+    "find",
+    "fund",
+    "get",
+    "home",
+    "i",
+    "ic",
+    "ignored-builds",
+    "import",
+    "info",
+    "init",
+    "install",
+    "install-clean",
+    "install-test",
+    "issues",
+    "it",
+    "la",
+    "lane",
+    "licences",
+    "licenses",
+    "link",
+    "list",
+    "ll",
+    "ln",
+    "login",
+    "logout",
+    "ls",
+    "outdated",
+    "owner",
+    "owners",
+    "pack",
+    "pack-app",
+    "patch",
+    "patch-commit",
+    "patch-remove",
+    "peers",
+    "permissions",
+    "ping",
+    "pipeline",
+    "pkg",
+    "prefix",
+    "prune",
+    "publish",
+    "purge",
+    "rb",
+    "rebuild",
+    "remove",
+    "repo",
+    "restart",
+    "rm",
+    "root",
+    "run",
+    "run-script",
+    "s",
+    "sbom",
+    "se",
+    "search",
+    "set",
+    "set-script",
+    "show",
+    "ss",
+    "stage",
+    "star",
+    "stars",
+    "tasks",
+    "team",
+    "un",
+    "undeprecate",
+    "uni",
+    "uninstall",
+    "unlink",
+    "unpublish",
+    "unstar",
+    "up",
+    "update",
+    "upgrade",
+    "v",
+    "version",
+    "view",
+    "whoami",
+    "why",
+];
 
 /// A directory that holds one of these is a project. Without `--dir`, pnpm
 /// runs a command in the nearest project at or above the directory that it
@@ -186,9 +299,8 @@ impl PnpmCommandLine {
     /// Read the arguments of a `pnpm` command that starts in `cwd`.
     ///
     /// The scan stops where pnpm stops: at `--`, and at the arguments that
-    /// `run`, `exec`, `create` and the script shortcuts give to a child. pnpm
-    /// runs an unknown command as a script. This scan does not know each pnpm
-    /// command, so it reads the flags after an unknown command as flags of pnpm.
+    /// `run`, `exec`, `create`, the script shortcuts and a script name give to
+    /// a child.
     #[must_use]
     pub fn parse<S: AsRef<str>>(cwd: &AbsolutePath, args: &[S]) -> Self {
         let mut line = Self { cwd: Some(cwd.to_absolute_path_buf()), ..Self::default() };
@@ -211,6 +323,8 @@ impl PnpmCommandLine {
                         break;
                     }
                     None if SCRIPT_SHORTCUTS.contains(&arg) => break,
+                    // `arg` is the name of a script.
+                    None if !PNPM_COMMANDS.contains(&arg) => break,
                     None => {
                         scope.reads_global_config = GLOBAL_CONFIG_COMMANDS.contains(&arg);
                         command = Some(arg);
@@ -619,7 +733,7 @@ mod tests {
     fn parse_reads_the_settings_of_a_pnpm_command() {
         use OnFail::Ignore;
 
-        let cases: [(&[&str], Option<bool>, Option<OnFail>, Option<&str>); 22] = [
+        let cases: [(&[&str], Option<bool>, Option<OnFail>, Option<&str>); 33] = [
             (&["install"], None, None, None),
             (&["install", "--no-lockfile"], Some(false), None, None),
             (&["--no-lockfile", "install"], Some(false), None, None),
@@ -644,6 +758,20 @@ mod tests {
             (&["install", "--", "--no-lockfile"], None, None, None),
             (&["--filter", "app", "run", "build", "--no-lockfile"], None, None, None),
             (&["test", "--no-lockfile"], None, None, None),
+            // pnpm runs a word that is not a command as a script
+            (&["build", "--no-lockfile"], None, None, None),
+            (&["build", "--pm-on-fail=ignore", "--lockfile-dir", "sub"], None, None, None),
+            (&["recursive", "build", "--no-lockfile"], None, None, None),
+            (&["pm", "build", "--no-lockfile"], None, None, None),
+            (&["pm", "install", "--no-lockfile"], Some(false), None, None),
+            // a flag before the script name belongs to pnpm
+            (&["--no-lockfile", "build"], Some(false), None, None),
+            // commands and aliases of pnpm
+            (&["i", "--no-lockfile"], Some(false), None, None),
+            (&["up", "--no-lockfile"], Some(false), None, None),
+            (&["rm", "is-number", "--no-lockfile"], Some(false), None, None),
+            (&["dedupe", "--no-lockfile"], Some(false), None, None),
+            (&["ci", "--lockfile-dir", "sub"], None, None, Some("sub")),
         ];
         for (args, lockfile, pm_on_fail, lockfile_dir) in cases {
             let line = parse(args);
@@ -659,7 +787,7 @@ mod tests {
 
     #[test]
     fn parse_reads_the_directory_and_the_workspace_flag() {
-        let cases: [(&[&str], Option<&str>, bool); 13] = [
+        let cases: [(&[&str], Option<&str>, bool); 17] = [
             (&["install"], None, false),
             (&["-C", "docs", "install"], Some("docs"), false),
             (&["-Cdocs", "install"], Some("docs"), false),
@@ -674,6 +802,11 @@ mod tests {
             // arguments that pnpm gives to a child
             (&["run", "build", "--dir", "docs", "--ignore-workspace"], None, false),
             (&["install", "--", "-C", "docs"], None, false),
+            (&["build", "--dir", "../dist"], None, false),
+            (&["build", "-C", "docs", "--ignore-workspace"], None, false),
+            (&["start", "--dir", "docs"], None, false),
+            // before the script name, the option belongs to pnpm
+            (&["--dir", "docs", "build"], Some("docs"), false),
         ];
         for (args, dir, ignore_workspace) in cases {
             let line = parse(args);
@@ -691,7 +824,7 @@ mod tests {
 
     #[test]
     fn parse_finds_the_commands_that_keep_the_pnpm_version() {
-        let cases: [(&[&str], bool); 23] = [
+        let cases: [(&[&str], bool); 25] = [
             (&["dlx", "cowsay"], true),
             (&["--silent", "dlx", "cowsay"], true),
             (&["store", "path"], true),
@@ -716,6 +849,9 @@ mod tests {
             (&["--location=project", "config", "get", "registry"], false),
             (&["get", "registry", "--location", "project"], false),
             (&["add", "-g", "is-number", "--location", "project"], false),
+            // the arguments of a script
+            (&["build", "-g"], false),
+            (&["build", "config", "get", "registry"], false),
             // `config` is not the command
             (&["install", "config"], false),
             (&["--filter", "config", "install"], false),
