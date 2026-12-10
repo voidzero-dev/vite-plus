@@ -479,7 +479,7 @@ export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: Pack
 //   `rolldown` of the same release shares this copy.
 // - `@oxc-project/runtime` provides the helpers that the vendored oxc-node
 //   transformer emits for `vpx`.
-const ROLLDOWN_OXC_PACKAGES = ['@oxc-project/runtime', '@oxc-project/types'];
+const ROLLDOWN_OXC_PACKAGES = new Set(['@oxc-project/runtime', '@oxc-project/types']);
 
 // Oxc-related packages that should use the higher version on conflict
 const OXC_PACKAGE_PREFIXES = [
@@ -683,7 +683,10 @@ export function mergePnpmWorkspaces(
         // alignVendoredVitestDependencies instead of reinstalling removed packages.
         continue;
       }
-      if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
+      if (ROLLDOWN_OXC_PACKAGES.has(pkg)) {
+        // Keep the first declaration; the Rolldown pin replaces it after this loop.
+        catalog[pkg] ??= version;
+      } else if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
         if (
           !vitestVersion ||
           !/^5\.\d+\.\d+$/.test(vitestVersion) ||
@@ -711,12 +714,16 @@ export function mergePnpmWorkspaces(
     }
   }
   for (const pkg of ROLLDOWN_OXC_PACKAGES) {
-    if (!catalog[pkg]) {
+    const declared = catalog[pkg];
+    if (!declared) {
       continue;
     }
     const rolldownVersion = rolldown.catalog?.[pkg];
     if (!rolldownVersion) {
       throw new Error(`Rolldown must declare ${pkg} in its catalog`);
+    }
+    if (declared !== rolldownVersion) {
+      log(`Using Rolldown's ${pkg} pin: ${declared} -> ${rolldownVersion}`);
     }
     catalog[pkg] = rolldownVersion;
   }
