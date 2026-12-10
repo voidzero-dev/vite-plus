@@ -308,6 +308,10 @@ function createSyncFixture() {
     optionalDependencies: { fsevents: '~2.4.0', 'napi-windows-process-start-time': '^0.1.1' },
   });
   writeJson(versionsPath, { oxlint: { old: '1.86.0', new: '1.87.0' } });
+  writeFileSync(
+    join(root, 'pnpm-workspace.yaml'),
+    "catalog:\n  '@oxc-project/runtime': =0.161.0\n  '@oxc-project/types': =0.161.0\n",
+  );
   const run = () =>
     execFileSync(
       process.execPath,
@@ -336,6 +340,8 @@ test('pins Yuku, syncs Vite ranges, and preserves upgrade metadata', () => {
   });
   expect(readJson(versionsPath)).toEqual({
     oxlint: { old: '1.86.0', new: '1.87.0' },
+    '@oxc-project/runtime': { old: '0.161.0', new: '0.161.0' },
+    '@oxc-project/types': { old: '0.161.0', new: '0.161.0' },
     yuku: { old: '^0.27.0', new: '0.28.1' },
     postcss: { old: '^8.5.6', new: '^8.5.28' },
     fsevents: { old: '~2.3.3', new: '~2.4.0' },
