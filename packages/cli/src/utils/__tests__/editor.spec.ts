@@ -367,6 +367,83 @@ describe('writeEditorConfigs', () => {
     });
   });
 
+  it('fills a null fmt.configPath from the oxc-zed example during a Zed merge', async () => {
+    const projectRoot = createTempDir();
+
+    const zedDir = path.join(projectRoot, '.zed');
+    fs.mkdirSync(zedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(zedDir, 'settings.json'),
+      `{
+  "lsp": {
+    "oxfmt": {
+      "initialization_options": {
+        // null is the default configPath in the oxc-zed example
+        "settings": { "fmt.configPath": null, "run": "onSave" }
+      }
+    }
+  }
+}
+`,
+      'utf8',
+    );
+
+    await writeEditorConfigs({
+      projectRoot,
+      editorId: 'zed',
+      interactive: false,
+      silent: true,
+    });
+
+    const resultText = fs.readFileSync(path.join(zedDir, 'settings.json'), 'utf8');
+
+    expect(resultText).toContain('// null is the default configPath in the oxc-zed example');
+
+    const settings = asSettings(parseJsonc(resultText));
+    expect(settings).toHaveProperty(
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
+      './vite.config.ts',
+    );
+    expect(settings).toHaveProperty(
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'run'],
+      'onSave',
+    );
+  });
+
+  it('keeps a user-provided fmt.configPath that is not null', async () => {
+    const projectRoot = createTempDir();
+
+    const zedDir = path.join(projectRoot, '.zed');
+    fs.mkdirSync(zedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(zedDir, 'settings.json'),
+      `{
+  "lsp": {
+    "oxfmt": {
+      "initialization_options": {
+        "settings": { "fmt.configPath": ".oxfmtrc.json", "run": "onSave" }
+      }
+    }
+  }
+}
+`,
+      'utf8',
+    );
+
+    await writeEditorConfigs({
+      projectRoot,
+      editorId: 'zed',
+      interactive: false,
+      silent: true,
+    });
+
+    const settings = readJsonFile(path.join(zedDir, 'settings.json'), true);
+    expect(settings).toHaveProperty(
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
+      '.oxfmtrc.json',
+    );
+  });
+
   it('keeps trailing-comma JSONC valid after merge', async () => {
     const projectRoot = createTempDir();
 

@@ -500,7 +500,8 @@ function normalizeEditorSelection(editorId: EditorSelection): Array<EditorId> {
  * Merge incoming settings into an existing editor JSON/JSONC file by patching the
  * original text with `jsonc-parser` instead of re-serializing a merged object.
  * This preserves comments, key order, trailing commas, and untouched formatting.
- * Existing values always win; only missing keys/branches are inserted.
+ * Existing values win; only missing keys/branches are inserted, except that an
+ * existing `null` counts as unset and takes the generated value.
  */
 function mergeAndWriteEditorConfig(
   filePath: string,
@@ -548,6 +549,12 @@ function mergeAndWriteEditorConfig(
  * Deep-merge missing keys from `incoming` into the existing text. Inserts a whole
  * branch when it is absent, and recurses only when both sides are non-array objects
  * so comments inside existing branches are preserved.
+ *
+ * An existing `null` is treated as "unset" and is filled with the generated value:
+ * editor config examples (e.g. the oxc-zed `.zed/settings.json` sample) spell out
+ * default values as `null`, so `vp create`/`vp migrate` complete them instead of
+ * leaving the file with a `null` that the generated config means to replace (for
+ * example `fmt.configPath`).
  */
 function mergeSettingsText(
   text: string,
@@ -564,6 +571,8 @@ function mergeSettingsText(
     for (const [key, value] of Object.entries(incomingNode)) {
       const fullPath = [...basePath, key];
       if (!(key in existingNode)) {
+        currentText = applyJsoncEdit(currentText, fullPath, value, { formattingOptions });
+      } else if (existingNode[key] === null && value !== null) {
         currentText = applyJsoncEdit(currentText, fullPath, value, { formattingOptions });
       } else if (isObjectValue(existingNode[key]) && isObjectValue(value)) {
         insertMissing(existingNode[key], value, fullPath);
