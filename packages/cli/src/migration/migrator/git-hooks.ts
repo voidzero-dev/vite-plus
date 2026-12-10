@@ -30,7 +30,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
-import { readPackageJsonIfExists, rewriteScriptMap } from './shared.ts';
+import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   LINT_STAGED_ALL_CONFIG_FILES,
@@ -565,9 +565,12 @@ function findLintStagedMigrationConflict(
     if (packagePath === path.resolve(projectPath)) {
       continue;
     }
-    const packageJson = readPackageJsonIfExists(path.join(packagePath, 'package.json')) as
-      | { scripts?: Record<string, string>; 'lint-staged'?: unknown }
-      | undefined;
+    let packageJson: { scripts?: Record<string, string>; 'lint-staged'?: unknown } | undefined;
+    try {
+      packageJson = readJsonFile(path.join(packagePath, 'package.json'));
+    } catch {
+      packageJson = undefined;
+    }
     if (
       hasStandaloneLintStagedConfig(packagePath) ||
       packageJson?.['lint-staged'] !== undefined ||
