@@ -563,7 +563,7 @@ fn pnpm_locked_range_version(
     {
         return None;
     }
-    let locked = pnpm_env_lockfile_version(&settings.lockfile_dir)?;
+    let locked = pnpm_env_lockfile_version(settings.lockfile_dir.as_deref()?)?;
     if !range.satisfies(&locked) {
         return None;
     }
@@ -4600,8 +4600,9 @@ mod tests {
     #[test]
     fn test_dev_engines_range_follows_the_pnpm_command_line() {
         // pnpm does not switch to the locked 12.7.0 when its command line stops
-        // the use of the lockfile, changes the policy, or names an exempt command.
-        let cases: [(&[&str], &str); 7] = [
+        // the use of the lockfile, changes the policy, names an exempt command,
+        // or names a different project.
+        let cases: [(&[&str], &str); 12] = [
             (&["install"], "12.7.0"),
             (&["install", "--no-lockfile"], "12.28.0"),
             (&["add", "is-number", "--no-lockfile"], "12.28.0"),
@@ -4610,6 +4611,14 @@ mod tests {
             (&["add", "-g", "is-number"], "12.28.0"),
             // the flag belongs to the script
             (&["run", "build", "--no-lockfile"], "12.7.0"),
+            // a query of the global configuration, then of the project
+            (&["config", "get", "registry"], "12.28.0"),
+            (&["config", "get", "registry", "--location", "project"], "12.7.0"),
+            // `docs` is a different project, which has no lockfile
+            (&["-C", "docs", "install"], "12.28.0"),
+            (&["install", "--dir=docs"], "12.28.0"),
+            // the project is its own workspace
+            (&["install", "--ignore-workspace"], "12.7.0"),
         ];
         for (args, expected) in cases {
             assert_eq!(resolve_pnpm_range_for(args, write_pnpm_lock), expected, "{args:?}");

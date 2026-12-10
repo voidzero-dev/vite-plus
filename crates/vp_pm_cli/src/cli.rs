@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn pnpm_command_line_is_that_of_the_resolved_pnpm_command() {
         let cwd = vt_path::current_dir().unwrap();
-        let cases: [(&[&str], &[&str]); 5] = [
+        let cases: [(&[&str], &[&str]); 7] = [
             (&["install", "--no-lockfile"], &["install", "--no-lockfile"]),
             (&["add", "is-number", "--no-lockfile"], &["add", "--no-lockfile", "is-number"]),
             (
@@ -485,6 +485,11 @@ mod tests {
             ),
             (&["install", "--filter", "app"], &["--filter", "app", "install"]),
             (&["dlx", "cowsay"], &["dlx", "cowsay"]),
+            (&["pm", "config", "get", "registry"], &["config", "get", "registry"]),
+            (
+                &["pm", "config", "get", "registry", "--location", "project"],
+                &["config", "get", "registry", "--location", "project"],
+            ),
         ];
         for (vp_args, pnpm_args) in cases {
             assert_eq!(

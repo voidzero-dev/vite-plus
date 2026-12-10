@@ -65,3 +65,27 @@ a flag after the script name belongs to the script, so pnpm switches to 12.7.0
 ```
 pnpm@12.7.0 run build --no-lockfile
 ```
+
+## `vp env exec --node 22.23.4 pnpm install --no-lockfile`
+
+a selected Node.js version keeps the flags of the pnpm command
+
+```
+pnpm@12.28.0 install --no-lockfile
+```
+
+## `vp env exec --node 22.23.4 pnpm install`
+
+without the flag, the same command runs the locked 12.7.0
+
+```
+pnpm@12.7.0 install
+```
+
+## `vp env exec --node 22.23.4 --package-manager pnpm@12.28.0 pnpm install`
+
+an explicit package manager has priority over the locked version
+
+```
+pnpm@12.28.0 install
+```
