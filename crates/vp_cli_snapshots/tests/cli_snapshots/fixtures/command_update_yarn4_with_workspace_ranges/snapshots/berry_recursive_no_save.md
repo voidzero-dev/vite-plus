@@ -1,17 +1,4 @@
-# berry_plain_update_preserves_ranges
-
-## `vpt write-file package.json '{"name":"root","private":true,"packageManager":"yarn@4.10.3","workspaces":["packages/*"],"dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0","dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/utils/package.json '{"name":"utils","version":"1.0.0","dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file .yarnrc.yml 'nodeLinker: node-modules
-'`
-
+# berry_recursive_no_save
 
 ## `vp install`
 
@@ -19,9 +6,9 @@
 ## `node recursive-range.cjs`
 
 
-## `vp update`
+## `cd packages/app && vp update --recursive --no-save`
 
-refresh scoped and unscoped resolutions while preserving each manifest
+omitting packages re-resolves scoped and unscoped dependencies while preserving each manifest
 
 ```
 ➤ YN0000: · Yarn <version>

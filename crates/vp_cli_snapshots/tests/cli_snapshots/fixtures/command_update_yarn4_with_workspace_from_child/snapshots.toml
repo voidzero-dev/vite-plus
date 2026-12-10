@@ -1,0 +1,21 @@
+[[case]]
+name = "berry_recursive_update_from_child"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vp", "update", "--recursive", "--latest", "is-number@7.0.0", "--", "--mode", "skip-build"], cwd = "packages/app", comment = "recursive update changes every workspace manifest, not just lockfile resolutions" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
+]
+
+[[case]]
+name = "berry_recursive_update_all_from_child"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vp", "update", "--recursive", "--latest"], cwd = "packages/app", comment = "omitting package names still updates all workspace dependencies" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
+]

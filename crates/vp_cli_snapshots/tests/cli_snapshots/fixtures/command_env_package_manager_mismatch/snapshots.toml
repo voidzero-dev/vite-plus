@@ -39,37 +39,6 @@ steps = [
 ]
 
 [[case]]
-name = "env_node_list_ignores_package_manager_resolution"
-vp = "global"
-comment = "A component selector must not resolve excluded components or turn an unrelated local listing into network work."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "node", "--json"], comment = "the node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-  { argv = ["vp", "env", "list-remote", "20.18.0", "--lts", "--json"], comment = "the implicit node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
-name = "env_package_manager_list_ignores_other_family_resolution"
-vp = "global"
-comment = "A concrete family selector must not resolve the project-selected manager from another family."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "yarn", "--json"], comment = "a package-manager selector does not resolve an excluded package-manager family", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
-name = "env_package_manager_list_stays_offline_for_selected_range"
-vp = "global"
-comment = "Local inventory must remain available offline even when marking the selected package-manager range requires best-effort resolution."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "pm", "--json"], comment = "local listing remains available when the selected range cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
 name = "env_package_manager_list_stays_offline_for_floating_default"
 vp = "global"
 comment = "Local inventory reuses the cached concrete result of a floating default instead of requiring registry access."

@@ -1,17 +1,5 @@
 # bun_remove_workspace_scope
 
-## `vpt write-file package.json '{"name":"root","private":true,"packageManager":"bun@1.4.0","workspaces":["packages/*"],"dependencies":{"testnpm2":"1.0.0"}}'`
-
-
-## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0","dependencies":{"testnpm2":"1.0.0"}}'`
-
-
-## `vpt mkdir packages/utils`
-
-
-## `vpt write-file packages/utils/package.json '{"name":"utils","version":"1.0.0","dependencies":{"testnpm2":"1.0.0"}}'`
-
-
 ## `vp install --ignore-scripts`
 
 

@@ -1,17 +1,5 @@
 # bun_recursive_update_respects_filter
 
-## `vpt write-file package.json '{"name":"root","private":true,"packageManager":"bun@1.4.0","workspaces":["packages/*"],"dependencies":{"is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0","dependencies":{"is-number":"6.0.0"}}'`
-
-
-## `vpt mkdir packages/utils`
-
-
-## `vpt write-file packages/utils/package.json '{"name":"utils","version":"1.0.0","dependencies":{"is-number":"6.0.0"}}'`
-
-
 ## `vp install --ignore-scripts`
 
 
