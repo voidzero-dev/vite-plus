@@ -335,6 +335,23 @@ export default defineConfig({
 
 The task cache already tracks the `.env` files that the command reads, so a changed value runs the task again. Tasks that run `vp dev`, `vp build`, or `vp test` need no wrapper, because those commands load the schema themselves.
 
+The tracked files include git-ignored ones such as `.env.local`. The cache stores a hash of each file, not its values, and a change to any variable in the file runs the task again. To keep machine-only files out of the cache key, exclude them with [`cache.input`](/config/run#cache-input):
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    tasks: {
+      seed: {
+        command: 'vp dotenv exec -- node scripts/seed.ts',
+        cache: { input: [{ auto: true }, '!.env.local', '!.env.*.local'] },
+      },
+    },
+  },
+});
+```
+
+A change to an excluded file does not run the task again, so a cache hit can replay a result from the old values.
+
 The clean environment also hides variables that come from your shell or from CI, such as the `@currentEnv` variable (`APP_ENV`) or secrets that CI injects. Inside a task, varlock cannot see them until you pass them through. Put `APP_ENV` in [`cache.env`](/config/run#cache-env), so that a change runs the task again. Put secrets in [`cache.untrackedEnv`](/config/run#cache-untrackedenv), so that their values stay out of the cache key. A change to an untracked value does not run the task again.
 
 ```ts [vite.config.ts]
