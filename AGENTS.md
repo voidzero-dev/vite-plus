@@ -2,7 +2,7 @@
 
 Vite+ is the web toolchain behind `vp`: Vite, Rolldown, Vitest, tsdown, Oxlint, Oxfmt, Vite Task, runtime and package-manager workflows, and project creation/migration.
 
-For changes to the guidance shipped to user projects, use `packages/cli/AGENTS.md` and `packages/cli/src/utils/agent.ts`. Leave those files unchanged for root-guide tasks.
+For changes to the guidance shipped to user projects, use `packages/cli/AGENTS.template.md` and `packages/cli/src/utils/agent.ts`. Leave those files unchanged for root-guide tasks.
 
 ## Context by Task
 

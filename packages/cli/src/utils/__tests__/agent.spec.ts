@@ -272,7 +272,7 @@ beforeEach(async () => {
     await mockFs.writeFile(mockPath(filePath), data);
   });
 
-  await mockFs.writeFile(path.join(pkgRoot, 'AGENTS.md'), AGENT_TEMPLATE);
+  await mockFs.writeFile(path.join(pkgRoot, 'AGENTS.template.md'), AGENT_TEMPLATE);
 });
 
 afterEach(() => {
