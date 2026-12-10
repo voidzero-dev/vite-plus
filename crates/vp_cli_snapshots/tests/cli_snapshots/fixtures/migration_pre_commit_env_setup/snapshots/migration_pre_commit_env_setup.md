@@ -3,16 +3,6 @@
 ## `git init`
 
 
-## `vpt mkdir -p .husky`
-
-
-## `vpt write-file .husky/pre-commit '#'\!'/usr/bin/env sh
-export NODE_OPTIONS="--max-old-space-size=4096"
-npx lint-staged
-npm test
-'`
-
-
 ## `vpt chmod 755 .husky/pre-commit`
 
 

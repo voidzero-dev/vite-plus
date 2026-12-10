@@ -1,21 +1,5 @@
 # migration_oxlint_extends_directory_alias
 
-## `vpt write-file .oxlintrc.json '{"extends":["./aliases/base.json"]}'`
-
-
-## `vpt write-file configs/nested/base.json '{"extends":["../common.json"],"options":{"typeAware":false,"typeCheck":false}}'`
-
-
-## `vpt write-file configs/common.json '{"rules":{"no-debugger":"error"}}'`
-
-
-## `vpt write-file common.json '{"rules":{"no-debugger":"off"}}'`
-
-
-## `vpt write-file index.js 'debugger;
-'`
-
-
 ## `node create-directory-link.mjs`
 
 
