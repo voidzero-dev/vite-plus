@@ -12,6 +12,8 @@ Snapshots are Markdown files with real pass/fail semantics.
 
 1. Create a fixture directory: `fixtures/<name>/` (name uses `[a-z0-9_]`).
    Add the project files the test needs (`package.json`, sources, ...).
+   Keep related cases together. Use `vpt write-file` for a short setup step or
+   to change a file between commands.
 2. Declare one or more cases in `fixtures/<name>/snapshots.toml`:
 
    ```toml
