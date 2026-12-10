@@ -10420,6 +10420,30 @@ describe('Git hook setup policy', () => {
     expect(viteConfig).toContain('"*.js": "vp lint --fix"');
   });
 
+  it('moves a standalone .lintstagedrc.json into staged when installing hooks', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'eslint --fix' }),
+    );
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      '"*.ts": "eslint --fix"',
+    );
+    expect(fs.readFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'utf8')).toBe(
+      'vp staged\n',
+    );
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+  });
+
   it.each([
     ['a .gitkeep file', '.gitkeep', 'file'],
     ['a README file', 'README.md', 'file'],

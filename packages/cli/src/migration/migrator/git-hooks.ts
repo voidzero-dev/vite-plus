@@ -24,6 +24,7 @@ import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
+  rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -443,6 +444,15 @@ export function installGitHooks(
     );
     const finalConfig = updated ?? stagedConfig;
     stagedMerged = mergeStagedConfigToViteConfig(projectPath, finalConfig, silent, report);
+  } else if (
+    !hasExistingHookPolicy &&
+    !stagedMerged &&
+    (readJsonFile(packageJsonPath) as { 'lint-staged'?: unknown })?.['lint-staged'] === undefined
+  ) {
+    // An existing Vite+ project adding hooks skips the config rewrite, so move a
+    // JSON lint-staged file here, as a fresh migration does.
+    rewriteLintStagedConfigFile(projectPath, report);
+    stagedMerged = hasStagedConfigInViteConfig(projectPath);
   }
 
   // Only remove lint-staged key from package.json after staged config is
