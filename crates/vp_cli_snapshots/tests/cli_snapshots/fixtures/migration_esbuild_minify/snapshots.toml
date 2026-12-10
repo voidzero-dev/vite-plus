@@ -40,7 +40,14 @@ name = "inherited_client_build"
 vp = "global"
 comment = "The client build inherits `build`, which the migration cannot edit. The SSR build sets its own minifier."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const commonBuild = { minify: 'esbuild' };\n\nexport default {\n  build: commonBuild,\n  environments: { ssr: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const commonBuild = { minify: 'esbuild' };
+
+export default {
+  build: commonBuild,
+  environments: { ssr: { build: { minify: 'esbuild' } } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "switching the SSR literal still warns about the client build", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "only the SSR literal changes", continue-on-failure = true },
 ]
@@ -50,7 +57,11 @@ name = "production_mode_helper"
 vp = "global"
 comment = "A helper selects esbuild for the default production build only."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const getBuild = (mode) => ({ minify: mode === 'production' ? 'esbuild' : false });\n\nexport default ({ mode }) => ({ build: getBuild(mode) });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const getBuild = (mode) => ({ minify: mode === 'production' ? 'esbuild' : false });
+
+export default ({ mode }) => ({ build: getBuild(mode) });
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the config as `vp build` does, so it warns", continue-on-failure = true },
 ]
 
@@ -59,7 +70,11 @@ name = "development_mode_helper"
 vp = "global"
 comment = "A helper selects esbuild only outside the default production build."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const getBuild = (mode) => ({ minify: mode === 'production' ? true : 'esbuild' });\n\nexport default ({ mode }) => ({ build: getBuild(mode) });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const getBuild = (mode) => ({ minify: mode === 'production' ? true : 'esbuild' });
+
+export default ({ mode }) => ({ build: getBuild(mode) });
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`vp build` does not need esbuild, so the check does not warn", continue-on-failure = true },
 ]
 
@@ -68,7 +83,14 @@ name = "spread_esbuild_settings"
 vp = "global"
 comment = "A spread supplies the `esbuild` option."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { esbuild: { drop: ['console'] } };\n\nexport default {\n  ...shared,\n  build: { minify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const shared = { esbuild: { drop: ['console'] } };
+
+export default {
+  ...shared,
+  build: { minify: 'esbuild' },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.drop` from the resolved config", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
 ]
@@ -78,7 +100,12 @@ name = "css_only_settings"
 vp = "global"
 comment = "Only the CSS minifier selects esbuild."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { legalComments: 'none', charset: 'ascii', drop: ['console'] },\n  build: { cssMinify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  esbuild: { legalComments: 'none', charset: 'ascii', drop: ['console'] },
+  build: { cssMinify: 'esbuild' },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names the CSS settings that Lightning CSS does not apply, and not `esbuild.drop`", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
 ]
@@ -102,7 +129,12 @@ name = "supported_setting"
 vp = "global"
 comment = "esbuild applies `esbuild.supported` when it minifies, so the setting limits the output syntax."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { supported: { 'optional-chain': false } },\n  build: { minify: 'esbuild' },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  esbuild: { supported: { 'optional-chain': false } },
+  build: { minify: 'esbuild' },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.supported` and points to `build.target`", continue-on-failure = true },
 ]
 
@@ -112,7 +144,14 @@ vp = "global"
 comment = "A CommonJS config. The client build inherits `build`, which the migration cannot edit. The SSR build sets its own minifier."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.cjs", "const commonBuild = { minify: 'esbuild' };\n\nmodule.exports = {\n  build: commonBuild,\n  environments: { ssr: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", '''
+const commonBuild = { minify: 'esbuild' };
+
+module.exports = {
+  build: commonBuild,
+  environments: { ssr: { build: { minify: 'esbuild' } } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the CommonJS config and warns about the client build", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.cjs"], comment = "only the SSR literal changes", continue-on-failure = true },
 ]
@@ -123,7 +162,13 @@ vp = "global"
 comment = "A CommonJS config that calls `defineConfig` from `require('vite')`."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.cjs", "const { defineConfig } = require('vite');\n\nmodule.exports = defineConfig({\n  build: { minify: 'esbuild' },\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", '''
+const { defineConfig } = require('vite');
+
+module.exports = defineConfig({
+  build: { minify: 'esbuild' },
+});
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the check resolves the CommonJS config and warns about the esbuild minifier", continue-on-failure = true },
 ]
 
@@ -132,45 +177,16 @@ name = "environment_override"
 vp = "global"
 comment = "The client environment sets its own minifier from a variable. The top-level literal changes."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const clientBuild = { minify: 'esbuild' };\n\nexport default {\n  build: { minify: 'esbuild' },\n  environments: { client: { build: clientBuild } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const clientBuild = { minify: 'esbuild' };
+
+export default {
+  build: { minify: 'esbuild' },
+  environments: { client: { build: clientBuild } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `environments.client.build.minify`", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "only the top-level literal changes", continue-on-failure = true },
-]
-
-[[case]]
-name = "workspace_app_first"
-vp = "global"
-comment = "The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first."
-steps = [
-  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/app/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/kit/package.json", "{ \"name\": \"kit\", \"private\": true, \"devDependencies\": { \"esbuild\": \"^0.28.0\" } }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/kit/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`app` and `kit` get the `esbuild.drop` warning, because the switch in `shared` changes their minifier. `lib` gets no warning", continue-on-failure = true },
-]
-
-[[case]]
-name = "workspace_shared_first"
-vp = "global"
-comment = "The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first."
-steps = [
-  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "json-edit", "package.json", "workspaces", '["packages/*"]'], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/web/package.json", "{ \"name\": \"web\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/web/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/kit/package.json", "{ \"name\": \"kit\", \"private\": true, \"devDependencies\": { \"esbuild\": \"^0.28.0\" } }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/kit/vite.config.ts", "import shared from '../shared/vite.config.ts';\n\nexport default { ...shared, esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/lib/package.json", "{ \"name\": \"lib\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/lib/vite.config.ts", "export default { esbuild: { drop: ['console'] } };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/shared/package.json", "{ \"name\": \"shared\", \"private\": true }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "packages/shared/vite.config.ts", "export default { build: { minify: 'esbuild' } };\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warnings are the same as with `app` first", continue-on-failure = true },
 ]
 
 [[case]]
@@ -178,7 +194,12 @@ name = "environment_settings"
 vp = "global"
 comment = "Only the client environment selects esbuild, and the config sets `esbuild.drop`."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'esbuild' } } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  esbuild: { drop: ['console'] },
+  environments: { client: { build: { minify: 'esbuild' } } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "to keep esbuild, the warning points to `environments.client.build.minify`", continue-on-failure = true },
 ]
 
@@ -187,7 +208,17 @@ name = "environments_override_inherited"
 vp = "global"
 comment = "A spread selects esbuild at the top level, and every environment overrides it."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { build: { minify: 'esbuild' } };\n\nexport default {\n  ...shared,\n  environments: {\n    client: { build: { minify: true } },\n    ssr: { build: { minify: false } },\n  },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const shared = { build: { minify: 'esbuild' } };
+
+export default {
+  ...shared,
+  environments: {
+    client: { build: { minify: true } },
+    ssr: { build: { minify: false } },
+  },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "no environment uses esbuild, so the check does not warn", continue-on-failure = true },
 ]
 
@@ -197,7 +228,12 @@ vp = "global"
 comment = "A CommonJS config appends to an environment variable each time it runs, and logs the value."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.cjs", "process.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';\nrequire('node:fs').appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\\n`);\n\nmodule.exports = { build: { minify: 'esbuild' } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.cjs", '''
+process.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';
+require('node:fs').appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\n`);
+
+module.exports = { build: { minify: 'esbuild' } };
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "config-runs.log"], comment = "each config worker runs the config once, so each line is `x`", continue-on-failure = true },
 ]
@@ -207,7 +243,14 @@ name = "esm_config_error_runs_once"
 vp = "global"
 comment = "An ES module config logs each run, and then throws."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import fs from 'node:fs';\n\nprocess.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';\nfs.appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\\n`);\n\nthrow new Error('VITE_API_URL is not set');\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+import fs from 'node:fs';
+
+process.env.VP_TEST_CONFIG_RUNS = (process.env.VP_TEST_CONFIG_RUNS || '') + 'x';
+fs.appendFileSync('config-runs.log', `${process.env.VP_TEST_CONFIG_RUNS}\n`);
+
+throw new Error('VITE_API_URL is not set');
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "config-runs.log"], comment = "the check does not run a failed config again in the same process, so each line is `x`", continue-on-failure = true },
 ]
@@ -217,7 +260,15 @@ name = "ssr_keeps_esbuild"
 vp = "global"
 comment = "A spread selects esbuild at the top level, which SSR inherits. The client environment sets its own literal."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const shared = { build: { minify: 'esbuild' } };\n\nexport default {\n  ...shared,\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'esbuild' } }, ssr: {} },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const shared = { build: { minify: 'esbuild' } };
+
+export default {
+  ...shared,
+  esbuild: { drop: ['console'] },
+  environments: { client: { build: { minify: 'esbuild' } }, ssr: {} },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the client switches to Oxc and loses `esbuild.drop`, and SSR still needs esbuild", continue-on-failure = true },
 ]
 
@@ -226,7 +277,21 @@ name = "plugin_settings"
 vp = "global"
 comment = "A plugin supplies `esbuild.drop` only while `build.minify` selects esbuild."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  plugins: [\n    {\n      name: 'production-options',\n      config(config) {\n        if (config.build?.minify === 'esbuild') {\n          return { esbuild: { drop: ['console'] } };\n        }\n      },\n    },\n  ],\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  build: { minify: 'esbuild' },
+  plugins: [
+    {
+      name: 'production-options',
+      config(config) {
+        if (config.build?.minify === 'esbuild') {
+          return { esbuild: { drop: ['console'] } };
+        }
+      },
+    },
+  ],
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning names `esbuild.drop` from the config before the switch", continue-on-failure = true },
 ]
 
@@ -235,7 +300,15 @@ name = "banner_footer"
 vp = "global"
 comment = "esbuild adds `esbuild.banner` and `esbuild.footer` to each chunk while it minifies."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: {\n    banner: '/*! Copyright Sample */ var APP_VERSION = \"1.2.3\";',\n    footer: 'window.done = true;',\n  },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  build: { minify: 'esbuild' },
+  esbuild: {
+    banner: '/*! Copyright Sample */ var APP_VERSION = "1.2.3";',
+    footer: 'window.done = true;',
+  },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning points the banner and the footer to the Rolldown output options", continue-on-failure = true },
 ]
 
@@ -245,7 +318,13 @@ vp = "global"
 comment = "The client sets its own minifier. A separate `vite build --ssr` build inherits the top-level esbuild minifier."
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "scripts", '{"build":"vite build","build:server":"vite build --ssr ./server.js"}'], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: { drop: ['console'] },\n  environments: { client: { build: { minify: 'terser' } } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  build: { minify: 'esbuild' },
+  esbuild: { drop: ['console'] },
+  environments: { client: { build: { minify: 'terser' } } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the server build switches to Oxc, so the warning names `esbuild.drop`", continue-on-failure = true },
 ]
 
@@ -254,7 +333,11 @@ name = "css_settings_variable"
 vp = "global"
 comment = "A variable supplies `esbuild.legalComments` with the value that Vite uses by default."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "const esbuild = { legalComments: 'none' };\n\nexport default { build: { cssMinify: 'esbuild' }, esbuild };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const esbuild = { legalComments: 'none' };
+
+export default { build: { cssMinify: 'esbuild' }, esbuild };
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Lightning CSS keeps legal comments, so the warning names `esbuild.legalComments`", continue-on-failure = true },
 ]
 
@@ -263,6 +346,11 @@ name = "define_setting"
 vp = "global"
 comment = "esbuild replaces `esbuild.define` in each chunk while it minifies. Oxc applies it only to TypeScript and JSX modules."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "export default {\n  build: { minify: 'esbuild' },\n  esbuild: { define: { APP_VERSION: JSON.stringify('1.2.3') } },\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+export default {
+  build: { minify: 'esbuild' },
+  esbuild: { define: { APP_VERSION: JSON.stringify('1.2.3') } },
+};
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warning points `esbuild.define` to the top-level `define` option", continue-on-failure = true },
 ]

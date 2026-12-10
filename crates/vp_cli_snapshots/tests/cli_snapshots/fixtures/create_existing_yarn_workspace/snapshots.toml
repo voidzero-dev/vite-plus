@@ -44,7 +44,14 @@ env = { YARN_NPM_MINIMAL_AGE_GATE = "0" }
 comment = "Creating a member completes aligned Vitest entries in the named toolchain catalog without changing the default catalog."
 steps = [
   { argv = ["vpt", "cp", "vitest-template.config.ts", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "write-file", ".yarnrc.yml", "nodeLinker: node-modules\ncatalog:\n  '@vitest/utils': '^5.0.0'\ncatalogs:\n  tools:\n    vite-plus: '*'\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", '''
+nodeLinker: node-modules
+catalog:
+  '@vitest/utils': '^5.0.0'
+catalogs:
+  tools:
+    vite-plus: '*'
+'''], snapshot = false },
   { argv = ["vp", "install"], snapshot = false },
   { argv = ["vp", "create", "vitest-app", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false, timeout = 240000 },
   ["vpt", "print-file", "apps/web/package.json"],

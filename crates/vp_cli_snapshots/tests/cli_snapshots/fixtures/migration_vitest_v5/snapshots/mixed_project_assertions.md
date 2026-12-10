@@ -2,25 +2,6 @@
 
 Keep Node DOM matchers, migrate browser matchers, and report shared inputs during the v4 migration. Do not infer v4 matcher intent on a later v5 run.
 
-## `vpt write-file vite.config.ts 'export default { test: { projects: [{ test: { name: '\''node'\'', include: ['\''node.test.ts'\'', '\''shared.test.ts'\''] } }, { test: { name: '\''browser'\'', browser: { enabled: true }, include: ['\''browser.test.ts'\'', '\''shared.test.ts'\''] } }] } };
-'`
-
-
-## `vpt write-file node.test.ts 'import { expect } from '\''vitest'\'';
-expect(element).toHaveTextContent('\''partial'\'');
-'`
-
-
-## `vpt write-file browser.test.ts 'import { expect } from '\''vitest'\'';
-await expect.element(element)['\''toHaveTextContent'\'']('\''partial'\'');
-'`
-
-
-## `vpt write-file shared.test.ts 'import { expect } from '\''vitest'\'';
-expect(element).toHaveTextContent('\''partial'\'');
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```
