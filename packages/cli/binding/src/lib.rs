@@ -161,6 +161,7 @@ pub struct JsCommandContext {
 pub struct JsCommandResolvedResult {
     pub bin_path: String,
     pub envs: HashMap<String, String>,
+    pub skip_vitest_run_prefix: Option<bool>,
 }
 
 impl From<JsCommandResolvedResult> for ResolveCommandResult {
@@ -168,6 +169,7 @@ impl From<JsCommandResolvedResult> for ResolveCommandResult {
         Self {
             bin_path: Arc::<OsStr>::from(OsStr::new(&value.bin_path).to_os_string()),
             envs: value.envs.into_iter().collect(),
+            skip_vitest_run_prefix: value.skip_vitest_run_prefix.unwrap_or_default(),
         }
     }
 }

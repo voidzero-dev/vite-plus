@@ -28,6 +28,7 @@ pub(crate) struct ResolvedUniversalViteConfig {
 pub struct ResolveCommandResult {
     pub bin_path: Arc<OsStr>,
     pub envs: Vec<(String, String)>,
+    pub skip_vitest_run_prefix: bool,
 }
 
 /// Built-in subcommands that resolve to a concrete tool (oxlint, vitest, vite, etc.)

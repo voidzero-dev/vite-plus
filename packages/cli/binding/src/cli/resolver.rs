@@ -163,13 +163,14 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Test { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.test)(cwd, &args).await?;
+                let prepend_run = should_prepend_vitest_run(&args);
+                let resolved =
+                    (cli_options.test)(cwd, if prepend_run { &args } else { &[] }).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
                     .ok_or_else(|| anyhow::anyhow!("test JS path is not valid UTF-8"))?;
-                let prepend_run = should_prepend_vitest_run(&args);
-                let vitest_args: Vec<Str> = if prepend_run {
+                let vitest_args: Vec<Str> = if prepend_run && !resolved.skip_vitest_run_prefix {
                     iter::once(Str::from("run")).chain(args.into_iter().map(Str::from)).collect()
                 } else {
                     args.into_iter().map(Str::from).collect()
@@ -514,6 +515,7 @@ pub(super) mod tests {
                 Ok(ResolveCommandResult {
                     bin_path: Arc::from(OsStr::new("tool.js")),
                     envs: Vec::new(),
+                    skip_vitest_run_prefix: false,
                 })
             })
         })

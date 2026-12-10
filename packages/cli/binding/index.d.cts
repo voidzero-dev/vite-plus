@@ -4278,6 +4278,7 @@ export interface JsCommandContext {
 export interface JsCommandResolvedResult {
   binPath: string;
   envs: Record<string, string>;
+  skipVitestRunPrefix?: boolean;
 }
 
 /** A literal argument with its original JavaScript UTF-16 source range. */
