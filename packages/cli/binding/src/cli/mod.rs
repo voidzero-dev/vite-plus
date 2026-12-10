@@ -498,7 +498,10 @@ pub async fn main(
     };
 
     match cli_args {
-        CLIArgs::Synthesizable(subcmd) => {
+        CLIArgs::Synthesizable(mut subcmd) => {
+            if let SynthesizableSubcommand::Preview { args } = &mut subcmd {
+                vp_shared::restore_preview_separator(&args_vec, args, raw_subcommand.as_deref());
+            }
             // Only the built-ins can be mistaken for a script. `run`/`cache`
             // below are the script path itself; `install` and friends
             // legitimately trigger a project's `install` lifecycle scripts

@@ -61,6 +61,15 @@ pub struct Args {
     pub command: Option<Commands>,
 }
 
+impl Args {
+    pub fn with_preview_separator(mut self, raw: &[String], raw_subcommand: Option<&str>) -> Self {
+        if let Some(Commands::Preview { args }) = &mut self.command {
+            vp_shared::restore_preview_separator(raw, args, raw_subcommand);
+        }
+        self
+    }
+}
+
 /// Available commands
 #[derive(Subcommand, Debug)]
 pub enum Commands {
