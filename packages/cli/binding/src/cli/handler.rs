@@ -102,7 +102,7 @@ impl CommandHandler for VitePlusCommandHandler {
             Err(err) => return Err(err.into()),
         };
         match cli_args {
-            CLIArgs::Synthesizable(subcmd) => {
+            CLIArgs::Synthesizable(mut subcmd) => {
                 // Bare app commands in scripts get the same workspace-root
                 // target elicitation as direct invocations: spawn the real
                 // binary, which elicits (defaultPackage note, listing +
@@ -121,6 +121,13 @@ impl CommandHandler for VitePlusCommandHandler {
                     || package_cli.as_ref().is_some_and(|cli| !cli.is_running())
                 {
                     return Ok(child_vp(command, package_cli, cache_config_for(&subcmd)));
+                }
+                if let SynthesizableSubcommand::Dev { args }
+                | SynthesizableSubcommand::Build { args }
+                | SynthesizableSubcommand::Preview { args } = &mut subcmd
+                    && command.args.get(1).is_some_and(|arg| arg.as_str() == "--")
+                {
+                    args.insert(0, "--".into());
                 }
                 let resolved = self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
                 Ok(HandledCommand::Synthesized(resolved.into_synthetic_plan_request()))
@@ -460,6 +467,10 @@ mod tests {
         // its check runs in the `vp` on `PATH`, which starts this installation.
         let in_process = task.plan(&mut handler, &["build"]).await;
         assert_eq!(plan_args(&in_process), ["tool.js", "build"]);
+        for command in ["dev", "build", "preview"] {
+            let plan = task.plan(&mut handler, &[command, "--", "--app", "web"]).await;
+            assert_eq!(plan_args(&plan), ["tool.js", command, "--", "--app", "web"], "{command}");
+        }
         assert_runs_path_vp(&task.plan(&mut handler, &["check"]).await, &task, &["check"]);
 
         let package_dir = install_vite_plus(&app);
