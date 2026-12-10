@@ -204,23 +204,28 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
     }
 
     // 4. Fall back to dlx (remote download)
-    if let Err(e) = super::prepend_js_runtime_to_path_env(cwd).await {
-        output::error(&format!("vpx: {e}"));
-        return 1;
-    }
     let dlx = vp_pm_cli::PackageManagerCommand::dlx(
         flags.packages,
         flags.shell_mode,
         flags.silent,
         positional,
     );
-    match vp_pm_cli::dispatch(cwd, dlx).await {
-        Ok(status) => exit_code_from_status(status),
-        Err(e) => {
+    // pnpm keeps its version for dlx, so the PATH setup and the dispatch select
+    // the package manager for that command.
+    vp_pm_cli::with_pnpm_command_line(dlx.pnpm_command_line(cwd), async {
+        if let Err(e) = super::prepend_js_runtime_to_path_env(cwd).await {
             output::error(&format!("vpx: {e}"));
-            1
+            return 1;
         }
-    }
+        match vp_pm_cli::dispatch(cwd, dlx).await {
+            Ok(status) => exit_code_from_status(status),
+            Err(e) => {
+                output::error(&format!("vpx: {e}"));
+                1
+            }
+        }
+    })
+    .await
 }
 
 /// Find a binary in globally installed vp packages.

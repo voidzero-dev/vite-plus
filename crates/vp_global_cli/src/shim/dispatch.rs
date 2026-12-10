@@ -1002,16 +1002,20 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     };
 
-    let CoreToolSelection { node_path, tool_path, resolution, child_env } =
-        match select_core_tool(tool, &cwd, env).await {
-            Ok(selection) => selection,
-            Err(messages) => {
-                for message in messages {
-                    eprintln!("vp: {message}");
-                }
-                return 1;
+    // The flags of a pnpm command decide which pnpm version runs it.
+    let selection = vp_pm_cli::with_pnpm_command_line(
+        vp_pm_cli::PnpmCommandLine::for_tool(tool, &cwd, args),
+        select_core_tool(tool, &cwd, env),
+    );
+    let CoreToolSelection { node_path, tool_path, resolution, child_env } = match selection.await {
+        Ok(selection) => selection,
+        Err(messages) => {
+            for message in messages {
+                eprintln!("vp: {message}");
             }
-        };
+            return 1;
+        }
+    };
 
     // Save original PATH before we modify it - needed for npm global install check.
     // Only captured for npm to avoid unnecessary work on node/npx hot path.

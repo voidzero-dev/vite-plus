@@ -46,10 +46,12 @@ the pnpm shim launches the locked version
 pnpm@12.7.0 install
 ```
 
-## `vpx lockfile-probe`
+## `vp install`
 
-the dlx fallback of vpx builds the package manager from devEngines and launches the locked version
+vp install launches the locked version
 
 ```
-pnpm@12.7.0 dlx lockfile-probe
+VITE+ - The Unified Toolchain for the Web
+
+pnpm@12.7.0 install
 ```

@@ -6,25 +6,30 @@
 //! parser-to-options compatibility layer between clap and dispatch.
 
 use clap::Subcommand;
+use vt_path::AbsolutePath;
 
 use crate::{
-    Error, PackageManager, PackageManagerType,
+    Error, PackageManager, PackageManagerType, PnpmCommandLine,
     resolution::{
-        AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, CiArgs, ConfigCommand, DedupeArgs,
-        DeprecateArgs, DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand, LinkArgs,
-        ListArgs, LoginArgs, LogoutArgs, OutdatedArgs, OutdatedFormat, OwnerCommand, PackArgs,
-        PatchArgs, PatchCommitArgs, PingArgs, PkgCommand, PruneArgs, PublishArgs, RebuildArgs,
-        RemoveArgs, Resolution, SearchArgs, StageCommand, TeamCommand, TokenCommand, UnlinkArgs,
-        UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
+        AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, CiArgs, CommandResolution, ConfigCommand,
+        DedupeArgs, DeprecateArgs, DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand,
+        LinkArgs, ListArgs, LoginArgs, LogoutArgs, OutdatedArgs, OutdatedFormat, OwnerCommand,
+        PackArgs, PatchArgs, PatchCommitArgs, PingArgs, PkgCommand, PruneArgs, PublishArgs,
+        RebuildArgs, RemoveArgs, Resolution, SearchArgs, StageCommand, TeamCommand, TokenCommand,
+        UnlinkArgs, UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
         resolve_for_manager as resolve_args_for_manager,
     },
 };
+
+/// The first pnpm version that records its version in the env document of
+/// `pnpm-lock.yaml`. A locked version is never lower.
+const PNPM_ENV_LOCKFILE_VERSION: &str = "11.0.0";
 
 /// A parsed package-manager command.
 ///
 /// The variants intentionally hold the production resolver argument types
 /// directly. Aliases match the existing public `vp` command surface.
-#[derive(Subcommand, Debug, PartialEq, Eq)]
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
 pub enum PackageManagerCommand {
     /// Install all dependencies, or add packages if package names are provided
     #[command(visible_alias = "i")]
@@ -71,7 +76,7 @@ pub enum PackageManagerCommand {
 }
 
 /// Commands nested below `vp pm`.
-#[derive(Subcommand, Debug, PartialEq, Eq)]
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
 pub enum PmCommand {
     /// Clean install dependencies for CI environments
     Ci(CiArgs),
@@ -212,6 +217,27 @@ impl PackageManagerCommand {
     #[must_use]
     pub fn dlx(package: Vec<String>, shell_mode: bool, silent: bool, args: Vec<String>) -> Self {
         Self::Dlx(DlxArgs { package, shell_mode, silent, args })
+    }
+
+    /// The pnpm command line that this command resolves to, for the selection of
+    /// the pnpm version.
+    ///
+    /// pnpm is not selected yet, so the command resolves for
+    /// [`PNPM_ENV_LOCKFILE_VERSION`]. pnpm reads the flags that count here in the
+    /// same way from that version on.
+    #[must_use]
+    pub fn pnpm_command_line(&self, cwd: &AbsolutePath) -> PnpmCommandLine {
+        let pnpm = PackageManager::from_bin_prefix(
+            PackageManagerType::Pnpm,
+            PNPM_ENV_LOCKFILE_VERSION,
+            cwd.to_absolute_path_buf(),
+        );
+        match self.clone().resolve_for_manager(&pnpm).map(|resolution| resolution.outcome) {
+            Ok(CommandResolution::Run(command)) if command.program == "pnpm" => {
+                PnpmCommandLine::parse(cwd, &command.args)
+            }
+            _ => PnpmCommandLine::default(),
+        }
     }
 
     /// Resolve this parsed command for a detected package manager.
@@ -444,6 +470,28 @@ mod tests {
             client,
             version: version.into(),
             bin_prefix: workspace_root.join(".test-package-manager").join("bin"),
+        }
+    }
+
+    #[test]
+    fn pnpm_command_line_is_that_of_the_resolved_pnpm_command() {
+        let cwd = vt_path::current_dir().unwrap();
+        let cases: [(&[&str], &[&str]); 5] = [
+            (&["install", "--no-lockfile"], &["install", "--no-lockfile"]),
+            (&["add", "is-number", "--no-lockfile"], &["add", "--no-lockfile", "is-number"]),
+            (
+                &["install", "--", "--lockfile-dir", "locks"],
+                &["install", "--lockfile-dir", "locks"],
+            ),
+            (&["install", "--filter", "app"], &["--filter", "app", "install"]),
+            (&["dlx", "cowsay"], &["dlx", "cowsay"]),
+        ];
+        for (vp_args, pnpm_args) in cases {
+            assert_eq!(
+                parse(vp_args).unwrap().pnpm_command_line(&cwd),
+                PnpmCommandLine::parse(&cwd, pnpm_args),
+                "{vp_args:?}"
+            );
         }
     }
 

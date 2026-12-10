@@ -23,6 +23,7 @@ use vt_workspace::{WorkspaceFile, WorkspaceRoot, find_workspace_root};
 use crate::{
     config::{NpmConfig, is_default_registry},
     env_forbidden::ensure_managed_package_manager_allowed,
+    pnpm_switch::PnpmSwitchSettings,
     request::{HttpClient, TgzDownload, Unpack, download_and_extract_tgz, is_not_found},
     shim,
 };
@@ -489,7 +490,10 @@ pub fn system_version_for_project(
         (Yarn, _) if crate::yarn_path::project_may_delegate(cwd) => None,
         (Pnpm, PackageManagerField) => {
             let keep_launcher = version.major >= 11
-                && matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn));
+                && matches!(
+                    PnpmSwitchSettings::resolve(root).pm_on_fail,
+                    Some(OnFail::Ignore | OnFail::Warn)
+                );
             keep_launcher.then_some(version)
         }
         (Pnpm, DevEnginesPackageManager)
@@ -501,45 +505,18 @@ pub fn system_version_for_project(
     }
 }
 
-/// pnpm applies environment settings after workspace settings. Only valid
-/// values override the project's policy.
-fn pnpm_policy_override(root: &WorkspaceRoot) -> Option<OnFail> {
-    pnpm_env_setting(&["PNPM_CONFIG_PM_ON_FAIL", "pnpm_config_pm_on_fail"], OnFail::parse).or_else(
-        || pnpm_workspace_setting::<Str>(root, "pmOnFail").as_deref().and_then(OnFail::parse),
-    )
-}
-
-/// The last valid value that the environment gives a pnpm setting, in any of its spellings.
-fn pnpm_env_setting<T>(names: &[&str], parse: impl Fn(&str) -> Option<T>) -> Option<T> {
-    env::vars_os()
-        .filter(|(key, _)| key.to_str().is_some_and(|key| names.contains(&key)))
-        .filter_map(|(_, value)| parse(value.to_str()?))
-        .last()
-}
-
-/// A setting in `pnpm-workspace.yaml`. An invalid value reads as absent.
-fn pnpm_workspace_setting<T: serde::de::DeserializeOwned>(
-    root: &WorkspaceRoot,
-    key: &str,
-) -> Option<T> {
-    let WorkspaceFile::PnpmWorkspaceYaml(file) = &root.workspace_file else { return None };
-    let mut settings = serde_norway::from_slice::<serde_norway::Mapping>(file.content()).ok()?;
-    serde_norway::from_value(settings.remove(key)?).ok()
-}
-
 /// The policy pnpm applies to the `devEngines.packageManager` entry at `index`.
 /// pnpm defaults a single declaration to download and uses positional defaults
 /// for arrays. `pmOnFail` overrides both.
 fn pnpm_effective_on_fail(
-    root: &WorkspaceRoot,
+    settings: &PnpmSwitchSettings,
     field: &vp_shared::DevEngineField,
     index: usize,
 ) -> OnFail {
-    let project_policy = match field {
+    settings.pm_on_fail.unwrap_or_else(|| match field {
         vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
         vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
-    };
-    pnpm_policy_override(root).unwrap_or(project_policy)
+    })
 }
 
 fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
@@ -547,7 +524,7 @@ fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> boo
     let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
     let Some(required) = &entry.version else { return false };
     let Ok(range) = js_semver::Range::parse(required) else { return false };
-    match pnpm_effective_on_fail(root, &field, index) {
+    match pnpm_effective_on_fail(&PnpmSwitchSettings::resolve(root), &field, index) {
         // Even a matching launcher may switch to a different version locked within the range.
         OnFail::Download => true,
         // A rejected launcher fails the version probe, so vp falls back to the project selection.
@@ -564,7 +541,11 @@ fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> boo
 /// `pnpm-lock.yaml`. On startup, pnpm switches to that version when it satisfies
 /// the range, whichever version launched it. Vite+ launches that version
 /// directly. pnpm then does not download it a second time, and an offline run
-/// does not depend on pnpm's own cache. Returns `None` to keep the range.
+/// does not depend on pnpm's own cache.
+///
+/// pnpm switches only under the `download` policy, and reads the locked version
+/// only when it uses the lockfile. Otherwise pnpm runs any launcher that
+/// satisfies the range, and this function returns `None` to keep the range.
 fn pnpm_locked_range_version(
     root: &WorkspaceRoot,
     field: &vp_shared::DevEngineField,
@@ -575,10 +556,14 @@ fn pnpm_locked_range_version(
         return None;
     }
     let range = js_semver::Range::parse(version_req).ok()?;
-    if !pnpm_switches_to_locked_version(root, field, index) {
+    let settings = PnpmSwitchSettings::resolve(root);
+    if settings.switch_disabled
+        || !settings.lockfile
+        || pnpm_effective_on_fail(&settings, field, index) != OnFail::Download
+    {
         return None;
     }
-    let locked = pnpm_env_lockfile_version(&root.path)?;
+    let locked = pnpm_env_lockfile_version(&settings.lockfile_dir)?;
     if !range.satisfies(&locked) {
         return None;
     }
@@ -586,41 +571,13 @@ fn pnpm_locked_range_version(
     Some(locked.to_string().into())
 }
 
-/// Whether pnpm switches to the version that its lockfile locks. This needs the
-/// `download` policy, version switching, and the `lockfile` setting. Otherwise
-/// pnpm runs any launcher that satisfies the range, so the usual range resolution
-/// applies.
-fn pnpm_switches_to_locked_version(
-    root: &WorkspaceRoot,
-    field: &vp_shared::DevEngineField,
-    index: usize,
-) -> bool {
-    const SWITCH_VARS: [&str; 4] = [
-        "PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
-        "pnpm_config_manage_package_manager_versions",
-        "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
-        "npm_config_manage_package_manager_versions",
-    ];
-    let switch_disabled = SWITCH_VARS.iter().any(|name| {
-        env::var_os(name).is_some_and(|value| {
-            value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("0")
-        })
-    });
-    let lockfile = pnpm_env_setting(&["PNPM_CONFIG_LOCKFILE", "pnpm_config_lockfile"], |value| {
-        value.parse::<bool>().ok()
-    })
-    .or_else(|| pnpm_workspace_setting(root, "lockfile"))
-    .unwrap_or(true);
-    !switch_disabled && lockfile && pnpm_effective_on_fail(root, field, index) == OnFail::Download
-}
-
-/// Read the pnpm version that the env document of `<root>/pnpm-lock.yaml` locks
+/// Read the pnpm version that the env document of `<dir>/pnpm-lock.yaml` locks
 /// under `importers["."].packageManagerDependencies`.
 ///
 /// Like pnpm, read the env document only when the file opens with it: a `---`
 /// line, then the document up to the next `---` line. The read stops there, so
 /// the dependency graph after it stays unread.
-fn pnpm_env_lockfile_version(root: &AbsolutePath) -> Option<js_semver::Version> {
+fn pnpm_env_lockfile_version(dir: &AbsolutePath) -> Option<js_semver::Version> {
     #[derive(Deserialize)]
     struct EnvLockfile {
         #[serde(default)]
@@ -641,7 +598,7 @@ fn pnpm_env_lockfile_version(root: &AbsolutePath) -> Option<js_semver::Version> 
         line.trim_end_matches(['\r', '\n']) == "---"
     }
 
-    let mut reader = BufReader::new(File::open(root.join("pnpm-lock.yaml")).ok()?);
+    let mut reader = BufReader::new(File::open(dir.join("pnpm-lock.yaml")).ok()?);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     if !is_separator(line.strip_prefix('\u{feff}').unwrap_or(&line)) {
@@ -4374,18 +4331,7 @@ mod tests {
         assert_eq!(resolution.source, "devEngines.packageManager");
     }
 
-    /// pnpm settings that decide whether pnpm switches to the locked version,
-    /// cleared so the developer's environment cannot change a test.
-    const PNPM_SWITCH_ENV: [(&str, Option<&str>); 8] = [
-        ("PNPM_CONFIG_PM_ON_FAIL", None),
-        ("pnpm_config_pm_on_fail", None),
-        ("PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", None),
-        ("pnpm_config_manage_package_manager_versions", None),
-        ("NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", None),
-        ("npm_config_manage_package_manager_versions", None),
-        ("PNPM_CONFIG_LOCKFILE", None),
-        ("pnpm_config_lockfile", None),
-    ];
+    use crate::pnpm_switch::TEST_ENV as PNPM_SWITCH_ENV;
 
     /// A `pnpm-lock.yaml` whose leading env document locks pnpm `version`,
     /// in the layout pnpm writes.
@@ -4617,6 +4563,81 @@ mod tests {
             });
             assert_eq!(resolution.version, expected, "{on_fail} {workspace_yaml:?} {env:?}");
         }
+    }
+
+    /// Resolve the range `^12.0.0` for the pnpm command `args`, in a project that
+    /// `setup` fills, with pnpm 12.7.0 and 12.28.0 installed.
+    fn resolve_pnpm_range_for(args: &[&str], setup: impl FnOnce(&AbsolutePath)) -> Str {
+        use crate::pnpm_switch::{PnpmCommandLine, with_pnpm_command_line_sync};
+
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(
+            &cwd,
+            r#"{"devEngines":{"packageManager":{"name":"pnpm","version":"^12.0.0","onFail":"download"}}}"#,
+        );
+        setup(&cwd);
+        let vp_home = create_temp_dir();
+        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+        write_pm_install(&data_dir, "pnpm", "12.7.0", InstallState::Complete);
+        write_pm_install(&data_dir, "pnpm", "12.28.0", InstallState::Complete);
+        let vars = PNPM_SWITCH_ENV
+            .into_iter()
+            .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
+        EnvConfig::with_vars(vars, |_| {
+            with_pnpm_command_line_sync(PnpmCommandLine::parse(&cwd, args), || {
+                resolve_package_manager_from_package_json(&cwd).unwrap().unwrap().version
+            })
+        })
+    }
+
+    /// Write a `pnpm-lock.yaml` that locks pnpm 12.7.0 into `dir`.
+    fn write_pnpm_lock(dir: &AbsolutePath) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0")).unwrap();
+    }
+
+    #[test]
+    fn test_dev_engines_range_follows_the_pnpm_command_line() {
+        // pnpm does not switch to the locked 12.7.0 when its command line stops
+        // the use of the lockfile, changes the policy, or names an exempt command.
+        let cases: [(&[&str], &str); 7] = [
+            (&["install"], "12.7.0"),
+            (&["install", "--no-lockfile"], "12.28.0"),
+            (&["add", "is-number", "--no-lockfile"], "12.28.0"),
+            (&["install", "--pm-on-fail=ignore"], "12.28.0"),
+            (&["dlx", "cowsay"], "12.28.0"),
+            (&["add", "-g", "is-number"], "12.28.0"),
+            // the flag belongs to the script
+            (&["run", "build", "--no-lockfile"], "12.7.0"),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(resolve_pnpm_range_for(args, write_pnpm_lock), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn test_dev_engines_range_reads_the_lock_in_lockfile_dir() {
+        // `lockfileDir` moves the lockfile
+        let moved = |cwd: &AbsolutePath| {
+            create_pnpm_workspace_yaml(cwd, "lockfileDir: locks\n");
+            write_pnpm_lock(&cwd.join("locks"));
+        };
+        assert_eq!(resolve_pnpm_range_for(&["install"], moved), "12.7.0");
+        // a lockfile that stays at the workspace root locks nothing
+        let stale = |cwd: &AbsolutePath| {
+            create_pnpm_workspace_yaml(cwd, "lockfileDir: locks\n");
+            write_pnpm_lock(cwd);
+        };
+        assert_eq!(resolve_pnpm_range_for(&["install"], stale), "12.28.0");
+
+        // `--lockfile-dir` does the same from the command line
+        let args = ["install", "--lockfile-dir", "locks"];
+        assert_eq!(
+            resolve_pnpm_range_for(&args, |cwd| write_pnpm_lock(&cwd.join("locks"))),
+            "12.7.0"
+        );
+        assert_eq!(resolve_pnpm_range_for(&args, write_pnpm_lock), "12.28.0");
     }
 
     #[tokio::test]

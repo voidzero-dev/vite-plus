@@ -96,7 +96,16 @@ VP_PNPM_VERSION=10.20.0 pnpm --version
 
 The overrides apply in managed mode. A package manager can also perform its own version switching after Vite+ launches it; for example, pnpm 11+'s [`pmOnFail`](https://pnpm.io/settings/cli#pmonfail) defaults to `download` and may switch back to the version in `package.json`. To let Vite+ control the pnpm version, set `pmOnFail: ignore` in the project's `pnpm-workspace.yaml`. In pnpm 10, the corresponding setting is `managePackageManagerVersions`.
 
-When `devEngines.packageManager` declares a pnpm version range, Vite+ selects the version that `pnpm-lock.yaml` locks within that range, because pnpm switches to that version on startup. pnpm 11+ records it in the env document at the start of the lockfile (`importers["."].packageManagerDependencies.pnpm`). Vite+ ignores the lock when pnpm does not switch versions: a `pmOnFail` or `onFail` policy other than `download`, `PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false`, or `lockfile: false`. Without a usable lock, Vite+ selects the highest installed version that satisfies the range, then the latest satisfying release.
+When `devEngines.packageManager` declares a pnpm version range, Vite+ selects the version that `pnpm-lock.yaml` locks within that range, because pnpm switches to that version on startup. pnpm 11+ records it in the env document at the start of the lockfile (`importers["."].packageManagerDependencies.pnpm`). When `lockfileDir` or `--lockfile-dir` moves the lockfile, Vite+ reads it from that directory.
+
+Vite+ ignores the lock when pnpm does not switch versions:
+
+- `pmOnFail`, or the `onFail` of the `devEngines` entry, is not `download`.
+- `lockfile` is `false`, as with `--no-lockfile`.
+- `PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS` is `false`.
+- The command is one that pnpm runs with the version that started it, such as `pnpm dlx` or a global install.
+
+Vite+ reads `pmOnFail`, `lockfile`, and `lockfileDir` from the same sources as pnpm, in pnpm's order of priority: the command line, `PNPM_CONFIG_*` environment variables, then `pnpm-workspace.yaml`. `pmOnFail` also comes from pnpm's global `config.yaml`, which has the lowest priority. The command line is that of the `pnpm` shim or of a vp command such as `vp install --no-lockfile`. Without a usable lock, Vite+ selects the highest installed version that satisfies the range, then the latest satisfying release.
 
 A project selection applies only to its matching shims. For example, pnpm controls `pnpm`, `pnpx`, `pn`, and `pnx`; invoking `npm` still resolves npm independently. Without a matching project selection, a named shim uses its configured default version and otherwise uses the latest release without prompting. The npm shim falls back to Node's bundled npm. `vp env use npm` selects standalone npm's latest release for the current shell when no project version or global default is configured.
 
