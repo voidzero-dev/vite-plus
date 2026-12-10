@@ -1,13 +1,5 @@
 # command_staged_broken_config
 
-## `vpt write-file vite.config.ts 'export default {
-  staged: {
-    "*.ts": "vp check --fix",
-  },
-  // syntax error: missing closing brace
-'`
-
-
 ## `vp staged`
 
 should show actual config error, not 'No staged config found'
