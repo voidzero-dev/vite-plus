@@ -15,6 +15,7 @@ import { parseCargoOxcVersions, replaceCargoCrateVersion } from './cargo-toml.ts
 import type { PackageManifest as PackageJson } from './package-manifest.ts';
 import { dependencyFields, readPackageManifest } from './package-manifest.ts';
 import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
+import { patchRolldown } from './patch-rolldown.ts';
 import {
   alignVendoredVitestDependencies,
   REMOVED_VITEST_PACKAGES,
@@ -983,7 +984,9 @@ export async function syncRemote() {
     cloneOrResetRepo(repo, join(rootDir, dir), branch, hash);
   }
 
-  // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
+  // oxc-node and Rolldown share the root Oxc pins. Patch Rolldown first so the
+  // root resolver requirements follow its backported 11.25-compatible manifest.
+  patchRolldown(rootDir);
   syncCargoOxcWithRolldown(rootDir);
   patchOxcNode(rootDir);
 

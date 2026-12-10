@@ -1,0 +1,726 @@
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/_config.json b/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/_config.json
+deleted file mode 100644
+index 5639398b8..000000000
+--- a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/_config.json
++++ /dev/null
+@@ -1,3 +0,0 @@
+-{
+-  "expectError": true
+-}
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/artifacts.snap b/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/artifacts.snap
+index 9a100a981..877ba8c72 100644
+--- a/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/artifacts.snap
++++ b/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/artifacts.snap
+@@ -6,6 +6,6 @@ source: crates/rolldown_testing/src/integration_test.rs
+ ## TSCONFIG_ERROR
+
+ ```text
+-[TSCONFIG_ERROR] Failed to load tsconfig 'foo.json': Tsconfig not found
++[TSCONFIG_ERROR] Failed to load tsconfig 'tsconfig.json': key must be a string at line 3 column 5
+
+ ```
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/tsconfig.json b/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/tsconfig.json
+index fb6837cfe..479e00f86 100644
+--- a/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/tsconfig.json
++++ b/crates/rolldown/tests/rolldown/errors/tsconfig_error/consolidate_same_errors/tsconfig.json
+@@ -1,3 +1,5 @@
+ {
+-  "extends": "./foo.json"
++  "compilerOptions": {
++    invalid json here
++  }
+ }
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/_config.json b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/_config.json
+new file mode 100644
+index 000000000..d1afdcf47
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/_config.json
+@@ -0,0 +1,3 @@
++{
++  "expectWarning": true
++}
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/artifacts.snap b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/artifacts.snap
+similarity index 70%
+rename from crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/artifacts.snap
+rename to crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/artifacts.snap
+index e119f2848..126fac08b 100644
+--- a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/artifacts.snap
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/artifacts.snap
+@@ -1,7 +1,7 @@
+ ---
+ source: crates/rolldown_testing/src/integration_test.rs
+ ---
+-# Errors
++# warnings
+
+ ## TSCONFIG_ERROR
+
+@@ -9,3 +9,14 @@ source: crates/rolldown_testing/src/integration_test.rs
+ [TSCONFIG_ERROR] Failed to load tsconfig 'tsconfig.json': Circular reference detected in tsconfig 'extends'
+
+ ```
++
++# Assets
++
++## main.js
++
++```js
++// main.ts
++const foo = 1;
++export { foo };
++
++```
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/main.ts b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/main.ts
+similarity index 100%
+rename from crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/main.ts
+rename to crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/main.ts
+diff --git a/crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/tsconfig.json b/crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/tsconfig.json
+similarity index 100%
+rename from crates/rolldown/tests/rolldown/errors/tsconfig_error/circular_extend/tsconfig.json
+rename to crates/rolldown/tests/rolldown/warnings/tsconfig_circular_extend/tsconfig.json
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/_config.json b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/_config.json
+new file mode 100644
+index 000000000..d9c2e90c6
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/_config.json
+@@ -0,0 +1,9 @@
++{
++  "config": {
++    "input": [
++      { "name": "main1", "import": "./main1.ts" },
++      { "name": "main2", "import": "./main2.ts" }
++    ]
++  },
++  "expectWarning": true
++}
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/artifacts.snap b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/artifacts.snap
+new file mode 100644
+index 000000000..947e16141
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/artifacts.snap
+@@ -0,0 +1,31 @@
++---
++source: crates/rolldown_testing/src/integration_test.rs
++---
++# warnings
++
++## TSCONFIG_ERROR
++
++```text
++[TSCONFIG_ERROR] Failed to load tsconfig 'foo.json': Tsconfig not found
++
++```
++
++# Assets
++
++## main1.js
++
++```js
++// main1.ts
++const foo = 1;
++export { foo };
++
++```
++
++## main2.js
++
++```js
++// main2.ts
++const bar = 2;
++export { bar };
++
++```
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main1.ts b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main1.ts
+new file mode 100644
+index 000000000..bb1843d11
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main1.ts
+@@ -0,0 +1 @@
++export const foo = 1;
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main2.ts b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main2.ts
+new file mode 100644
+index 000000000..f000e3fcd
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/main2.ts
+@@ -0,0 +1 @@
++export const bar = 2;
+diff --git a/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/tsconfig.json b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/tsconfig.json
+new file mode 100644
+index 000000000..fb6837cfe
+--- /dev/null
++++ b/crates/rolldown/tests/rolldown/warnings/tsconfig_extends_not_found/tsconfig.json
+@@ -0,0 +1,3 @@
++{
++  "extends": "./foo.json"
++}
+diff --git a/crates/rolldown_binding/src/transform.rs b/crates/rolldown_binding/src/transform.rs
+index 9f46f5fdb..6274cf2c9 100644
+--- a/crates/rolldown_binding/src/transform.rs
++++ b/crates/rolldown_binding/src/transform.rs
+@@ -204,9 +204,9 @@ impl From<CompilerOptions> for BindingCompilerOptions {
+     Self {
+       base_url: options.base_url.map(|p| p.to_string_lossy().to_string()),
+       paths: options.paths.map(|p| {
+-        p.into_iter()
++        p.iter()
+           .map(|(k, v)| {
+-            (k, v.into_iter().map(|path_buf| path_buf.to_string_lossy().to_string()).collect())
++            (k.clone(), v.iter().map(|path_buf| path_buf.to_string_lossy().to_string()).collect())
+           })
+           .collect()
+       }),
+diff --git a/crates/rolldown_binding/src/transform_cache.rs b/crates/rolldown_binding/src/transform_cache.rs
+index 0b1ea022c..2eeb963e3 100644
+--- a/crates/rolldown_binding/src/transform_cache.rs
++++ b/crates/rolldown_binding/src/transform_cache.rs
+@@ -25,7 +25,7 @@ impl TsconfigCache {
+   pub fn new(yarn_pnp: bool, path_to_tsconfig: Option<String>) -> Self {
+     Self {
+       resolver: Arc::new(Resolver::new(ResolveOptions {
+-        tsconfig: Some(path_to_tsconfig.map_or(TsconfigDiscovery::Auto, |config_file| {
++        tsconfig: Some(path_to_tsconfig.map_or(TsconfigDiscovery::AutoStrict, |config_file| {
+           TsconfigDiscovery::Manual(TsconfigOptions {
+             config_file: PathBuf::from(config_file),
+             references: TsconfigReferences::Auto,
+diff --git a/crates/rolldown_common/src/inner_bundler_options/types/transform_options.rs b/crates/rolldown_common/src/inner_bundler_options/types/transform_options.rs
+index 2055252c4..ba2f7ea52 100644
+--- a/crates/rolldown_common/src/inner_bundler_options/types/transform_options.rs
++++ b/crates/rolldown_common/src/inner_bundler_options/types/transform_options.rs
+@@ -84,6 +84,9 @@ impl RawTransformOptions {
+     match self.cache.entry(cache_key) {
+       Entry::Occupied(entry) => Ok(Arc::clone(entry.get())),
+       Entry::Vacant(vacant_entry) => {
++        if let Some(tsconfig) = tsconfig {
++          warnings.extend(BuildDiagnostic::tsconfig_warnings(tsconfig));
++        }
+         let merged_options = Arc::new(merge_transform_options_with_tsconfig(
+           self.base_options.as_ref().clone(),
+           tsconfig,
+diff --git a/crates/rolldown_common/src/utils/enhanced_transform.rs b/crates/rolldown_common/src/utils/enhanced_transform.rs
+index 43afe3f38..e1e3b449c 100644
+--- a/crates/rolldown_common/src/utils/enhanced_transform.rs
++++ b/crates/rolldown_common/src/utils/enhanced_transform.rs
+@@ -278,7 +278,7 @@ pub fn enhanced_transform(
+     Some(TsconfigOption::Auto) | None => {
+       let file_path = PathBuf::from(filename);
+       let result = oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+-        tsconfig: Some(oxc_resolver::TsconfigDiscovery::Auto),
++        tsconfig: Some(oxc_resolver::TsconfigDiscovery::AutoStrict),
+         yarn_pnp,
+         ..Default::default()
+       })
+@@ -327,6 +327,9 @@ pub fn enhanced_transform(
+     }
+     Some(TsconfigOption::Disabled) => None,
+   };
++  if let Some(tsconfig) = &tsconfig {
++    warnings.extend(BuildDiagnostic::tsconfig_warnings(tsconfig));
++  }
+   let enable_sourcemap = transform_options.sourcemap;
+   let input_map = transform_options.input_map.clone();
+   let define_options = transform_options.define.clone();
+diff --git a/crates/rolldown_error/src/build_diagnostic/constructors.rs b/crates/rolldown_error/src/build_diagnostic/constructors.rs
+index fe50e0922..914534251 100644
+--- a/crates/rolldown_error/src/build_diagnostic/constructors.rs
++++ b/crates/rolldown_error/src/build_diagnostic/constructors.rs
+@@ -3,7 +3,7 @@ use std::path::Path;
+ use arcstr::ArcStr;
+ use oxc::diagnostics::OxcDiagnostic;
+ use oxc::{diagnostics::LabeledSpan, span::Span};
+-use oxc_resolver::ResolveError;
++use oxc_resolver::{ResolveError, TsConfig};
+
+ use crate::EmptyImportMetaKind;
+ use crate::types::event_kind::EventKind;
+@@ -540,6 +540,15 @@ impl BuildDiagnostic {
+     Self::new_inner(TsConfigError { reason })
+   }
+
++  /// Warnings for the `extends` and `references` targets the tsconfig skipped because they could
++  /// not be loaded.
++  pub fn tsconfig_warnings(tsconfig: &TsConfig) -> impl Iterator<Item = Self> + '_ {
++    tsconfig
++      .diagnostics()
++      .iter()
++      .map(|diagnostic| Self::tsconfig_error(diagnostic.error.clone()).with_severity_warning())
++  }
++
+   pub fn unsupported_tsconfig_option(message: String) -> Self {
+     Self::new_inner(UnsupportedTsconfigOption { message })
+   }
+diff --git a/crates/rolldown_plugin_vite_resolve/src/resolver.rs b/crates/rolldown_plugin_vite_resolve/src/resolver.rs
+index d3433067d..69b646a58 100644
+--- a/crates/rolldown_plugin_vite_resolve/src/resolver.rs
++++ b/crates/rolldown_plugin_vite_resolve/src/resolver.rs
+@@ -185,7 +185,7 @@ fn get_resolve_options(
+
+   oxc_resolver::ResolveOptions {
+     tsconfig: base_options.tsconfig_paths.then(|| {
+-      base_options.tsconfig.as_ref().map_or(TsconfigDiscovery::Auto, |config_file| {
++      base_options.tsconfig.as_ref().map_or(TsconfigDiscovery::AutoStrict, |config_file| {
+         TsconfigDiscovery::Manual(TsconfigOptions {
+           config_file: config_file.clone(),
+           references: TsconfigReferences::Auto,
+diff --git a/crates/rolldown_plugin_vite_transform/src/lib.rs b/crates/rolldown_plugin_vite_transform/src/lib.rs
+index 7c9d80bf3..1c8212b30 100644
+--- a/crates/rolldown_plugin_vite_transform/src/lib.rs
++++ b/crates/rolldown_plugin_vite_transform/src/lib.rs
+@@ -32,7 +32,7 @@ pub struct ViteTransformPlugin {
+ impl ViteTransformPlugin {
+   pub fn new_resolver(yarn_pnp: bool, tsconfig: Option<PathBuf>) -> oxc_resolver::Resolver {
+     oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+-      tsconfig: Some(tsconfig.map_or(oxc_resolver::TsconfigDiscovery::Auto, |config_file| {
++      tsconfig: Some(tsconfig.map_or(oxc_resolver::TsconfigDiscovery::AutoStrict, |config_file| {
+         oxc_resolver::TsconfigDiscovery::Manual(oxc_resolver::TsconfigOptions {
+           config_file,
+           references: oxc_resolver::TsconfigReferences::Auto,
+diff --git a/crates/rolldown_plugin_vite_transform/src/utils.rs b/crates/rolldown_plugin_vite_transform/src/utils.rs
+index 358818792..22e1581d2 100644
+--- a/crates/rolldown_plugin_vite_transform/src/utils.rs
++++ b/crates/rolldown_plugin_vite_transform/src/utils.rs
+@@ -4,6 +4,7 @@ use itertools::Either;
+ use memchr::memmem;
+ use oxc::{span::SourceType, transformer::TransformOptions};
+ use rolldown_common::{LogWithoutPlugin, ModuleType, merge_tsconfig};
++use rolldown_error::BuildDiagnostic;
+ use rolldown_plugin::SharedTransformPluginContext;
+ use rolldown_utils::{pattern_filter::filter as pattern_filter, url::clean_url};
+
+@@ -125,7 +126,7 @@ impl ViteTransformPlugin {
+         ctx.add_watch_file(&tsconfig.path.to_string_lossy());
+
+         let (merged_options, warnings) = merge_tsconfig(transform_options, &tsconfig, false);
+-        for warning in warnings {
++        for warning in BuildDiagnostic::tsconfig_warnings(&tsconfig).chain(warnings) {
+           ctx.warn(LogWithoutPlugin {
+             message: warning.to_string(),
+             id: Some(id.to_string()),
+diff --git a/crates/rolldown_resolver/src/resolver_config.rs b/crates/rolldown_resolver/src/resolver_config.rs
+index 686b71878..73aed38ad 100644
+--- a/crates/rolldown_resolver/src/resolver_config.rs
++++ b/crates/rolldown_resolver/src/resolver_config.rs
+@@ -98,7 +98,7 @@ impl ResolverConfig {
+     let default_options = OxcResolverOptions {
+       cwd: Some(cwd.to_path_buf()),
+       tsconfig: match tsconfig {
+-        TsConfig::Auto(v) => v.then_some(oxc_resolver::TsconfigDiscovery::Auto),
++        TsConfig::Auto(v) => v.then_some(oxc_resolver::TsconfigDiscovery::AutoStrict),
+         TsConfig::Manual(config_file) => {
+           Some(oxc_resolver::TsconfigDiscovery::Manual(oxc_resolver::TsconfigOptions {
+             config_file: config_file.clone(),
+@@ -124,6 +124,7 @@ impl ResolverConfig {
+       main_files: resolve_options.main_files.unwrap_or_else(|| vec!["index".to_string()]),
+       modules: resolve_options.modules.unwrap_or_else(|| vec!["node_modules".into()]),
+       node_path: false,
++      package_map: None,
+       resolve_to_context: false,
+       prefer_relative: false,
+       prefer_absolute: false,
+@@ -133,6 +134,7 @@ impl ResolverConfig {
+       builtin_modules: matches!(platform, Platform::Node),
+       module_type: true,
+       allow_package_exports_in_directory_resolve: false,
++      types_versions: oxc_resolver::TypesVersions::default(),
+       yarn_pnp: resolve_options.yarn_pnp.unwrap_or(false),
+     };
+
+diff --git a/packages/rolldown/src/binding.d.cts b/packages/rolldown/src/binding.d.cts
+index dc56962c3..756cd53fc 100644
+--- a/packages/rolldown/src/binding.d.cts
++++ b/packages/rolldown/src/binding.d.cts
+@@ -615,7 +615,10 @@ export interface ValueSpan {
+ export declare class ResolverFactory {
+   constructor(options?: NapiResolveOptions | undefined | null)
+   static default(): ResolverFactory
+-  /** Clone the resolver using the same underlying cache. */
++  /**
++   * Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
++   * options are unchanged.
++   */
+   cloneWithOptions(options: NapiResolveOptions): ResolverFactory
+   /**
+    * Clear the underlying cache.
+@@ -623,6 +626,10 @@ export declare class ResolverFactory {
+    * Warning: The caller must ensure that there're no ongoing resolution operations when calling this method. Otherwise, it may cause those operations to return an incorrect result.
+    */
+   clearCache(): void
++  /** Synchronously find the tsconfig associated with an absolute source file path. */
++  findTsconfigSync(filename: string): TsconfigResult | null
++  /** Asynchronously find the tsconfig associated with an absolute source file path. */
++  findTsconfigAsync(filename: string): Promise<TsconfigResult | null>
+   /** Synchronously resolve `specifier` at an absolute path to a `directory`. */
+   sync(directory: string, request: string): ResolveResult
+   /** Asynchronously resolve `specifier` at an absolute path to a `directory`. */
+@@ -690,9 +697,16 @@ export interface NapiResolveOptions {
+   /**
+    * Discover tsconfig automatically or use the specified tsconfig.json path.
+    *
++   * * `'auto'`: find the tsconfig of each importing file, starting from the `tsconfig.json`
++   *   or `jsconfig.json` nearest to it. A file that no tsconfig lists in `files` or
++   *   `include` gets the nearest one. This works with `resolveFileSync` and
++   *   `resolveFileAsync`.
++   * * `'auto-strict'`: like `'auto'`, but a file that no tsconfig lists gets no tsconfig.
++   * * `TsconfigOptions`: use the given tsconfig for every importing file.
++   *
+    * Default `None`
+    */
+-  tsconfig?: 'auto' | TsconfigOptions
++  tsconfig?: 'auto' | 'auto-strict' | TsconfigOptions
+   /**
+    * Alias for [ResolveOptions::alias] and [ResolveOptions::fallback].
+    *
+@@ -811,11 +825,12 @@ export interface NapiResolveOptions {
+    */
+   preferAbsolute?: boolean
+   /**
+-   * A list of resolve restrictions to restrict the paths that a request can be resolved on.
++   * A list of resolve restrictions to restrict the paths that a request can be resolved on:
++   * directory paths or `RegExp`s.
+    *
+    * Default `[]`
+    */
+-  restrictions?: Array<Restriction>
++  restrictions?: Array<string | RegExp | Restriction>
+   /**
+    * A list of directories where requests of server-relative URLs (starting with '/') are resolved.
+    * On non-Windows systems these requests are resolved as an absolute path first.
+@@ -864,6 +879,24 @@ export interface NapiResolveOptions {
+    * Default: `false`
+    */
+   allowPackageExportsInDirectoryResolve?: boolean
++  /**
++   * How `resolveDtsSync` / `resolveDtsAsync` select an entry from the package.json
++   * `typesVersions` field.
++   *
++   * * `'latest'` or `true`: match as if the compiler were newer than any version range,
++   *   e.g. `*` and `>=3.1` match, `<=5.6` doesn't.
++   * * a TypeScript version such as `'6.0.3'`: match version ranges against it,
++   *   the same as `ts.resolveModuleName` running on that version.
++   *   A string that is not a version matches no range.
++   * * `false`: ignore the `typesVersions` field.
++   *
++   * Unless it is `false`, versioned types conditions such as `types@>=5.2` in
++   * `exports` / `imports` also match when their range matches and `types` is in
++   * `conditionNames`.
++   *
++   * Default `'latest'`
++   */
++  typesVersions?: boolean | 'latest' | (string & {})
+ }
+
+ export interface ResolveResult {
+@@ -885,8 +918,8 @@ export interface ResolveResult {
+ }
+
+ /**
+- * Alias Value for [ResolveOptions::alias] and [ResolveOptions::fallback].
+- * Use struct because napi don't support structured union now
++ * Restriction object for [NapiResolveOptions::restrictions].
++ * Specify exactly one of `path` and `regex`.
+  */
+ export interface Restriction {
+   path?: string
+@@ -895,6 +928,41 @@ export interface Restriction {
+
+ export declare function sync(path: string, request: string): ResolveResult
+
++export interface Tsconfig {
++  files?: Array<string>
++  include?: Array<string>
++  exclude?: Array<string>
++  compilerOptions: TsconfigCompilerOptions
++}
++
++export interface TsconfigCompilerOptions {
++  baseUrl?: string
++  paths?: Record<string, Array<string>>
++  experimentalDecorators?: boolean
++  emitDecoratorMetadata?: boolean
++  strict?: boolean
++  strictNullChecks?: boolean
++  useDefineForClassFields?: boolean
++  rewriteRelativeImportExtensions?: boolean
++  jsx?: string
++  jsxFactory?: string
++  jsxFragmentFactory?: string
++  jsxImportSource?: string
++  verbatimModuleSyntax?: boolean
++  preserveValueImports?: boolean
++  importsNotUsedAsValues?: string
++  target?: string
++  module?: string
++  allowJs?: boolean
++  rootDirs?: Array<string>
++  outDir?: string
++  declarationDir?: string
++  resolveJsonModule?: boolean
++  checkJs?: boolean
++  customConditions?: Array<string>
++  moduleSuffixes?: Array<string>
++}
++
+ /**
+  * Tsconfig Options
+  *
+@@ -916,6 +984,12 @@ export interface TsconfigOptions {
+   references?: 'auto'
+ }
+
++export interface TsconfigResult {
++  /** The tsconfig file, followed by every file it read through `extends`. */
++  tsconfigFilePaths: Array<string>
++  tsconfig: Tsconfig
++}
++
+ /** See <https://tc39.es/ecma426/#sec-source-map-format>. */
+ export interface JSONSourceMap {
+   /** The version field, must be 3. */
+diff --git a/packages/rolldown/src/options/docs/tsconfig.md b/packages/rolldown/src/options/docs/tsconfig.md
+index ea3e8adf0..7b3132b3e 100644
+--- a/packages/rolldown/src/options/docs/tsconfig.md
++++ b/packages/rolldown/src/options/docs/tsconfig.md
+@@ -2,10 +2,12 @@
+
+ ##### Auto-discovery mode (`true`)
+
+-When set to `true`, Rolldown enables auto-discovery mode. For each module, both the resolver and transformer search **upward** from the module's directory, starting at the nearest `tsconfig.json`. If it has `references`, Rolldown checks each referenced project's `files`/`include`/`exclude` and uses the first one that matches the file. If no reference matches, it checks the `tsconfig.json`'s own `files`/`include`/`exclude`. If the file matches neither, Rolldown continues upward to the next `tsconfig.json` and repeats. If no `tsconfig.json` matches the file, no config is applied (no `paths`/`baseUrl`), the same as TypeScript.
++When set to `true`, Rolldown enables auto-discovery mode. For each module, both the resolver and transformer search **upward** from the module's directory, starting at the nearest `tsconfig.json` (or `jsconfig.json`, which turns `allowJs` on by default). If it has `references`, Rolldown checks each referenced project's `files`/`include`/`exclude` and uses the first one that matches the file. If no reference matches, it checks the `tsconfig.json`'s own `files`/`include`/`exclude`. If the file matches neither, Rolldown continues upward to the next `tsconfig.json` and repeats. If no `tsconfig.json` matches the file, no config is applied (no `paths`/`baseUrl`), the same as TypeScript.
+
+ Whether an `include` glob matches a file depends on its extension: by default only TypeScript files (`.ts`/`.tsx`/`.mts`/`.cts`) match, plus `.js`/`.jsx`/`.mjs`/`.cjs` when `allowJs` is enabled. A glob that names an explicit extension (for example `src/**/*.vue`) matches that extension verbatim, so a non-TS file can pick up the project's `paths`/`baseUrl`. (`files` lists exact paths and matches them regardless of extension or `allowJs`)
+
++Apart from that, `include` and `exclude` follow TypeScript's matching rules: wildcards skip `node_modules` and directories whose name starts with `.`, `outDir` and `declarationDir` are excluded by default, `{a,b}` and `[a-z]` are literal characters, and matching ignores case on macOS and Windows.
++
+ If the tsconfig has `references`, Rolldown resolves them the way TypeScript does: a referenced project that includes the file **takes precedence over the root**, and the first matching reference wins. Each referenced project matches with its own `compilerOptions` (such as `allowJs`). If no referenced project includes the file, Rolldown falls back to the root's own `files`/`include`/`exclude`. A solution-style root (only `references` with an explicit empty `files`/`include`, as Vite scaffolds) has no file patterns of its own, so once none of its references match either, it does **not** own the file, and discovery continues in the parent directories as described above.
+
+ ```js
+@@ -36,6 +38,8 @@ export default {
+ Rolldown respects `references` and `include`/`exclude` patterns in tsconfig, while esbuild does not. If you need esbuild-compatible behavior, specify a tsconfig without `references`. You can use [`extends`](https://www.typescriptlang.org/tsconfig/#extends) to share the options between the two.
+ :::
+
++Like TypeScript, a tsconfig still applies when something it `extends` or references is missing, unreadable, unparsable or circular. Rolldown skips that target and reports a `TSCONFIG_ERROR` warning.
++
+ #### What's used from tsconfig
+
+ When a tsconfig is resolved, Rolldown uses different parts for different purposes:
+@@ -46,6 +50,8 @@ Uses the following for module path mapping:
+
+ - `compilerOptions.paths`: Path mapping for module resolution
+ - `compilerOptions.baseUrl`: Base directory for path resolution
++- `compilerOptions.customConditions`: Extra conditions for `exports` and `imports`
++- `compilerOptions.moduleSuffixes`: Suffixes tried before the file extension
+
+ ##### Transformer
+
+diff --git a/packages/rolldown/src/rolldown-binding.wasi.d.cts b/packages/rolldown/src/rolldown-binding.wasi.d.cts
+index 8497b1404..b1ee48d44 100644
+--- a/packages/rolldown/src/rolldown-binding.wasi.d.cts
++++ b/packages/rolldown/src/rolldown-binding.wasi.d.cts
+@@ -610,7 +610,10 @@ export interface ValueSpan {
+ export declare class ResolverFactory {
+   constructor(options?: NapiResolveOptions | undefined | null)
+   static default(): ResolverFactory
+-  /** Clone the resolver using the same underlying cache. */
++  /**
++   * Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
++   * options are unchanged.
++   */
+   cloneWithOptions(options: NapiResolveOptions): ResolverFactory
+   /**
+    * Clear the underlying cache.
+@@ -618,6 +621,10 @@ export declare class ResolverFactory {
+    * Warning: The caller must ensure that there're no ongoing resolution operations when calling this method. Otherwise, it may cause those operations to return an incorrect result.
+    */
+   clearCache(): void
++  /** Synchronously find the tsconfig associated with an absolute source file path. */
++  findTsconfigSync(filename: string): TsconfigResult | null
++  /** Asynchronously find the tsconfig associated with an absolute source file path. */
++  findTsconfigAsync(filename: string): Promise<TsconfigResult | null>
+   /** Synchronously resolve `specifier` at an absolute path to a `directory`. */
+   sync(directory: string, request: string): ResolveResult
+   /** Asynchronously resolve `specifier` at an absolute path to a `directory`. */
+@@ -685,9 +692,16 @@ export interface NapiResolveOptions {
+   /**
+    * Discover tsconfig automatically or use the specified tsconfig.json path.
+    *
++   * * `'auto'`: find the tsconfig of each importing file, starting from the `tsconfig.json`
++   *   or `jsconfig.json` nearest to it. A file that no tsconfig lists in `files` or
++   *   `include` gets the nearest one. This works with `resolveFileSync` and
++   *   `resolveFileAsync`.
++   * * `'auto-strict'`: like `'auto'`, but a file that no tsconfig lists gets no tsconfig.
++   * * `TsconfigOptions`: use the given tsconfig for every importing file.
++   *
+    * Default `None`
+    */
+-  tsconfig?: 'auto' | TsconfigOptions
++  tsconfig?: 'auto' | 'auto-strict' | TsconfigOptions
+   /**
+    * Alias for [ResolveOptions::alias] and [ResolveOptions::fallback].
+    *
+@@ -806,11 +820,12 @@ export interface NapiResolveOptions {
+    */
+   preferAbsolute?: boolean
+   /**
+-   * A list of resolve restrictions to restrict the paths that a request can be resolved on.
++   * A list of resolve restrictions to restrict the paths that a request can be resolved on:
++   * directory paths or `RegExp`s.
+    *
+    * Default `[]`
+    */
+-  restrictions?: Array<Restriction>
++  restrictions?: Array<string | RegExp | Restriction>
+   /**
+    * A list of directories where requests of server-relative URLs (starting with '/') are resolved.
+    * On non-Windows systems these requests are resolved as an absolute path first.
+@@ -859,6 +874,24 @@ export interface NapiResolveOptions {
+    * Default: `false`
+    */
+   allowPackageExportsInDirectoryResolve?: boolean
++  /**
++   * How `resolveDtsSync` / `resolveDtsAsync` select an entry from the package.json
++   * `typesVersions` field.
++   *
++   * * `'latest'` or `true`: match as if the compiler were newer than any version range,
++   *   e.g. `*` and `>=3.1` match, `<=5.6` doesn't.
++   * * a TypeScript version such as `'6.0.3'`: match version ranges against it,
++   *   the same as `ts.resolveModuleName` running on that version.
++   *   A string that is not a version matches no range.
++   * * `false`: ignore the `typesVersions` field.
++   *
++   * Unless it is `false`, versioned types conditions such as `types@>=5.2` in
++   * `exports` / `imports` also match when their range matches and `types` is in
++   * `conditionNames`.
++   *
++   * Default `'latest'`
++   */
++  typesVersions?: boolean | 'latest' | (string & {})
+ }
+
+ export interface ResolveResult {
+@@ -880,8 +913,8 @@ export interface ResolveResult {
+ }
+
+ /**
+- * Alias Value for [ResolveOptions::alias] and [ResolveOptions::fallback].
+- * Use struct because napi don't support structured union now
++ * Restriction object for [NapiResolveOptions::restrictions].
++ * Specify exactly one of `path` and `regex`.
+  */
+ export interface Restriction {
+   path?: string
+@@ -890,6 +923,41 @@ export interface Restriction {
+
+ export declare function sync(path: string, request: string): ResolveResult
+
++export interface Tsconfig {
++  files?: Array<string>
++  include?: Array<string>
++  exclude?: Array<string>
++  compilerOptions: TsconfigCompilerOptions
++}
++
++export interface TsconfigCompilerOptions {
++  baseUrl?: string
++  paths?: Record<string, Array<string>>
++  experimentalDecorators?: boolean
++  emitDecoratorMetadata?: boolean
++  strict?: boolean
++  strictNullChecks?: boolean
++  useDefineForClassFields?: boolean
++  rewriteRelativeImportExtensions?: boolean
++  jsx?: string
++  jsxFactory?: string
++  jsxFragmentFactory?: string
++  jsxImportSource?: string
++  verbatimModuleSyntax?: boolean
++  preserveValueImports?: boolean
++  importsNotUsedAsValues?: string
++  target?: string
++  module?: string
++  allowJs?: boolean
++  rootDirs?: Array<string>
++  outDir?: string
++  declarationDir?: string
++  resolveJsonModule?: boolean
++  checkJs?: boolean
++  customConditions?: Array<string>
++  moduleSuffixes?: Array<string>
++}
++
+ /**
+  * Tsconfig Options
+  *
+@@ -911,6 +979,12 @@ export interface TsconfigOptions {
+   references?: 'auto'
+ }
+
++export interface TsconfigResult {
++  /** The tsconfig file, followed by every file it read through `extends`. */
++  tsconfigFilePaths: Array<string>
++  tsconfig: Tsconfig
++}
++
+ /** See <https://tc39.es/ecma426/#sec-source-map-format>. */
+ export interface JSONSourceMap {
+   /** The version field, must be 3. */
+diff --git a/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths-multiple-targets/tsconfig.json b/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths-multiple-targets/tsconfig.json
+index b17904585..f89b17ee4 100644
+--- a/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths-multiple-targets/tsconfig.json
++++ b/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths-multiple-targets/tsconfig.json
+@@ -1,5 +1,6 @@
+ {
+   "extends": "../../../../tsconfig.json",
++  "include": ["src"],
+   "compilerOptions": {
+     "paths": {
+       "@x/*": ["./src/a/*", "./src/b/*"]
+diff --git a/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths/tsconfig.json b/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths/tsconfig.json
+index 078e0b91a..505b68fa6 100644
+--- a/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths/tsconfig.json
++++ b/packages/rolldown/tests/fixtures/builtin-plugin/import-glob/tsconfig-paths/tsconfig.json
+@@ -1,5 +1,6 @@
+ {
+   "extends": "../../../../tsconfig.json",
++  "include": ["src"],
+   "compilerOptions": {
+     "paths": {
+       "@/*": ["./src/*"]
+diff --git a/packages/rolldown/tests/utils/fixtures/extends-missing/tsconfig.json b/packages/rolldown/tests/utils/fixtures/extends-missing/tsconfig.json
+new file mode 100644
+index 000000000..a60c96341
+--- /dev/null
++++ b/packages/rolldown/tests/utils/fixtures/extends-missing/tsconfig.json
+@@ -0,0 +1,6 @@
++{
++  "extends": "./missing.json",
++  "compilerOptions": {
++    "useDefineForClassFields": false
++  }
++}
+diff --git a/packages/rolldown/tests/utils/transform.test.ts b/packages/rolldown/tests/utils/transform.test.ts
+index abdcc6767..eab8fb4d8 100644
+--- a/packages/rolldown/tests/utils/transform.test.ts
++++ b/packages/rolldown/tests/utils/transform.test.ts
+@@ -307,6 +307,23 @@ console.log(JSON.stringify({ code: sync.code, errors: async.errors.length }));
+       // Raw tsconfig doesn't load from file, so no file paths
+       expect(result.tsconfigFilePaths).toHaveLength(0);
+     });
++
++    it('should warn about a missing extends target and still use the tsconfig', () => {
++      const filename = path.join(fixtures, 'extends-missing', 'test.ts');
++      const code = `class Foo { bar = 'bar' }`;
++      const expected = transformSync(filename, code, {
++        target: 'esnext',
++        tsconfig: { compilerOptions: { useDefineForClassFields: false } },
++      });
++      for (const cache of [undefined, new TsconfigCache()]) {
++        const result = transformSync(filename, code, { target: 'esnext' }, cache);
++        expect(result.errors).toHaveLength(0);
++        expect(result.warnings).toMatchObject([
++          { code: 'TSCONFIG_ERROR', message: expect.stringContaining('missing.json') },
++        ]);
++        expect(result.code).toBe(expected.code);
++      }
++    });
+   });
+
+   describe('TsconfigCache', () => {

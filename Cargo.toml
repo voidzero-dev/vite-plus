@@ -368,8 +368,8 @@ oxc_traverse = "0.161.0"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
-oxc_resolver = { version = "11.24.3", features = ["yarn_pnp"] }
-oxc_resolver_napi = { version = "11.24.3", default-features = false, features = ["yarn_pnp"] }
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+oxc_resolver_napi = { version = "11.25.0", default-features = false, features = ["yarn_pnp"] }
 oxc_sourcemap = "10.0.0"
 
 # vendored oxc-node, compiled into the native binding for `vpx <script>`; without its
