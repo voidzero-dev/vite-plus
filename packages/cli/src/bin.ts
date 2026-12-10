@@ -24,7 +24,7 @@ import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
-import { setBlocking } from './utils/stdio.ts';
+import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log } from './utils/terminal.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 
@@ -34,21 +34,6 @@ setUserAgent();
 // the output streams before restoring the blocking semantics expected by Rust.
 const { stdout, stderr } = process;
 ensureBlockingStdio();
-
-/**
- * Loading a config through Vite imports `node:process` as ESM, and building that
- * namespace reads every `process` getter, so `process.stdin` is created and its
- * descriptor becomes non-blocking, TTY or pipe. Tasks inherit that descriptor, and a
- * blocking read there fails with EAGAIN. `ensureBlockingStdio()` leaves terminals
- * alone, so restore blocking reads through the stream handle, as `vpx` does before
- * exec.
- */
-function restoreBlockingStdin(): void {
-  if (process.platform === 'win32') {
-    return;
-  }
-  setBlocking(process.stdin, true);
-}
 
 // Load config code only when Rust needs the JavaScript fallback.
 async function loadCliConfig(

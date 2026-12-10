@@ -271,7 +271,7 @@ async fn run_corrected_args(
     let raw_subcommand = raw_subcommand(&args_with_program).map(str::to_owned);
     let normalized_args = normalize_args(args_with_program);
     let parsed = match try_parse_args_from_with_options(normalized_args, render_options) {
-        Ok(args) => args,
+        Ok(args) => args.with_preview_separator(raw_args, raw_subcommand.as_deref()),
         Err(e) => {
             e.print().ok();
             return clap_error_to_exit_code(&e);
@@ -596,7 +596,8 @@ async fn run() -> ExitCode {
     }
 
     // Parse CLI arguments (using custom help formatting)
-    let parse_result = try_parse_args_from(normalized_args);
+    let parse_result = try_parse_args_from(normalized_args)
+        .map(|args| args.with_preview_separator(&raw_args, raw_subcommand.as_deref()));
 
     let should_run_upgrade_check =
         parse_result.as_ref().is_ok_and(upgrade_check::should_run_for_command);

@@ -384,11 +384,26 @@ jobs:
       - name: Install docs dependencies
         run: pnpm -C docs install --frozen-lockfile
 
-      # Retry once because `pnpm dedupe --check` re-resolves all dependencies and
-      # can non-deterministically flag optional transitive peers (e.g. oxc-resolver
-      # via dts-resolver) as dedup-able depending on async resolution order.
+      # `pnpm dedupe --check` resolves all dependencies again with live registry
+      # metadata, so it can fail when no dependency can be deduplicated:
+      # - The async resolution order can flag optional transitive peers (e.g.
+      #   oxc-resolver via dts-resolver) as dedup-able. One retry covers this.
+      # - A package deprecated after the last lockfile write makes pnpm add a
+      #   `deprecated:` line. pnpm then reports that no dependency resolution
+      #   would change. The step warns and passes, and the daily upgrade-deps
+      #   workflow refreshes the lockfile with `pnpm dedupe`.
       - name: Deduplicate dependencies
-        run: pnpm dedupe --check || pnpm dedupe --check
+        run: |
+          log="$RUNNER_TEMP/dedupe-check.log"
+          check() { pnpm dedupe --check 2>&1 | tee "$log"; }
+          if check || check; then
+            exit 0
+          fi
+          if grep -qF 'no dependency resolution would change' "$log"; then
+            echo "::warning title=Stale lockfile metadata::pnpm-lock.yaml has stale registry metadata and no dependency to deduplicate. Run 'pnpm dedupe' to refresh it."
+            exit 0
+          fi
+          exit 1
 
       - wait: rust-lint
 
@@ -1014,7 +1029,7 @@ jobs:
         run: cargo test -p vp_cli_snapshots --no-run --message-format=json > "$RUNNER_TEMP/snapshot-test-build.json"
 
       - name: Test snapshot runner utilities
-        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit
+        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit --test prewarm_unit
 
       - name: Package CLI test binaries
         run: |

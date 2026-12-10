@@ -19,7 +19,7 @@
     "vpx": "./bin/vpx"
   },
   "files": [
-    "AGENTS.md",
+    "AGENTS.template.md",
     "bin",
     "dist",
     "binding/*.node",

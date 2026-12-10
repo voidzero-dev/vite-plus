@@ -1,0 +1,10 @@
+[[case]]
+name = "in_source_test_scopes"
+vp = "global"
+comment = "Migrate globals in guarded includeSource files and normal tests, preserve excluded and unguarded sources, and execute the result with Vitest 5."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "src/add.js", "control.test.js", "src/excluded.js", "src/no-guard.js"],
+  ["node", "verify-in-source.mjs"],
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+]

@@ -195,11 +195,11 @@ catalogs:
       specifier: ^1.0.3
       version: 1.0.3
     '@oxc-project/runtime':
-      specifier: '=0.162.0'
-      version: 0.162.0
+      specifier: '=0.161.0'
+      version: 0.161.0
     '@oxc-project/types':
-      specifier: '=0.162.0'
-      version: 0.162.0
+      specifier: '=0.161.0'
+      version: 0.161.0
     '@oxlint/plugins':
       specifier: '=1.97.0'
       version: 1.97.0
@@ -449,10 +449,10 @@ importers:
     dependencies:
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.162.0
+        version: 0.161.0
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.162.0
+        version: 0.161.0
       '@oxlint/plugins':
         specifier: 'catalog:'
         version: 1.97.0
@@ -592,12 +592,9 @@ importers:
       '@arethetypeswrong/core':
         specifier: ^0.18.1
         version: 0.18.2
-      '@oxc-project/runtime':
-        specifier: 'catalog:'
-        version: 0.162.0
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.162.0
+        version: 0.161.0
       '@types/node':
         specifier: ^20.19.0 || >=22.12.0
         version: 26.6.11
@@ -804,7 +801,7 @@ importers:
         version: 1.0.3
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.162.0
+        version: 0.161.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.3
@@ -834,7 +831,7 @@ importers:
     dependencies:
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.162.0
+        version: 0.161.0
       '@rolldown/pluginutils':
         specifier: 'catalog:'
         version: 1.0.1
@@ -2806,12 +2803,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@oxc-project/runtime@0.162.0':
-    resolution: {integrity: sha512-o6+hnD1eCYuFzUm3I6gOKMgeodCgG3AbUm0I4DeK9XPZIlmKygDnw9M/1FBBKFoNmPrphUSxfcsSV6vg6XqcVw==}
+  '@oxc-project/runtime@0.161.0':
+    resolution: {integrity: sha512-bK3QkFDrW8g9RW7AMzBdAMG9XIRDFEbyiH517AqIOEYcztlxuL3TdTPYb+wURmYn1EAmCGWRuqKAV8ZkrIM8VQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
+
+  '@oxc-project/types@0.161.0':
+    resolution: {integrity: sha512-9vJdwWhmlmA/bqykS4fdREI7aDvCjoYucXAB8ARsIZWFLx/1NeNXhTPgQab6ZuDp99exJXBlY1mY/oJf7rXYqg==}
 
   '@oxc-project/types@0.162.0':
     resolution: {integrity: sha512-SVukuGasuFVkkizEZzNKauDslMfxkN7zxH/62XF81EBwOutSbuiR+ZfhUNB5ub3qPou2Wdr0Pho2Q5fGal2hLQ==}
@@ -4826,6 +4826,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -8670,9 +8671,11 @@ snapshots:
   '@oxc-parser/binding-win32-x64-msvc@0.162.0':
     optional: true
 
-  '@oxc-project/runtime@0.162.0': {}
+  '@oxc-project/runtime@0.161.0': {}
 
   '@oxc-project/types@0.160.0': {}
+
+  '@oxc-project/types@0.161.0': {}
 
   '@oxc-project/types@0.162.0': {}
 

@@ -2,29 +2,6 @@
 
 Resolve inherited globals through callbacks, imported config defaults, conditional projects, literal command lists, and root-relative setup paths. Preserve unrelated suites.
 
-## `vpt json-edit package.json scripts.test 'node build.js && MODE=unit vitest run --project unit*'`
-
-
-## `vpt write-file vite.config.ts 'import { configDefaults, defineConfig } from '\''vite-plus'\'';
-export default defineConfig({ test: { globals: true, setupFiles: '\''scripts/setup.ts'\'', onConsoleLog(log) { return '\!'log.includes('\''quiet'\''); }, projects: [
-  { extends: true, test: { name: '\''unit'\'', include: ['\''unit/*.test.ts'\''], exclude: [...configDefaults.exclude] } },
-  ...(process.env.EXTRA ? [{ extends: true, test: { name: '\''extra'\'', include: ['\''extra/*.test.ts'\''] } }] : []),
-] } });
-'`
-
-
-## `vpt write-file scripts/setup.ts 'beforeEach(() => { expect(Promise.resolve(1)).resolves.toBe(1); });
-'`
-
-
-## `vpt write-file unit/right.test.ts 'test.sequential('\''works'\'', () => { expect(1).toBe(1); });
-'`
-
-
-## `vpt write-file other/wrong.test.ts 'test('\''other runner'\'', () => { expect(() => { throw Error('\''boom'\''); }).toThrow('\'''\''); });
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```
