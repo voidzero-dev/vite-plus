@@ -37,7 +37,7 @@ fn validate_package_name(name: &str) -> Result<(), Error> {
     let is_valid = match name.strip_prefix('@') {
         Some(scoped) => scoped
             .split_once('/')
-            .is_some_and(|(scope, name)| is_valid_segment(scope) && is_valid_segment(name)),
+            .is_some_and(|(scope, unscoped)| is_valid_segment(scope) && is_valid_segment(unscoped)),
         None => is_valid_segment(name),
     };
     if is_valid {
@@ -259,13 +259,12 @@ async fn list_packages_recursive(
             }
         } else if path.extension().is_some_and(|e| e == "json") {
             // Read JSON metadata files
-            if let Ok(content) = tokio::fs::read_to_string(&path).await {
-                if let Ok(metadata) = serde_json::from_str::<PackageMetadata>(&content)
-                    && PackageMetadata::metadata_path(&metadata.name)
-                        .is_ok_and(|expected| expected.as_path() == path)
-                {
-                    packages.push(metadata);
-                }
+            if let Ok(content) = tokio::fs::read_to_string(&path).await
+                && let Ok(metadata) = serde_json::from_str::<PackageMetadata>(&content)
+                && PackageMetadata::metadata_path(&metadata.name)
+                    .is_ok_and(|expected| expected.as_path() == path)
+            {
+                packages.push(metadata);
             }
         }
     }
@@ -448,7 +447,7 @@ mod tests {
             std::fs::write(
                 packages_dir.join("foo.json"),
                 r#"{
-                    "name": "/tmp/victim",
+                    "name": "bar",
                     "version": "1.0.0",
                     "platform": { "node": "22.0.0" },
                     "bins": [],
