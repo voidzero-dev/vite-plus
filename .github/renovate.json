@@ -55,6 +55,11 @@
   ],
   "packageRules": [
     {
+      "description": "Raise the Cargo.toml requirement on every crate update. Under the preset's rangeStrategy auto, Renovate updates only Cargo.lock when the new version fits the existing requirement, but skipArtifactsUpdate stops it from writing Cargo.lock, and the renovate-lockfiles workflow runs cargo metadata, which keeps any locked version Cargo.toml still allows. With the requirement raised, cargo metadata moves the lock to the new version.",
+      "matchManagers": ["cargo"],
+      "rangeStrategy": "bump"
+    },
+    {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
       "matchFileNames": [".node-version"],
       "enabled": false
