@@ -18,7 +18,11 @@ vp = "global"
 comment = "Auto-selection and the picker run the member with its own Node.js pin and the shared Vite+ installation."
 steps = [
   { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - app\n  - other\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+packages:
+  - app
+  - other
+'''], snapshot = false },
   { argv = ["vpt", "touch-file", "app/index.html"], snapshot = false },
   { argv = ["vpt", "write-file", "other/package.json", '{"name":"other","private":true}'], snapshot = false },
   { argv = ["vpt", "mkdir", "-p", "node_modules/vite-plus/dist"], snapshot = false },
