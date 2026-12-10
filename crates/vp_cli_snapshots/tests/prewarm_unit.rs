@@ -16,12 +16,11 @@ fn step(prewarm: &mut PackageManagerPrewarm, argv: &[&str]) {
 #[test]
 fn package_changes_update_the_manifest_without_a_second_version_list() {
     let fixture = tempfile::tempdir().unwrap();
-    let inputs = fixture::Fixture::new(fixture.path().into(), "default");
     let package = fixture.path().join("package.json");
     std::fs::write(&package, r#"{"packageManager":"bun@1.2.3"}"#).unwrap();
     std::fs::create_dir_all(fixture.path().join("packages/app")).unwrap();
     let mut before = PackageManagerPrewarm::default();
-    before.workspace(&inputs, "packages/app").unwrap();
+    before.workspace(fixture.path(), "packages/app").unwrap();
     assert_eq!(
         before.urls("bun-windows-x64"),
         ["https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.2.3.tgz"]
@@ -33,7 +32,7 @@ fn package_changes_update_the_manifest_without_a_second_version_list() {
     )
     .unwrap();
     let mut after = PackageManagerPrewarm::default();
-    after.workspace(&inputs, "packages/app").unwrap();
+    after.workspace(fixture.path(), "packages/app").unwrap();
     assert_eq!(
         after.urls("bun-windows-x64"),
         ["https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-2.0.0.tgz"]
@@ -165,7 +164,9 @@ fn case_files_override_shared_inputs_for_staging_and_prewarming() {
         assert!(!stage.path().join("cases").exists());
         assert_eq!(stage.path().join("unrelated.js").is_file(), name == "second");
         let mut manifest = PackageManagerPrewarm::default();
-        manifest.workspace(&fixture, "app").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let prewarm_root = fixture.prewarm_root(scratch.path().join("workspace")).unwrap();
+        manifest.workspace(&prewarm_root, "app").unwrap();
         let package = std::fs::read_to_string(stage.path().join("app/package.json")).unwrap();
         assert!(package.contains(version));
         assert_eq!(
@@ -175,4 +176,24 @@ fn case_files_override_shared_inputs_for_staging_and_prewarming() {
             )]
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn prewarms_a_case_manifest_linked_to_a_shared_file() {
+    let root = tempfile::tempdir().unwrap();
+    let case_dir = root.path().join("cases/linked");
+    std::fs::create_dir_all(&case_dir).unwrap();
+    std::fs::write(root.path().join("pin.json"), r#"{"packageManager":"bun@2.0.0"}"#).unwrap();
+    std::os::unix::fs::symlink("pin.json", case_dir.join("package.json")).unwrap();
+
+    let fixture = fixture::Fixture::new(root.path().into(), "linked");
+    let scratch = tempfile::tempdir().unwrap();
+    let staged = fixture.prewarm_root(scratch.path().join("workspace")).unwrap();
+    let mut manifest = PackageManagerPrewarm::default();
+    manifest.workspace(&staged, ".").unwrap();
+    assert_eq!(
+        manifest.urls("bun-linux-x64"),
+        ["https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-2.0.0.tgz"]
+    );
 }

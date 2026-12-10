@@ -18,25 +18,13 @@ impl Fixture {
         Self { root, case_files: dir.is_dir().then_some(dir) }
     }
 
-    /// Look up an input before staging, e.g. for package-manager prewarming.
-    pub fn input(&self, path: impl AsRef<Path>) -> PathBuf {
-        let path = path.as_ref();
-        if let Some(dir) = &self.case_files {
-            let mut candidate = dir.clone();
-            for part in path.components() {
-                candidate.push(part);
-                match candidate.symlink_metadata() {
-                    Ok(meta) if meta.is_dir() => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return self.root.join(path);
-                    }
-                    // A case file or symlink shadows the entire shared path.
-                    _ => return dir.join(path),
-                }
-            }
-            return candidate;
+    /// Relative links can cross between shared and case files. Read pins from the merged tree.
+    pub fn prewarm_root(&self, scratch: PathBuf) -> cp_r::Result<PathBuf> {
+        if self.case_files.is_none() {
+            return Ok(self.root.to_path_buf());
         }
-        self.root.join(path)
+        self.stage(&scratch)?;
+        Ok(scratch)
     }
 
     pub fn stage(&self, dest: &Path) -> cp_r::Result<()> {

@@ -63,15 +63,10 @@ impl PackageManagerPrewarm {
     }
 
     /// Read the same package ancestry a step sees, without scanning unrelated subprojects.
-    pub fn workspace(
-        &mut self,
-        fixture: &crate::fixture::Fixture,
-        cwd: &str,
-    ) -> std::io::Result<()> {
-        let directory = fixture.root.join(cwd);
-        let Ok(cwd) = directory.strip_prefix(&fixture.root) else { return Ok(()) };
-        for ancestor in cwd.ancestors() {
-            let package = fixture.input(ancestor.join("package.json"));
+    pub fn workspace(&mut self, fixture: &Path, cwd: &str) -> std::io::Result<()> {
+        let directory = fixture.join(cwd);
+        for ancestor in directory.ancestors().take_while(|path| path.starts_with(fixture)) {
+            let package = ancestor.join("package.json");
             if !self.packages.insert(package.clone()) {
                 continue;
             }

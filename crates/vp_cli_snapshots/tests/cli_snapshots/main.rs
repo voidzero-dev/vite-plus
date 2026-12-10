@@ -1273,7 +1273,7 @@ fn start_local_registry(
     clippy::too_many_lines,
     reason = "test runner with process management necessarily has many lines"
 )]
-fn run_case(
+fn run_case<'a>(
     tmpdir: &Path,
     case_root: &Path,
     fixture: &fixture::Fixture,
@@ -1282,7 +1282,7 @@ fn run_case(
     runtime: &FlavorRuntime,
     snapshot_name: &str,
     local_registry_pack: Option<&Path>,
-    shared_registry_env: Option<&BTreeMap<String, OsString>>,
+    shared_registry: impl FnOnce() -> Result<&'a BTreeMap<String, OsString>, String>,
     report: &report::Report,
 ) -> Result<(), String> {
     let snapshots = vt_snapshot_test::Snapshots::new(fixture.root.join("snapshots"));
@@ -1298,6 +1298,19 @@ fn run_case(
     fixture.stage(&stage).map_err(|e| format!("failed to stage fixture: {e}"))?;
 
     drop(staging_phase);
+    let shared_registry_phase = report.phase("shared-registry-startup");
+    let shared_registry_env = if !case.isolated_registry
+        && !stage.join("mock-manifest.json").exists()
+        && !stage.join("tarballs").exists()
+        && !stage.join(".npmrc").exists()
+        && std::env::var("VP_SNAP_REGISTRY_MODE").as_deref() != Ok("direct")
+    {
+        Some(shared_registry()?)
+    } else {
+        None
+    };
+    drop(shared_registry_phase);
+
     let setup_phase = report.phase("case-setup");
     let home_phase = report.phase("case-setup/home");
     let case_home = CaseHome::provision(case_root, case.seed_runtime);
@@ -2025,12 +2038,17 @@ fn main() {
                 if prewarm_manifest.is_some() && !ignored && case.prewarm_package_managers {
                     archives
                         .env(case.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
-                    archives.workspace(&fixture, &case.cwd).unwrap_or_else(|error| {
+                    let scratch = tmp_dir_path
+                        .join(format!("prewarm_{fixture_name}_{case_index}_{}", flavor.as_str()));
+                    let prewarm_root = fixture.prewarm_root(scratch).unwrap_or_else(|error| {
+                        panic!("failed to stage prewarm inputs for {trial_name}: {error}")
+                    });
+                    archives.workspace(&prewarm_root, &case.cwd).unwrap_or_else(|error| {
                         panic!("failed to read prewarm inputs for {trial_name}: {error}")
                     });
                     for step in case.steps.iter().chain(&case.after) {
                         archives
-                            .workspace(&fixture, step.cwd.as_deref().unwrap_or(&case.cwd))
+                            .workspace(&prewarm_root, step.cwd.as_deref().unwrap_or(&case.cwd))
                             .unwrap_or_else(|error| {
                                 panic!("failed to read prewarm inputs for {trial_name}: {error}")
                             });
@@ -2073,18 +2091,6 @@ fn main() {
                                 "{fixture_name}_case_{case_index}_{}",
                                 flavor.as_str()
                             ));
-                            let shared_registry_phase = report.phase("shared-registry-startup");
-                            let shared_registry_env = if !case.isolated_registry
-                                && !fixture.input("mock-manifest.json").exists()
-                                && !fixture.input("tarballs").exists()
-                                && !fixture.input(".npmrc").exists()
-                                && std::env::var("VP_SNAP_REGISTRY_MODE").as_deref() != Ok("direct")
-                            {
-                                Some(runtimes.shared_registry(local_registry_pack.as_deref())?)
-                            } else {
-                                None
-                            };
-                            drop(shared_registry_phase);
                             let result = run_case(
                                 &tmp_dir_path,
                                 &case_root,
@@ -2094,7 +2100,7 @@ fn main() {
                                 runtime,
                                 &snapshot_name,
                                 local_registry_pack.as_deref(),
-                                shared_registry_env,
+                                || runtimes.shared_registry(local_registry_pack.as_deref()),
                                 &report,
                             );
                             // Reclaim each workspace while other workers can
