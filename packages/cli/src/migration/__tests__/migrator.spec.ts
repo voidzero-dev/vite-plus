@@ -10444,6 +10444,74 @@ describe('Git hook setup policy', () => {
     expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
   });
 
+  it('rewrites a lint-staged script when moving a standalone config', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        scripts: { 'check-staged': 'lint-staged' },
+        devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'eslint --fix' }),
+    );
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg).toHaveProperty(['scripts', 'check-staged'], 'vp staged');
+    expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'both root JSON configs exist',
+      () => fs.writeFileSync(path.join(tmpDir, '.lintstagedrc'), '{"*.md": "prettier --write"}'),
+    ],
+    [
+      'a workspace package has its own config',
+      () => {
+        fs.mkdirSync(path.join(tmpDir, 'packages', 'web'), { recursive: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'packages', 'web', '.lintstagedrc.json'),
+          '{"*.ts": "eslint --fix"}',
+        );
+      },
+    ],
+    [
+      'a script runs lint-staged in a way that cannot be rewritten',
+      () => {
+        const pkgPath = path.join(tmpDir, 'package.json');
+        const pkg = readJson(pkgPath);
+        pkg.scripts = { 'check-staged': 'node -e "require(\'lint-staged\')"' };
+        fs.writeFileSync(pkgPath, JSON.stringify(pkg));
+      },
+    ],
+  ])('keeps a standalone lint-staged config when %s', (_description, setup) => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'eslint --fix' }),
+    );
+    setup();
+
+    installGitHooks(tmpDir, true, undefined, undefined, [
+      { name: 'root', path: '.' },
+      { name: 'web', path: 'packages/web' },
+    ]);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(false);
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg).toHaveProperty(['devDependencies', 'lint-staged'], '^16.2.7');
+  });
+
   it.each([
     ['a .gitkeep file', '.gitkeep', 'file'],
     ['a README file', 'README.md', 'file'],

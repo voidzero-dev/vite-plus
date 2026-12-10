@@ -25,6 +25,7 @@ const PREPARE_RULES_YAML_PATH = path.join(rulesDir, 'vite-prepare.yml');
 // Cache YAML content to avoid repeated disk reads (called once per package in monorepos)
 let cachedRulesYaml: string | undefined;
 let cachedRulesYamlNoLintStaged: string | undefined;
+let cachedLintStagedRuleYaml: string | undefined;
 let cachedPrepareRulesYaml: string | undefined;
 
 export function readRulesYaml(): string {
@@ -54,6 +55,14 @@ function splitRuleDocuments(yaml: string): Array<string> {
   }
   documents.push(lines.slice(start).join('\n'));
   return documents;
+}
+
+// Only the rule that rewrites `lint-staged` commands to `vp staged`.
+export function lintStagedScriptRulesYaml(): string {
+  cachedLintStagedRuleYaml ??= splitRuleDocuments(readRulesYaml())
+    .filter((document) => document.includes('id: replace-lint-staged'))
+    .join('\n');
+  return cachedLintStagedRuleYaml;
 }
 
 export function getScriptRulesYaml(skipStagedMigration?: boolean): string {

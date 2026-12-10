@@ -22,6 +22,7 @@ import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import {
   hasStagedConfigInViteConfig,
+  lintStagedScriptRulesYaml,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
@@ -29,10 +30,11 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
-import { rewriteScriptMap } from './shared.ts';
+import { readPackageJsonIfExists, rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   LINT_STAGED_ALL_CONFIG_FILES,
+  LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   removeReplacedDevDependency,
   SHELL_STATE_COMMANDS,
@@ -449,10 +451,7 @@ export function installGitHooks(
     !stagedMerged &&
     (readJsonFile(packageJsonPath) as { 'lint-staged'?: unknown })?.['lint-staged'] === undefined
   ) {
-    // An existing Vite+ project adding hooks skips the config rewrite, so move a
-    // JSON lint-staged file here, as a fresh migration does.
-    rewriteLintStagedConfigFile(projectPath, report);
-    stagedMerged = hasStagedConfigInViteConfig(projectPath);
+    stagedMerged = migrateStandaloneLintStagedConfig(projectPath, packages, report);
   }
 
   // Only remove lint-staged key from package.json after staged config is
@@ -505,6 +504,79 @@ export function installGitHooks(
   }
   warnMigration('Failed to install git hooks', report);
   return false;
+}
+
+/**
+ * An existing Vite+ project adding hooks skips the config rewrite. Move its root
+ * JSON lint-staged file as a fresh migration does, but only when it is the only
+ * rule source and every script that runs lint-staged can switch to `vp staged`.
+ */
+function migrateStandaloneLintStagedConfig(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  report?: MigrationReport,
+): boolean {
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  const pkg = readJsonFile(packageJsonPath) as { scripts?: Record<string, string> };
+  const scripts =
+    pkg.scripts &&
+    rewriteScriptMap(pkg.scripts, (serialized) =>
+      rewriteScripts(serialized, lintStagedScriptRulesYaml()),
+    );
+  const reason = findLintStagedMigrationConflict(projectPath, packages, scripts ?? pkg.scripts);
+  if (reason) {
+    warnMigration(
+      `${reason} — keeping lint-staged. Move its rules to "staged" in vite.config.ts manually, see ${documentationUrl('/guide/migrate#lint-staged')}`,
+      report,
+    );
+    return false;
+  }
+  rewriteLintStagedConfigFile(projectPath, report);
+  if (!hasStagedConfigInViteConfig(projectPath)) {
+    return false;
+  }
+  if (scripts) {
+    editJsonFile<{ scripts?: Record<string, string> }>(packageJsonPath, (data) => {
+      data.scripts = scripts;
+      return data;
+    });
+  }
+  return true;
+}
+
+const runsLintStaged = (script: string) => /\blint-staged\b/.test(script);
+
+function findLintStagedMigrationConflict(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  rootScripts: Record<string, string> | undefined,
+): string | null {
+  const rootFiles = LINT_STAGED_JSON_CONFIG_FILES.filter((file) =>
+    fs.existsSync(path.join(projectPath, file)),
+  );
+  if (rootFiles.length > 1) {
+    return `Found both ${rootFiles.join(' and ')}`;
+  }
+  if (Object.values(rootScripts ?? {}).some(runsLintStaged)) {
+    return 'A package.json script still runs lint-staged';
+  }
+  for (const workspacePackage of packages) {
+    const packagePath = path.resolve(projectPath, workspacePackage.path);
+    if (packagePath === path.resolve(projectPath)) {
+      continue;
+    }
+    const packageJson = readPackageJsonIfExists(path.join(packagePath, 'package.json')) as
+      | { scripts?: Record<string, string>; 'lint-staged'?: unknown }
+      | undefined;
+    if (
+      hasStandaloneLintStagedConfig(packagePath) ||
+      packageJson?.['lint-staged'] !== undefined ||
+      Object.values(packageJson?.scripts ?? {}).some(runsLintStaged)
+    ) {
+      return `Found lint-staged in workspace package "${workspacePackage.name}"`;
+    }
+  }
+  return null;
 }
 
 /**
