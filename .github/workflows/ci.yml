@@ -43,6 +43,7 @@ jobs:
       # as .md files (fixtures/**/snapshots/*.md), which the code filter's
       # markdown exclusion would otherwise classify as docs-only.
       code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      android-changed: ${{ steps.android-filter.outputs.android }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
@@ -70,6 +71,22 @@ jobs:
               - 'crates/vp_cli_snapshots/**'
             homebrew:
               - 'HomebrewFormula/**'
+
+      # Inputs of the test-android job. A separate step, because the filters
+      # above require a file to match every pattern, and here one is enough.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: android-filter
+        with:
+          filters: |
+            android:
+              - 'crates/vp_shared/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/clone/**'
+              - '.github/actions/setup-rust/**'
 
       - name: Check whether published Homebrew tests are required
         id: homebrew
@@ -347,6 +364,68 @@ jobs:
 
       # Skip separate cargo check — cargo test already compiles everything.
       - run: just test
+
+  # vp publishes no Android build, but Termux users compile it, and on Android
+  # crates/vp_shared/src/http.rs loads the CA roots itself. No other job
+  # compiles or runs that code. The runner's NDK cross-compiles the vp_shared
+  # test binary, and adb runs it in an emulator as the shell user, against the
+  # CA directories of a real Android system image.
+  test-android:
+    needs: detect-changes
+    if: >-
+      needs.detect-changes.outputs.code-changed == 'true' &&
+      needs.detect-changes.outputs.android-changed == 'true'
+    name: Test (Android)
+    # GitHub-hosted: the image ships the Android SDK and NDK and exposes KVM.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          save-cache: ${{ github.ref_name == 'main' }}
+          cache-key: test-android
+
+      - name: Add the Android Rust target
+        run: rustup target add x86_64-linux-android
+
+      # aws-lc-sys compiles C for the target, and rustc links through the
+      # NDK's clang. API level 24 is the oldest Android that Termux supports.
+      - name: Build vp_shared tests
+        run: |
+          ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
+          export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          test_binary=$(
+            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
+              --message-format=json-render-diagnostics |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
+          )
+          test -f "$test_binary"
+          echo "TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # API level 34 (Android 14) is the first with the Conscrypt APEX CA
+      # directory, so the image has both directories that http.rs reads. The
+      # action runs each script line in its own shell, and adb shell exits
+      # with the status of the test binary.
+      - name: Run HTTP client tests in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: aosp_atd
+          arch: x86_64
+          script: |
+            adb push "$TEST_BINARY" /data/local/tmp/vp_shared_tests
+            adb shell "cd /data/local/tmp && chmod 755 vp_shared_tests && TMPDIR=/data/local/tmp ./vp_shared_tests http:: --test-threads=1"
 
   lint:
     needs: detect-changes
@@ -1754,6 +1833,7 @@ jobs:
       - test-windows
       - build-windows-cli
       - test-musl
+      - test-android
       - lint
       - cli-e2e-test
       - cli-e2e-test-musl
