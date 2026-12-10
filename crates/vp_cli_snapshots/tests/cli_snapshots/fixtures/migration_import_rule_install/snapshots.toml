@@ -5,7 +5,13 @@ local-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 comment = "After installation makes dynamic lint settings available, the upgrade keeps a direct Vitest dependency for the excluded template and removes it from the app."
 steps = [
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - templates\n  - packages/*\nnodeLinker: isolated\nhoist: false\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+packages:
+  - templates
+  - packages/*
+nodeLinker: isolated
+hoist: false
+'''], snapshot = false },
   { argv = ["vpt", "write-file", "templates/package.json", "{\"name\":\"template\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^5.0.0\"}}\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", "{\"name\":\"app\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^5.0.0\"}}\n"], snapshot = false },
   { argv = ["vpt", "cp", "unit.test.ts", "packages/app/unit.test.ts"], snapshot = false },
