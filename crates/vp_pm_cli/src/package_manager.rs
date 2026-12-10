@@ -3811,35 +3811,49 @@ mod tests {
     fn cached_dist_tag_version_reads_the_cache_without_a_request() {
         let vp_home = create_temp_dir();
         let cwd = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-        EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
-            assert_eq!(cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest"), None);
+        crate::config::with_isolated_npm_config(|| {
+            EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+                assert_eq!(cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest"), None);
 
-            let urls =
-                dist_tag_urls(PackageManagerType::Pnpm, "latest", &NpmConfig::load_for_cwd(&cwd));
-            write_dist_tag_cache(&dist_tag_cache_path(PackageManagerType::Pnpm, &urls), "10.1.0")
+                let urls = dist_tag_urls(
+                    PackageManagerType::Pnpm,
+                    "latest",
+                    &NpmConfig::load_for_cwd(&cwd),
+                );
+                write_dist_tag_cache(
+                    &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
+                    "10.1.0",
+                )
                 .unwrap();
-            assert_eq!(
-                cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest").as_deref(),
-                Some("10.1.0")
-            );
+                assert_eq!(
+                    cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest").as_deref(),
+                    Some("10.1.0")
+                );
 
-            // A response from an authenticated private registry is never read back.
-            let project = cwd.join("project");
-            fs::create_dir_all(&project).unwrap();
-            fs::write(project.join("package.json"), "{}").unwrap();
-            fs::write(
-                project.join(".npmrc"),
-                "registry=https://registry.example/\n//registry.example/:_authToken=TOKEN\n",
-            )
-            .unwrap();
-            let urls = dist_tag_urls(
-                PackageManagerType::Pnpm,
-                "latest",
-                &NpmConfig::load_for_cwd(&project),
-            );
-            write_dist_tag_cache(&dist_tag_cache_path(PackageManagerType::Pnpm, &urls), "10.2.0")
+                // A response from an authenticated private registry is never read back.
+                let project = cwd.join("project");
+                fs::create_dir_all(&project).unwrap();
+                fs::write(project.join("package.json"), "{}").unwrap();
+                fs::write(
+                    project.join(".npmrc"),
+                    "registry=https://registry.example/\n//registry.example/:_authToken=TOKEN\n",
+                )
                 .unwrap();
-            assert_eq!(cached_dist_tag_version(&project, PackageManagerType::Pnpm, "latest"), None);
+                let urls = dist_tag_urls(
+                    PackageManagerType::Pnpm,
+                    "latest",
+                    &NpmConfig::load_for_cwd(&project),
+                );
+                write_dist_tag_cache(
+                    &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
+                    "10.2.0",
+                )
+                .unwrap();
+                assert_eq!(
+                    cached_dist_tag_version(&project, PackageManagerType::Pnpm, "latest"),
+                    None
+                );
+            });
         });
     }
 
