@@ -2,46 +2,11 @@
 
 The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first.
 
-## `vpt rm vite.config.ts`
-
-
-## `vpt json-edit package.json workspaces '["packages/*"]'`
-
-
 ## `vpt write-file packages/app/package.json '{ "name": "app", "private": true }
 '`
 
 
-## `vpt write-file packages/app/vite.config.ts 'import shared from '\''../shared/vite.config.ts'\'';
-
-export default { ...shared, esbuild: { drop: ['\''console'\''] } };
-'`
-
-
-## `vpt write-file packages/kit/package.json '{ "name": "kit", "private": true, "devDependencies": { "esbuild": "^0.28.0" } }
-'`
-
-
-## `vpt write-file packages/kit/vite.config.ts 'import shared from '\''../shared/vite.config.ts'\'';
-
-export default { ...shared, esbuild: { drop: ['\''console'\''] } };
-'`
-
-
-## `vpt write-file packages/lib/package.json '{ "name": "lib", "private": true }
-'`
-
-
-## `vpt write-file packages/lib/vite.config.ts 'export default { esbuild: { drop: ['\''console'\''] } };
-'`
-
-
-## `vpt write-file packages/shared/package.json '{ "name": "shared", "private": true }
-'`
-
-
-## `vpt write-file packages/shared/vite.config.ts 'export default { build: { minify: '\''esbuild'\'' } };
-'`
+## `vpt cp packages/kit/vite.config.ts packages/app/vite.config.ts`
 
 
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`

@@ -2,21 +2,6 @@
 
 Complete interactive migration without prompting to create a Vitest compatibility config in a configless workspace member.
 
-## `vpt write-file pnpm-workspace.yaml 'packages:
-  - packages/*
-'`
-
-
-## `vpt write-file packages/unit/package.json '{"name":"unit","private":true,"type":"module","devDependencies":{"vitest":"4.1.11"}}
-'`
-
-
-## `vpt cp example.test.ts packages/unit/example.test.ts`
-
-
-## `vpt rm example.test.ts`
-
-
 ## `vp pm config get registry`
 
 
