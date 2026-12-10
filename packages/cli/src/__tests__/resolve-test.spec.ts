@@ -10,7 +10,7 @@ import { resolveBundled } from '../utils/constants.ts';
 
 describe('resolve-test', () => {
   it('resolves a vitest binary that exists', async () => {
-    const { binPath } = await test();
+    const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
 
     expect(binPath).toBeTruthy();
     expect(
@@ -18,6 +18,18 @@ describe('resolve-test', () => {
       `vitest binPath should point to an existing file, got: ${binPath}`,
     ).toBe(true);
     expect(binPath).toContain('vitest');
+  });
+
+  it.each([
+    { args: ['--filesOnly', 'list'], skipRunPrefix: true },
+    { args: ['--filesOnly', 'list', '--bogus'], skipRunPrefix: false },
+    { args: ['--globals', 'list', '--staticParseConcurrency'], skipRunPrefix: false },
+    { args: ['--pass-with-no-tests', 'run'], skipRunPrefix: false },
+    { args: ['--testNamePattern', 'run'], skipRunPrefix: false },
+    { args: ['--help=true', 'list'], skipRunPrefix: false },
+  ])('decides whether to keep the implicit run for $args', async ({ args, skipRunPrefix }) => {
+    const result = await test(null, { cwd: process.cwd(), args });
+    expect(result.skipVitestRunPrefix).toBe(skipRunPrefix);
   });
 
   // `vp test` MUST run the Vitest bundled with the CLI, not a project-local
@@ -55,7 +67,7 @@ describe('resolve-test', () => {
     });
 
     it('runs the bundled vitest, never the project copy', async () => {
-      const { binPath } = await test();
+      const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
 
       expect(
         binPath.startsWith(projectDir),
