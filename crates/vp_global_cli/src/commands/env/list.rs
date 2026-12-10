@@ -7,7 +7,8 @@ use std::{
 use console::style;
 use serde::Serialize;
 use vp_pm_cli::{
-    PackageManagerType, VERIFIED_NAMESPACE, installed_package_manager_dir, package_manager_bin_path,
+    PackageManagerType, VERIFIED_NAMESPACE, cached_dist_tag_version, installed_package_manager_dir,
+    is_package_manager_dist_tag, package_manager_bin_path,
 };
 use vt_path::AbsolutePathBuf;
 
@@ -74,7 +75,22 @@ pub async fn execute(
     } else {
         None
     };
-    let default_node = scope.includes_node().then(|| config.default_node_version.clone()).flatten();
+    let default_node = if scope.includes_node() {
+        match config.default_node_version.as_deref() {
+            Some(alias)
+                if alias.eq_ignore_ascii_case("lts")
+                    || vp_js_runtime::NodeProvider::is_latest_alias(alias) =>
+            {
+                vp_js_runtime::NodeProvider::new()
+                    .resolve_cached_alias(alias)
+                    .await
+                    .map(|version| version.to_string())
+            }
+            version => version.map(str::to_string),
+        }
+    } else {
+        None
+    };
     let mut default_package_manager_versions = BTreeMap::new();
     if scope.includes_package_managers() {
         for kind in package_manager::selected(scope) {
@@ -82,7 +98,14 @@ pub async fn execute(
             else {
                 continue;
             };
-            default_package_manager_versions.insert(kind.to_string(), selector);
+            let version = if is_package_manager_dist_tag(&selector) {
+                cached_dist_tag_version(&cwd, kind, &selector).map(|version| version.to_string())
+            } else {
+                Some(selector)
+            };
+            if let Some(version) = version {
+                default_package_manager_versions.insert(kind.to_string(), version);
+            }
         }
     }
 

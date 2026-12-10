@@ -50,8 +50,6 @@ type PnpmWorkspaceVersions = {
   oxfmt: string;
   oxlint: string;
   tsrs: string;
-  oxcProjectRuntime: string;
-  oxcProjectTypes: string;
   oxcParser: string;
 };
 
@@ -388,18 +386,6 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
       newVersion: versions.tsrs,
     },
     {
-      name: '@oxc-project/runtime',
-      pattern: /'@oxc-project\/runtime': =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@oxc-project/runtime': =${versions.oxcProjectRuntime}`,
-      newVersion: versions.oxcProjectRuntime,
-    },
-    {
-      name: '@oxc-project/types',
-      pattern: /'@oxc-project\/types': =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@oxc-project/types': =${versions.oxcProjectTypes}`,
-      newVersion: versions.oxcProjectTypes,
-    },
-    {
       name: 'oxc-parser',
       pattern: /oxc-parser: =([\d.]+(?:-[\w.]+)?)/,
       replacement: `oxc-parser: =${versions.oxcParser}`,
@@ -424,6 +410,21 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
 
   fs.writeFileSync(filePath, content);
   console.log('Updated pnpm-workspace.yaml');
+}
+
+// `pnpm tool sync-remote` copies these pins from the Rolldown catalog, so the
+// upgrade script records the results instead of selecting versions.
+const ROLLDOWN_OXC_PACKAGES = ['@oxc-project/runtime', '@oxc-project/types'];
+
+function readCatalogExactVersion(name: string): string {
+  const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
+  const match = new RegExp(`'${name}': '?=([\\d.]+(?:-[\\w.]+)?)`).exec(
+    fs.readFileSync(filePath, 'utf8'),
+  );
+  if (!match) {
+    throw new Error(`Failed to match ${name} in ${filePath}`);
+  }
+  return match[1];
 }
 
 // ============ Update version constants ============
@@ -560,6 +561,11 @@ function syncBundledDependencies(): void {
     }
   }
 
+  for (const name of ROLLDOWN_OXC_PACKAGES) {
+    const version = readCatalogExactVersion(name);
+    recordChange(name, changes.get(name)?.old ?? version, version);
+  }
+
   const ranges = getBundledDependencyRanges(ROOT);
   const filePath = path.join(ROOT, 'packages/core/package.json');
   const pkg = readJsonObject(filePath);
@@ -617,8 +623,6 @@ async function upgradeDependencies(): Promise<void> {
     oxfmtVersion,
     oxlintVersion,
     tsrsVersion,
-    oxcProjectRuntimeVersion,
-    oxcProjectTypesVersion,
     oxcParserVersion,
     typescriptDistTags,
   ] = await Promise.all([
@@ -634,8 +638,6 @@ async function upgradeDependencies(): Promise<void> {
     getNpmVersion('oxfmt'),
     getNpmVersion('oxlint'),
     getNpmVersion('tsrs'),
-    getNpmVersion('@oxc-project/runtime'),
-    getNpmVersion('@oxc-project/types'),
     getNpmVersion('oxc-parser'),
     getNpmDistTags('typescript'),
   ]);
@@ -652,8 +654,6 @@ async function upgradeDependencies(): Promise<void> {
   console.log(`oxlint: ${oxlintVersion}`);
   console.log(`@oxlint/plugins (from oxlint): ${oxlintVersion}`);
   console.log(`tsrs: ${tsrsVersion}`);
-  console.log(`@oxc-project/runtime: ${oxcProjectRuntimeVersion}`);
-  console.log(`@oxc-project/types: ${oxcProjectTypesVersion}`);
   console.log(`oxc-parser: ${oxcParserVersion}`);
 
   const { oldVersion, oldIntegrity } = updatePnpmInstallerPins(
@@ -674,10 +674,13 @@ async function upgradeDependencies(): Promise<void> {
     oxfmt: oxfmtVersion,
     oxlint: oxlintVersion,
     tsrs: tsrsVersion,
-    oxcProjectRuntime: oxcProjectRuntimeVersion,
-    oxcProjectTypes: oxcProjectTypesVersion,
     oxcParser: oxcParserVersion,
   });
+  // Keep the old versions in the metadata until sync-remote selects the new ones.
+  for (const name of ROLLDOWN_OXC_PACKAGES) {
+    const version = readCatalogExactVersion(name);
+    recordChange(name, version, version);
+  }
   updateCliVersionConstant('VITEST_VERSION', vitestVersion, 'VITEST_VERSION constant');
   updateNodeVersionFile(nodeVersion);
   // Keep the selected versions available if installation or upstream sync fails.

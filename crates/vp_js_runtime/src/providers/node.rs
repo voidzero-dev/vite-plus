@@ -145,9 +145,23 @@ impl NodeProvider {
             [] => None,
             [version] => Some(version.to_string().into()),
             _ => {
-                let cache = load_cache(&cache_dir.join("node/index_cache.json")).await?;
+                let cache = load_cache(&index_cache_path()).await?;
                 Self::preferred_install(&matches, &cache.versions)
             }
+        }
+    }
+
+    /// Resolve `lts` or `latest` from the cached version index without fetching it.
+    /// As in the offline fallback of [`Self::fetch_version_index`], any cached index answers.
+    pub async fn resolve_cached_alias(&self, alias: &str) -> Option<Str> {
+        crate::runtime::ensure_managed_node_allowed().ok()?;
+        let cache = load_cache(&index_cache_path()).await?;
+        if alias.eq_ignore_ascii_case("lts") {
+            find_latest_lts_version(&cache.versions).ok()
+        } else if Self::is_latest_alias(alias) {
+            find_absolute_latest_version(&cache.versions).ok()
+        } else {
+            None
         }
     }
 
@@ -222,8 +236,7 @@ impl NodeProvider {
     pub async fn fetch_version_index(&self) -> Result<Vec<NodeVersionEntry>, Error> {
         // VP_ENV_FORBIDDEN resolves no managed versions, even from the cache.
         crate::runtime::ensure_managed_node_allowed()?;
-        let cache_dir = crate::cache::get_cache_dir()?;
-        let cache_path = cache_dir.join("node/index_cache.json");
+        let cache_path = index_cache_path();
 
         // Try to load from cache
         let Some(cache) = load_cache(&cache_path).await else {
@@ -590,6 +603,10 @@ pub fn resolve_version_from_list(
 }
 
 /// Load cache from file.
+fn index_cache_path() -> AbsolutePathBuf {
+    crate::cache::runtime_root().join("node/index_cache.json")
+}
+
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
     serde_json::from_str(&content).ok()
@@ -1337,6 +1354,20 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         // Invalid versions should return false
         assert!(!NodeProvider::is_exact_version("invalid"));
         assert!(!NodeProvider::is_exact_version(""));
+    }
+
+    #[tokio::test]
+    async fn cached_alias_resolution_reads_only_the_local_index() {
+        with_mock_index(|provider| async move {
+            assert_eq!(provider.resolve_cached_alias("lts").await, None);
+
+            let lts = provider.resolve_latest_version().await.unwrap();
+            let latest = provider.resolve_absolute_latest_version().await.unwrap();
+            assert_eq!(provider.resolve_cached_alias("lts").await, Some(lts));
+            assert_eq!(provider.resolve_cached_alias("LATEST").await, Some(latest));
+            assert_eq!(provider.resolve_cached_alias("22").await, None);
+        })
+        .await;
     }
 
     #[tokio::test]

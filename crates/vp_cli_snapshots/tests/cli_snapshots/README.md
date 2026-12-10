@@ -229,6 +229,18 @@ including when a milestone wait ends at EOF. Artifacts survive temporary
 workspace cleanup. CI uploads these files and timings on successful and failed
 runs. Listing tests with `--list` neither packs packages nor creates artifacts.
 
+## Case-specific project files
+
+Put shared inputs in the fixture root. For a case that needs several different
+files, put just those files under `cases/<case-name>/`, using the name from
+`[[case]]` in the same `snapshots.toml`. The runner merges directories and gives
+the case file precedence at the same path. Other cases’ files stay out of the
+workspace. Use `vpt write-file` when a file changes between commands.
+
+For example, [`test_root_override`](fixtures/migration_vitest_v5/cases/test_root_override/)
+provides its own `vite.config.ts`, `unit/`, and `app/`. It shares the fixture’s
+`package.json` and verification script with the other Vitest migration cases.
+
 ## Case reference
 
 ```toml
@@ -424,7 +436,7 @@ version assertions. Unmocked registry responses are fetched upstream once per ru
 `local-registry = true` alone does not freeze dist-tags across runs.
 
 Fixture trees are excluded from repo-wide fmt, lint, typecheck, and vitest
-(`vite.config.ts`, `tsconfig.json`); recorded snapshots and
+(`vite.config.ts`, `tsconfig.json`); the top-level `cases/`, `snapshots/`, and
 `snapshots.toml` are runner metadata and never appear inside the staged
 workspace a test runs in.
 
