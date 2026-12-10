@@ -1473,23 +1473,51 @@ async fn fetch_dist_tag_version(
     })
 }
 
+fn dist_tag_urls(
+    package_manager_type: PackageManagerType,
+    tag: &str,
+    npm_config: &NpmConfig,
+) -> Vec<Str> {
+    dist_tag_packages(package_manager_type)
+        .iter()
+        .map(|package_name| npm_config.package_version_url(package_name, tag))
+        .collect()
+}
+
+/// A persisted response authenticated as one user must not be reused by another
+/// user of the same registry URL, so such lookups skip the cache. Package managers
+/// are public on the default registry, so its responses do not depend on the
+/// credential and keep the cache and offline fallback.
+fn dist_tag_lookup_is_cacheable(urls: &[Str], npm_config: &NpmConfig) -> bool {
+    urls.iter().all(|url| is_default_registry(url) || !npm_config.has_auth_for_origin(url))
+}
+
+/// The version a dist-tag resolved to when it was last fetched, using the npm
+/// configuration for `cwd`. Never contacts the registry.
+#[must_use]
+pub fn cached_dist_tag_version(
+    cwd: &AbsolutePath,
+    package_manager_type: PackageManagerType,
+    tag: &str,
+) -> Option<Str> {
+    ensure_managed_package_manager_allowed(package_manager_type).ok()?;
+    let npm_config = NpmConfig::load_for_cwd(cwd);
+    let urls = dist_tag_urls(package_manager_type, tag, &npm_config);
+    if !dist_tag_lookup_is_cacheable(&urls, &npm_config) {
+        return None;
+    }
+    read_dist_tag_cache(&dist_tag_cache_path(package_manager_type, &urls))
+        .map(|(version, _)| version)
+}
+
 async fn resolve_dist_tag(
     package_manager_type: PackageManagerType,
     tag: &str,
     npm_config: &NpmConfig,
 ) -> Result<Str, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let urls = dist_tag_packages(package_manager_type)
-        .iter()
-        .map(|package_name| npm_config.package_version_url(package_name, tag))
-        .collect::<Vec<_>>();
-
-    // A persisted response authenticated as one user must not be reused by
-    // another user of the same registry URL. Avoid storing credential-derived
-    // cache keys and query authenticated registries directly instead.
-    // Package managers are public on the default registry, so its responses do
-    // not depend on the credential and keep the cache and offline fallback.
-    if urls.iter().any(|url| !is_default_registry(url) && npm_config.has_auth_for_origin(url)) {
+    let urls = dist_tag_urls(package_manager_type, tag, npm_config);
+    if !dist_tag_lookup_is_cacheable(&urls, npm_config) {
         return fetch_dist_tag_version(package_manager_type, tag, &urls, npm_config).await;
     }
 
@@ -3777,6 +3805,42 @@ mod tests {
             second.assert_hits(1);
         })
         .await;
+    }
+
+    #[test]
+    fn cached_dist_tag_version_reads_the_cache_without_a_request() {
+        let vp_home = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+        EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            assert_eq!(cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest"), None);
+
+            let urls =
+                dist_tag_urls(PackageManagerType::Pnpm, "latest", &NpmConfig::load_for_cwd(&cwd));
+            write_dist_tag_cache(&dist_tag_cache_path(PackageManagerType::Pnpm, &urls), "10.1.0")
+                .unwrap();
+            assert_eq!(
+                cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest").as_deref(),
+                Some("10.1.0")
+            );
+
+            // A response from an authenticated private registry is never read back.
+            let project = cwd.join("project");
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join("package.json"), "{}").unwrap();
+            fs::write(
+                project.join(".npmrc"),
+                "registry=https://registry.example/\n//registry.example/:_authToken=TOKEN\n",
+            )
+            .unwrap();
+            let urls = dist_tag_urls(
+                PackageManagerType::Pnpm,
+                "latest",
+                &NpmConfig::load_for_cwd(&project),
+            );
+            write_dist_tag_cache(&dist_tag_cache_path(PackageManagerType::Pnpm, &urls), "10.2.0")
+                .unwrap();
+            assert_eq!(cached_dist_tag_version(&project, PackageManagerType::Pnpm, "latest"), None);
+        });
     }
 
     #[tokio::test(flavor = "current_thread")]
