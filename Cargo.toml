@@ -332,7 +332,7 @@ vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "d
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"
-webpki-root-certs = "1.0.10"
+webpki-root-certs = "1.0.12"
 which = "8.0.6"
 winreg = "0.56.0"
 winsafe = "0.0.29"
