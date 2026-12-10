@@ -1,18 +1,5 @@
 # berry_recursive_update_all_from_child
 
-## `vpt write-file package.json '{"name":"root","private":true,"packageManager":"yarn@4.10.3","workspaces":["packages/*"],"dependencies":{"is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0","dependencies":{"is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/utils/package.json '{"name":"utils","version":"1.0.0","dependencies":{"is-number":"6.0.0"}}'`
-
-
-## `vpt write-file .yarnrc.yml 'nodeLinker: node-modules
-'`
-
-
 ## `vp install`
 
 

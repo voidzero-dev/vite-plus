@@ -1,17 +1,4 @@
-# berry_recursive_no_save
-
-## `vpt write-file package.json '{"name":"root","private":true,"packageManager":"yarn@4.10.3","workspaces":["packages/*"],"dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0","dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file packages/utils/package.json '{"name":"utils","version":"1.0.0","dependencies":{"testnpm2":"1.0.0","@test/scoped":"npm:testnpm2@1.0.0","is-number":"6.0.0"}}'`
-
-
-## `vpt write-file .yarnrc.yml 'nodeLinker: node-modules
-'`
-
+# berry_recursive_preserves_ranges
 
 ## `vp install`
 
@@ -19,15 +6,14 @@
 ## `node recursive-range.cjs`
 
 
-## `cd packages/app && vp update --recursive --no-save`
+## `cd packages/app && vp update --recursive testnpm2`
 
-omitting packages re-resolves scoped and unscoped dependencies while preserving each manifest
+update the named package within its existing range across all workspaces
 
 ```
 ➤ YN0000: · Yarn <version>
 ➤ YN0000: ┌ Resolution step
 ➤ YN0085: │ + testnpm2@npm:1.0.1
-➤ YN0085: │ - testnpm2@npm:1.0.0
 ➤ YN0000: └ Completed
 ➤ YN0000: ┌ Fetch step
 ➤ YN0013: │ A package was added to the project (+ <size> KiB).
@@ -78,10 +64,10 @@ __metadata:
   version: 8
   cacheKey: 10c0
 
-"@test/scoped@npm:testnpm2@^1.0.0, testnpm2@npm:^1.0.0":
-  version: 1.0.1
-  resolution: "testnpm2@npm:1.0.1"
-  checksum: 10c0/b09252bf701b618c424bf1a92e0a54171660c8dbfb3d4dd3862e9d311957fa3ed2fd07708b74d08d0656a5ce8dfce748c0b32002613452f1beb9cd822f878f95
+"@test/scoped@npm:testnpm2@^1.0.0":
+  version: 1.0.0
+  resolution: "testnpm2@npm:1.0.0"
+  checksum: 10c0/3f686c3b65ae74825e2f1b87a91f96e0888169313df77318174f5805e26764d9e963168e5321abbe8c1c9932a37d885d38137f18772360efaa7ea1c1614adc60
   languageName: node
   linkType: hard
 
@@ -111,6 +97,13 @@ __metadata:
     testnpm2: "npm:^1.0.0"
   languageName: unknown
   linkType: soft
+
+"testnpm2@npm:^1.0.0":
+  version: 1.0.1
+  resolution: "testnpm2@npm:1.0.1"
+  checksum: 10c0/b09252bf701b618c424bf1a92e0a54171660c8dbfb3d4dd3862e9d311957fa3ed2fd07708b74d08d0656a5ce8dfce748c0b32002613452f1beb9cd822f878f95
+  languageName: node
+  linkType: hard
 
 "utils@workspace:packages/utils":
   version: 0.0.0-use.local
