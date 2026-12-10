@@ -23,7 +23,7 @@ seed-runtime = false
 skip-platforms = ["windows"]
 env = { VP_ENV_USE_EVAL_ENABLE = "1" }
 steps = [
-  { argv = ["vp", "env", "default", "pnpm@10.18.0"], snapshot = false },
+  { argv = ["vp", "env", "default", "pnpm@10.18.0", "--no-install"], snapshot = false },
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true}\n"], snapshot = false },
   { argv = ["vp", "env", "use", "yarn@4.12.0", "--no-install"], comment = "a different fallback manager does not warn" },
 ]
@@ -79,7 +79,7 @@ skip-platforms = ["windows"]
 steps = [
   { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
-  { argv = ["vp", "env", "default", "pnpm@latest"], snapshot = false },
+  { argv = ["vp", "env", "default", "pnpm@latest", "--no-install"], snapshot = false },
   { argv = ["vp", "env", "list", "pnpm", "--json"], comment = "local listing remains available when a floating default cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 

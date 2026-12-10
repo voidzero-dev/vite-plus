@@ -11,7 +11,7 @@
 '`
 
 
-## `vp env default 22.11.0 pnpm@10.18.0`
+## `vp env default 22.11.0 pnpm@10.18.0 --no-install`
 
 
 ## `vp env list node`
