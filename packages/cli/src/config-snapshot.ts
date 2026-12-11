@@ -1,23 +1,38 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { types } from 'node:util';
 
-import type { UserConfig } from './index.ts';
+import type { ConfigEnv, UserConfig } from './index.ts';
 import type { LoadUserConfigResult } from './load-user-config.ts';
+import { configNodeEnv } from './utils/config-node-env.ts';
 import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
 
 const sharedFields = ['check', 'fmt', 'lint'] as const;
 let ownedFile: string | undefined;
 
-export function startConfigSnapshot(): void {
+export function startConfigSnapshot() {
   if (process.env.VP_CONFIG_SNAPSHOT_FILE) {
-    return;
+    return undefined;
   }
   const dir = mkdtempSync(join(tmpdir(), 'vp-config-'));
   ownedFile = join(dir, 'snapshot.json');
   process.env.VP_CONFIG_SNAPSHOT_FILE = ownedFile;
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  return (error: Error | null, json: string) => {
+    if (error) {
+      throw error;
+    }
+    const { configFile, ...config } = parseJsonObject(json);
+    if (typeof configFile === 'string') {
+      publishConfigSnapshot(
+        dirname(configFile),
+        { path: configFile, dependencies: [configFile], config },
+        undefined,
+        configNodeEnv(),
+      );
+    }
+  };
 }
 
 // Only share plain data that survives a JSON round trip without invoking user code.
@@ -52,14 +67,28 @@ function isShareable(value: unknown, seen: Set<object>): boolean {
   });
 }
 
+export function snapshotFields(fields: ReadonlyArray<keyof UserConfig>): Array<keyof UserConfig> {
+  return ownedFile ? [...new Set([...fields, ...sharedFields])] : [...fields];
+}
+
+function configEnvKey(env?: ConfigEnv): string | undefined {
+  return env && JSON.stringify([env.command, env.mode, env.isSsrBuild, env.isPreview]);
+}
+
 interface Snapshot extends LoadUserConfigResult {
   cwd: string;
   processCwd: string;
   nodeEnv?: string;
+  configEnv?: string;
   covered: Array<keyof UserConfig>;
 }
 
-export function publishConfigSnapshot(cwd: string, loaded: LoadUserConfigResult): void {
+export function publishConfigSnapshot(
+  cwd: string,
+  loaded: LoadUserConfigResult,
+  env?: ConfigEnv,
+  nodeEnv = process.env.NODE_ENV,
+): void {
   if (!ownedFile || types.isProxy(loaded.config)) {
     return;
   }
@@ -68,7 +97,8 @@ export function publishConfigSnapshot(cwd: string, loaded: LoadUserConfigResult)
     dependencies: loaded.dependencies,
     cwd,
     processCwd: process.cwd(),
-    nodeEnv: process.env.NODE_ENV,
+    nodeEnv,
+    configEnv: configEnvKey(env),
     covered: [],
     config: {},
   };
@@ -89,6 +119,7 @@ export function readConfigSnapshot(
   path: string,
   cwd: string,
   fields: ReadonlyArray<keyof UserConfig>,
+  env?: ConfigEnv,
 ): LoadUserConfigResult | undefined {
   const file = process.env.VP_CONFIG_SNAPSHOT_FILE;
   if (!file || ownedFile) {
@@ -102,6 +133,7 @@ export function readConfigSnapshot(
       snapshot.cwd === cwd &&
       snapshot.processCwd === process.cwd() &&
       snapshot.nodeEnv === process.env.NODE_ENV &&
+      snapshot.configEnv === configEnvKey(env) &&
       isObjectValue(config) &&
       Array.isArray(dependencies) &&
       dependencies.every((entry) => typeof entry === 'string') &&
@@ -111,7 +143,7 @@ export function readConfigSnapshot(
       return { path, dependencies, config };
     }
   } catch {
-    // The parent can take a static path and never publish a snapshot.
+    // A missing or unreadable snapshot is a cache miss.
   }
   return undefined;
 }

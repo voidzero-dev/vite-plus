@@ -3,7 +3,7 @@ import path from 'node:path';
 import { types } from 'node:util';
 
 import { readLiteralConfig } from '../binding/index.js';
-import { publishConfigSnapshot, readConfigSnapshot } from './config-snapshot.ts';
+import { publishConfigSnapshot, readConfigSnapshot, snapshotFields } from './config-snapshot.ts';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 import { parseJsonObject } from './utils/json-value.ts';
@@ -81,8 +81,8 @@ export async function loadUserConfig(
     if (configFile === '') {
       throw new Error('Config file path must not be empty.');
     }
-    if (fields && !configEnv) {
-      const snapshot = readConfigSnapshot(file, cwd, fields);
+    if (fields) {
+      const snapshot = readConfigSnapshot(file, cwd, fields, configEnv);
       if (snapshot) {
         return { ...snapshot, config: selectFields(snapshot.config, fields) };
       }
@@ -94,9 +94,11 @@ export async function loadUserConfig(
       fields?.every((field) => staticFields.has(field)) &&
       process.env.VP_SKIP_STATIC_CONFIG !== '1'
     ) {
-      const json = readLiteralConfig(file, [...fields]);
+      const json = readLiteralConfig(file, snapshotFields(fields));
       if (json !== null) {
-        return { path: file, dependencies: [file], config: parseJsonObject(json) };
+        const result = { path: file, dependencies: [file], config: parseJsonObject(json) };
+        publishConfigSnapshot(cwd, result, configEnv);
+        return { ...result, config: selectFields(result.config, fields) };
       }
     }
 
@@ -125,9 +127,7 @@ export async function loadUserConfig(
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
     const result = { path: file, dependencies: [...dependencies], config };
-    if (fields && !configEnv) {
-      publishConfigSnapshot(cwd, result);
-    }
+    publishConfigSnapshot(cwd, result, configEnv);
     return { ...result, config: selectFields(config, fields) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
