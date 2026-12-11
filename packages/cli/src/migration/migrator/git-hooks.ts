@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import spawn from 'cross-spawn';
+import { globSync } from 'tinyglobby';
 import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
@@ -20,10 +21,12 @@ import { documentationUrl } from '../../utils/documentation.ts';
 import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
+import { readYamlFile } from '../../utils/yaml.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
+  rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -32,6 +35,7 @@ import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   LINT_STAGED_ALL_CONFIG_FILES,
+  LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   removeReplacedDevDependency,
   SHELL_STATE_COMMANDS,
@@ -398,6 +402,33 @@ export function installGitHooks(
   const hooksDir = '.vite-hooks';
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
+  // Resolve the staged rules before installing a lifecycle script or dispatcher.
+  if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
+    const pkg: DependencyBag & { 'lint-staged'?: Record<string, string | Array<string>> } =
+      readJsonFile(packageJsonPath);
+    if (hasStandaloneLintStagedConfig(projectPath)) {
+      if (pkg['lint-staged'] !== undefined) {
+        warnMigration(
+          'Found lint-staged rules in both package.json and a standalone config — skipping git hooks setup.',
+          report,
+        );
+        return false;
+      }
+      if (!migrateStandaloneLintStagedConfig(projectPath, packages, report)) {
+        return false;
+      }
+    } else {
+      const stagedConfig = pkg['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
+      // Keep the commands of tools the package still declares at runtime, as in its scripts.
+      const updated = rewriteScriptMap(stagedConfig, (serialized) =>
+        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+      );
+      if (!mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report)) {
+        return false;
+      }
+    }
+  }
+
   editJsonFile<{
     private?: boolean;
     scripts?: Record<string, string>;
@@ -428,39 +459,14 @@ export function installGitHooks(
     return pkg;
   });
 
-  // Add staged config to vite.config.ts if not present
-  let stagedMerged = hasStagedConfigInViteConfig(projectPath);
-  const hasStandaloneConfig = hasStandaloneLintStagedConfig(projectPath);
-  if (!hasExistingHookPolicy && !stagedMerged && !hasStandaloneConfig) {
-    // Use lint-staged config from package.json if available, otherwise use default
-    const pkgData = readJsonFile(packageJsonPath) as DependencyBag & {
-      'lint-staged'?: Record<string, string | Array<string>>;
-    };
-    const stagedConfig = pkgData?.['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
-    // Keep the commands of tools the package still declares at runtime, as in its scripts.
-    const updated = rewriteScriptMap(stagedConfig, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkgData ?? {})),
-    );
-    const finalConfig = updated ?? stagedConfig;
-    stagedMerged = mergeStagedConfigToViteConfig(projectPath, finalConfig, silent, report);
-  }
-
-  // Only remove lint-staged key from package.json after staged config is
-  // confirmed in vite.config.ts — prevents losing config on merge failure
-  if (!hasExistingHookPolicy && stagedMerged) {
+  if (!hasExistingHookPolicy) {
     removeLintStagedFromPackageJson(packageJsonPath);
-  }
-
-  // Only create pre-commit hook if staged config was merged into vite.config.ts.
-  // Standalone lint-staged config files are NOT sufficient — `vp staged` only
-  // reads from vite.config.ts, so a hook without merged config would fail.
-  if (!hasExistingHookPolicy && stagedMerged) {
     createPreCommitHook(projectPath, hooksDir);
   }
 
   // vp config requires a git workspace — skip if no .git found
   if (!gitRoot) {
-    if (!hasExistingHookPolicy && stagedMerged) {
+    if (!hasExistingHookPolicy) {
       removeReplacedStagedPackage(packageJsonPath);
     }
     return true;
@@ -482,7 +488,7 @@ export function installGitHooks(
       warnMigration(`Git hooks not configured — ${stdout}`, report);
       return false;
     }
-    if (!hasExistingHookPolicy && stagedMerged) {
+    if (!hasExistingHookPolicy) {
       removeReplacedStagedPackage(packageJsonPath);
     }
     if (report) {
@@ -495,6 +501,143 @@ export function installGitHooks(
   }
   warnMigration('Failed to install git hooks', report);
   return false;
+}
+
+/**
+ * An existing Vite+ project adding hooks skips the config rewrite. Move its root
+ * JSON lint-staged file as a fresh migration does, but only when it is the only
+ * rule source and every script that runs lint-staged can switch to `vp staged`.
+ */
+function migrateStandaloneLintStagedConfig(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  report?: MigrationReport,
+): boolean {
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(packageJsonPath);
+  const scripts = { ...pkg.scripts };
+  let scriptsChanged = false;
+  for (const [name, script] of Object.entries(scripts)) {
+    // Options such as --config can select different rules and are not accepted by vp staged.
+    if (typeof script === 'string' && script.trim() === 'lint-staged') {
+      scripts[name] = 'vp staged';
+      scriptsChanged = true;
+    }
+  }
+  const reason = findLintStagedMigrationConflict(projectPath, packages, scripts);
+  if (reason) {
+    warnMigration(
+      `${reason} — keeping lint-staged. Move its rules to "staged" in vite.config.ts manually, see ${documentationUrl('/guide/migrate#lint-staged')}`,
+      report,
+    );
+    return false;
+  }
+  rewriteLintStagedConfigFile(projectPath, report);
+  if (!hasStagedConfigInViteConfig(projectPath)) {
+    return false;
+  }
+  if (scriptsChanged) {
+    editJsonFile<{ scripts?: Record<string, string> }>(packageJsonPath, (data) => {
+      data.scripts = scripts;
+      return data;
+    });
+  }
+  return true;
+}
+
+const runsLintStaged = (script: string) => /\blint-staged\b/.test(script);
+
+function findLintStagedMigrationConflict(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  rootScripts: Record<string, string> | undefined,
+): string | null {
+  const rootFiles = LINT_STAGED_JSON_CONFIG_FILES.filter((file) =>
+    fs.existsSync(path.join(projectPath, file)),
+  );
+  if (rootFiles.length > 1) {
+    return `Found both ${rootFiles.join(' and ')}`;
+  }
+  if (Object.values(rootScripts ?? {}).some(runsLintStaged)) {
+    return 'A package.json script still runs lint-staged';
+  }
+  for (const workspacePackage of packages) {
+    const packagePath = path.resolve(projectPath, workspacePackage.path);
+    if (packagePath === path.resolve(projectPath)) {
+      continue;
+    }
+    let packageJson: { scripts?: Record<string, string>; 'lint-staged'?: unknown } | undefined;
+    try {
+      packageJson = readJsonFile(path.join(packagePath, 'package.json'));
+    } catch {
+      packageJson = undefined;
+    }
+    if (
+      hasStandaloneLintStagedConfig(packagePath) ||
+      packageJson?.['lint-staged'] !== undefined ||
+      Object.values(packageJson?.scripts ?? {}).some(runsLintStaged)
+    ) {
+      return `Found lint-staged in workspace package "${workspacePackage.name}"`;
+    }
+  }
+  // lint-staged selects the closest config for each staged file, even outside
+  // workspace packages. An explicit root config would bypass these rules.
+  const patterns = [
+    ...LINT_STAGED_ALL_CONFIG_FILES,
+    'package.json',
+    'package.yaml',
+    'package.yml',
+  ].map((name) => `**/${name}`);
+  let candidates: Array<string>;
+  if (findGitRoot(projectPath)) {
+    const listed = spawn.sync(
+      'git',
+      [
+        'ls-files',
+        '-z',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+        '--',
+        ...patterns.map((pattern) => `:(glob)${pattern}`),
+      ],
+      { cwd: projectPath, encoding: 'utf8' },
+    );
+    if (listed.status !== 0) {
+      return 'Could not check the repository for additional lint-staged configs';
+    }
+    candidates = listed.stdout.split('\0').filter(Boolean);
+  } else {
+    candidates = globSync(patterns, {
+      cwd: projectPath,
+      dot: true,
+      expandDirectories: false,
+      followSymbolicLinks: false,
+      ignore: ['**/node_modules/**', '**/.git/**'],
+    });
+  }
+  // lint-staged also checks its working directory regardless of Git ignores.
+  for (const file of ['package.yaml', 'package.yml', ...candidates]) {
+    const configPath = path.join(projectPath, file);
+    if (file === rootFiles[0] || file === 'package.json' || !fs.existsSync(configPath)) {
+      continue;
+    }
+    const name = path.basename(file);
+    if (name === 'package.json' || name === 'package.yaml' || name === 'package.yml') {
+      try {
+        const manifest =
+          name === 'package.json' ? readJsonFile(configPath) : readYamlFile(configPath);
+        if (!manifest?.['lint-staged']) {
+          continue;
+        }
+      } catch {
+        // lint-staged ignores invalid package manifests.
+        continue;
+      }
+    }
+    return `Found another lint-staged config in "${file}"`;
+  }
+  return null;
 }
 
 /**
