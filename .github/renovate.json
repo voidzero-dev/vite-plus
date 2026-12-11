@@ -74,12 +74,6 @@
       "enabled": false
     },
     {
-      "description": "Change runner labels by hand. Renovate would move a release job to ubuntu-26.04, and pull request CI does not run the release workflow.",
-      "matchManagers": ["github-actions"],
-      "matchDepTypes": ["github-runner"],
-      "enabled": false
-    },
-    {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
       "matchFileNames": [".node-version"],
       "enabled": false
