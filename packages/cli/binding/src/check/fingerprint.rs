@@ -3,6 +3,14 @@ use std::{fs, hash::Hasher};
 use rustc_hash::FxHasher;
 use vt_path::AbsolutePath;
 
+/// The most files that `vp check --fix` compares.
+///
+/// The comparison reads every file before and after `oxlint --fix`. On macOS
+/// with 2 KB files, it saves about 50 ms at 4,000 files when lint changes no
+/// file, and costs about the same when lint fixes one. With more files, the
+/// cost grows and the saving shrinks.
+pub(super) const MAX_FILES: usize = 4_000;
+
 /// The length and content hash of each file named on the command line.
 ///
 /// `oxlint --fix` prints the same summary with and without applied fixes, so
@@ -14,11 +22,12 @@ pub(super) struct FileFingerprints(Vec<(usize, u64)>);
 impl FileFingerprints {
     /// Read every argument as a file path relative to `cwd`.
     ///
-    /// Returns `None` without arguments, and when an argument is not a readable
-    /// file (an option, a directory, a glob). The tools then select the files,
-    /// and the caller cannot know which ones they can change.
+    /// Returns `None` without arguments, with more than [`MAX_FILES`]
+    /// arguments, and when an argument is not a readable file (an option, a
+    /// directory, a glob). The tools then select the files, and the caller
+    /// cannot know which ones they can change.
     pub(super) fn read(cwd: &AbsolutePath, paths: &[String]) -> Option<Self> {
-        if paths.is_empty() {
+        if paths.is_empty() || paths.len() > MAX_FILES {
             return None;
         }
         paths.iter().map(|path| fingerprint(cwd, path)).collect::<Option<Vec<_>>>().map(Self)
@@ -59,7 +68,7 @@ mod tests {
 
     use vt_path::AbsolutePathBuf;
 
-    use super::FileFingerprints;
+    use super::{FileFingerprints, MAX_FILES};
 
     fn fixture() -> (tempfile::TempDir, AbsolutePathBuf) {
         let temp = tempfile::tempdir().unwrap();
@@ -145,5 +154,13 @@ mod tests {
         ] {
             assert_eq!(FileFingerprints::read(&cwd, &paths(arguments)), None, "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn unknown_for_more_than_max_files() {
+        let (_temp, cwd) = fixture();
+        let files = vec!["src/a.ts".to_owned(); MAX_FILES + 1];
+        assert!(FileFingerprints::read(&cwd, &files[..MAX_FILES]).is_some());
+        assert_eq!(FileFingerprints::read(&cwd, &files), None);
     }
 }
