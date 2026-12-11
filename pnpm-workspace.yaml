@@ -11,11 +11,11 @@ catalog:
   '@e18e/eslint-plugin': ^0.8.1
   '@emnapi/core': 2.0.0-beta.3
   '@emnapi/runtime': 2.0.0-beta.3
-  '@napi-rs/cli': ^3.10.12
+  '@napi-rs/cli': ^3.12.0
   '@napi-rs/wasm-runtime': 1.2.7
   '@nkzw/safe-word-list': ^3.1.0
-  '@oxc-node/cli': ^1.0.3
-  '@oxc-node/core': ^1.0.3
+  '@oxc-node/cli': ^1.0.4
+  '@oxc-node/core': ^1.0.4
   '@oxc-project/runtime': =0.161.0
   '@oxc-project/types': =0.161.0
   # Kept at the oxlint version by .github/scripts/upgrade-deps.ts
@@ -68,7 +68,7 @@ catalog:
   source-map: 0.8.0
   tinyglobby: ^0.2.15
   tsdown: =0.23.9
-  tsrs: =7.1.0-rc.2
+  tsrs: =7.1.0-rc.3
   typescript: ~7.0.2
   valibot: 1.5.0
   validate-npm-package-name: ^8.0.0
