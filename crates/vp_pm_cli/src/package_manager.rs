@@ -961,16 +961,31 @@ pub async fn resolve_environment_package_manager(
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
     let kind =
         expected.or_else(|| resolution.as_ref().map(|resolution| resolution.package_manager_type));
-    // A matching project version wins; an npm lockfile only selects the family.
+    // A default that replaces a lockfile selection still belongs to the project that selected it.
+    let project_root = resolution
+        .as_ref()
+        .filter(|resolution| Some(resolution.package_manager_type) == kind)
+        .and_then(|resolution| resolution.project_root.clone());
+    // A matching project version wins. A lockfile only selects the family, so a matching
+    // default supplies the version, and npm otherwise uses Node's bundled version.
     let resolution = resolution.filter(|resolution| {
+        let from_lockfile =
+            resolution.source == PackageManagerSource::LockfileOrConfig.description();
+        let has_matching_default = default_spec.is_some_and(|(package_manager, _, _)| {
+            package_manager == resolution.package_manager_type
+        });
         Some(resolution.package_manager_type) == kind
-            && !(resolution.package_manager_type == PackageManagerType::Npm
-                && resolution.source == PackageManagerSource::LockfileOrConfig.description())
+            && !(from_lockfile
+                && (has_matching_default
+                    || resolution.package_manager_type == PackageManagerType::Npm))
     });
     let resolution = resolution.or_else(|| {
         default_spec
             .filter(|(package_manager, _, _)| kind.is_none_or(|kind| *package_manager == kind))
-            .map(environment_package_manager_default)
+            .map(|default_spec| EnvironmentPackageManagerResolution {
+                project_root,
+                ..environment_package_manager_default(default_spec)
+            })
     });
     let Some(mut resolution) = resolution else {
         return Ok(None);
@@ -3022,6 +3037,44 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "10.18.0");
         assert_eq!(resolution.source, "default");
+    }
+
+    #[tokio::test]
+    async fn environment_resolution_uses_default_version_for_lockfile_selection() {
+        let empty_registry = httpmock::MockServer::start();
+        for (lockfile, package_manager_type, version) in [
+            ("pnpm-lock.yaml", PackageManagerType::Pnpm, "10.18.0"),
+            ("yarn.lock", PackageManagerType::Yarn, "4.12.0"),
+            ("bun.lock", PackageManagerType::Bun, "1.3.11"),
+        ] {
+            let temp_dir = create_temp_dir();
+            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+            create_package_json(&cwd, r#"{"name":"example"}"#);
+            fs::write(cwd.join(lockfile), "").unwrap();
+            fs::write(cwd.join(".npmrc"), format!("registry={}\n", empty_registry.base_url()))
+                .unwrap();
+
+            let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+            assert_eq!(
+                selected.as_ref().map(|selected| selected.source.as_str()),
+                Some(PackageManagerSource::LockfileOrConfig.description()),
+                "{lockfile}"
+            );
+            let resolution = resolve_environment_package_manager(
+                &cwd,
+                selected,
+                Some((package_manager_type, version, None)),
+                Some(package_manager_type),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
+            assert_eq!(resolution.version, version, "{lockfile}");
+            assert_eq!(resolution.source, "default", "{lockfile}");
+            assert_eq!(resolution.project_root.as_ref(), Some(&cwd), "{lockfile}");
+        }
     }
 
     #[tokio::test]

@@ -28,8 +28,9 @@ name: Register preview build
 #   - local packages publish first; the PR tag moves only after the global
 #     packages contain the lockfile generated from the published local CLI
 #   - `publish` of a fork PR is gated on an environment with required
-#     reviewers; a same-repo PR publishes without approval because the
-#     maintainer-applied label already binds consent to the exact built sha
+#     reviewers; a same-repo PR publishes without approval because a
+#     maintainer applied the label and only people with write access can
+#     push to its branch
 #
 # zizmor's dangerous-triggers audit warns that workflow_run is "almost always
 # used insecurely". The danger it names is real here and the trigger is
@@ -87,6 +88,7 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         with:
@@ -129,9 +131,19 @@ jobs:
               );
               return;
             }
+            // Only people with write access can push to a branch of this
+            // repository, so every commit on it carries the same consent as the
+            // head. A same-repo PR that gets new commits while its preview
+            // builds still publishes the built commit. Both the signed payload
+            // and the PR must name this repository: a fork in the same org
+            // matches the same `owner:branch` filter.
+            const thisRepo = `${owner}/${repo}`;
+            const sameRepoRun = process.env.HEAD_REPO === thisRepo;
+            const candidates = forBranch.filter(
+              (p) => (sameRepoRun && p.head.repo?.full_name === thisRepo) || p.head.sha === headSha,
+            );
             // Separated from the branch lookup so the message says which of the
-            // two happened: no such PR, or the PR moved on since this build.
-            const candidates = forBranch.filter((p) => p.head.sha === headSha);
+            // two happened: no such PR, or the fork PR moved on since this build.
             if (candidates.length === 0) {
               core.setFailed(
                 `PR ${forBranch.map((p) => `#${p.number}`).join(', ')} for ` +
@@ -141,15 +153,16 @@ jobs:
               );
               return;
             }
-            // More than one open PR can share a head commit (the same branch
-            // opened against two bases, for instance). The workflow_run payload
-            // does not say which PR caused the run, and `pull_requests` is empty
-            // for forks, so there is no way to pick the right one. Taking the
-            // first would let an UNLABELED PR's run borrow a labeled PR's
-            // authorization and publish under that PR's tag, so refuse instead.
+            // More than one open PR can share a head commit, or a head branch for
+            // a same-repo run (the same branch opened against two bases, for
+            // instance). The workflow_run payload does not say which PR caused
+            // the run, and `pull_requests` is empty for forks, so there is no
+            // way to pick the right one. Taking the first would let an UNLABELED
+            // PR's run borrow a labeled PR's authorization and publish under
+            // that PR's tag, so refuse instead.
             if (candidates.length > 1) {
               core.setFailed(
-                `head ${headSha} is the head of ${candidates.length} open PRs (` +
+                `${headOwner}:${headBranch} at ${headSha} matches ${candidates.length} open PRs (` +
                   candidates.map((p) => `#${p.number}`).join(', ') +
                   '); cannot tell which triggered this run, refusing to publish',
               );
@@ -214,7 +227,9 @@ jobs:
             }
 
             const headRepo = pr.head.repo?.full_name ?? '(deleted fork)';
-            const isFork = headRepo !== `${owner}/${repo}`;
+            // A run from a same-org fork can match a same-repo PR by sha. Treat
+            // it as a fork so the approval gate and the head re-check apply.
+            const isFork = !sameRepoRun || headRepo !== thisRepo;
             core.setOutput('eligible', 'true');
             core.setOutput('pr', String(pr.number));
             core.setOutput('pr_url', pr.html_url);
@@ -236,9 +251,9 @@ jobs:
     # code.
     #
     # Same-repo PRs skip the gate. The label is already a deliberate maintainer
-    # action, the build runs only on `labeled` events, and `authorize` plus the
-    # re-check below pin the publish to the head sha the label was applied to,
-    # so approving a self-labeled run confirmed nothing the label had not. The
+    # action, the build runs only on `labeled` events, and only people with
+    # write access can push the commits it builds, so approving a self-labeled
+    # run confirmed nothing the label and the push had not. The
     # approval wait was also easy to miss: reviewer notifications follow each
     # reviewer's Actions notification settings.
     #
@@ -268,15 +283,18 @@ jobs:
       # run the window is seconds, but the check is cheap, so it runs for both.
       # Re-assert the verdict here, before a token exists: the PR can have been
       # closed, had the label removed (which is how a maintainer revokes
-      # consent), or advanced to a new head commit, in which case publishing
-      # this artifact would move the pr-<n> dist-tag BACKWARDS onto an older
-      # commit than the PR now points at.
+      # consent), or, for a fork PR, advanced to a new head commit, in which
+      # case publishing this artifact would move the pr-<n> dist-tag BACKWARDS
+      # onto an older commit than the PR now points at. A same-repo PR skips
+      # the head check (see `authorize`): its pr-<n> tag points at the built
+      # commit until the label is applied again.
       - &check-preview-authorization
         name: Re-check authorization before publish
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ needs.authorize.outputs.pr }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          IS_FORK: ${{ needs.authorize.outputs.is-fork }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -290,7 +308,8 @@ jobs:
             if (!pr.labels.some((l) => l.name === 'preview-build')) {
               reasons.push('preview-build label was removed');
             }
-            if (pr.head.sha !== process.env.HEAD_SHA) {
+            // Fails closed: anything but an explicit 'false' counts as a fork.
+            if (process.env.IS_FORK !== 'false' && pr.head.sha !== process.env.HEAD_SHA) {
               reasons.push(
                 `PR head moved to ${pr.head.sha.slice(0, 7)}, this build is ${process.env.HEAD_SHA.slice(0, 7)}`,
               );
@@ -476,6 +495,7 @@ jobs:
         env:
           ARTIFACT_DIRECTORY: ${{ runner.temp }}/preview-binary-size
           PR_NUMBER: ${{ needs.authorize.outputs.pr }}
+          IS_FORK: ${{ needs.authorize.outputs.is-fork }}
         with:
           script: |
             const { comparePreviewBinaries, postSizeComment } = await import(
@@ -493,6 +513,7 @@ jobs:
             await postSizeComment({
               github, context, core, body,
               prNumber: Number(process.env.PR_NUMBER),
+              isFork: process.env.IS_FORK !== 'false',
             });
 
   # Sticky comment with the resolved versions and per-package-manager registry
