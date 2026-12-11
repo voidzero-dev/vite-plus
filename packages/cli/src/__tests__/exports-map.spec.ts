@@ -424,6 +424,25 @@ const invalidClick: UserEventClickOptions = { force: 'yes' };
   });
 });
 
+// Projects without a direct `oxlint` dependency cannot import it under strict pnpm layouts.
+describe('Oxlint config entrypoint', () => {
+  it('re-exports defineConfig from oxlint', async () => {
+    const [lint, oxlint] = await Promise.all([import('vite-plus/lint'), import('oxlint')]);
+    expect(lint.defineConfig).toBe(oxlint.defineConfig);
+  });
+
+  it('checks defineConfig input through vite-plus/lint', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig } from 'vite-plus/lint';
+defineConfig({ rules: { eqeqeq: 'error' } });
+// @ts-expect-error Invalid severities must be rejected.
+defineConfig({ rules: { eqeqeq: 'bogus' } });
+`),
+    ).toEqual([]);
+  }, 15_000);
+});
+
 // Migrated plugins depend on these entry points resolving the upstream APIs.
 describe('Oxlint JS-plugin authoring entrypoints', () => {
   it('re-exports the full @oxlint/plugins value surface', async () => {
