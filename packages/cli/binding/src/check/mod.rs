@@ -179,8 +179,8 @@ pub(crate) async fn execute_check(
     }
 
     // The files as the first format pass left them. Only a list of plain files
-    // (the `vp staged` case) is tracked, up to `MAX_FILES` of them, and only
-    // after that pass succeeded.
+    // (the `vp staged` case) is tracked, up to `MAX_FILES` files and
+    // `MAX_BYTES` bytes, and only after that pass succeeded.
     let formatted_files = (fix && !no_fmt && lint_enabled && status == ExitStatus::SUCCESS)
         .then(|| FileFingerprints::read(cwd, &paths))
         .flatten();

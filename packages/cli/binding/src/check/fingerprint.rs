@@ -1,4 +1,4 @@
-use std::{fs, hash::Hasher};
+use std::{fs::File, hash::Hasher, io::Read};
 
 use rustc_hash::FxHasher;
 use vt_path::AbsolutePath;
@@ -11,13 +11,21 @@ use vt_path::AbsolutePath;
 /// cost grows and the saving shrinks.
 pub(super) const MAX_FILES: usize = 4_000;
 
+/// The most bytes that `vp check --fix` reads to compare files.
+///
+/// The default `vp staged` rule passes every staged file, which can include
+/// images and videos that the tools skip. On macOS, one read and hash of
+/// 16 MiB takes about 1.3 ms. The comparison holds one file in memory at a
+/// time, so this also limits its memory use.
+pub(super) const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The length and content hash of each file named on the command line.
 ///
 /// `oxlint --fix` prints the same summary with and without applied fixes, so
 /// `vp check --fix` compares the files with these to learn which ones the
 /// linter changed.
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct FileFingerprints(Vec<(usize, u64)>);
+pub(super) struct FileFingerprints(Vec<(u64, u64)>);
 
 impl FileFingerprints {
     /// Read every argument as a file path relative to `cwd`.
@@ -25,12 +33,24 @@ impl FileFingerprints {
     /// Returns `None` without arguments, with more than [`MAX_FILES`]
     /// arguments, and when an argument is not a readable file (an option, a
     /// directory, a glob). The tools then select the files, and the caller
-    /// cannot know which ones they can change.
+    /// cannot know which ones they can change. Also returns `None` when the
+    /// files hold more than [`MAX_BYTES`] in total. It checks the length of
+    /// each file before it reads the file, so it reads at most that many bytes.
     pub(super) fn read(cwd: &AbsolutePath, paths: &[String]) -> Option<Self> {
         if paths.is_empty() || paths.len() > MAX_FILES {
             return None;
         }
-        paths.iter().map(|path| fingerprint(cwd, path)).collect::<Option<Vec<_>>>().map(Self)
+        let mut budget = MAX_BYTES;
+        let mut buffer = Vec::new();
+        paths
+            .iter()
+            .map(|path| {
+                let (file, len) = open(cwd, path)?;
+                budget = budget.checked_sub(len)?;
+                fingerprint(file, len, &mut buffer)
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
     }
 
     /// Return the paths whose files no longer match these fingerprints.
@@ -45,9 +65,13 @@ impl FileFingerprints {
         if paths.len() != self.0.len() {
             return None;
         }
+        let mut buffer = Vec::new();
         let mut changed = Vec::new();
         for (path, before) in paths.iter().zip(&self.0) {
-            if fingerprint(cwd, path)? != *before {
+            let (file, len) = open(cwd, path)?;
+            // A file with a new length changed, so it is not read. The other
+            // files are as long as before, so `read` limited their total.
+            if len != before.0 || fingerprint(file, len, &mut buffer)? != *before {
                 changed.push(path.clone());
             }
         }
@@ -55,11 +79,21 @@ impl FileFingerprints {
     }
 }
 
-fn fingerprint(cwd: &AbsolutePath, path: &str) -> Option<(usize, u64)> {
-    let content = fs::read(cwd.join(path)).ok()?;
+/// Open a regular file and return its length.
+fn open(cwd: &AbsolutePath, path: &str) -> Option<(File, u64)> {
+    let file = File::open(cwd.join(path)).ok()?;
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata.len()))
+}
+
+/// Read a file into `buffer` and return its length and hash.
+fn fingerprint(mut file: File, len: u64, buffer: &mut Vec<u8>) -> Option<(u64, u64)> {
+    buffer.clear();
+    buffer.reserve(usize::try_from(len).ok()?);
+    file.read_to_end(buffer).ok()?;
     let mut hasher = FxHasher::default();
-    hasher.write(&content);
-    Some((content.len(), hasher.finish()))
+    hasher.write(buffer);
+    Some((u64::try_from(buffer.len()).ok()?, hasher.finish()))
 }
 
 #[cfg(test)]
@@ -68,7 +102,7 @@ mod tests {
 
     use vt_path::AbsolutePathBuf;
 
-    use super::{FileFingerprints, MAX_FILES};
+    use super::{FileFingerprints, MAX_BYTES, MAX_FILES};
 
     fn fixture() -> (tempfile::TempDir, AbsolutePathBuf) {
         let temp = tempfile::tempdir().unwrap();
@@ -162,5 +196,23 @@ mod tests {
         let files = vec!["src/a.ts".to_owned(); MAX_FILES + 1];
         assert!(FileFingerprints::read(&cwd, &files[..MAX_FILES]).is_some());
         assert_eq!(FileFingerprints::read(&cwd, &files), None);
+    }
+
+    #[test]
+    fn unknown_for_more_than_max_bytes() {
+        let (_temp, cwd) = fixture();
+        // Sparse files, so the test writes no data.
+        let sized = |name: &str, len: u64| {
+            fs::File::create(cwd.join(name)).unwrap().set_len(len).unwrap();
+            name.to_owned()
+        };
+        let half = sized("half.bin", MAX_BYTES / 2);
+        let rest = sized("rest.bin", MAX_BYTES - MAX_BYTES / 2);
+        assert!(FileFingerprints::read(&cwd, &[half.clone(), rest]).is_some());
+
+        let video = sized("video.mp4", MAX_BYTES + 1);
+        assert_eq!(FileFingerprints::read(&cwd, &paths(&["src/a.ts", &video])), None);
+        let over = sized("over.bin", MAX_BYTES - MAX_BYTES / 2 + 1);
+        assert_eq!(FileFingerprints::read(&cwd, &[half, over]), None);
     }
 }
