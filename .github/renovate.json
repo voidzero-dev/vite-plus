@@ -69,13 +69,6 @@
       "automerge": false
     },
     {
-      "description": "Keep the registry bridge build of vite-plus that deploys the docs. Renovate would replace it with a published release.",
-      "matchManagers": ["github-actions"],
-      "matchFileNames": [".github/actions/deploy-docs/action.yml"],
-      "matchDepNames": ["vite-plus"],
-      "enabled": false
-    },
-    {
       "description": "Keep the Rust nightly equal to the vite-task toolchain: the vite-task crates build with it.",
       "matchManagers": ["rust-toolchain"],
       "enabled": false
