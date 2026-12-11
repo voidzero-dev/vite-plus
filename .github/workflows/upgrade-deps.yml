@@ -533,6 +533,10 @@ jobs:
           # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
           # syncs, so a timed-out fixup run stays a draft even when validation passes.
           draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
+          # `preview-build` makes publish-preview.yml publish an installable build of every
+          # upstream bump. The label must come from the app token: label events from
+          # GITHUB_TOKEN do not start workflows.
+          labels: preview-build
           sign-commits: true
           token: ${{ steps.app-token.outputs.token }}
           body: ${{ steps.pr-content.outputs.body }}
