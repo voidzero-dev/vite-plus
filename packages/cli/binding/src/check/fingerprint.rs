@@ -1,8 +1,6 @@
-use std::{
-    fs,
-    hash::{DefaultHasher, Hasher},
-};
+use std::{fs, hash::Hasher};
 
+use rustc_hash::FxHasher;
 use vt_path::AbsolutePath;
 
 /// The length and content hash of each file named on the command line.
@@ -26,7 +24,7 @@ impl FileFingerprints {
             .iter()
             .map(|path| {
                 let content = fs::read(cwd.join(path)).ok()?;
-                let mut hasher = DefaultHasher::new();
+                let mut hasher = FxHasher::default();
                 hasher.write(&content);
                 Some((content.len(), hasher.finish()))
             })
