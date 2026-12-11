@@ -141,9 +141,10 @@ const command = args[0];
 const cliDistDir = import.meta.dirname;
 const vitePlusPackagePath = path.dirname(cliDistDir);
 
+let publishStaticCheckConfig;
 if (command === 'check' || command === 'staged') {
   const { startConfigSnapshot } = await import('./config-snapshot.ts');
-  startConfigSnapshot();
+  publishStaticCheckConfig = startConfigSnapshot();
 }
 
 if (maybePrintCommandHelp(args)) {
@@ -188,6 +189,7 @@ if (maybePrintCommandHelp(args)) {
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
+      publishStaticCheckConfig,
       resolveCheckConfig: (err, cwd) => loadCliConfig('check', err, cwd),
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,

@@ -21,7 +21,7 @@ use vt_str::Str;
 use super::{
     help::should_prepend_vitest_run,
     types::{
-        CliOptions, EnvMap, ResolvedSubcommand, ResolvedUniversalViteConfig,
+        CliOptions, EnvMap, ResolvedSubcommand, ResolvedUniversalViteConfig, StaticConfigPublisher,
         SynthesizableSubcommand, ViteConfigResolverFn,
     },
 };
@@ -64,9 +64,14 @@ impl SubcommandResolver {
 
     /// Read the workspace root's check settings without applying Vite plugins.
     pub(crate) async fn resolve_check_config(&self) -> anyhow::Result<ResolvedUniversalViteConfig> {
-        let resolve_fn = &self.cli_options()?.resolve_check_config;
-        resolve_vite_config_fields(&self.workspace_path, &["check", "lint", "fmt"], resolve_fn)
-            .await
+        let options = self.cli_options()?;
+        resolve_vite_config_fields(
+            &self.workspace_path,
+            &["check", "lint", "fmt"],
+            &options.resolve_check_config,
+            options.publish_static_check_config.as_ref(),
+        )
+        .await
     }
 
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
@@ -344,12 +349,18 @@ pub(super) async fn resolve_vite_config_fields(
     dir: &AbsolutePath,
     fields: &[&str],
     resolve_fn: &ViteConfigResolverFn,
+    publish: Option<&StaticConfigPublisher>,
 ) -> anyhow::Result<ResolvedUniversalViteConfig> {
     if !vp_shared::EnvConfig::get().skip_static_config
         && let Some(config) = static_vite_config_fields(dir, fields)
     {
         tracing::debug!("Using statically extracted {fields:?} for {}", dir.as_path().display());
-        return Ok(config);
+        if let Some(publish) = publish
+            && config.get("configFile").is_some()
+        {
+            publish(config.to_string()).await?;
+        }
+        return Ok(serde_json::from_value(config)?);
     }
     tracing::debug!(
         "{fields:?} not statically read for {}, falling back to NAPI",
@@ -367,10 +378,7 @@ pub(super) async fn resolve_vite_config_fields(
 
 /// The listed fields as the JS resolver would report them, or `None` when any
 /// of them needs JavaScript.
-fn static_vite_config_fields(
-    dir: &AbsolutePath,
-    fields: &[&str],
-) -> Option<ResolvedUniversalViteConfig> {
+fn static_vite_config_fields(dir: &AbsolutePath, fields: &[&str]) -> Option<serde_json::Value> {
     let config = vp_static_config::resolve_static_config(dir);
     let mut object = serde_json::Map::new();
     for &field in fields {
@@ -385,8 +393,7 @@ fn static_vite_config_fields(
     if let Some(path) = config.config_path() {
         object.insert("configFile".to_owned(), path.as_path().display().to_string().into());
     }
-    // The JS result goes through the same deserialization, so `null` reads as `None` in both.
-    serde_json::from_value(serde_json::Value::Object(object)).ok()
+    Some(serde_json::Value::Object(object))
 }
 
 /// Create a negative glob entry to exclude a pattern from cache fingerprinting.
@@ -534,6 +541,7 @@ pub(super) mod tests {
             doc: tool_resolver(),
             toolchain_manifest_path: String::new(),
             vite_plus_package_path: String::new(),
+            publish_static_check_config: None,
             resolve_check_config: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("check config loading is not expected") })
             }),

@@ -19,7 +19,7 @@ pub(crate) use execution::resolve_and_capture_output;
 pub use resolver::SubcommandResolver;
 pub use types::{
     BoxedResolverFn, CliOptions, InProcessCommand, Outcome, ResolveCommandResult,
-    SynthesizableSubcommand, ToolchainArgs, ViteConfigResolverFn,
+    StaticConfigPublisher, SynthesizableSubcommand, ToolchainArgs, ViteConfigResolverFn,
 };
 pub(crate) use types::{CapturedCommandOutput, EnvMap};
 use vp_app_target::AppTarget;

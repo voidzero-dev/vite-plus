@@ -4074,6 +4074,8 @@ export interface CliOptions {
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
+  /** Publish the fields extracted by Rust before starting check tools. */
+  publishStaticCheckConfig?: (err: Error | null, arg: string) => void;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
