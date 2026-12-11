@@ -184,6 +184,9 @@ pub type ViteConfigResolverFn = Arc<
         + Sync,
 >;
 
+pub type StaticConfigPublisher =
+    Box<dyn Fn(String) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + 'static>>>;
+
 /// CLI options containing JavaScript resolver functions (using boxed futures for simplicity)
 pub struct CliOptions {
     pub node_exec_path: Arc<OsStr>,
@@ -199,6 +202,7 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     pub vite_plus_package_path: String,
     pub resolve_check_config: ViteConfigResolverFn,
+    pub publish_static_check_config: Option<StaticConfigPublisher>,
     pub resolve_universal_vite_config: ViteConfigResolverFn,
     /// Host Node.js version (`process.version`), used for the package-manager
     /// lifecycle env user agent.

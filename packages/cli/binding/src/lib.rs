@@ -43,7 +43,8 @@ use napi_derive::napi;
 use vt_path::current_dir;
 
 use crate::cli::{
-    BoxedResolverFn, CliOptions as ViteTaskCliOptions, ResolveCommandResult, ViteConfigResolverFn,
+    BoxedResolverFn, CliOptions as ViteTaskCliOptions, ResolveCommandResult, StaticConfigPublisher,
+    ViteConfigResolverFn,
 };
 
 /// Module initialization - sets up tracing and panic hook
@@ -108,6 +109,8 @@ pub struct CliOptions {
     pub vite_plus_package_path: String,
     /// Read dynamic check settings without running Vite plugin hooks.
     pub resolve_check_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
+    /// Publish the fields extracted by Rust before starting check tools.
+    pub publish_static_check_config: Option<Arc<ThreadsafeFunction<String, ()>>>,
     /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
@@ -288,6 +291,15 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             toolchain_manifest_path,
             vite_plus_package_path,
             resolve_check_config: create_vite_config_resolver(resolve_check_config_tsf),
+            publish_static_check_config: options.publish_static_check_config.map(|publish| {
+                Box::new(move |json| {
+                    let publish = publish.clone();
+                    Box::pin(async move {
+                        publish.call_async(Ok(json)).await.map_err(|e| anyhow::anyhow!("{e}"))
+                    })
+                        as std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>>>>
+                }) as StaticConfigPublisher
+            }),
             resolve_universal_vite_config: create_vite_config_resolver(
                 resolve_universal_vite_config_tsf,
             ),
