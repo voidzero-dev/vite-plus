@@ -64,8 +64,10 @@ it('reads several fields from the selected file without importing Vite', async (
 });
 
 it('uses runtime evaluation when static reads are disabled', async () => {
-  vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
   writeFileSync(path.join(dir, 'vite.config.ts'), 'export default { lint: {} }');
+  const loaded = await loadUserConfig({ cwd: dir, fields: ['lint'], staticExtraction: false });
+  expect(loaded?.config).toEqual({ lint: { rules: {} } });
+  vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
   expect((await loadUserConfig({ cwd: dir, fields: ['lint'] }))?.config).toEqual({
     lint: { rules: {} },
   });

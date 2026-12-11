@@ -17,6 +17,8 @@ export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserCo
   configEnv?: ConfigEnv;
   /** Only return these top-level fields. Omit to load the entire config. */
   fields?: ReadonlyArray<K>;
+  /** Try to read selected literal fields without running the config. Defaults to true. */
+  staticExtraction?: boolean;
 }
 
 export interface LoadUserConfigResult<K extends keyof UserConfig = keyof UserConfig> {
@@ -64,7 +66,7 @@ export function loadUserConfig<K extends keyof UserConfig = keyof UserConfig>(
 export async function loadUserConfig(
   options: LoadUserConfigOptions = {},
 ): Promise<LoadUserConfigResult | undefined> {
-  const { configFile, configEnv, fields } = options;
+  const { configFile, configEnv, fields, staticExtraction = true } = options;
   const cwd = path.resolve(options.cwd ?? '.');
   const file = configFile === undefined ? findViteConfig(cwd) : path.resolve(cwd, configFile);
   if (!file) {
@@ -77,7 +79,12 @@ export async function loadUserConfig(
     }
     // defineConfig injects internal plugins. Read the actual export if a caller
     // asks for plugins or the full config, even when the source is literal.
-    if (fields && !fields.includes('plugins') && process.env.VP_SKIP_STATIC_CONFIG !== '1') {
+    if (
+      staticExtraction &&
+      fields &&
+      !fields.includes('plugins') &&
+      process.env.VP_SKIP_STATIC_CONFIG !== '1'
+    ) {
       const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
         return { path: file, dependencies: [file], config: parseJsonObject(json) };
