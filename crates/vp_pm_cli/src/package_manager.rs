@@ -983,11 +983,17 @@ pub async fn resolve_environment_package_manager(
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
     let kind =
         expected.or_else(|| resolution.as_ref().map(|resolution| resolution.package_manager_type));
-    // A matching project version wins; an npm lockfile only selects the family.
+    // A matching project version wins. A lockfile only selects the family, so a matching
+    // default supplies the version, and npm otherwise uses Node's bundled version.
     let resolution = resolution.filter(|resolution| {
+        let from_lockfile =
+            resolution.source == PackageManagerSource::LockfileOrConfig.description();
+        let has_default = default_spec.is_some_and(|(package_manager, _, _)| {
+            package_manager == resolution.package_manager_type
+        });
         Some(resolution.package_manager_type) == kind
-            && !(resolution.package_manager_type == PackageManagerType::Npm
-                && resolution.source == PackageManagerSource::LockfileOrConfig.description())
+            && !(from_lockfile
+                && (has_default || resolution.package_manager_type == PackageManagerType::Npm))
     });
     let resolution = resolution.or_else(|| {
         default_spec
@@ -3037,6 +3043,38 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "10.18.0");
         assert_eq!(resolution.source, "default");
+    }
+
+    #[tokio::test]
+    async fn environment_resolution_uses_default_version_for_lockfile_selection() {
+        // The registry serves nothing, so resolving `latest` instead of the default fails.
+        let server = httpmock::MockServer::start();
+        for (lockfile, package_manager_type, version) in [
+            ("pnpm-lock.yaml", PackageManagerType::Pnpm, "10.18.0"),
+            ("yarn.lock", PackageManagerType::Yarn, "4.12.0"),
+            ("bun.lock", PackageManagerType::Bun, "1.3.11"),
+        ] {
+            let temp_dir = create_temp_dir();
+            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+            create_package_json(&cwd, r#"{"name":"example"}"#);
+            fs::write(cwd.join(lockfile), "").unwrap();
+            fs::write(cwd.join(".npmrc"), format!("registry={}\n", server.base_url())).unwrap();
+
+            let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+            let resolution = resolve_environment_package_manager(
+                &cwd,
+                selected,
+                Some((package_manager_type, version, None)),
+                Some(package_manager_type),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
+            assert_eq!(resolution.version, version, "{lockfile}");
+            assert_eq!(resolution.source, "default", "{lockfile}");
+        }
     }
 
     #[tokio::test]
