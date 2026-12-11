@@ -1,0 +1,15 @@
+[[case]]
+name = "create_package_name_dot"
+vp = "local"
+comment = "Entering \".\" as the package name scaffolds into the current directory and names the package after it."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "my-app"], snapshot = false },
+  { argv = ["vp", "create", "vite:library", "--interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--package-manager", "pnpm"], cwd = "my-app", timeout = 120000, interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write" = "." },
+    { "expect-milestone" = "text:text:." },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "stat-file", "my-app/my-app", "--assert-not", "dir"], comment = "no subdirectory is created", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "\"name\": \"my-app\""], comment = "the package is named after the current directory", continue-on-failure = true },
+]

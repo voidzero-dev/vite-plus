@@ -10,20 +10,49 @@ import { getRandomProjectName } from './random-name.ts';
 import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
 import { getProjectDirFromPackageName } from './utils.ts';
 
+const CURRENT_DIR = '.';
+
+export interface PackageNameAndTargetDir {
+  useCurrentDir: false;
+  packageName: string;
+  targetDir: string;
+}
+
+/** The user entered "." to scaffold into the current directory, as with `--directory .`. */
+export interface CurrentDirSelection {
+  useCurrentDir: true;
+}
+
 export async function promptPackageNameAndTargetDir(
   defaultPackageName: string,
   interactive?: boolean,
-) {
+  allowCurrentDir?: false,
+): Promise<PackageNameAndTargetDir>;
+export async function promptPackageNameAndTargetDir(
+  defaultPackageName: string,
+  interactive: boolean | undefined,
+  allowCurrentDir: boolean,
+): Promise<PackageNameAndTargetDir | CurrentDirSelection>;
+export async function promptPackageNameAndTargetDir(
+  defaultPackageName: string,
+  interactive?: boolean,
+  allowCurrentDir = false,
+): Promise<PackageNameAndTargetDir | CurrentDirSelection> {
   let packageName: string;
   let targetDir: string;
 
   if (interactive) {
     const selected = await text({
-      message: 'Package name:',
+      message: allowCurrentDir
+        ? 'Package name (or "." for the current directory):'
+        : 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
       validate: (value) => {
         if (value === null || value === undefined || value.length === 0) {
+          return undefined;
+        }
+        if (allowCurrentDir && value.trim() === CURRENT_DIR) {
           return undefined;
         }
         const result = value ? validateNpmPackageName(value) : null;
@@ -36,6 +65,9 @@ export async function promptPackageNameAndTargetDir(
     if (isCancel(selected)) {
       cancelAndExit();
     }
+    if (allowCurrentDir && selected.trim() === CURRENT_DIR) {
+      return { useCurrentDir: true };
+    }
     packageName = selected;
     targetDir = getProjectDirFromPackageName(packageName);
   } else {
@@ -45,7 +77,7 @@ export async function promptPackageNameAndTargetDir(
     log.info(`Using default package name: ${accent(packageName)}`);
   }
 
-  return { packageName, targetDir };
+  return { useCurrentDir: false, packageName, targetDir };
 }
 
 export async function promptTargetDir(

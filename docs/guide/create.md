@@ -104,6 +104,8 @@ If no suitable template is available through `vp create`, use your framework or 
 - `--hooks` enables pre-commit hook setup (dispatcher + `.vite-hooks` + `staged` config)
 - `--no-hooks` skips hook setup
 
+In the interactive package-name prompt, enter `.` to scaffold into the current directory; the package is named after the folder (same as `--directory .`). This is available outside monorepos.
+
 ::: info
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
 :::
