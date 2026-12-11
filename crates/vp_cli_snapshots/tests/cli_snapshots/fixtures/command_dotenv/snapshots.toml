@@ -1,0 +1,48 @@
+[[case]]
+name = "command_dotenv_help"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "dotenv", "-h"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--help"], continue-on-failure = true },
+  { argv = ["vp", "help", "dotenv"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_errors"
+vp = "global"
+steps = [
+  { argv = ["vp", "dotenv", "check"], comment = "fails without a schema instead of passing an empty config", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node"], comment = "an option before the command is rejected, not run as the command", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "yaml"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_schema"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "the required secret has no value", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.local", "STRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print"], comment = "the secret is masked", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "json"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_load_path"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./config/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "config"], snapshot = false },
+  { argv = ["vpt", "write-file", "config/.env.schema", "# @defaultSensitive=false @currentEnv=$APP_ENV\n# ---\n\n# @type=enum(development, production)\nAPP_ENV=development\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "loads the schema at varlock.loadPath", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "the schema at varlock.loadPath selects the environment", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock init would write a schema that varlock does not load", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": [\"./shared/\", \"./config/\"] } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @defaultSensitive=false\n# ---\n\nSHARED_VALUE=base\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "one entry with @currentEnv makes varlock ignore --env for every entry", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./empty/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "empty"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "fails when varlock loads no file", continue-on-failure = true },
+]

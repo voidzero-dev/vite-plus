@@ -4,6 +4,7 @@ import type { CliParseError } from '../../binding/index.js';
 import {
   parseConfigArgs,
   parseCreateArgs,
+  parseDotenvArgs,
   parseHooksArgs,
   parseMigrateArgs,
   parseStagedArgs,
@@ -68,6 +69,25 @@ describe('JavaScript command NAPI arguments', () => {
     });
   });
 
+  it('returns dotenv subcommands with defaults for every field', () => {
+    expect(expectParsed(parseDotenvArgs(['print', '--format', 'json', '--env', 'test']))).toEqual({
+      command: 'print',
+      env: 'test',
+      format: 'json',
+      reveal: false,
+      targets: [],
+      staged: false,
+      includeIgnored: false,
+      interactive: true,
+      execCommand: [],
+      keychainArgs: [],
+    });
+    expect(expectParsed(parseDotenvArgs(['exec', '--', 'node', '-h'])).execCommand).toEqual([
+      'node',
+      '-h',
+    ]);
+  });
+
   it('keeps migrate runtime defaults out of Rust', () => {
     expect(expectParsed(parseMigrateArgs(['project', '--no-interactive', '--no-hooks']))).toEqual({
       path: 'project',
@@ -102,6 +122,7 @@ describe('JavaScript command NAPI arguments', () => {
   it.each([
     ['config', () => parseConfigArgs(['--no-hooks-dir'])],
     ['hooks', () => parseHooksArgs(['enable', '--no-hooks-dir'])],
+    ['dotenv', () => parseDotenvArgs(['check', '--reveal'])],
     ['migrate', () => parseMigrateArgs(['--no-full'])],
     ['create', () => parseCreateArgs(['--all'])],
   ])('returns strict errors for %s', (_command, parse) => {
@@ -113,6 +134,8 @@ describe('JavaScript command NAPI arguments', () => {
     ['config', () => parseConfigArgs(['-h'])],
     ['hooks', () => parseHooksArgs(['-h'])],
     ['hooks without a subcommand', () => parseHooksArgs([])],
+    ['dotenv', () => parseDotenvArgs(['-h'])],
+    ['dotenv without a subcommand', () => parseDotenvArgs([])],
     ['migrate', () => parseMigrateArgs(['-h'])],
     ['create', () => parseCreateArgs(['-h'])],
   ])('returns a successful help exit for %s', (_command, parse) => {

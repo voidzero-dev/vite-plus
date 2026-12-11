@@ -1,0 +1,9 @@
+{
+  "name": "dotenv-vite-test",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "dependencies": {
+    "varlock": "1.25.0"
+  }
+}

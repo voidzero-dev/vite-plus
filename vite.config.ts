@@ -122,6 +122,13 @@ export default defineConfig({
           'typescript/await-thenable': 'off',
         },
       },
+      {
+        // These tests call Vite plugin hooks directly, with partial configs and contexts.
+        files: ['packages/cli/src/dotenv/__tests__/vite-plugin.spec.ts'],
+        rules: {
+          'typescript/no-unsafe-type-assertion': 'off',
+        },
+      },
     ],
     ignorePatterns: [
       ...cloudflare.ignorePatterns,
