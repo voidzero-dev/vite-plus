@@ -1,0 +1,12 @@
+{
+  "name": "@acme/ts-generator",
+  "version": "1.0.0",
+  "description": "Publishes its TypeScript source as the bin",
+  "type": "module",
+  "bin": {
+    "acme-ts-generator": "bin/index.ts"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

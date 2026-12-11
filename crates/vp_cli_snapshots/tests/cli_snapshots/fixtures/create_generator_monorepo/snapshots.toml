@@ -23,6 +23,19 @@ steps = [
   { argv = ["vp", "create", "my-generator", "--no-interactive", "--", "--name", "demo-pkg", "--directory", "demo-pkg", "--offline"], comment = "resolve via the registered create.templates entry", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tools/demo-pkg/package.json"], comment = "generated next to the generator under tools/, not the apps/ parent", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tools/demo-pkg/src/index.ts"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "the generated project is up to date with its generator", continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive"], comment = "at the monorepo root, non-interactive mode asks for --directory instead of updating the root package", continue-on-failure = true },
+  { argv = ["vpt", "replace-file-content", "tools/demo-pkg/tsconfig.json", '"strict": true', '"strict": false'], snapshot = false },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "uncommitted changes stop the transition before the generator runs", continue-on-failure = true },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "loosen strict"], snapshot = false },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "the transition writes the files from produce() again", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], comment = "only tsconfig.json changed; produce() keeps the package.json fields, and src/ comes from setup()", continue-on-failure = true },
+  { argv = ["vpt", "replace-file-content", "tools/demo-pkg/tsconfig.json", '"declaration": true', '"declaration": false'], snapshot = false },
+  { argv = ["vp", "create", "./tools/my-generator", "--transition", "--no-interactive", "--allow-dirty", "--directory", "tools/demo-pkg"], comment = "a path selects the generator; --allow-dirty still reports a dirty file that the generator writes again", continue-on-failure = true },
 ]
 
 [[case]]
