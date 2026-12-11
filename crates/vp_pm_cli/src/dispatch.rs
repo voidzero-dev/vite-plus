@@ -86,6 +86,8 @@ async fn dispatch_with_manager(
                     PackageManager::builder(cwd).package_manager_type(PackageManagerType::Pnpm);
                 let builder = if local_cli { builder.for_local_cli() } else { builder };
                 // The flags of the command decide which pnpm version runs it.
+                // The global CLI sets the same command line before its PATH
+                // setup. The local CLI sets it only here.
                 with_pnpm_command_line(command.pnpm_command_line(cwd), builder.build()).await?
             }
         }

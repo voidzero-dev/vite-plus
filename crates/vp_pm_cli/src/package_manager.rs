@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     fs::{self, File},
-    io::{self, BufRead, BufReader},
+    io::{self, BufReader},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -23,7 +23,7 @@ use vt_workspace::{WorkspaceFile, WorkspaceRoot, find_workspace_root};
 use crate::{
     config::{NpmConfig, is_default_registry},
     env_forbidden::ensure_managed_package_manager_allowed,
-    pnpm_switch::PnpmSwitchSettings,
+    pnpm_switch::{self, PnpmSwitchSettings},
     request::{HttpClient, TgzDownload, Unpack, download_and_extract_tgz, is_not_found},
     shim,
 };
@@ -491,7 +491,7 @@ pub fn system_version_for_project(
         (Pnpm, PackageManagerField) => {
             let keep_launcher = version.major >= 11
                 && matches!(
-                    PnpmSwitchSettings::resolve(root).pm_on_fail,
+                    PnpmSwitchSettings::resolve(root).pm_on_fail(),
                     Some(OnFail::Ignore | OnFail::Warn)
                 );
             keep_launcher.then_some(version)
@@ -505,26 +505,12 @@ pub fn system_version_for_project(
     }
 }
 
-/// The policy pnpm applies to the `devEngines.packageManager` entry at `index`.
-/// pnpm defaults a single declaration to download and uses positional defaults
-/// for arrays. `pmOnFail` overrides both.
-fn pnpm_effective_on_fail(
-    settings: &PnpmSwitchSettings,
-    field: &vp_shared::DevEngineField,
-    index: usize,
-) -> OnFail {
-    settings.pm_on_fail.unwrap_or_else(|| match field {
-        vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
-        vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
-    })
-}
-
 fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
     let Some(field) = read_dev_engines_package_manager(root) else { return false };
     let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
     let Some(required) = &entry.version else { return false };
     let Ok(range) = js_semver::Range::parse(required) else { return false };
-    match pnpm_effective_on_fail(&PnpmSwitchSettings::resolve(root), &field, index) {
+    match PnpmSwitchSettings::resolve(root).effective_on_fail(&field, index) {
         // Even a matching launcher may switch to a different version locked within the range.
         OnFail::Download => true,
         // A rejected launcher fails the version probe, so vp falls back to the project selection.
@@ -533,89 +519,6 @@ fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> boo
         }
         OnFail::Ignore | OnFail::Warn => false,
     }
-}
-
-/// Narrow a pnpm `devEngines.packageManager` range to the version that pnpm runs.
-///
-/// pnpm 11 and later record the version they install with in the env document of
-/// `pnpm-lock.yaml`. On startup, pnpm switches to that version when it satisfies
-/// the range, whichever version launched it. Vite+ launches that version
-/// directly. pnpm then does not download it a second time, and an offline run
-/// does not depend on pnpm's own cache.
-///
-/// pnpm switches only under the `download` policy, and reads the locked version
-/// only when it uses the lockfile. Otherwise pnpm runs any launcher that
-/// satisfies the range, and this function returns `None` to keep the range.
-fn pnpm_locked_range_version(
-    root: &WorkspaceRoot,
-    field: &vp_shared::DevEngineField,
-    index: usize,
-    version_req: &str,
-) -> Option<Str> {
-    if Version::parse(version_req).is_ok() {
-        return None;
-    }
-    let range = js_semver::Range::parse(version_req).ok()?;
-    let settings = PnpmSwitchSettings::resolve(root);
-    if settings.switch_disabled
-        || !settings.lockfile
-        || pnpm_effective_on_fail(&settings, field, index) != OnFail::Download
-    {
-        return None;
-    }
-    let locked = pnpm_env_lockfile_version(settings.lockfile_dir.as_deref()?)?;
-    if !range.satisfies(&locked) {
-        return None;
-    }
-    tracing::debug!("pnpm-lock.yaml locks pnpm {locked}, which satisfies {version_req}");
-    Some(locked.to_string().into())
-}
-
-/// Read the pnpm version that the env document of `<dir>/pnpm-lock.yaml` locks
-/// under `importers["."].packageManagerDependencies`.
-///
-/// Like pnpm, read the env document only when the file opens with it: a `---`
-/// line, then the document up to the next `---` line. The read stops there, so
-/// the dependency graph after it stays unread.
-fn pnpm_env_lockfile_version(dir: &AbsolutePath) -> Option<js_semver::Version> {
-    #[derive(Deserialize)]
-    struct EnvLockfile {
-        #[serde(default)]
-        importers: HashMap<Str, EnvImporter>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct EnvImporter {
-        #[serde(default)]
-        package_manager_dependencies: HashMap<Str, LockedDependency>,
-    }
-    #[derive(Deserialize)]
-    struct LockedDependency {
-        version: Str,
-    }
-
-    fn is_separator(line: &str) -> bool {
-        line.trim_end_matches(['\r', '\n']) == "---"
-    }
-
-    let mut reader = BufReader::new(File::open(dir.join("pnpm-lock.yaml")).ok()?);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    if !is_separator(line.strip_prefix('\u{feff}').unwrap_or(&line)) {
-        return None;
-    }
-    let mut document = String::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 || is_separator(&line) {
-            break;
-        }
-        document.push_str(&line);
-    }
-    let env_lockfile: EnvLockfile = serde_norway::from_str(&document).ok()?;
-    let locked =
-        &env_lockfile.importers.get(".")?.package_manager_dependencies.get("pnpm")?.version;
-    js_semver::Version::parse(locked).ok()
 }
 
 /// Read the nearest manifest within four parents of the resolved executable.
@@ -921,7 +824,7 @@ fn get_package_manager_from_workspace_files(
 ///
 /// This is intentionally non-mutating: it does not prompt, download a package manager, or write the
 /// resolved version back to `package.json`. A `devEngines.packageManager` range resolves
-/// to the version that pnpm locks (see [`pnpm_locked_range_version`]), then against
+/// to the version that pnpm locks (see [`pnpm_switch::locked_range_version`]), then against
 /// already-downloaded versions when possible; otherwise the raw requirement is kept in
 /// `version` and resolved at download time.
 pub fn resolve_package_manager_from_package_json(
@@ -968,7 +871,7 @@ pub fn resolve_package_manager_from_package_json(
 /// Read the package manager selected by an explicit/session override or project files.
 ///
 /// The returned version is the declared requirement, except that a pnpm range narrows to the version
-/// that pnpm locks (see [`pnpm_locked_range_version`]). It is intentionally not resolved against the
+/// that pnpm locks (see [`pnpm_switch::locked_range_version`]). It is intentionally not resolved against the
 /// registry or managed installs, so callers can inspect the selection without network access.
 pub fn resolve_environment_package_manager_spec(
     cwd: impl AsRef<AbsolutePath>,
@@ -1218,7 +1121,7 @@ fn read_dev_engines_package_manager(
 ///
 /// Returns the package manager type and the version requirement (`None` means
 /// any version satisfies). A pnpm range narrows to the version that pnpm switches
-/// to (see [`pnpm_locked_range_version`]), so every caller launches that version.
+/// to (see [`pnpm_switch::locked_range_version`]), so every caller launches that version.
 fn get_package_manager_from_dev_engines(
     workspace_root: &WorkspaceRoot,
 ) -> Result<Option<(PackageManagerType, Option<Str>)>, Error> {
@@ -1248,9 +1151,10 @@ fn get_package_manager_from_dev_engines(
             valid
         });
         let version_req = match version_req {
-            Some(req) if package_manager_type == PackageManagerType::Pnpm => {
-                Some(pnpm_locked_range_version(workspace_root, &field, index, &req).unwrap_or(req))
-            }
+            Some(req) if package_manager_type == PackageManagerType::Pnpm => Some(
+                pnpm_switch::locked_range_version(workspace_root, &field, index, &req)
+                    .unwrap_or(req),
+            ),
             req => req,
         };
         return Ok(Some((package_manager_type, version_req)));
@@ -2750,8 +2654,6 @@ mod tests {
         let executable = dir.join("pnpm");
         fs::write(&executable, "").unwrap();
 
-        let clear_policy =
-            [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)];
         for (requirement, policy, workspace, expected) in [
             ("11.22.0", None, "", PROJECT),
             ("11.22.0", Some("ignore"), "", LAUNCHER),
@@ -2775,8 +2677,9 @@ mod tests {
             create_package_json(&cwd, &manifest.to_string());
             create_pnpm_workspace_yaml(&cwd, &format!("packages: []\n{workspace}\n"));
             let (root, _) = find_workspace_root(&cwd).unwrap();
-            let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
-            let reported = EnvConfig::with_vars(clear_policy, |_| {
+            let reported = EnvConfig::with_vars(pnpm_switch_env(), |_| {
+                let (client, _, _, source) =
+                    get_package_manager_type_and_version(&root, None).unwrap();
                 system_version_for_project(
                     client,
                     &executable,
@@ -4331,85 +4234,68 @@ mod tests {
         assert_eq!(resolution.source, "devEngines.packageManager");
     }
 
-    use crate::pnpm_switch::TEST_ENV as PNPM_SWITCH_ENV;
+    use crate::pnpm_switch::{env_lockfile as pnpm_env_lockfile, test_env as pnpm_switch_env};
 
-    /// A `pnpm-lock.yaml` whose leading env document locks pnpm `version`,
-    /// in the layout pnpm writes.
-    fn pnpm_env_lockfile(version: &str) -> String {
-        format!(
-            "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {{}}\n    \
-             packageManagerDependencies:\n      pnpm:\n        specifier: {version}\n        \
-             version: {version}\n\npackages:\n\n  pnpm@{version}:\n    resolution: \
-             {{integrity: sha512-test}}\n\nsnapshots:\n\n  pnpm@{version}: {{}}\n\n---\n\
-             lockfileVersion: '9.0'\n\nimporters:\n\n  .: {{}}\n"
-        )
+    /// A project that declares a pnpm range in `devEngines.packageManager`,
+    /// and a Vite+ home that holds pnpm installs.
+    struct PnpmRangeProject {
+        cwd: AbsolutePathBuf,
+        vp_home: TempDir,
+        _project: TempDir,
+    }
+
+    impl PnpmRangeProject {
+        /// Declare the range `version_req` with the policy `on_fail`, and
+        /// install the `installed` pnpm versions.
+        fn new(version_req: &str, on_fail: Option<&str>, installed: &[&str]) -> Self {
+            let project = create_temp_dir();
+            let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+            let manifest = serde_json::json!({
+                "devEngines": {"packageManager": {
+                    "name": "pnpm", "version": version_req, "onFail": on_fail
+                }}
+            });
+            create_package_json(&cwd, &manifest.to_string());
+            let vp_home = create_temp_dir();
+            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+            for version in installed {
+                write_pm_install(&data_dir, "pnpm", version, InstallState::Complete);
+            }
+            Self { cwd, vp_home, _project: project }
+        }
+
+        /// The environment of a resolution in this project: no pnpm setting,
+        /// the Vite+ home, then `extra`.
+        fn env<'a>(
+            &'a self,
+            extra: Option<(&'static str, &'a str)>,
+        ) -> impl Iterator<Item = (&'static str, Option<&'a str>)> {
+            pnpm_switch_env()
+                .chain([(env_vars::VP_HOME, self.vp_home.path().to_str())])
+                .chain(extra.map(|(name, value)| (name, Some(value))))
+        }
+    }
+
+    /// Write a `pnpm-lock.yaml` that locks pnpm 12.7.0 into `dir`.
+    fn write_pnpm_lock(dir: &AbsolutePath) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0").as_bytes()).unwrap();
     }
 
     /// Resolve the `devEngines.packageManager` range `version_req` of a project
-    /// whose lockfile is `lockfile`, with `installed` pnpm versions in `<data>`.
+    /// whose lockfile is `lockfile`, with `installed` pnpm versions.
     fn resolve_pnpm_dev_engines_range(
         version_req: &str,
         lockfile: Option<&str>,
         installed: &[&str],
     ) -> Str {
-        let project = create_temp_dir();
-        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        create_package_json(
-            &cwd,
-            &format!(
-                r#"{{"devEngines":{{"packageManager":{{"name":"pnpm","version":"{version_req}"}}}}}}"#
-            ),
-        );
+        let project = PnpmRangeProject::new(version_req, None, installed);
         if let Some(lockfile) = lockfile {
-            fs::write(cwd.join("pnpm-lock.yaml"), lockfile).unwrap();
+            fs::write(project.cwd.join("pnpm-lock.yaml"), lockfile).unwrap();
         }
-        let vp_home = create_temp_dir();
-        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-        for version in installed {
-            write_pm_install(&data_dir, "pnpm", version, InstallState::Complete);
-        }
-        let vars = PNPM_SWITCH_ENV
-            .into_iter()
-            .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
-        EnvConfig::with_vars(vars, |_| {
-            resolve_package_manager_from_package_json(&cwd).unwrap().unwrap().version
+        EnvConfig::with_vars(project.env(None), |_| {
+            resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
         })
-    }
-
-    #[test]
-    fn test_pnpm_env_lockfile_version_reads_only_the_leading_document() {
-        use cow_utils::CowUtils;
-
-        let temp_dir = create_temp_dir();
-        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        let lockfile = root.join("pnpm-lock.yaml");
-        let locked = |content: &str| {
-            fs::write(&lockfile, content).unwrap();
-            pnpm_env_lockfile_version(&root).map(|version| version.to_string())
-        };
-        let env_lockfile = pnpm_env_lockfile("12.7.0");
-
-        assert_eq!(locked(&env_lockfile).as_deref(), Some("12.7.0"));
-        // a Windows checkout can add a byte-order mark and CRLF line endings
-        assert_eq!(
-            locked(&format!("\u{feff}{}", env_lockfile.cow_replace('\n', "\r\n"))).as_deref(),
-            Some("12.7.0")
-        );
-        // a project without dependencies has only the env document
-        let env_only = &env_lockfile[..env_lockfile.rfind("---\n").unwrap()];
-        assert_eq!(locked(env_only).as_deref(), Some("12.7.0"));
-        // without a leading `---` line the file holds only the main document,
-        // which pnpm never reads for its own version
-        assert_eq!(locked(env_lockfile.strip_prefix("---\n").unwrap()), None);
-        // an env document without a pnpm entry, or with an invalid version
-        assert_eq!(
-            locked("---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n"),
-            None
-        );
-        assert_eq!(locked(&env_lockfile.cow_replace("version: 12.7.0", "version: next")), None);
-
-        fs::remove_file(&lockfile).unwrap();
-        assert_eq!(pnpm_env_lockfile_version(&root), None);
     }
 
     #[test]
@@ -4456,35 +4342,25 @@ mod tests {
 
     #[tokio::test]
     async fn test_env_resolution_prefers_pnpm_lockfile_version() {
-        let project = create_temp_dir();
-        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        create_package_json(
-            &cwd,
-            r#"{"devEngines":{"packageManager":{"name":"pnpm","version":"^12.0.0"}}}"#,
-        );
-        fs::write(cwd.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0")).unwrap();
-        let vp_home = create_temp_dir();
-        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-        write_pm_install(&data_dir, "pnpm", "12.28.0", InstallState::Complete);
+        let project = PnpmRangeProject::new("^12.0.0", None, &["12.28.0"]);
+        write_pnpm_lock(&project.cwd);
+        let cwd = &project.cwd;
 
-        let vars = PNPM_SWITCH_ENV
-            .into_iter()
-            .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
-        EnvConfig::with_vars_async(vars, |_| async {
+        EnvConfig::with_vars_async(project.env(None), |_| async {
             // the project selection, as `vp env current` and the pnpm shim see it
-            let spec = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+            let spec = resolve_environment_package_manager_spec(cwd, None).unwrap();
             let resolution =
-                resolve_environment_package_manager(&cwd, spec, None, None).await.unwrap().unwrap();
+                resolve_environment_package_manager(cwd, spec, None, None).await.unwrap().unwrap();
             assert_eq!(resolution.source, "devEngines.packageManager");
             assert_eq!(resolution.version, "12.7.0");
             // an override never consults the lockfile
             let spec = resolve_environment_package_manager_spec(
-                &cwd,
+                cwd,
                 Some((PackageManagerType::Pnpm, "^12.0.0", None)),
             )
             .unwrap();
             let resolution =
-                resolve_environment_package_manager(&cwd, spec, None, None).await.unwrap().unwrap();
+                resolve_environment_package_manager(cwd, spec, None, None).await.unwrap().unwrap();
             assert_eq!(resolution.source, "session");
             assert_eq!(resolution.version, "12.28.0");
         })
@@ -4493,25 +4369,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_builder_uses_pnpm_lockfile_version_for_dev_engines_range() {
-        let project = create_temp_dir();
-        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        create_package_json(
-            &cwd,
-            r#"{"devEngines":{"packageManager":{"name":"pnpm","version":"^11.0.0"}}}"#,
-        );
-        fs::write(cwd.join("pnpm-lock.yaml"), pnpm_env_lockfile("11.1.2")).unwrap();
-        let vp_home = create_temp_dir();
-        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-        write_pm_install(&data_dir, "pnpm", "11.1.2", InstallState::Complete);
-        write_pm_install(&data_dir, "pnpm", "11.9.0", InstallState::Complete);
+        let project = PnpmRangeProject::new("^11.0.0", None, &["11.1.2", "11.9.0"]);
+        fs::write(project.cwd.join("pnpm-lock.yaml"), pnpm_env_lockfile("11.1.2").as_bytes())
+            .unwrap();
+        let cwd = &project.cwd;
 
-        let vars = PNPM_SWITCH_ENV
-            .into_iter()
-            .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
-        EnvConfig::with_vars_async(vars, |_| async {
+        EnvConfig::with_vars_async(project.env(None), |_| async {
             // `vp install`, `vp run` and `vp exec` build the manager from the
             // project, so they must launch the version pnpm switches to as well
-            let manager = PackageManager::builder(&cwd).build().await.unwrap();
+            let manager = PackageManager::builder(cwd).build().await.unwrap();
             assert_eq!(manager.version, "11.1.2");
         })
         .await;
@@ -4536,30 +4402,13 @@ mod tests {
             ("download", Some("lockfile: false\n"), None, "12.28.0"),
         ];
         for (on_fail, workspace_yaml, env, expected) in cases {
-            let project = create_temp_dir();
-            let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-            create_package_json(
-                &cwd,
-                &format!(
-                    r#"{{"devEngines":{{"packageManager":{{"name":"pnpm","version":"^12.0.0","onFail":"{on_fail}"}}}}}}"#
-                ),
-            );
+            let project = PnpmRangeProject::new("^12.0.0", Some(on_fail), &["12.7.0", "12.28.0"]);
             if let Some(workspace_yaml) = workspace_yaml {
-                create_pnpm_workspace_yaml(&cwd, workspace_yaml);
+                create_pnpm_workspace_yaml(&project.cwd, workspace_yaml);
             }
-            fs::write(cwd.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0")).unwrap();
-            let vp_home = create_temp_dir();
-            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-            write_pm_install(&data_dir, "pnpm", "12.7.0", InstallState::Complete);
-            write_pm_install(&data_dir, "pnpm", "12.28.0", InstallState::Complete);
-
-            let vars = PNPM_SWITCH_ENV
-                .into_iter()
-                .filter(|(name, _)| env.is_none_or(|(set, _)| set != *name))
-                .chain(env.map(|(name, value)| (name, Some(value))))
-                .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
-            let resolution = EnvConfig::with_vars(vars, |_| {
-                resolve_package_manager_from_package_json(&cwd).unwrap().unwrap()
+            write_pnpm_lock(&project.cwd);
+            let resolution = EnvConfig::with_vars(project.env(env), |_| {
+                resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap()
             });
             assert_eq!(resolution.version, expected, "{on_fail} {workspace_yaml:?} {env:?}");
         }
@@ -4570,31 +4419,13 @@ mod tests {
     fn resolve_pnpm_range_for(args: &[&str], setup: impl FnOnce(&AbsolutePath)) -> Str {
         use crate::pnpm_switch::{PnpmCommandLine, with_pnpm_command_line_sync};
 
-        let project = create_temp_dir();
-        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        create_package_json(
-            &cwd,
-            r#"{"devEngines":{"packageManager":{"name":"pnpm","version":"^12.0.0","onFail":"download"}}}"#,
-        );
-        setup(&cwd);
-        let vp_home = create_temp_dir();
-        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
-        write_pm_install(&data_dir, "pnpm", "12.7.0", InstallState::Complete);
-        write_pm_install(&data_dir, "pnpm", "12.28.0", InstallState::Complete);
-        let vars = PNPM_SWITCH_ENV
-            .into_iter()
-            .chain([(env_vars::VP_HOME, Some(vp_home.path().to_str().unwrap()))]);
-        EnvConfig::with_vars(vars, |_| {
-            with_pnpm_command_line_sync(PnpmCommandLine::parse(&cwd, args), || {
-                resolve_package_manager_from_package_json(&cwd).unwrap().unwrap().version
+        let project = PnpmRangeProject::new("^12.0.0", Some("download"), &["12.7.0", "12.28.0"]);
+        setup(&project.cwd);
+        EnvConfig::with_vars(project.env(None), |_| {
+            with_pnpm_command_line_sync(PnpmCommandLine::parse(&project.cwd, args), || {
+                resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
             })
         })
-    }
-
-    /// Write a `pnpm-lock.yaml` that locks pnpm 12.7.0 into `dir`.
-    fn write_pnpm_lock(dir: &AbsolutePath) {
-        fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0")).unwrap();
     }
 
     #[test]

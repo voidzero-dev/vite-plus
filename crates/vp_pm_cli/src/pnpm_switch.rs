@@ -7,13 +7,22 @@
 //! the project that pnpm runs the command in, because pnpm reads the lockfile
 //! of that project. It starts no pnpm process.
 
-use std::{env, future::Future, iter::Peekable};
+use std::{
+    collections::HashMap,
+    env,
+    fs::File,
+    future::Future,
+    io::{BufRead, BufReader},
+    iter::Peekable,
+};
 
-use serde::de::DeserializeOwned;
-use vp_shared::{EnvConfig, OnFail};
+use serde::Deserialize;
+use vp_shared::{DevEngineField, EnvConfig, OnFail};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 use vt_workspace::{WorkspaceFile, WorkspaceRoot, find_workspace_root};
+
+use crate::PackageManagerType;
 
 tokio::task_local! {
     static COMMAND_LINE: PnpmCommandLine;
@@ -35,33 +44,75 @@ pub(crate) fn with_pnpm_command_line_sync<R>(line: PnpmCommandLine, f: impl FnOn
     COMMAND_LINE.sync_scope(line, f)
 }
 
-/// A directory without a `config.yaml`, for `PNPM_CONFIG_HOME` in tests.
+/// The command line in scope. Outside a scope it is that of `pnpm install`,
+/// which names no setting.
+fn command_line_in_scope() -> PnpmCommandLine {
+    COMMAND_LINE.try_with(Clone::clone).unwrap_or_default()
+}
+
+/// The names of a pnpm setting in the environment. pnpm reads the name in
+/// upper case first, then in lower case. It does not read `npm_config_*`
+/// variables for these settings.
+const PM_ON_FAIL_VARS: [&str; 2] = ["PNPM_CONFIG_PM_ON_FAIL", "pnpm_config_pm_on_fail"];
+const LOCKFILE_VARS: [&str; 2] = ["PNPM_CONFIG_LOCKFILE", "pnpm_config_lockfile"];
+const LOCKFILE_DIR_VARS: [&str; 2] = ["PNPM_CONFIG_LOCKFILE_DIR", "pnpm_config_lockfile_dir"];
+
+/// `managePackageManagerVersions`, which pnpm reads from the environment only.
+const SWITCH_VARS: [&str; 4] = [
+    "PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
+    "pnpm_config_manage_package_manager_versions",
+    "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
+    "npm_config_manage_package_manager_versions",
+];
+
+/// The workspace directory, which has priority over the search from the project.
+const WORKSPACE_DIR_VARS: [&str; 4] = [
+    "PNPM_CONFIG_WORKSPACE_DIR",
+    "pnpm_config_workspace_dir",
+    "NPM_CONFIG_WORKSPACE_DIR",
+    "npm_config_workspace_dir",
+];
+
+/// The directory of the global `config.yaml` of pnpm.
+const CONFIG_HOME_VAR: &str = "PNPM_CONFIG_HOME";
+
+/// A directory without a `config.yaml`, for [`CONFIG_HOME_VAR`] in tests.
 #[cfg(test)]
-pub(crate) const NO_GLOBAL_CONFIG: &str =
+const NO_GLOBAL_CONFIG: &str =
     if cfg!(windows) { r"C:\vp-test-no-pnpm-config" } else { "/vp-test-no-pnpm-config" };
 
-/// The variables that pnpm reads for this decision. Tests set them so that the
+/// A `pnpm-lock.yaml` whose leading env document locks pnpm `version`, in the
+/// layout that pnpm writes.
+#[cfg(test)]
+pub(crate) fn env_lockfile(version: &str) -> Str {
+    vt_str::format!(
+        "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {{}}\n    \
+         packageManagerDependencies:\n      pnpm:\n        specifier: {version}\n        \
+         version: {version}\n\npackages:\n\n  pnpm@{version}:\n    resolution: \
+         {{integrity: sha512-test}}\n\nsnapshots:\n\n  pnpm@{version}: {{}}\n\n---\n\
+         lockfileVersion: '9.0'\n\nimporters:\n\n  .: {{}}\n"
+    )
+}
+
+/// The variables that pnpm reads for this decision, unset, and a global
+/// configuration directory without a `config.yaml`. Tests set them so that the
 /// environment and the global `config.yaml` of the developer cannot change a
 /// result.
 #[cfg(test)]
-pub(crate) const TEST_ENV: [(&str, Option<&str>); 16] = [
-    ("PNPM_CONFIG_PM_ON_FAIL", None),
-    ("pnpm_config_pm_on_fail", None),
-    ("PNPM_CONFIG_LOCKFILE", None),
-    ("pnpm_config_lockfile", None),
-    ("PNPM_CONFIG_LOCKFILE_DIR", None),
-    ("pnpm_config_lockfile_dir", None),
-    ("PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", None),
-    ("pnpm_config_manage_package_manager_versions", None),
-    ("NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", None),
-    ("npm_config_manage_package_manager_versions", None),
-    ("PNPM_CONFIG_WORKSPACE_DIR", None),
-    ("pnpm_config_workspace_dir", None),
-    ("NPM_CONFIG_WORKSPACE_DIR", None),
-    ("npm_config_workspace_dir", None),
-    ("PNPM_CONFIG_HOME", Some(NO_GLOBAL_CONFIG)),
-    ("XDG_CONFIG_HOME", None),
-];
+pub(crate) fn test_env<'a>() -> impl Iterator<Item = (&'static str, Option<&'a str>)> {
+    [
+        &PM_ON_FAIL_VARS[..],
+        &LOCKFILE_VARS,
+        &LOCKFILE_DIR_VARS,
+        &SWITCH_VARS,
+        &WORKSPACE_DIR_VARS,
+        &[vp_shared::env_vars::XDG_CONFIG_HOME],
+    ]
+    .into_iter()
+    .flatten()
+    .map(|name| (*name, None))
+    .chain([(CONFIG_HOME_VAR, Some(NO_GLOBAL_CONFIG))])
+}
 
 /// Commands that pnpm runs with the version that started it, because they do
 /// not belong to the project.
@@ -89,9 +140,6 @@ const VERSION_EXEMPT_COMMANDS: [&str; 18] = [
 /// Words that come before the command that pnpm runs.
 const COMMAND_PREFIXES: [&str; 4] = ["recursive", "multi", "m", "pm"];
 
-/// Commands that run one script. Their arguments belong to the script.
-const SCRIPT_SHORTCUTS: [&str; 5] = ["test", "t", "tst", "start", "stop"];
-
 /// Commands that take a script or command name. The arguments after that name
 /// belong to the child.
 const FOREIGN_COMMANDS: [&str; 4] = ["run", "run-script", "exec", "create"];
@@ -101,11 +149,15 @@ const FOREIGN_COMMANDS: [&str; 4] = ["run", "run-script", "exec", "create"];
 /// project.
 const GLOBAL_CONFIG_COMMANDS: [&str; 4] = ["config", "c", "get", "set"];
 
-/// The other commands and aliases of pnpm 12.28.0. pnpm reads the options of
-/// these commands. A first word that is not a command of pnpm names a script:
-/// `pnpm build` is `pnpm run build`, and the arguments after `build` belong to
-/// the script.
-const PNPM_COMMANDS: [&str; 106] = [
+/// The other commands and aliases of pnpm 12.28.0, from `CliCommand` in
+/// `pnpm/crates/cli/src/cli_args/cli_command/commands.rs` of pnpm. pnpm reads
+/// the options of these commands.
+///
+/// The tables hold each name that pnpm gives to a command, without `test`,
+/// `t`, `tst`, `start` and `stop`. Those commands run one script, so pnpm reads
+/// them in the same way as the name of a script. Compare the tables with that
+/// file when pnpm adds a command.
+const OTHER_COMMANDS: [&str; 98] = [
     "access",
     "add",
     "adduser",
@@ -114,15 +166,12 @@ const PNPM_COMMANDS: [&str; 106] = [
     "audit",
     "bin",
     "bugs",
-    "c",
     "cache",
     "catalog",
     "change",
     "ci",
     "clean",
     "clean-install",
-    "config",
-    "create",
     "dedupe",
     "deploy",
     "deprecate",
@@ -130,11 +179,9 @@ const PNPM_COMMANDS: [&str; 106] = [
     "dist-tag",
     "dist-tags",
     "docs",
-    "exec",
     "fetch",
     "find",
     "fund",
-    "get",
     "home",
     "i",
     "ic",
@@ -182,13 +229,10 @@ const PNPM_COMMANDS: [&str; 106] = [
     "restart",
     "rm",
     "root",
-    "run",
-    "run-script",
     "s",
     "sbom",
     "se",
     "search",
-    "set",
     "set-script",
     "show",
     "ss",
@@ -214,21 +258,46 @@ const PNPM_COMMANDS: [&str; 106] = [
     "why",
 ];
 
-/// A directory that holds one of these is a project. Without `--dir`, pnpm
-/// runs a command in the nearest project at or above the directory that it
-/// starts in.
-const PROJECT_MARKERS: [&str; 7] = [
-    "node_modules",
-    "package.json",
-    "package.json5",
-    "package.yaml",
-    WORKSPACE_MANIFEST,
-    "Cargo.toml",
-    "pyproject.toml",
-];
+/// How pnpm reads the word that names its command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandKind {
+    /// One of [`COMMAND_PREFIXES`].
+    Prefix,
+    /// One of [`VERSION_EXEMPT_COMMANDS`].
+    VersionExempt,
+    /// One of [`FOREIGN_COMMANDS`].
+    Foreign,
+    /// One of [`GLOBAL_CONFIG_COMMANDS`].
+    GlobalConfig,
+    /// One of [`OTHER_COMMANDS`].
+    Other,
+}
+
+impl CommandKind {
+    /// The kind of the command `word`. `None` for a word that is not in a
+    /// table: it names a script. `pnpm build` is `pnpm run build`, and the
+    /// arguments after `build` belong to the script.
+    fn of(word: &str) -> Option<Self> {
+        [
+            (&COMMAND_PREFIXES[..], Self::Prefix),
+            (&VERSION_EXEMPT_COMMANDS, Self::VersionExempt),
+            (&FOREIGN_COMMANDS, Self::Foreign),
+            (&GLOBAL_CONFIG_COMMANDS, Self::GlobalConfig),
+            (&OTHER_COMMANDS, Self::Other),
+        ]
+        .into_iter()
+        .find_map(|(commands, kind)| commands.contains(&word).then_some(kind))
+    }
+}
 
 /// The manifest of a pnpm project.
 const PROJECT_MANIFESTS: [&str; 3] = ["package.json", "package.json5", "package.yaml"];
+
+/// A directory that holds a manifest or one of these is a project. Without
+/// `--dir`, pnpm runs a command in the nearest project at or above the
+/// directory that it starts in.
+const OTHER_PROJECT_MARKERS: [&str; 4] =
+    ["node_modules", WORKSPACE_MANIFEST, "Cargo.toml", "pyproject.toml"];
 
 const WORKSPACE_MANIFEST: &str = "pnpm-workspace.yaml";
 
@@ -299,10 +368,9 @@ impl PnpmCommandLine {
     /// Read the arguments of a `pnpm` command that starts in `cwd`.
     ///
     /// The scan stops where pnpm stops: at `--`, and at the arguments that
-    /// `run`, `exec`, `create`, the script shortcuts and a script name give to
-    /// a child.
+    /// `run`, `exec`, `create` and a script name give to a child.
     #[must_use]
-    pub fn parse<S: AsRef<str>>(cwd: &AbsolutePath, args: &[S]) -> Self {
+    pub(crate) fn parse<S: AsRef<str>>(cwd: &AbsolutePath, args: &[S]) -> Self {
         let mut line = Self { cwd: Some(cwd.to_absolute_path_buf()), ..Self::default() };
         let mut scope = CommandScope::default();
         let mut command = None;
@@ -317,20 +385,21 @@ impl PnpmCommandLine {
                 line.read_short_options(shorts, &mut args, &mut scope);
             } else {
                 match command {
-                    None if COMMAND_PREFIXES.contains(&arg) => {}
-                    None if VERSION_EXEMPT_COMMANDS.contains(&arg) => {
-                        scope.exempt = true;
-                        break;
-                    }
-                    None if SCRIPT_SHORTCUTS.contains(&arg) => break,
-                    // `arg` is the name of a script.
-                    None if !PNPM_COMMANDS.contains(&arg) => break,
-                    None => {
-                        scope.reads_global_config = GLOBAL_CONFIG_COMMANDS.contains(&arg);
-                        command = Some(arg);
-                    }
+                    None => match CommandKind::of(arg) {
+                        Some(CommandKind::Prefix) => {}
+                        Some(CommandKind::VersionExempt) => {
+                            scope.exempt = true;
+                            break;
+                        }
+                        // `arg` is the name of a script.
+                        None => break,
+                        kind => {
+                            scope.reads_global_config = kind == Some(CommandKind::GlobalConfig);
+                            command = kind;
+                        }
+                    },
                     // `arg` is the script or command name.
-                    Some(command) if FOREIGN_COMMANDS.contains(&command) => break,
+                    Some(CommandKind::Foreign) => break,
                     Some(_) => {}
                 }
             }
@@ -344,10 +413,14 @@ impl PnpmCommandLine {
     /// The shim of a different tool has no pnpm command line.
     #[must_use]
     pub fn for_tool<S: AsRef<str>>(tool: &str, cwd: &AbsolutePath, args: &[S]) -> Self {
-        match tool {
-            "pnpm" | "pn" => Self::parse(cwd, args),
-            "pnpx" | "pnx" => Self::parse(cwd, &["dlx"]),
-            _ => Self::default(),
+        use PackageManagerType::Pnpm;
+
+        if PackageManagerType::from_tool(tool) != Some(Pnpm) {
+            Self::default()
+        } else if Pnpm.bin_name_for_tool(tool) == "pnpx" {
+            Self::parse(cwd, &["dlx"])
+        } else {
+            Self::parse(cwd, args)
         }
     }
 
@@ -456,7 +529,10 @@ impl PnpmCommandLine {
             // Without `--dir`, pnpm runs in the nearest project.
             ancestors(cwd)
                 .find(|dir| {
-                    PROJECT_MARKERS.iter().any(|marker| dir.join(marker).as_path().exists())
+                    PROJECT_MANIFESTS
+                        .iter()
+                        .chain(&OTHER_PROJECT_MARKERS)
+                        .any(|marker| dir.join(marker).as_path().exists())
                 })
                 .unwrap_or(cwd)
                 .to_absolute_path_buf()
@@ -501,15 +577,9 @@ fn workspace_dir_of(dir: &AbsolutePath) -> Option<AbsolutePathBuf> {
     Some(workspace_dir.to_absolute_path_buf())
 }
 
-/// The workspace directory that the environment names. It has priority over
-/// the search from the project. An empty variable counts as unset.
+/// The workspace directory that the environment names. An empty variable
+/// counts as unset.
 fn env_workspace_dir() -> Option<AbsolutePathBuf> {
-    const WORKSPACE_DIR_VARS: [&str; 4] = [
-        "PNPM_CONFIG_WORKSPACE_DIR",
-        "pnpm_config_workspace_dir",
-        "NPM_CONFIG_WORKSPACE_DIR",
-        "npm_config_workspace_dir",
-    ];
     let dir = WORKSPACE_DIR_VARS
         .iter()
         .find_map(|name| env::var_os(name).filter(|value| !value.is_empty()))?;
@@ -528,82 +598,186 @@ fn same_dir(left: &AbsolutePath, right: &AbsolutePath) -> bool {
 
 /// The pnpm settings that decide whether pnpm switches to the version that its
 /// lockfile locks.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct PnpmSwitchSettings {
+///
+/// The priority of the sources is that of pnpm: the command line, the
+/// environment, `pnpm-workspace.yaml`, then the global `config.yaml`. The
+/// global file gives `pmOnFail` only. pnpm does not read `lockfile` or
+/// `lockfileDir` from it for this decision.
+pub(crate) struct PnpmSwitchSettings<'a> {
+    line: PnpmCommandLine,
+    /// The workspace of the manifest that declares the pnpm version.
+    root: &'a WorkspaceRoot,
+    workspace: YamlSettings,
+}
+
+impl<'a> PnpmSwitchSettings<'a> {
+    /// The settings for the pnpm command line in scope. `root` holds the
+    /// manifest that declares the pnpm version.
+    pub(crate) fn resolve(root: &'a WorkspaceRoot) -> Self {
+        Self::for_line(root, command_line_in_scope())
+    }
+
+    fn for_line(root: &'a WorkspaceRoot, line: PnpmCommandLine) -> Self {
+        let workspace = match &root.workspace_file {
+            WorkspaceFile::PnpmWorkspaceYaml(file) if !line.ignore_workspace => {
+                YamlSettings::parse(file.content())
+            }
+            _ => YamlSettings::default(),
+        };
+        Self { line, root, workspace }
+    }
+
     /// `pmOnFail`. It overrides the `onFail` of `devEngines.packageManager`.
-    pub(crate) pm_on_fail: Option<OnFail>,
+    pub(crate) fn pm_on_fail(&self) -> Option<OnFail> {
+        self.line
+            .pm_on_fail
+            .or_else(|| env_setting(PM_ON_FAIL_VARS).as_deref().and_then(OnFail::parse))
+            .or_else(|| self.workspace.pm_on_fail())
+            .or_else(global_pm_on_fail)
+    }
+
+    /// The policy that pnpm applies to the `devEngines.packageManager` entry at
+    /// `index`. pnpm defaults a single declaration to download and uses
+    /// positional defaults for arrays. `pmOnFail` overrides both.
+    pub(crate) fn effective_on_fail(&self, field: &DevEngineField, index: usize) -> OnFail {
+        self.pm_on_fail().unwrap_or_else(|| match field {
+            DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
+            DevEngineField::Multiple(_) => field.effective_on_fail(index),
+        })
+    }
+
     /// `lockfile`. pnpm reads the locked version only when it uses the lockfile.
-    pub(crate) lockfile: bool,
+    fn lockfile(&self) -> bool {
+        self.line
+            .lockfile
+            .or_else(|| env_setting(LOCKFILE_VARS)?.parse().ok())
+            .or_else(|| self.workspace.lockfile())
+            .unwrap_or(true)
+    }
+
     /// The directory of the `pnpm-lock.yaml` that locks the version for the
     /// manifest of `root`: `lockfileDir`, or the workspace root. `None` when
     /// pnpm runs the command in a different project, so that it reads a
     /// different manifest.
-    pub(crate) lockfile_dir: Option<AbsolutePathBuf>,
-    /// pnpm keeps the version that started it, whatever the policy is.
-    pub(crate) switch_disabled: bool,
+    fn lockfile_dir(&self) -> Option<AbsolutePathBuf> {
+        let root_dir = &*self.root.path;
+        let project = self.line.project();
+        // Without a command line, pnpm runs in the project of `root`.
+        if project.as_ref().is_some_and(|project| !same_dir(&project.manifest_dir, root_dir)) {
+            return None;
+        }
+        let run_dir = project.as_ref().map_or(root_dir, |project| &*project.run_dir);
+        Some(
+            self.line
+                .lockfile_dir
+                .as_deref()
+                .map(|dir| run_dir.join(dir))
+                .or_else(|| env_setting(LOCKFILE_DIR_VARS).map(|dir| run_dir.join(dir)))
+                .or_else(|| self.workspace.lockfile_dir().map(|dir| root_dir.join(dir)))
+                .unwrap_or_else(|| root_dir.to_absolute_path_buf()),
+        )
+    }
 }
 
-impl PnpmSwitchSettings {
-    /// Read the settings for the pnpm command line in scope. `root` holds the
-    /// manifest that declares the pnpm version.
-    ///
-    /// The priority of the sources is that of pnpm: the command line, the
-    /// environment, `pnpm-workspace.yaml`, then the global `config.yaml`. The
-    /// global file gives `pmOnFail` only. pnpm does not read `lockfile` or
-    /// `lockfileDir` from it for this decision.
-    pub(crate) fn resolve(root: &WorkspaceRoot) -> Self {
-        /// `managePackageManagerVersions`, which pnpm reads from the environment only.
-        const SWITCH_VARS: [&str; 4] = [
-            "PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
-            "pnpm_config_manage_package_manager_versions",
-            "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS",
-            "npm_config_manage_package_manager_versions",
-        ];
-
-        let line = COMMAND_LINE.try_with(Clone::clone).unwrap_or_default();
-        let project = line.project();
-        // Without a command line, pnpm runs in the project of `root`.
-        let reads_root =
-            project.as_ref().is_none_or(|project| same_dir(&project.manifest_dir, &root.path));
-        let workspace = match &root.workspace_file {
-            WorkspaceFile::PnpmWorkspaceYaml(file) if !line.ignore_workspace => {
-                yaml_settings(file.content())
-            }
-            _ => serde_norway::Mapping::new(),
-        };
-
-        let pm_on_fail = line
-            .pm_on_fail
-            .or_else(|| env_setting("PM_ON_FAIL").as_deref().and_then(OnFail::parse))
-            .or_else(|| {
-                yaml_setting::<Str>(&workspace, "pmOnFail").as_deref().and_then(OnFail::parse)
-            })
-            .or_else(global_pm_on_fail);
-        let lockfile = line
-            .lockfile
-            .or_else(|| env_setting("LOCKFILE")?.parse().ok())
-            .or_else(|| yaml_setting(&workspace, "lockfile"))
-            .unwrap_or(true);
-        let lockfile_dir = reads_root.then(|| {
-            let run_dir = project.as_ref().map_or(&*root.path, |project| &*project.run_dir);
-            line.lockfile_dir
-                .or_else(|| env_setting("LOCKFILE_DIR").map(Str::from))
-                .map(|dir| run_dir.join(dir.as_str()))
-                .or_else(|| {
-                    yaml_setting::<Str>(&workspace, "lockfileDir")
-                        .map(|dir| root.path.join(dir.as_str()))
-                })
-                .unwrap_or_else(|| root.path.to_absolute_path_buf())
-        });
-        let switch_disabled = line.keeps_launcher
-            || SWITCH_VARS.iter().any(|name| {
-                env::var_os(name).is_some_and(|value| {
-                    value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("0")
-                })
-            });
-
-        Self { pm_on_fail, lockfile, lockfile_dir, switch_disabled }
+/// Narrow a pnpm `devEngines.packageManager` range to the version that pnpm runs.
+///
+/// pnpm 11 and later record the version they install with in the env document of
+/// `pnpm-lock.yaml`. On startup, pnpm switches to that version when it satisfies
+/// the range, whichever version launched it. Vite+ launches that version
+/// directly. pnpm then does not download it a second time, and an offline run
+/// does not depend on pnpm's own cache.
+///
+/// pnpm switches only under the `download` policy, and reads the locked version
+/// only when it uses the lockfile. Otherwise pnpm runs any launcher that
+/// satisfies the range, and this function returns `None` to keep the range.
+///
+/// `root` holds the manifest that declares the range in the
+/// `devEngines.packageManager` entry of `field` at `index`.
+pub(crate) fn locked_range_version(
+    root: &WorkspaceRoot,
+    field: &DevEngineField,
+    index: usize,
+    version_req: &str,
+) -> Option<Str> {
+    if semver::Version::parse(version_req).is_ok() {
+        return None;
     }
+    let range = js_semver::Range::parse(version_req).ok()?;
+    // The checks go from the source that costs the least to read to the one
+    // that costs the most: the command line and the environment, then
+    // `pnpm-workspace.yaml`, the global `config.yaml`, and the lockfile.
+    let line = command_line_in_scope();
+    if switch_disabled(&line) {
+        return None;
+    }
+    let settings = PnpmSwitchSettings::for_line(root, line);
+    if !settings.lockfile() || settings.effective_on_fail(field, index) != OnFail::Download {
+        return None;
+    }
+    let locked = env_lockfile_version(&settings.lockfile_dir()?)?;
+    if !range.satisfies(&locked) {
+        return None;
+    }
+    tracing::debug!("pnpm-lock.yaml locks pnpm {locked}, which satisfies {version_req}");
+    Some(locked.to_string().into())
+}
+
+/// Whether pnpm keeps the version that started it, whatever the policy is: the
+/// command of `line` does not belong to the project, or the environment stops
+/// the switch.
+fn switch_disabled(line: &PnpmCommandLine) -> bool {
+    line.keeps_launcher
+        || SWITCH_VARS.iter().any(|name| {
+            env::var_os(name)
+                .is_some_and(|value| value.to_str().and_then(parse_bool) == Some(false))
+        })
+}
+
+/// Read the pnpm version that the env document of `<dir>/pnpm-lock.yaml` locks
+/// under `importers["."].packageManagerDependencies`.
+///
+/// Like pnpm, read the env document only when the file opens with it: a `---`
+/// line, then the document up to the next `---` line. The read stops there, so
+/// the dependency graph after it stays unread.
+fn env_lockfile_version(dir: &AbsolutePath) -> Option<js_semver::Version> {
+    #[derive(Deserialize)]
+    struct EnvLockfile {
+        #[serde(default)]
+        importers: HashMap<Str, EnvImporter>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EnvImporter {
+        #[serde(default)]
+        package_manager_dependencies: HashMap<Str, LockedDependency>,
+    }
+    #[derive(Deserialize)]
+    struct LockedDependency {
+        version: Str,
+    }
+
+    fn is_separator(line: &str) -> bool {
+        line.trim_end_matches(['\r', '\n']) == "---"
+    }
+
+    let mut reader = BufReader::new(File::open(dir.join("pnpm-lock.yaml")).ok()?);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    if !is_separator(line.strip_prefix('\u{feff}').unwrap_or(&line)) {
+        return None;
+    }
+    let mut document = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 || is_separator(&line) {
+            break;
+        }
+        document.push_str(&line);
+    }
+    let env_lockfile: EnvLockfile = serde_norway::from_str(&document).ok()?;
+    let locked =
+        &env_lockfile.importers.get(".")?.package_manager_dependencies.get("pnpm")?.version;
+    js_semver::Version::parse(locked).ok()
 }
 
 /// A boolean as pnpm reads it from its command line.
@@ -617,32 +791,45 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// The `PNPM_CONFIG_<NAME>` setting. pnpm reads the name in upper case first,
-/// then in lower case. An empty value counts as unset. pnpm does not read
-/// `npm_config_*` variables.
-fn env_setting(name: &str) -> Option<String> {
-    use cow_utils::CowUtils;
-
-    let value = env::var_os(vt_str::format!("PNPM_CONFIG_{name}").as_str()).or_else(|| {
-        env::var_os(vt_str::format!("pnpm_config_{}", name.cow_to_ascii_lowercase()).as_str())
-    })?;
+/// The pnpm setting in the first variable of `names` that is set. An empty
+/// value counts as unset.
+fn env_setting(names: [&str; 2]) -> Option<String> {
+    let value = names.into_iter().find_map(env::var_os)?;
     value.into_string().ok().filter(|value| !value.is_empty())
 }
 
-/// The top-level settings of a pnpm YAML file. An invalid file reads as empty.
-fn yaml_settings(content: &[u8]) -> serde_norway::Mapping {
-    serde_norway::from_slice(content).unwrap_or_default()
+/// The settings that this module reads from a YAML file of pnpm. An invalid
+/// file reads as empty, and a value of a different type reads as absent.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct YamlSettings {
+    pm_on_fail: Option<serde_norway::Value>,
+    lockfile: Option<serde_norway::Value>,
+    lockfile_dir: Option<serde_norway::Value>,
 }
 
-/// A setting of a pnpm YAML file. An invalid value reads as absent.
-fn yaml_setting<T: DeserializeOwned>(settings: &serde_norway::Mapping, key: &str) -> Option<T> {
-    serde_norway::from_value(settings.get(key)?.clone()).ok()
+impl YamlSettings {
+    fn parse(content: &[u8]) -> Self {
+        serde_norway::from_slice(content).unwrap_or_default()
+    }
+
+    fn pm_on_fail(&self) -> Option<OnFail> {
+        OnFail::parse(self.pm_on_fail.as_ref()?.as_str()?)
+    }
+
+    fn lockfile(&self) -> Option<bool> {
+        self.lockfile.as_ref()?.as_bool()
+    }
+
+    fn lockfile_dir(&self) -> Option<&str> {
+        self.lockfile_dir.as_ref()?.as_str()
+    }
 }
 
 /// `pmOnFail` in the global `config.yaml` of pnpm.
 fn global_pm_on_fail() -> Option<OnFail> {
     let content = std::fs::read(global_config_dir()?.join("config.yaml")).ok()?;
-    OnFail::parse(&yaml_setting::<Str>(&yaml_settings(&content), "pmOnFail")?)
+    YamlSettings::parse(&content).pm_on_fail()
 }
 
 /// The directory of the global `config.yaml` of pnpm: `PNPM_CONFIG_HOME`, then
@@ -653,7 +840,7 @@ fn global_config_dir() -> Option<AbsolutePathBuf> {
         let value = env::var_os(name).filter(|value| !value.is_empty())?;
         AbsolutePathBuf::new(value.into())
     };
-    if let Some(config_home) = dir("PNPM_CONFIG_HOME") {
+    if let Some(config_home) = dir(CONFIG_HOME_VAR) {
         return Some(config_home);
     }
     if let Some(xdg_config_home) = dir(vp_shared::env_vars::XDG_CONFIG_HOME) {
@@ -701,31 +888,44 @@ mod tests {
         (dir, root)
     }
 
-    /// Resolve the settings for `args` under [`TEST_ENV`] with `vars` on top.
-    fn resolve(
-        root: &WorkspaceRoot,
-        args: &[&str],
-        vars: &[(&'static str, Option<&str>)],
-    ) -> PnpmSwitchSettings {
-        resolve_in(root, &root.path, args, vars)
+    type Vars<'a> = &'a [(&'static str, Option<&'a str>)];
+
+    /// Run `read` under [`test_env`] with `vars` on top.
+    fn with_env<R>(vars: Vars, read: impl FnOnce() -> R) -> R {
+        EnvConfig::with_vars(test_env().chain(vars.iter().copied()), |_| read())
     }
 
-    /// The same as [`resolve`], for a pnpm command that starts in `cwd`.
-    fn resolve_in(
+    /// Read a setting for the pnpm command `args` that starts in `cwd`.
+    fn setting_in<'a, R>(
+        root: &'a WorkspaceRoot,
+        cwd: &AbsolutePath,
+        args: &[&str],
+        vars: Vars,
+        read: impl FnOnce(&PnpmSwitchSettings<'a>) -> R,
+    ) -> R {
+        let line = PnpmCommandLine::parse(cwd, args);
+        with_env(vars, || read(&PnpmSwitchSettings::for_line(root, line)))
+    }
+
+    fn pm_on_fail(root: &WorkspaceRoot, args: &[&str], vars: Vars) -> Option<OnFail> {
+        setting_in(root, &root.path, args, vars, PnpmSwitchSettings::pm_on_fail)
+    }
+
+    fn lockfile(root: &WorkspaceRoot, args: &[&str], vars: Vars) -> bool {
+        setting_in(root, &root.path, args, vars, PnpmSwitchSettings::lockfile)
+    }
+
+    fn lockfile_dir(root: &WorkspaceRoot, args: &[&str], vars: Vars) -> Option<AbsolutePathBuf> {
+        lockfile_dir_in(root, &root.path, args, vars)
+    }
+
+    fn lockfile_dir_in(
         root: &WorkspaceRoot,
         cwd: &AbsolutePath,
         args: &[&str],
-        vars: &[(&'static str, Option<&str>)],
-    ) -> PnpmSwitchSettings {
-        let vars = TEST_ENV
-            .into_iter()
-            .filter(|(name, _)| vars.iter().all(|(set, _)| set != name))
-            .chain(vars.iter().copied());
-        EnvConfig::with_vars(vars, |_| {
-            with_pnpm_command_line_sync(PnpmCommandLine::parse(cwd, args), || {
-                PnpmSwitchSettings::resolve(root)
-            })
-        })
+        vars: Vars,
+    ) -> Option<AbsolutePathBuf> {
+        setting_in(root, cwd, args, vars, PnpmSwitchSettings::lockfile_dir)
     }
 
     // Each row agrees with `pnpm@12.28.0` in a project that locks `pnpm@12.7.0`.
@@ -878,48 +1078,47 @@ mod tests {
 
         // the global `config.yaml`, then `pnpm-workspace.yaml` over it
         let (_dir, root) = project(None);
-        assert_eq!(resolve(&root, &["install"], &[]).pm_on_fail, None);
-        assert_eq!(resolve(&root, &["install"], &[global]).pm_on_fail, Some(OnFail::Ignore));
+        assert_eq!(pm_on_fail(&root, &["install"], &[]), None);
+        assert_eq!(pm_on_fail(&root, &["install"], &[global]), Some(OnFail::Ignore));
         let (_dir, root) = project(Some("pmOnFail: download\n"));
-        assert_eq!(resolve(&root, &["install"], &[global]).pm_on_fail, Some(OnFail::Download));
+        assert_eq!(pm_on_fail(&root, &["install"], &[global]), Some(OnFail::Download));
 
         // the environment over both files
         let upper = ("PNPM_CONFIG_PM_ON_FAIL", Some("warn"));
         let lower = ("pnpm_config_pm_on_fail", Some("error"));
-        assert_eq!(resolve(&root, &["install"], &[global, upper]).pm_on_fail, Some(OnFail::Warn));
-        assert_eq!(resolve(&root, &["install"], &[lower]).pm_on_fail, Some(OnFail::Error));
-        // pnpm reads the upper-case name first, and an empty value counts as unset
-        assert_eq!(resolve(&root, &["install"], &[upper, lower]).pm_on_fail, Some(OnFail::Warn));
+        assert_eq!(pm_on_fail(&root, &["install"], &[global, upper]), Some(OnFail::Warn));
+        assert_eq!(pm_on_fail(&root, &["install"], &[lower]), Some(OnFail::Error));
+        // an empty value counts as unset
         let empty = ("PNPM_CONFIG_PM_ON_FAIL", Some(""));
-        assert_eq!(
-            resolve(&root, &["install"], &[empty, lower]).pm_on_fail,
-            Some(OnFail::Download)
-        );
+        assert_eq!(pm_on_fail(&root, &["install"], &[empty]), Some(OnFail::Download));
+        // pnpm reads the upper-case name first. On Windows, the two names are
+        // one variable.
+        if !cfg!(windows) {
+            assert_eq!(pm_on_fail(&root, &["install"], &[upper, lower]), Some(OnFail::Warn));
+            assert_eq!(pm_on_fail(&root, &["install"], &[empty, lower]), Some(OnFail::Download));
+        }
 
         // the command line over each other source
         let args = ["install", "--pm-on-fail=error"];
-        assert_eq!(resolve(&root, &args, &[global, upper]).pm_on_fail, Some(OnFail::Error));
+        assert_eq!(pm_on_fail(&root, &args, &[global, upper]), Some(OnFail::Error));
     }
 
     #[test]
     fn lockfile_settings_follow_the_priority_of_pnpm() {
         let (_dir, root) = project(Some("lockfile: false\nlockfileDir: from-yaml\n"));
-        let settings = resolve(&root, &["install"], &[]);
-        assert!(!settings.lockfile);
-        assert_eq!(settings.lockfile_dir, Some(root.path.join("from-yaml")));
+        assert!(!lockfile(&root, &["install"], &[]));
+        assert_eq!(lockfile_dir(&root, &["install"], &[]), Some(root.path.join("from-yaml")));
 
         let env = [
             ("PNPM_CONFIG_LOCKFILE", Some("true")),
             ("PNPM_CONFIG_LOCKFILE_DIR", Some("from-env")),
         ];
-        let settings = resolve(&root, &["install"], &env);
-        assert!(settings.lockfile);
-        assert_eq!(settings.lockfile_dir, Some(root.path.join("from-env")));
+        assert!(lockfile(&root, &["install"], &env));
+        assert_eq!(lockfile_dir(&root, &["install"], &env), Some(root.path.join("from-env")));
 
         let args = ["install", "--no-lockfile", "--lockfile-dir", "from-cli"];
-        let settings = resolve(&root, &args, &env);
-        assert!(!settings.lockfile);
-        assert_eq!(settings.lockfile_dir, Some(root.path.join("from-cli")));
+        assert!(!lockfile(&root, &args, &env));
+        assert_eq!(lockfile_dir(&root, &args, &env), Some(root.path.join("from-cli")));
 
         // the defaults, which the global `config.yaml` does not change
         let config_home = tempdir().unwrap();
@@ -927,10 +1126,11 @@ mod tests {
             .unwrap();
         let global = ("PNPM_CONFIG_HOME", config_home.path().to_str());
         let (_dir, root) = project(None);
-        let settings = resolve(&root, &["install"], &[global]);
-        assert!(settings.lockfile);
-        assert_eq!(settings.lockfile_dir, Some(root.path.to_absolute_path_buf()));
-        assert!(!settings.switch_disabled);
+        assert!(lockfile(&root, &["install"], &[global]));
+        assert_eq!(
+            lockfile_dir(&root, &["install"], &[global]),
+            Some(root.path.to_absolute_path_buf())
+        );
     }
 
     // Each row agrees with `pnpm@12.28.0`. The lockfile of the root locks the version.
@@ -969,43 +1169,92 @@ mod tests {
         ];
         for (cwd, args, reads_root) in cases {
             let expected = reads_root.then(|| root.path.to_absolute_path_buf());
-            assert_eq!(
-                resolve_in(&root, cwd, args, &[]).lockfile_dir,
-                expected,
-                "{cwd:?} {args:?}"
-            );
+            assert_eq!(lockfile_dir_in(&root, cwd, args, &[]), expected, "{cwd:?} {args:?}");
         }
 
         // the environment names the workspace of each project
         let workspace_dir = ("NPM_CONFIG_WORKSPACE_DIR", root.path.as_path().to_str());
-        let settings = resolve_in(&root, &docs, &["install"], &[workspace_dir]);
-        assert_eq!(settings.lockfile_dir, Some(root.path.to_absolute_path_buf()));
+        assert_eq!(
+            lockfile_dir_in(&root, &docs, &["install"], &[workspace_dir]),
+            Some(root.path.to_absolute_path_buf())
+        );
 
         // a relative `--lockfile-dir` starts from the directory that pnpm runs in
         let args = ["-C", "member", "install", "--lockfile-dir", "locks"];
-        let settings = resolve_in(&root, &root.path, &args, &[]);
-        assert_eq!(settings.lockfile_dir, Some(member.join("locks")));
+        assert_eq!(lockfile_dir(&root, &args, &[]), Some(member.join("locks")));
 
         // `--ignore-workspace` also stops the read of `pnpm-workspace.yaml`
         let (_dir, root) = project(Some("pmOnFail: ignore\nlockfileDir: locks\n"));
-        let settings = resolve(&root, &["install"], &[]);
-        assert_eq!(settings.pm_on_fail, Some(OnFail::Ignore));
-        assert_eq!(settings.lockfile_dir, Some(root.path.join("locks")));
-        let settings = resolve(&root, &["install", "--ignore-workspace"], &[]);
-        assert_eq!(settings.pm_on_fail, None);
-        assert_eq!(settings.lockfile_dir, Some(root.path.to_absolute_path_buf()));
+        assert_eq!(pm_on_fail(&root, &["install"], &[]), Some(OnFail::Ignore));
+        assert_eq!(lockfile_dir(&root, &["install"], &[]), Some(root.path.join("locks")));
+        let args = ["install", "--ignore-workspace"];
+        assert_eq!(pm_on_fail(&root, &args, &[]), None);
+        assert_eq!(lockfile_dir(&root, &args, &[]), Some(root.path.to_absolute_path_buf()));
     }
 
     #[test]
     fn switch_is_disabled_by_the_command_and_the_environment() {
-        let (_dir, root) = project(None);
-        assert!(resolve(&root, &["dlx", "cowsay"], &[]).switch_disabled);
-        assert!(resolve(&root, &["add", "-g", "is-number"], &[]).switch_disabled);
-        assert!(resolve(&root, &["config", "get", "registry"], &[]).switch_disabled);
-        let project_query = ["config", "get", "registry", "--location", "project"];
-        assert!(!resolve(&root, &project_query, &[]).switch_disabled);
-        let disabled = ("npm_config_manage_package_manager_versions", Some("false"));
-        assert!(resolve(&root, &["install"], &[disabled]).switch_disabled);
+        let disabled = |args: &[&str], vars: Vars| with_env(vars, || switch_disabled(&parse(args)));
+        assert!(!disabled(&["install"], &[]));
+        assert!(disabled(&["dlx", "cowsay"], &[]));
+        assert!(disabled(&["add", "-g", "is-number"], &[]));
+        assert!(disabled(&["config", "get", "registry"], &[]));
+        assert!(!disabled(&["config", "get", "registry", "--location", "project"], &[]));
+        let off = ("npm_config_manage_package_manager_versions", Some("false"));
+        assert!(disabled(&["install"], &[off]));
+    }
+
+    #[test]
+    fn env_lockfile_version_reads_only_the_leading_document() {
+        use cow_utils::CowUtils;
+
+        let dir = tempdir().unwrap();
+        let root = AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
+        let lockfile = root.join("pnpm-lock.yaml");
+        let locked = |content: &str| {
+            fs::write(&lockfile, content).unwrap();
+            env_lockfile_version(&root).map(|version| version.to_string())
+        };
+        let env_lockfile = env_lockfile("12.7.0");
+
+        assert_eq!(locked(&env_lockfile).as_deref(), Some("12.7.0"));
+        // a Windows checkout can add a byte-order mark and CRLF line endings
+        assert_eq!(
+            locked(&vt_str::format!("\u{feff}{}", env_lockfile.cow_replace('\n', "\r\n")))
+                .as_deref(),
+            Some("12.7.0")
+        );
+        // a project without dependencies has only the env document
+        let env_only = &env_lockfile[..env_lockfile.rfind("---\n").unwrap()];
+        assert_eq!(locked(env_only).as_deref(), Some("12.7.0"));
+        // without a leading `---` line the file holds only the main document,
+        // which pnpm never reads for its own version
+        assert_eq!(locked(env_lockfile.strip_prefix("---\n").unwrap()), None);
+        // an env document without a pnpm entry, or with an invalid version
+        assert_eq!(
+            locked("---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n"),
+            None
+        );
+        assert_eq!(locked(&env_lockfile.cow_replace("version: 12.7.0", "version: next")), None);
+
+        fs::remove_file(&lockfile).unwrap();
+        assert_eq!(env_lockfile_version(&root), None);
+    }
+
+    #[test]
+    fn each_command_is_in_one_table() {
+        let tables: [&[&str]; 5] = [
+            &COMMAND_PREFIXES,
+            &VERSION_EXEMPT_COMMANDS,
+            &FOREIGN_COMMANDS,
+            &GLOBAL_CONFIG_COMMANDS,
+            &OTHER_COMMANDS,
+        ];
+        let mut commands = tables.concat();
+        commands.sort_unstable();
+        let total = commands.len();
+        commands.dedup();
+        assert_eq!(commands.len(), total);
     }
 
     #[test]
