@@ -220,7 +220,7 @@ impl NodeProvider {
     const fn archive_format(platform: Platform) -> ArchiveFormat {
         match platform.os {
             Os::Windows => ArchiveFormat::Zip,
-            Os::Linux | Os::Darwin => ArchiveFormat::TarGz,
+            Os::Linux | Os::Android | Os::Darwin => ArchiveFormat::TarGz,
         }
     }
 
@@ -684,11 +684,17 @@ impl JsRuntimeProvider for NodeProvider {
         "node"
     }
 
-    fn platform_string(&self, platform: Platform) -> Str {
+    fn platform_string(&self, platform: Platform) -> Result<Str, Error> {
         let os = match platform.os {
             Os::Linux => "linux",
             Os::Darwin => "darwin",
             Os::Windows => "win",
+            Os::Android => {
+                return Err(Error::UnsupportedPlatform {
+                    platform: platform.to_string().into(),
+                    runtime: self.name().into(),
+                });
+            }
         };
         let arch = match platform.arch {
             crate::platform::Arch::X64 => "x64",
@@ -698,14 +704,14 @@ impl JsRuntimeProvider for NodeProvider {
         // e.g. "linux-x64-musl" instead of "linux-x64"
         #[cfg(target_env = "musl")]
         if platform.os == Os::Linux {
-            return vt_str::format!("{os}-{arch}-musl");
+            return Ok(vt_str::format!("{os}-{arch}-musl"));
         }
-        vt_str::format!("{os}-{arch}")
+        Ok(vt_str::format!("{os}-{arch}"))
     }
 
-    fn get_download_info(&self, version: &str, platform: Platform) -> DownloadInfo {
+    fn get_download_info(&self, version: &str, platform: Platform) -> Result<DownloadInfo, Error> {
+        let platform_str = self.platform_string(platform)?;
         let base_url = get_dist_url();
-        let platform_str = self.platform_string(platform);
         let format = Self::archive_format(platform);
         let ext = format.extension();
 
@@ -732,26 +738,26 @@ impl JsRuntimeProvider for NodeProvider {
         #[cfg(target_env = "musl")]
         let signature = None;
 
-        DownloadInfo {
+        Ok(DownloadInfo {
             archive_url,
             archive_filename,
             archive_format: format,
             hash_verification: HashVerification::ShasumsFile { url: shasums_url, signature },
             extracted_dir_name,
-        }
+        })
     }
 
     fn binary_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "node.exe".into(),
-            Os::Linux | Os::Darwin => "bin/node".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin/node".into(),
         }
     }
 
     fn bin_dir_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "".into(),
-            Os::Linux | Os::Darwin => "bin".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin".into(),
         }
     }
 
@@ -840,8 +846,36 @@ mod tests {
         ];
 
         for (platform, expected) in cases {
-            assert_eq!(provider.platform_string(platform), expected);
+            assert_eq!(provider.platform_string(platform).unwrap(), expected);
         }
+
+        for (arch, expected) in [(Arch::X64, "android-x64"), (Arch::Arm64, "android-arm64")] {
+            let platform = Platform { os: Os::Android, arch };
+            let err = provider.platform_string(platform).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::UnsupportedPlatform { ref platform, ref runtime }
+                        if platform == expected && runtime == "node"
+                ),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_get_download_info_rejects_android() {
+        let provider = NodeProvider::new();
+        let platform = Platform { os: Os::Android, arch: Arch::Arm64 };
+        let err = provider.get_download_info("22.13.1", platform).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::UnsupportedPlatform { ref platform, ref runtime }
+                    if platform == "android-arm64" && runtime == "node"
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
@@ -856,7 +890,7 @@ mod tests {
                 (env_vars::VP_HOME, Some(std::env::temp_dir().as_os_str())),
                 (env_vars::VP_NODE_DIST_MIRROR, None),
             ],
-            |_| provider.get_download_info("22.13.1", platform),
+            |_| provider.get_download_info("22.13.1", platform).unwrap(),
         );
 
         #[cfg(not(target_env = "musl"))]
@@ -918,7 +952,7 @@ mod tests {
                     std::ffi::OsStr::new("https://mirror.example/node"),
                 ),
             ],
-            |_| provider.get_download_info("22.13.1", platform),
+            |_| provider.get_download_info("22.13.1", platform).unwrap(),
         );
 
         if let HashVerification::ShasumsFile { url, signature } = &info.hash_verification {
@@ -949,7 +983,7 @@ mod tests {
                     std::ffi::OsStr::new("https://nodejs.org/download/release"),
                 ),
             ],
-            |_| provider.get_download_info("22.13.1", platform),
+            |_| provider.get_download_info("22.13.1", platform).unwrap(),
         );
 
         if let HashVerification::ShasumsFile { signature, .. } = &info.hash_verification {
@@ -986,7 +1020,7 @@ mod tests {
         let provider = NodeProvider::new();
         let platform = Platform { os: Os::Windows, arch: Arch::X64 };
 
-        let info = provider.get_download_info("22.13.1", platform);
+        let info = provider.get_download_info("22.13.1", platform).unwrap();
 
         assert_eq!(info.archive_filename, "node-v22.13.1-win-x64.zip");
         assert_eq!(info.archive_format, ArchiveFormat::Zip);
@@ -998,6 +1032,10 @@ mod tests {
 
         assert_eq!(
             provider.binary_relative_path(Platform { os: Os::Linux, arch: Arch::X64 }),
+            "bin/node"
+        );
+        assert_eq!(
+            provider.binary_relative_path(Platform { os: Os::Android, arch: Arch::Arm64 }),
             "bin/node"
         );
         assert_eq!(
@@ -1016,6 +1054,10 @@ mod tests {
 
         assert_eq!(
             provider.bin_dir_relative_path(Platform { os: Os::Linux, arch: Arch::X64 }),
+            "bin"
+        );
+        assert_eq!(
+            provider.bin_dir_relative_path(Platform { os: Os::Android, arch: Arch::Arm64 }),
             "bin"
         );
         assert_eq!(
