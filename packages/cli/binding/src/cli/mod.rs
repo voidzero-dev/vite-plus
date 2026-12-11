@@ -385,8 +385,17 @@ fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
         vp_shared::output::warn(&format!("remote cache: {err}"));
     }
     let tls = vp_shared::shared_tls_settings();
+    let roots = match tls.system_roots {
+        // vp loaded the system roots itself (Android), so its clients trust
+        // that list alone. The remote cache client must too.
+        Some(mut roots) => {
+            roots.extend(tls.extra_roots);
+            vt::remote_cache::TlsRoots::Only(roots)
+        }
+        None => vt::remote_cache::TlsRoots::System { extra: tls.extra_roots },
+    };
     vt::remote_cache::TlsConfig {
-        extra_roots: tls.extra_roots,
+        roots,
         danger_accept_invalid_certs: tls.danger_accept_invalid_certs,
     }
 }
