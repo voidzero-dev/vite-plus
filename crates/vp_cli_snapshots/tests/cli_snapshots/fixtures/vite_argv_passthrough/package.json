@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "vp build -- --app web",
     "build:chdir": "vp -C . build -- --help"
   }
 }

@@ -38,7 +38,11 @@ name = "npm_bundled_ignores_project_bin"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vpt", "write-file", "bin/npm", "#!/bin/sh\necho project npm must not run\nexit 1\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "bin/npm", '''
+#!/bin/sh
+echo project npm must not run
+exit 1
+'''], snapshot = false },
   { argv = ["vpt", "chmod", "+x", "bin/npm"], snapshot = false },
   { argv = ["node", "assert-npm.cjs"], comment = "The version probe and actual command both use bundled npm despite an executable project bin/npm" },
 ]
