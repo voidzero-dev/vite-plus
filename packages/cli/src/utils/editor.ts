@@ -42,6 +42,9 @@ const VSCODE_EXTENSIONS = {
   recommendations: ['VoidZero.vite-plus-extension-pack'],
 } satisfies JsonObject;
 
+// Languages that oxc-zed attaches the oxlint language server to, limited to the ones listed below.
+const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+
 const ZED_SETTINGS = {
   lsp: {
     oxlint: {
@@ -87,8 +90,7 @@ const ZED_SETTINGS = {
         prettier: { allowed: false },
         formatter: [
           { language_server: { name: 'oxfmt' } },
-          // Only the JavaScript entry runs the oxc fix-all code action on save.
-          ...(language === 'JavaScript' ? [{ code_action: 'source.fixAll.oxc' }] : []),
+          ...(ZED_OXLINT_LANGUAGES.has(language) ? [{ code_action: 'source.fixAll.oxc' }] : []),
         ],
       },
     ]),
