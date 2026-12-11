@@ -2,9 +2,10 @@
 name = "check_fix_paths_reformat"
 vp = "local"
 steps = [
-  { argv = ["vp", "check", "--fix", "src/index.js"], comment = "the lint fix changes the listed file, so the format pass runs again" },
+  { argv = ["vp", "check", "--fix", "src/index.js", "src/clean.js"], comment = "the lint fix changes src/index.js, so the format pass runs again for that file" },
   ["vpt", "print-file", "src/index.js"],
-  { argv = ["vp", "check", "--fix", "src/index.js"], comment = "nothing is left to fix, so the second format pass is skipped" },
+  ["vpt", "print-file", "src/clean.js"],
+  { argv = ["vp", "check", "--fix", "src/index.js", "src/clean.js"], comment = "nothing is left to fix, so the second format pass is skipped" },
   ["vpt", "print-file", "src/index.js"],
   ["vp", "check"],
 ]

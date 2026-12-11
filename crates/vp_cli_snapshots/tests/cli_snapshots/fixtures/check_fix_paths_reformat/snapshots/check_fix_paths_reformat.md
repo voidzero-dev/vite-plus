@@ -1,12 +1,12 @@
 # check_fix_paths_reformat
 
-## `vp check --fix src/index.js`
+## `vp check --fix src/index.js src/clean.js`
 
-the lint fix changes the listed file, so the format pass runs again
+the lint fix changes src/index.js, so the format pass runs again for that file
 
 ```
 pass: Formatting completed for checked files (<duration>)
-pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 2 files (<duration>, <n> threads)
 ```
 
 ## `vpt print-file src/index.js`
@@ -22,13 +22,23 @@ function hello(x) {
 export { hello };
 ```
 
-## `vp check --fix src/index.js`
+## `vpt print-file src/clean.js`
+
+```
+function world(x) {
+  return x ? "world" : "hello";
+}
+
+export { world };
+```
+
+## `vp check --fix src/index.js src/clean.js`
 
 nothing is left to fix, so the second format pass is skipped
 
 ```
 pass: Formatting completed for checked files (<duration>)
-pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 2 files (<duration>, <n> threads)
 ```
 
 ## `vpt print-file src/index.js`
@@ -47,6 +57,6 @@ export { hello };
 ## `vp check`
 
 ```
-pass: All 3 files are correctly formatted (<duration>, <n> threads)
-pass: Found no warnings or lint errors in 2 files (<duration>, <n> threads)
+pass: All 4 files are correctly formatted (<duration>, <n> threads)
+pass: Found no warnings or lint errors in 3 files (<duration>, <n> threads)
 ```

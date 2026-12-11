@@ -292,17 +292,19 @@ pub(crate) async fn execute_check(
 
     // Re-run fmt after lint --fix, since lint fixes can break formatting
     // (e.g. the curly rule adding braces to if-statements). Files that the
-    // linter left unchanged are still formatted, so that pass is skipped.
+    // linter left unchanged are still formatted, so this pass gets only the
+    // changed files, and it does not run when no file changed.
     if fix && !no_fmt && lint_enabled {
-        let lint_changed_nothing = formatted_files
-            .is_some_and(|formatted| FileFingerprints::read(cwd, &paths) == Some(formatted));
-        if !lint_changed_nothing {
+        // `None` when the files are not tracked: format every path again.
+        let changed_paths =
+            formatted_files.and_then(|formatted| formatted.changed_paths(cwd, &paths));
+        if changed_paths.as_ref().is_none_or(|changed| !changed.is_empty()) {
             let mut args = fmt_config_args;
             if suppress_unmatched {
                 args.push("--no-error-on-unmatched-pattern".to_string());
             }
             if has_paths {
-                args.extend(paths.into_iter());
+                args.extend(changed_paths.unwrap_or(paths));
             }
             let captured = resolve_and_capture_output(
                 resolver,
