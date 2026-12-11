@@ -849,11 +849,14 @@ struct CoreToolSelection {
 
 /// Select Node.js and `tool` for a core shim and prepare the child PATH.
 ///
+/// The project in `project_dir` selects the package manager.
+///
 /// On failure, returns the user-facing messages, each printed with a `vp: `
 /// prefix. This function never executes the tool, so it can be tested directly.
 async fn select_core_tool(
     tool: &str,
     cwd: &AbsolutePathBuf,
+    project_dir: &AbsolutePath,
     env: ToolPathEnv,
 ) -> Result<CoreToolSelection, Vec<String>> {
     // Ensure Node.js is installed and locate its binary for PATH preparation.
@@ -895,7 +898,7 @@ async fn select_core_tool(
 
     // Package managers use a matching project pin or their family-specific
     // fallback. Node and bundled npm tools come from the selected Node.js runtime.
-    let tool_path = match resolve_package_manager_tool(cwd, tool).await {
+    let tool_path = match resolve_package_manager_tool(project_dir, tool).await {
         Ok(Some(path)) => path,
         Ok(None) => {
             let (runtime_path, tool_path) =
@@ -1002,16 +1005,22 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     };
 
-    let CoreToolSelection { node_path, tool_path, resolution, child_env } =
-        match select_core_tool(tool, &cwd, env).await {
-            Ok(selection) => selection,
-            Err(messages) => {
-                for message in messages {
-                    eprintln!("vp: {message}");
-                }
-                return 1;
+    // The flags of a pnpm command decide which pnpm version runs it, and
+    // `--dir` names the project that declares the version. The child keeps the
+    // directory and the arguments, so pnpm applies `--dir` itself.
+    let line = vp_pm_cli::PnpmCommandLine::for_tool(tool, &cwd, args);
+    let project_dir = line.target_dir().unwrap_or_else(|| cwd.clone());
+    let selection =
+        vp_pm_cli::with_pnpm_command_line(line, select_core_tool(tool, &cwd, &project_dir, env));
+    let CoreToolSelection { node_path, tool_path, resolution, child_env } = match selection.await {
+        Ok(selection) => selection,
+        Err(messages) => {
+            for message in messages {
+                eprintln!("vp: {message}");
             }
-        };
+            return 1;
+        }
+    };
 
     // Save original PATH before we modify it - needed for npm global install check.
     // Only captured for npm to avoid unnecessary work on node/npx hot path.
