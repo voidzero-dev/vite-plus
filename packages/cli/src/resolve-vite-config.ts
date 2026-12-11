@@ -1,7 +1,3 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import type { ResolvedConfig } from 'vite';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
@@ -31,15 +27,6 @@ export async function resolveConfigFields(
   cwd: string,
 ): Promise<string> {
   process.env.NODE_ENV = configNodeEnv();
-  const cacheDir = command === 'check' && process.env.VP_STAGED_CONFIG_CACHE_DIR;
-  let cacheFile: string | undefined;
-  if (cacheDir) {
-    const key = JSON.stringify([cwd, process.cwd(), process.env.NODE_ENV]);
-    cacheFile = join(cacheDir, createHash('sha256').update(key).digest('hex'));
-    if (existsSync(cacheFile)) {
-      return readFileSync(cacheFile, 'utf8');
-    }
-  }
   const { loadUserConfig } = await import('./load-user-config.ts');
   // Rust calls this only after its own static read, which accepts every literal config this one does.
   const result = await loadUserConfig({
@@ -47,12 +34,5 @@ export async function resolveConfigFields(
     fields: configFields[command],
     skipStaticExtraction: true,
   });
-  const json = JSON.stringify({ configFile: result?.path, ...result?.config });
-  if (cacheFile) {
-    // Concurrent staged tasks must only see complete results.
-    const temporary = `${cacheFile}.${process.pid}`;
-    writeFileSync(temporary, json);
-    renameSync(temporary, cacheFile);
-  }
-  return json;
+  return JSON.stringify({ configFile: result?.path, ...result?.config });
 }

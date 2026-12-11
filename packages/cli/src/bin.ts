@@ -141,6 +141,11 @@ const command = args[0];
 const cliDistDir = import.meta.dirname;
 const vitePlusPackagePath = path.dirname(cliDistDir);
 
+if (command === 'check' || command === 'staged') {
+  const { startConfigSnapshot } = await import('./config-snapshot.ts');
+  startConfigSnapshot();
+}
+
 if (maybePrintCommandHelp(args)) {
   // Help is rendered by the local CLI so it matches the installed toolchain.
 } else if (command === 'create') {
