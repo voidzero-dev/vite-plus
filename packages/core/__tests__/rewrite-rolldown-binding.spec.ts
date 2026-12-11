@@ -114,9 +114,9 @@ describe('rewriteRolldownBindingRequires', () => {
     expect(rewritten.guardRewrites).toBe(1);
   });
 
-  it('leaves guards of loaders older than napi-rs 3.12 unrewritten', () => {
-    // Without the build metadata helper, no guard matches, so the core
-    // build's specifier/guard count check fails the release build.
+  it('handles guards of loaders older than napi-rs 3.12', () => {
+    // Builds that download the prebuilt binding keep the loader committed in
+    // Rolldown, whose guards compare `bindingPackageVersion` directly.
     const legacyFixture = loaderFixture.replaceAll(
       '__napiStripBuildMetadata(bindingPackageVersion)',
       'bindingPackageVersion',
@@ -126,8 +126,11 @@ describe('rewriteRolldownBindingRequires', () => {
       platformSuffixes,
       version: VERSION,
     });
-    expect(legacy.specifierRewrites).toBe(6);
-    expect(legacy.guardRewrites).toBe(0);
+    expect(legacy.specifierRewrites).toBe(result.specifierRewrites);
+    expect(legacy.guardRewrites).toBe(result.guardRewrites);
+    expect(legacy.source.match(/if \(bindingPackageVersion !== "9\.9\.9"/g)).toHaveLength(3);
+    expect(legacy.source.match(/expected 9\.9\.9 but got/g)).toHaveLength(3);
+    expect(legacy.source).toContain('if (bindingPackageVersion !== "1.2.1"');
   });
 
   it("handles Rolldown 1.3.4's lazy __require() calls", () => {
