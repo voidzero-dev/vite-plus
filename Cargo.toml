@@ -297,7 +297,6 @@ test-log = { version = "0.2.18", features = ["trace"] }
 testing_macros = "3.0.0"
 thiserror = "2"
 tokio = { version = "1.52.3", default-features = false }
-tokio-util = "0.7"
 toml = "1.0.0"
 tracing = "0.1.44"
 tracing-chrome = "0.7.2"

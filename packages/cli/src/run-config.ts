@@ -189,4 +189,17 @@ tasks?: { [key in string]: TaskDefinition },
  * This option can only be set in the workspace root's config file.
  * Setting it in a package's config will result in an error.
  */
-enablePrePostScripts?: boolean, };
+enablePrePostScripts?: boolean,
+/**
+ * Whether a failing task stops the run, as `--bail` does. Set it to
+ * `false` to keep running other tasks after a task fails, as
+ * `--no-bail` does: tasks that depend on a failed task still don't run,
+ * and the run still exits with a non-zero code. `--bail`, `--no-bail`
+ * and `VP_RUN_BAIL` override it.
+ *
+ * Default: `true`
+ *
+ * This option can only be set in the workspace root's config file.
+ * Setting it in a package's config will result in an error.
+ */
+bail?: boolean, };
