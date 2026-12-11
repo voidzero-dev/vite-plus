@@ -507,8 +507,8 @@ describe('writeEditorConfigs', () => {
 
     const settings = asSettings(parseJsonc(resultText));
     expect(settings).toHaveProperty(
-      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
-      './vite.config.ts',
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.disableNestedConfig'],
+      true,
     );
   });
 
@@ -528,10 +528,9 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(lintPath);
     expect(settings).not.toHaveProperty([...lintPath, 'typeAware']);
     expect(settings).not.toHaveProperty([...lintPath, 'unusedDisableDirectives']);
-    expect(settings).toHaveProperty(
-      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
-      './vite.config.ts',
-    );
+    const fmtPath = ['lsp', 'oxfmt', 'initialization_options', 'settings'];
+    expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
+    expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
   });
 
   it('writes multiple editor configs in one call', async () => {
