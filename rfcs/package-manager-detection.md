@@ -53,7 +53,7 @@ If there is no `packageManager` field, Vite+ checks `devEngines.packageManager`,
 
 - Accepts a single object or an array of objects; entries are evaluated in order and the first entry with a supported `name` wins.
 - `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. Unsupported names are skipped in array form. When no entry names a supported package manager, the effective `onFail` of the last entry decides: `ignore`/`warn` continue down the detection chain, `error`/`download` fail with a clear message.
-- `version` may be exact, a semver range, or absent (any version satisfies). Ranges resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
+- `version` may be exact, a semver range, or absent (any version satisfies). A pnpm range resolves first to the version that `pnpm-lock.yaml` locks, when pnpm would switch to that version for the command (see [dev-engines §3.2](./dev-engines.md#32-resolving-a-devenginespackagemanager-entry)). Other ranges, and a pnpm range without a usable lock, resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
 - A range source is never frozen into an exact `packageManager` field; the range stays the source of truth.
 - `onFail` is otherwise parsed and preserved but not yet acted on: a selected (supported) entry whose version cannot be resolved or downloaded surfaces an error rather than falling back. See the RFC's [Deferred / Future Work](./dev-engines.md#deferred--future-work).
 
@@ -124,6 +124,7 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 | `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                               |
 | `devEngines.packageManager` (exact version)   | Exact version from field                                                                                 |
 | `devEngines.packageManager` (range or absent) | Highest already-downloaded satisfying version, otherwise latest satisfying version from the npm registry |
+| `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above              |
 | Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                          |
 | Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                          |
 
