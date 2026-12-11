@@ -1,0 +1,8 @@
+{
+  "name": "app",
+  "private": true,
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "build": "echo root-build"
+  }
+}

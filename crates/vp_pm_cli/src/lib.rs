@@ -15,6 +15,7 @@ mod error;
 mod lifecycle_env;
 mod local_cli;
 mod package_manager;
+mod pnpm_switch;
 mod request;
 pub(crate) mod resolution;
 mod shim;
@@ -47,6 +48,7 @@ pub use package_manager::{
     resolve_package_manager_version, resolve_package_manager_version_for_cwd,
     system_version_for_project,
 };
+pub use pnpm_switch::{PnpmCommandLine, with_pnpm_command_line};
 pub use request::{HttpClient, is_not_found};
 pub use resolution::{
     AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, ConfigCommand, DedupeArgs, DeprecateArgs,
