@@ -988,12 +988,13 @@ pub async fn resolve_environment_package_manager(
     let resolution = resolution.filter(|resolution| {
         let from_lockfile =
             resolution.source == PackageManagerSource::LockfileOrConfig.description();
-        let has_default = default_spec.is_some_and(|(package_manager, _, _)| {
+        let has_matching_default = default_spec.is_some_and(|(package_manager, _, _)| {
             package_manager == resolution.package_manager_type
         });
         Some(resolution.package_manager_type) == kind
             && !(from_lockfile
-                && (has_default || resolution.package_manager_type == PackageManagerType::Npm))
+                && (has_matching_default
+                    || resolution.package_manager_type == PackageManagerType::Npm))
     });
     let resolution = resolution.or_else(|| {
         default_spec
@@ -3047,8 +3048,7 @@ mod tests {
 
     #[tokio::test]
     async fn environment_resolution_uses_default_version_for_lockfile_selection() {
-        // The registry serves nothing, so resolving `latest` instead of the default fails.
-        let server = httpmock::MockServer::start();
+        let empty_registry = httpmock::MockServer::start();
         for (lockfile, package_manager_type, version) in [
             ("pnpm-lock.yaml", PackageManagerType::Pnpm, "10.18.0"),
             ("yarn.lock", PackageManagerType::Yarn, "4.12.0"),
@@ -3058,9 +3058,15 @@ mod tests {
             let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
             create_package_json(&cwd, r#"{"name":"example"}"#);
             fs::write(cwd.join(lockfile), "").unwrap();
-            fs::write(cwd.join(".npmrc"), format!("registry={}\n", server.base_url())).unwrap();
+            fs::write(cwd.join(".npmrc"), format!("registry={}\n", empty_registry.base_url()))
+                .unwrap();
 
             let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+            assert_eq!(
+                selected.as_ref().map(|selected| selected.source.as_str()),
+                Some(PackageManagerSource::LockfileOrConfig.description()),
+                "{lockfile}"
+            );
             let resolution = resolve_environment_package_manager(
                 &cwd,
                 selected,
