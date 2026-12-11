@@ -531,6 +531,12 @@ describe('writeEditorConfigs', () => {
     const fmtPath = ['lsp', 'oxfmt', 'initialization_options', 'settings'];
     expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
+
+    const fixAll = { code_action: 'source.fixAll.oxc' };
+    for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
+      expect(settings).toHaveProperty(['languages', language, 'formatter', 1], fixAll);
+    }
+    expect(settings).not.toHaveProperty(['languages', 'CSS', 'formatter', 1]);
   });
 
   it('writes multiple editor configs in one call', async () => {
