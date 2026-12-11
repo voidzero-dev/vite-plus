@@ -45,6 +45,8 @@ The [`devEngines.packageManager`](https://docs.npmjs.com/cli/v11/configuring-npm
 
 Vite+ uses an already-downloaded satisfying version when possible. Otherwise, it resolves the latest satisfying version from the npm registry. The range remains the source of truth and is not replaced with an exact `packageManager` pin.
 
+For a pnpm range, the version that `pnpm-lock.yaml` locks within the range has priority over both. pnpm switches to that version when it starts, so `vp` and the pnpm shims launch it directly. A command that makes pnpm keep the launched version, such as `pnpm install --no-lockfile` or `pnpm dlx`, uses the range without the lockfile. See [Package-Manager Selection](/guide/env#package-manager-selection) for the full list of these cases.
+
 When both fields are present, `packageManager` drives selection. Vite+ warns if it does not satisfy the `devEngines.packageManager` constraint. Run `vp env doctor` for details.
 
 ## Package-Manager Shims
