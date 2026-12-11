@@ -12,7 +12,6 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• Git hooks configured
 ! Warnings:
   - Failed to merge staged config into vite.config.ts
 → Manual follow-up:
@@ -30,9 +29,6 @@ check package.json
     "lint-staged": "^16.2.6",
     "vite": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "scripts": {
-    "prepare": "vp config"
   }
 }
 ```
