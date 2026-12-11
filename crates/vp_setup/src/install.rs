@@ -122,7 +122,7 @@ pub async fn extract_platform_package(
 
 /// The pnpm version pinned in the wrapper package.json for global installs.
 /// This ensures consistent install behavior regardless of the user's global pnpm version.
-const PINNED_PNPM_VERSION: &str = "10.34.9";
+const PINNED_PNPM_VERSION: &str = "10.34.10";
 
 /// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
 /// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this
@@ -134,7 +134,7 @@ const PINNED_PNPM_VERSION: &str = "10.34.9";
 /// `PINNED_PNPM_VERSION`. A genuine registry or mirror serves identical bytes
 /// and still matches it, so private registries keep working. Update this value
 /// together with `PINNED_PNPM_VERSION`.
-const PINNED_PNPM_INTEGRITY: &str = "sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32";
+const PINNED_PNPM_INTEGRITY: &str = "sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a";
 
 /// A reused target version must run its own setup again before accepting commands.
 pub async fn clear_self_setup_marker(version_dir: &AbsolutePath) -> Result<(), Error> {

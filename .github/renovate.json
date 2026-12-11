@@ -1,9 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>Boshen/renovate"],
-  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR.",
+  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR. updatePinnedDependencies overrides the shared preset, which sets it to false and makes Renovate skip each exact version before lookup. Package rules disable the exact pins that maintainers update by hand.",
   "gitIgnoredAuthors": ["278573678+voidzero-guard[bot]@users.noreply.github.com"],
   "skipArtifactsUpdate": true,
+  "updatePinnedDependencies": true,
   "ignorePaths": [
     "bench/fixtures/**",
     "crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**",
@@ -58,6 +59,19 @@
       "description": "Raise the Cargo.toml requirement on every crate update. Under the preset's rangeStrategy auto, Renovate updates only Cargo.lock when the new version fits the existing requirement, but skipArtifactsUpdate stops it from writing Cargo.lock, and the renovate-lockfiles workflow runs cargo metadata, which keeps any locked version Cargo.toml still allows. With the requirement raised, cargo metadata moves the lock to the new version.",
       "matchManagers": ["cargo"],
       "rangeStrategy": "bump"
+    },
+    {
+      "description": "Require review for cargo-zigbuild updates, as for the Windows build toolchain.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchDepNames": ["cargo-zigbuild"],
+      "groupName": "cargo-zigbuild",
+      "automerge": false
+    },
+    {
+      "description": "Keep the Rust nightly equal to the vite-task toolchain: the vite-task crates build with it.",
+      "matchManagers": ["rust-toolchain"],
+      "enabled": false
     },
     {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
