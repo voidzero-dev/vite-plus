@@ -1,0 +1,5 @@
+[[case]]
+name = "global_package_name_paths"
+vp = "global"
+comment = "Reject package names and metadata records that would resolve outside VP_HOME/packages, preserving files outside VP_HOME."
+steps = [{ argv = ["node", "verify.mjs"], tty = false }]
