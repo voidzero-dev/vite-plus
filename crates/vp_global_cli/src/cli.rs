@@ -740,26 +740,42 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    let system_first = commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    let result = if let Some(system_first) = system_first
-        && let Some(manager) = system_first.resolve(&cwd).await
-    {
-        vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
-    } else {
-        let selected = commands::env::package_manager::resolve_current(&cwd).await?;
-        match selected {
-            Some(selected) => {
-                vp_pm_cli::dispatch_with_package_manager(&cwd, command, &selected).await?
-            }
-            None => vp_pm_cli::dispatch_with_metadata(&cwd, command).await?,
-        }
-    };
+    // The flags of the command decide which pnpm version runs it, so the PATH
+    // setup and the dispatch select the package manager for the same command.
+    let pnpm_command_line = command.pnpm_command_line(&cwd);
+    let result = vp_pm_cli::with_pnpm_command_line(
+        pnpm_command_line,
+        dispatch_package_manager_command(&cwd, command),
+    )
+    .await?;
     if result.status.success()
         && let Some(packages) = result.why_hint_packages.as_deref()
     {
         print_toolchain_why_hint(&cwd, packages);
     }
     Ok(result.status)
+}
+
+/// Prepare PATH, then run `command` with the selected package manager.
+async fn dispatch_package_manager_command(
+    cwd: &vt_path::AbsolutePath,
+    command: PackageManagerCommand,
+) -> Result<vp_pm_cli::DispatchResult, Error> {
+    let system_first = commands::prepend_js_runtime_to_path_env(cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(cwd).await
+    {
+        vp_pm_cli::dispatch_with_resolved_package_manager(cwd, command, manager).await?
+    } else {
+        let selected = commands::env::package_manager::resolve_current(cwd).await?;
+        match selected {
+            Some(selected) => {
+                vp_pm_cli::dispatch_with_package_manager(cwd, command, &selected).await?
+            }
+            None => vp_pm_cli::dispatch_with_metadata(cwd, command).await?,
+        }
+    };
+    Ok(result)
 }
 
 fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
