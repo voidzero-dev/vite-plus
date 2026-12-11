@@ -32,7 +32,7 @@ export async function resolveConfigFields(
   const result = await loadUserConfig({
     cwd,
     fields: configFields[command],
-    staticExtraction: false,
+    skipStaticExtraction: true,
   });
   return JSON.stringify({ configFile: result?.path, ...result?.config });
 }
