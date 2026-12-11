@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 
 import type { JsCommandResolvedResult } from '../binding/index.js';
+import { withCompileCache } from './utils/compile-cache.ts';
 import { configNodeEnv } from './utils/config-node-env.ts';
 import {
   CONFIG_METADATA_ENV,
@@ -21,7 +22,7 @@ export async function lint(): Promise<JsCommandResolvedResult> {
   return {
     binPath,
     // TODO: provide envs inference API
-    envs: {
+    envs: withCompileCache({
       ...DEFAULT_ENVS,
       // Oxlint uses this variable to find the type-aware backend, including tsrs-lint.
       OXLINT_TSGOLINT_PATH: tsrsLintPath,
@@ -29,6 +30,6 @@ export async function lint(): Promise<JsCommandResolvedResult> {
       // user's Vite plugin factory (lazyPlugins) while it evaluates the config.
       [CONFIG_METADATA_ENV]: '1',
       NODE_ENV: configNodeEnv(),
-    },
+    }),
   };
 }
