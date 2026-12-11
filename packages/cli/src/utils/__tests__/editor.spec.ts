@@ -528,8 +528,6 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(lintPath);
     expect(settings).not.toHaveProperty([...lintPath, 'typeAware']);
     expect(settings).not.toHaveProperty([...lintPath, 'unusedDisableDirectives']);
-    // A fixed `./vite.config.ts` path fails to load in projects that use another
-    // `vite.config.*` extension, so the formatter finds the config by itself.
     const fmtPath = ['lsp', 'oxfmt', 'initialization_options', 'settings'];
     expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
