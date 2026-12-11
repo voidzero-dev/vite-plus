@@ -32,9 +32,7 @@ runs:
   steps:
     - uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
       with:
-        # Remote caching is not released yet; use the registry bridge build of
-        # https://github.com/voidzero-dev/vite-plus/pull/2842 until it is.
-        version: 0.0.0-commit.11393b1a9ec1739c5897fefd418bdb095a34db7e
+        version: 1.10.0
         cache: true
         working-directory: docs
         # Resolved relative to working-directory.

@@ -15,6 +15,73 @@ export type BindingResult<T> = { errors: BindingError[]; isBindingErrors: boolea
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1';
 
+/**
+ * The selected tsconfig and its original source, sent to an asynchronous loader.
+ * `None` selects discovery explicitly, without consulting the receiving thread's env.
+ */
+export interface FrozenTsconfig {
+  path?: string;
+  source?: string;
+}
+
+export interface LoadContext {
+  /** Export conditions of the relevant `package.json` */
+  conditions?: Array<string>;
+  /**
+   * The format optionally supplied by the `resolve` hook chain. Node.js passes it as
+   * `undefined`, not `null`, when the chain reported none — a `.node` or `.wasm` file
+   * resolved without its flag, any extension Node.js does not know — and a required
+   * field would reject the whole context with "Missing field `format`" instead of
+   * letting Node.js raise its own `ERR_UNKNOWN_FILE_EXTENSION`.
+   */
+  format?: string | null;
+  /** An object whose key-value pairs represent the assertions for the module to import */
+  importAttributes: Record<string, string>;
+}
+
+export interface LoadFnOutput {
+  format: string;
+  source?: string | Uint8Array | Buffer | null;
+  responseURL?: string;
+}
+
+/** The code `transformModuleRunner` hands to `@oxc-node/core/importer`. */
+export interface ModuleRunnerOutput {
+  code: string;
+  /** The source map as a JSON string */
+  map?: string;
+  /**
+   * The file is an ES module. Its imports, exports and `import.meta` are calls into
+   * the runner (`__vite_ssr_import__` and friends); a CommonJS file keeps `require`,
+   * `module` and `exports`, and only its `import()` calls into the runner.
+   */
+  esm: boolean;
+  /**
+   * The ES module awaits at its top level, so `require()` of it is
+   * `ERR_REQUIRE_ASYNC_MODULE`.
+   */
+  topLevelAwait: boolean;
+}
+
+export interface OxcResolveOptions {
+  getCurrentDirectory?: () => string;
+}
+
+export interface ResolveContext {
+  /** Export conditions of the relevant `package.json` */
+  conditions: Array<string>;
+  /** An object whose key-value pairs represent the assertions for the module to import */
+  importAttributes: Record<string, string>;
+  parentURL?: string;
+}
+
+export interface ResolveFnOutput {
+  format?: string | null;
+  shortCircuit?: boolean;
+  url: string;
+  importAttributes?: Record<string, string> | null;
+}
+
 export interface CodegenOptions {
   /**
    * Remove whitespace.
@@ -1727,71 +1794,32 @@ export interface TypeScriptOptions {
   rewriteImportExtensions?: 'rewrite' | 'remove' | boolean;
 }
 
-/**
- * The selected tsconfig and its original source, sent to an asynchronous loader.
- * `None` selects discovery explicitly, without consulting the receiving thread's env.
- */
-export interface FrozenTsconfig {
+export declare class Watcher {
+  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null);
+  add(paths: Array<string>): void;
+  remove(paths: Array<string>): void;
+  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean;
+  close(): void;
+  ref(): void;
+  unref(): void;
+}
+
+export interface WatcherEvent {
+  kind: string;
   path?: string;
-  source?: string;
+  isDir?: boolean;
+  error?: string;
 }
 
-export interface LoadContext {
-  /** Export conditions of the relevant `package.json` */
-  conditions?: Array<string>;
-  /**
-   * The format optionally supplied by the `resolve` hook chain. Node.js passes it as
-   * `undefined`, not `null`, when the chain reported none — a `.node` or `.wasm` file
-   * resolved without its flag, any extension Node.js does not know — and a required
-   * field would reject the whole context with "Missing field `format`" instead of
-   * letting Node.js raise its own `ERR_UNKNOWN_FILE_EXTENSION`.
-   */
-  format?: string | null;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
-}
-
-export interface LoadFnOutput {
-  format: string;
-  source?: string | Uint8Array | Buffer | null;
-  responseURL?: string;
-}
-
-/** The code `transformModuleRunner` hands to `@oxc-node/core/importer`. */
-export interface ModuleRunnerOutput {
-  code: string;
-  /** The source map as a JSON string */
-  map?: string;
-  /**
-   * The file is an ES module. Its imports, exports and `import.meta` are calls into
-   * the runner (`__vite_ssr_import__` and friends); a CommonJS file keeps `require`,
-   * `module` and `exports`, and only its `import()` calls into the runner.
-   */
-  esm: boolean;
-  /**
-   * The ES module awaits at its top level, so `require()` of it is
-   * `ERR_REQUIRE_ASYNC_MODULE`.
-   */
-  topLevelAwait: boolean;
-}
-
-export interface OxcResolveOptions {
-  getCurrentDirectory?: () => string;
-}
-
-export interface ResolveContext {
-  /** Export conditions of the relevant `package.json` */
-  conditions: Array<string>;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
-  parentURL?: string;
-}
-
-export interface ResolveFnOutput {
-  format?: string | null;
-  shortCircuit?: boolean;
-  url: string;
-  importAttributes?: Record<string, string> | null;
+export interface WatcherOptions {
+  usePolling?: boolean;
+  pollInterval?: number;
+  compareContentsForPolling?: boolean;
+  useDebounce?: boolean;
+  debounceDelay?: number;
+  debounceTickRate?: number;
+  followSymlinks?: boolean;
+  ignored?: Array<string>;
 }
 
 export declare class BindingBundleEndEventData {
@@ -3959,34 +3987,6 @@ export declare function trackOutputExternalMemory(
 
 export interface ViteImportGlobMeta {
   isSubImportsPattern?: boolean;
-}
-
-export declare class Watcher {
-  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null);
-  add(paths: Array<string>): void;
-  remove(paths: Array<string>): void;
-  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean;
-  close(): void;
-  ref(): void;
-  unref(): void;
-}
-
-export interface WatcherEvent {
-  kind: string;
-  path?: string;
-  isDir?: boolean;
-  error?: string;
-}
-
-export interface WatcherOptions {
-  usePolling?: boolean;
-  pollInterval?: number;
-  compareContentsForPolling?: boolean;
-  useDebounce?: boolean;
-  debounceDelay?: number;
-  debounceTickRate?: number;
-  followSymlinks?: boolean;
-  ignored?: Array<string>;
 }
 
 /** Inherited `.gitignore` rules under `root`, compiled once per traversal. */

@@ -14,6 +14,13 @@ let __napiLoadedBindingTarget = 'native';
 // this loader loaded from one that code outside it put in its place.
 let __napiRequiredNativeBinding = null;
 const loadErrors = [];
+const __napiStripBuildMetadata = (version) => {
+  if (typeof version !== 'string') {
+    return version;
+  }
+  const plusIndex = version.indexOf('+');
+  return plusIndex > 0 ? version.slice(0, plusIndex) : version;
+};
 
 const isMusl = () => {
   let musl = false;
@@ -98,7 +105,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-android-arm64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -121,7 +128,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-android-arm-eabi/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -156,7 +163,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-win32-x64-gnu/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -179,7 +186,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-win32-x64-msvc/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -203,7 +210,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-win32-ia32-msvc/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -226,7 +233,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-win32-arm64-msvc/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -252,7 +259,7 @@ function requireNative() {
       const bindingPackageVersion =
         require('@voidzero-dev/vite-plus-darwin-universal/package.json').version;
       if (
-        bindingPackageVersion !== '1.10.0' &&
+        __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
         process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
         process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
       ) {
@@ -275,7 +282,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-darwin-x64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -298,7 +305,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-darwin-arm64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -325,7 +332,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-freebsd-x64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -348,7 +355,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-freebsd-arm64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -371,7 +378,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-freebsd-ppc64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -399,7 +406,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-x64-musl/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -422,7 +429,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-x64-gnu/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -447,7 +454,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-arm64-musl/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -470,7 +477,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-arm64-gnu/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -495,7 +502,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-arm-musleabihf/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -518,7 +525,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-arm-gnueabihf/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -543,7 +550,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-loong64-musl/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -566,7 +573,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-loong64-gnu/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -591,7 +598,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-riscv64-musl/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -614,7 +621,7 @@ function requireNative() {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-linux-riscv64-gnu/package.json').version;
           if (
-            bindingPackageVersion !== '1.10.0' &&
+            __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
             process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
           ) {
@@ -638,7 +645,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-linux-ppc64-gnu/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -661,7 +668,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-linux-s390x-gnu/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -688,7 +695,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-openharmony-arm64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -711,7 +718,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-openharmony-x64/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -734,7 +741,7 @@ function requireNative() {
         const bindingPackageVersion =
           require('@voidzero-dev/vite-plus-openharmony-arm/package.json').version;
         if (
-          bindingPackageVersion !== '1.10.0' &&
+          __napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0' &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
           process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'
         ) {
@@ -886,7 +893,7 @@ if (!nativeBinding || forceWasi) {
         ) {
           const bindingPackageVersion =
             require('@voidzero-dev/vite-plus-wasm32-wasi/package.json').version;
-          if (bindingPackageVersion !== '1.10.0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '1.10.0') {
             throw new Error(
               `WASI binding package version mismatch, expected 1.10.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`,
             );
@@ -1056,6 +1063,7 @@ module.exports.moduleRunnerTransform = nativeBinding.moduleRunnerTransform;
 module.exports.moduleRunnerTransformSync = nativeBinding.moduleRunnerTransformSync;
 module.exports.transform = nativeBinding.transform;
 module.exports.transformSync = nativeBinding.transformSync;
+module.exports.Watcher = nativeBinding.Watcher;
 module.exports.BindingBundleEndEventData = nativeBinding.BindingBundleEndEventData;
 module.exports.BindingBundleErrorEventData = nativeBinding.BindingBundleErrorEventData;
 module.exports.BindingBundler = nativeBinding.BindingBundler;
@@ -1101,7 +1109,6 @@ module.exports.resolveTsconfig = nativeBinding.resolveTsconfig;
 module.exports.shutdownAsyncRuntime = nativeBinding.shutdownAsyncRuntime;
 module.exports.startAsyncRuntime = nativeBinding.startAsyncRuntime;
 module.exports.trackOutputExternalMemory = nativeBinding.trackOutputExternalMemory;
-module.exports.Watcher = nativeBinding.Watcher;
 module.exports.GitignoreMatcher = nativeBinding.GitignoreMatcher;
 module.exports.analyzeMigrationSource = nativeBinding.analyzeMigrationSource;
 module.exports.appendCreateTemplate = nativeBinding.appendCreateTemplate;

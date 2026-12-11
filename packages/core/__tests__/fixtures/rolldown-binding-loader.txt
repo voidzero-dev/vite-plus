@@ -1,5 +1,6 @@
 // Captured excerpts from rolldown/packages/rolldown/dist/shared/binding-*.mjs
-// (Rolldown 1.2.1, napi-rs generated loader). Input fixture for
+// (Rolldown 1.2.1, napi-rs generated loader), with the version guards in the
+// `__napiStripBuildMetadata(...)` form of napi-rs 3.12. Input fixture for
 // rewrite-rolldown-binding.spec.ts; stored as .txt because the stitched
 // excerpts are not standalone-parseable JS and the code never executes.
 
@@ -38,7 +39,7 @@ var require_webcontainer_fallback = /* @__PURE__ */ __commonJSMin(((exports, mod
 				try {
 					const binding = __require("@rolldown/binding-darwin-x64");
 					const bindingPackageVersion = __require("@rolldown/binding-darwin-x64/package.json").version;
-					if (bindingPackageVersion !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+					if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 					return binding;
 				} catch (e) {
 					loadErrors.push(e);
@@ -52,7 +53,7 @@ var require_webcontainer_fallback = /* @__PURE__ */ __commonJSMin(((exports, mod
 				try {
 					const binding = __require("@rolldown/binding-darwin-arm64");
 					const bindingPackageVersion = __require("@rolldown/binding-darwin-arm64/package.json").version;
-					if (bindingPackageVersion !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+					if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 					return binding;
 				} catch (e) {
 					loadErrors.push(e);
@@ -70,7 +71,7 @@ var require_webcontainer_fallback = /* @__PURE__ */ __commonJSMin(((exports, mod
 			try {
 				const binding = __require("@rolldown/binding-freebsd-x64");
 				const bindingPackageVersion = __require("@rolldown/binding-freebsd-x64/package.json").version;
-				if (bindingPackageVersion !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+				if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 				return binding;
 			} catch (e) {
 				loadErrors.push(e);
@@ -93,7 +94,7 @@ var require_webcontainer_fallback = /* @__PURE__ */ __commonJSMin(((exports, mod
 			try {
 				const binding = __require("@rolldown/binding-linux-x64-musl");
 				const bindingPackageVersion = __require("@rolldown/binding-linux-x64-musl/package.json").version;
-				if (bindingPackageVersion !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+				if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(`Native binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 				return binding;
 			} catch (e) {
 				loadErrors.push(e);
@@ -111,7 +112,7 @@ var require_webcontainer_fallback = /* @__PURE__ */ __commonJSMin(((exports, mod
 				if (!candidateFailed) {
 					if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") {
 						const bindingPackageVersion = __require("@rolldown/binding-wasm32-wasi/package.json").version;
-						if (bindingPackageVersion !== "1.2.1") throw new Error(`WASI binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+						if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1") throw new Error(`WASI binding package version mismatch, expected 1.2.1 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 					}
 					wasiBinding = __require("@rolldown/binding-wasm32-wasi");
 					nativeBinding = wasiBinding;
