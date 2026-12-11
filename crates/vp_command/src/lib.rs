@@ -15,7 +15,6 @@ use std::{
 
 use bitflags::bitflags;
 use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
 use vp_error::Error;
 use vt_path::{AbsolutePath, AbsolutePathBuf, RelativePathBuf};
 
@@ -266,18 +265,14 @@ where
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
-    // fix stdio streams on unix
+    // fspy runs no code in the child before exec, so clear close-on-exec on
+    // this process's stdio, which the child inherits.
     #[cfg(unix)]
-    unsafe {
-        cmd.pre_exec(|| {
-            fix_stdio_streams();
-            Ok(())
-        });
-    }
+    fix_stdio_streams();
 
-    let child = cmd.spawn(CancellationToken::new()).await.map_err(|e| Error::Anyhow(e.into()))?;
-    let termination = child.wait_handle.await?;
-    let tracked_accesses = termination.path_accesses.map_err(|e| Error::Anyhow(e.into()))?;
+    let (mut child, tracker) = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    let status = child.wait().await?;
+    let tracked_accesses = tracker.finish().map_err(|e| Error::Anyhow(e.into()))?;
 
     let mut path_accesses = HashMap::<RelativePathBuf, AccessMode>::new();
     for access in tracked_accesses.iter() {
@@ -312,7 +307,7 @@ where
         path_accesses.entry(relative_path).and_modify(|existing| *existing |= mode).or_insert(mode);
     }
 
-    Ok(FspyCommandResult { status: termination.status, path_accesses })
+    Ok(FspyCommandResult { status, path_accesses })
 }
 
 #[cfg(unix)]
