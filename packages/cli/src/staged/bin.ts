@@ -9,6 +9,10 @@
 // lint-staged's dependency tree includes CJS modules that use require('node:events')
 // etc., which breaks when bundled to ESM format by rolldown.
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import type { Options } from 'lint-staged';
 import lintStaged from 'lint-staged';
 
@@ -78,6 +82,10 @@ for (const flag of ['diff', 'diffFilter'] as const) {
 if (args.concurrent !== null && args.concurrent !== undefined) {
   options.concurrent = args.concurrent;
 }
+
+const cacheDir = mkdtempSync(join(tmpdir(), 'vp-staged-'));
+process.env.VP_STAGED_CONFIG_CACHE_DIR = cacheDir;
+process.once('exit', () => rmSync(cacheDir, { recursive: true, force: true }));
 
 const success = await lintStaged(
   options,
