@@ -9,15 +9,17 @@ rust-version.workspace = true
 
 [dependencies]
 bitflags = { workspace = true }
-fspy = { workspace = true }
-tokio = { workspace = true }
-tokio-util = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 tracing = { workspace = true }
 vp_error = { workspace = true }
 vt_path = { workspace = true }
 vt_powershell = { workspace = true }
 vp_shared = { workspace = true }
 which = { workspace = true, features = ["tracing"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+fspy = { workspace = true }
+tokio-util = { workspace = true }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 nix = { workspace = true, features = ["signal", "term"] }

@@ -15,6 +15,7 @@ use std::{
 
 use bitflags::bitflags;
 use tokio::process::Command;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use tokio_util::sync::CancellationToken;
 use vp_error::Error;
 use vt_path::{AbsolutePath, AbsolutePathBuf, RelativePathBuf};
@@ -219,6 +220,10 @@ where
 
 /// Run a command with fspy tracking.
 ///
+/// On platforms without fspy support (anything other than Windows, macOS, and
+/// Linux), falls back to [`run_command`] and returns an empty `path_accesses`
+/// map.
+///
 /// # Arguments
 ///
 /// * `bin_name`: The name of the binary to run.
@@ -229,6 +234,7 @@ where
 /// # Returns
 ///
 /// Returns a `FspyCommandResult` containing the exit status and path accesses.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub async fn run_command_with_fspy<I, S>(
     bin_name: &str,
     args: I,
@@ -313,6 +319,26 @@ where
     }
 
     Ok(FspyCommandResult { status: termination.status, path_accesses })
+}
+
+/// Run a command with fspy tracking.
+///
+/// On platforms without fspy support (anything other than Windows, macOS, and
+/// Linux), falls back to [`run_command`] and returns an empty `path_accesses`
+/// map.
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+pub async fn run_command_with_fspy<I, S>(
+    bin_name: &str,
+    args: I,
+    envs: &HashMap<String, String>,
+    cwd: impl AsRef<AbsolutePath>,
+) -> Result<FspyCommandResult, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let status = run_command(bin_name, args, envs, cwd).await?;
+    Ok(FspyCommandResult { status, path_accesses: HashMap::new() })
 }
 
 #[cfg(unix)]
@@ -662,8 +688,11 @@ mod tests {
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();
             assert!(cmd_result.status.success());
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            assert!(cmd_result.path_accesses.is_empty());
         }
 
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn test_run_command_with_fspy_and_capture_path_accesses_write_file() {
             let temp_dir = create_temp_dir();
@@ -704,6 +733,7 @@ mod tests {
             // depending on Node.js internals and OS filesystem behavior
         }
 
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn test_run_command_with_fspy_and_capture_path_accesses_write_and_read_file() {
             let temp_dir = create_temp_dir();
@@ -754,12 +784,18 @@ mod tests {
                 run_command_with_fspy("npm-not-exists", &["--version"], &envs, &temp_dir_path)
                     .await;
             assert!(result.is_err(), "Should not find binary path, but got: {:?}", result);
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             assert!(
                 result
                     .err()
                     .unwrap()
                     .to_string()
                     .contains("could not resolve the full path of program 'npm-not-exists'")
+            );
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Cannot find binary path for command 'npm-not-exists'"
             );
         }
     }
