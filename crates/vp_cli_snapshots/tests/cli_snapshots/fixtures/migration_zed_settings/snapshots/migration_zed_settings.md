@@ -39,7 +39,7 @@ Generated Zed settings leave typeAware and unusedDisableDirectives unset so Oxli
   "oxfmt": {
     "initialization_options": {
       "settings": {
-        "fmt.configPath": "./vite.config.ts",
+        "fmt.disableNestedConfig": true,
         "run": "onSave"
       }
     }
