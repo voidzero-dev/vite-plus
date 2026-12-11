@@ -983,6 +983,11 @@ pub async fn resolve_environment_package_manager(
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
     let kind =
         expected.or_else(|| resolution.as_ref().map(|resolution| resolution.package_manager_type));
+    // A default that replaces a lockfile selection still belongs to the project that selected it.
+    let project_root = resolution
+        .as_ref()
+        .filter(|resolution| Some(resolution.package_manager_type) == kind)
+        .and_then(|resolution| resolution.project_root.clone());
     // A matching project version wins. A lockfile only selects the family, so a matching
     // default supplies the version, and npm otherwise uses Node's bundled version.
     let resolution = resolution.filter(|resolution| {
@@ -999,7 +1004,10 @@ pub async fn resolve_environment_package_manager(
     let resolution = resolution.or_else(|| {
         default_spec
             .filter(|(package_manager, _, _)| kind.is_none_or(|kind| *package_manager == kind))
-            .map(environment_package_manager_default)
+            .map(|default_spec| EnvironmentPackageManagerResolution {
+                project_root,
+                ..environment_package_manager_default(default_spec)
+            })
     });
     let Some(mut resolution) = resolution else {
         return Ok(None);
@@ -3080,6 +3088,7 @@ mod tests {
             assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
             assert_eq!(resolution.version, version, "{lockfile}");
             assert_eq!(resolution.source, "default", "{lockfile}");
+            assert_eq!(resolution.project_root.as_ref(), Some(&cwd), "{lockfile}");
         }
     }
 

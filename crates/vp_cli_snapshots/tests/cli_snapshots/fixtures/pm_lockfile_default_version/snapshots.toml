@@ -11,6 +11,7 @@ steps = [
   { argv = ["vp", "env", "default", "bun@1.3.11", "--no-install"], snapshot = false },
   { argv = ["vpt", "touch-file", "pnpm-lock.yaml"], snapshot = false },
   { argv = ["vp", "env", "current", "pnpm", "--json"], comment = "pnpm-lock.yaml uses the pnpm default" },
+  { argv = ["vp", "env", "current", "pm", "--json"], comment = "The selected manager keeps the project root that the lockfile identified" },
   { argv = ["vpt", "rm", "pnpm-lock.yaml"], snapshot = false },
   { argv = ["vpt", "touch-file", "yarn.lock"], snapshot = false },
   { argv = ["vp", "env", "current", "yarn", "--json"], comment = "yarn.lock uses the Yarn default" },

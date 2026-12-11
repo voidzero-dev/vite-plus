@@ -24,6 +24,28 @@ pnpm-lock.yaml uses the pnpm default
     "name": "pnpm",
     "version": "<version>",
     "source": "default",
+    "project_root": "<workspace>",
+    "bin_paths": {
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+    },
+    "installed": false,
+    "mode": "managed"
+  }
+}
+```
+
+## `vp env current pm --json`
+
+The selected manager keeps the project root that the lockfile identified
+
+```
+{
+  "package_manager": {
+    "name": "pnpm",
+    "version": "<version>",
+    "source": "default",
+    "project_root": "<workspace>",
     "bin_paths": {
       "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
       "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
@@ -50,6 +72,7 @@ yarn.lock uses the Yarn default
     "name": "yarn",
     "version": "<version>",
     "source": "default",
+    "project_root": "<workspace>",
     "bin_paths": {
       "yarn": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn",
       "yarnpkg": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarnpkg"
@@ -76,6 +99,7 @@ bun.lock uses the Bun default
     "name": "bun",
     "version": "<version>",
     "source": "default",
+    "project_root": "<workspace>",
     "bin_paths": {
       "bun": "<home>/.vite-plus/package_manager/bun/<version>/bun/bin/bun",
       "bunx": "<home>/.vite-plus/package_manager/bun/<version>/bun/bin/bunx"
