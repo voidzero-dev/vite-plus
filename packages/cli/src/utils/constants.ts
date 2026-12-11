@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 
 import corePkg from '../../../core/package.json' with { type: 'json' };
 import cliPkg from '../../package.json' with { type: 'json' };
@@ -32,7 +33,19 @@ export const VITE_CONFIG_FILES = [
   'vite.config.cts',
 ] as const;
 
-export const VITEST_VERSION = '5.1.1';
+export const VITEST_VERSION = '5.1.2';
+
+// `vp migrate` sets this variable for its installs and applies the agent choice
+// itself. A `vp config` call from a project lifecycle script then does nothing:
+// it cannot undo `--no-agent` or a plain upgrade, and it cannot fail on a stale
+// Vitest alias that migration fixes before its last install. Migration also
+// sets `HUSKY=0`, which keeps both Husky and `vp config` from installing hooks.
+export const SKIP_LIFECYCLE_CONFIG_ENV = 'VP_SKIP_LIFECYCLE_CONFIG';
+
+// The TypeScript release that `vp migrate` installs for native declaration emit.
+// The dependency upgrade keeps it at the stable release that the bundled
+// rolldown-plugin-dts accepts, or else at the newest accepted rc or beta release.
+export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.0-beta';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
@@ -91,27 +104,18 @@ export function isForceOverrideMode(): boolean {
 
 const require = createRequire(import.meta.url);
 
-export function resolve(path: string) {
-  return require.resolve(path, {
-    paths: [process.cwd(), import.meta.dirname],
-  });
+// Oxc loads config through the Vite+ API. Always use the CLI's own dependencies.
+export function resolveOxcBin(tool: 'oxlint' | 'oxfmt'): string {
+  const manifest = require.resolve(`${tool}/package.json`);
+  return join(dirname(manifest), 'bin', tool);
 }
 
 /**
- * Like {@link resolve}, but prefers the copy shipped with the CLI
- * (`import.meta.dirname`) over the project's (`process.cwd()`).
- *
- * Use this for runtime modules that MUST match what `vite-plus/test*`
- * imports resolve to — chiefly the Vitest runner binary. The `vite-plus/test`
- * shims `export * from 'vitest'`, which Node resolves to vite-plus's own
- * bundled (pinned) Vitest. If `vp test` instead spawned a project-local
- * Vitest (a different physical copy/version), the runner and the imported
- * `vi`/`expect`/runner internals would come from two distinct Vitest
- * modules — a classic source of Vitest internal-state and mock-hoisting
- * mismatches. `process.cwd()` stays as a fallback for layouts where the
- * bundled copy is somehow unreachable, so this is never worse than {@link resolve}.
+ * Prefer the CLI's dependency and allow a project fallback. In particular,
+ * `vp test` should run the same Vitest instance as the `vite-plus/test` shims
+ * so that the runner and the imported `vi` and `expect` share internal state.
  */
-export function resolveBundled(path: string) {
+export function resolveBundled(path: string): string {
   return require.resolve(path, {
     paths: [import.meta.dirname, process.cwd()],
   });

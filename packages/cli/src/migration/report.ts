@@ -1,3 +1,5 @@
+import type { EsbuildMinifierOption } from './compat/esbuild-minify.ts';
+
 /**
  * A single toolchain dependency version change captured before the
  * existing-Vite+ reconcile mutates the manifest. `from` is the pre-migration
@@ -19,6 +21,9 @@ export interface MigrationReport {
   tsdownImportCount: number;
   wrappedPluginConfigCount: number;
   migratedTaskCacheConfigCount: number;
+  switchedEsbuildMinifierConfigCount: number;
+  switchedEsbuildMinifiers: Array<EsbuildMinifierOption>;
+  addedEsbuildDependency: boolean;
   rewrittenImportFileCount: number;
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
@@ -34,7 +39,13 @@ export interface MigrationReport {
   frameworkShimAdded: boolean;
   packageManagerBootstrapConfigured: boolean;
   vitePeerDependencyRuleRemoved: boolean;
+  vitestPeerDependencyRuleRemoved: boolean;
   dependencyUpgrades: Array<DependencyVersionChange>;
+  /**
+   * Packages whose build scripts the package manager skipped during the
+   * migration's installs, without duplicates. They need an approval decision.
+   */
+  pendingBuilds: Array<string>;
   warnings: Array<string>;
   manualSteps: Array<string>;
 }
@@ -49,6 +60,9 @@ export function createMigrationReport(): MigrationReport {
     tsdownImportCount: 0,
     wrappedPluginConfigCount: 0,
     migratedTaskCacheConfigCount: 0,
+    switchedEsbuildMinifierConfigCount: 0,
+    switchedEsbuildMinifiers: [],
+    addedEsbuildDependency: false,
     rewrittenImportFileCount: 0,
     preservedUpstreamVitestImportFileCount: 0,
     rewrittenImportErrors: [],
@@ -64,7 +78,9 @@ export function createMigrationReport(): MigrationReport {
     frameworkShimAdded: false,
     packageManagerBootstrapConfigured: false,
     vitePeerDependencyRuleRemoved: false,
+    vitestPeerDependencyRuleRemoved: false,
     dependencyUpgrades: [],
+    pendingBuilds: [],
     warnings: [],
     manualSteps: [],
   };

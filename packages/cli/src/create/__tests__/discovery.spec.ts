@@ -9,9 +9,9 @@ import type { JsonObject } from '../../utils/json-value.ts';
 import {
   discoverTemplate,
   expandCreateShorthand,
-  inferGitHubRepoName,
+  getDegitSource,
   inferParentDir,
-  parseGitHubUrl,
+  inferRemoteRepoName,
 } from '../discovery.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
@@ -279,19 +279,29 @@ function standaloneWorkspace(): WorkspaceInfo {
   return workspace;
 }
 
-describe('GitHub template helpers', () => {
+describe('remote repository templates', () => {
   it('should parse GitHub shorthand URLs', () => {
-    expect(parseGitHubUrl('github:user/repo')).toBe('user/repo');
+    expect(getDegitSource('github:user/repo')).toBe('user/repo');
   });
 
   it('should parse GitHub https URLs', () => {
-    expect(parseGitHubUrl('https://github.com/user/repo')).toBe('user/repo');
-    expect(parseGitHubUrl('https://github.com/user/repo.git')).toBe('user/repo');
+    expect(getDegitSource('https://github.com/user/repo')).toBe('user/repo');
+    expect(getDegitSource('https://github.com/user/repo.git')).toBe('user/repo');
+    expect(getDegitSource('https://github.com/user/repo#v2.0.0')).toBe('user/repo#v2.0.0');
+    expect(getDegitSource('https://github.com/user/repo.git#feat/auth')).toBe(
+      'user/repo#feat/auth',
+    );
   });
 
   it('should infer the repository name from GitHub templates', () => {
-    expect(inferGitHubRepoName('github:nkzw-tech/fate-template')).toBe('fate-template');
-    expect(inferGitHubRepoName('https://github.com/nkzw-tech/fate-template')).toBe('fate-template');
+    expect(inferRemoteRepoName('github:nkzw-tech/fate-template')).toBe('fate-template');
+    expect(inferRemoteRepoName('https://github.com/nkzw-tech/fate-template')).toBe('fate-template');
+    expect(inferRemoteRepoName('github:nkzw-tech/fate-template#v2.0.0')).toBe('fate-template');
+    expect(inferRemoteRepoName('github:nkzw-tech/fate-template#feat/auth')).toBe('fate-template');
+    expect(inferRemoteRepoName('github:sxzz/tsdown-templates/vite-plus#main')).toBe('vite-plus');
+    expect(inferRemoteRepoName('https://github.com/nkzw-tech/fate-template.git#feat/auth')).toBe(
+      'fate-template',
+    );
   });
 
   it('should resolve GitHub templates to degit without reusing the original URL as destination', () => {
@@ -304,6 +314,38 @@ describe('GitHub template helpers', () => {
     expect(template.command).toBe('degit');
     expect(template.args).toEqual(['nkzw-tech/fate-template', 'my-app']);
   });
+
+  it.each([
+    ['https://github.com/github/gitignore/tree/main', 'gitignore'],
+    ['https://github.com/github/gitignore/tree/main/Global', 'Global'],
+    ['https://github.com/user/repo/tree/v1/templates/web', 'web'],
+    ['gitlab:group/repo', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo.git#feat/auth', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo#main', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo/-/tree/main?ref_type=heads', 'repo'],
+    ['https://gitlab.com/group/subgroup/repo/-/tree/main/templates/web', 'web'],
+    ['gitlab:group/subgroup/repo/templates/web#main', 'web'],
+  ])('should pass %s unchanged to degit and default to %s', (source, directory) => {
+    const template = discoverTemplate(source, ['my-app'], standaloneWorkspace());
+    expect(template.command).toBe('degit');
+    expect(template.args).toEqual([source, 'my-app']);
+    expect(inferRemoteRepoName(source)).toBe(directory);
+  });
+
+  it.each([
+    ['github.com/github/gitignore/tree/main/Global', 'Global'],
+    ['gitlab.com/group/subgroup/repo', 'repo'],
+  ])('should add HTTPS to %s and default to %s', (source, directory) => {
+    expect(getDegitSource(source)).toBe(`https://${source}`);
+    expect(inferRemoteRepoName(source)).toBe(directory);
+  });
+
+  it.each(['https://git.example.com/group/repo', 'gitlab://git.example.com/group/repo'])(
+    'should skip unsupported remote source %s',
+    (source) => {
+      expect(getDegitSource(source)).toBeNull();
+    },
+  );
 
   it('should keep manifest-resolved specifiers literal when skipShorthand=true', () => {
     const workspace = standaloneWorkspace();

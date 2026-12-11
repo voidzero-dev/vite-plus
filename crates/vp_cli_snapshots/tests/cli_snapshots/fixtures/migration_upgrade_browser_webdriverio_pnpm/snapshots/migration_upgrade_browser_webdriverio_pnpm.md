@@ -30,6 +30,7 @@ ensure the provider and its framework peer are declared
 {
   "name": "migration-upgrade-browser-webdriverio-pnpm",
   "devDependencies": {
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:",
     "@vitest/browser-webdriverio": "^5.0.0",
@@ -76,11 +77,6 @@ overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
   '@vitest/browser@*': <version>
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 allowBuilds:
   edgedriver: true
   geckodriver: true

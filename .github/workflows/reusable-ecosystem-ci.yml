@@ -232,7 +232,7 @@ jobs:
               vp run build
               vp run lint
               vp run test:run
-              npx tsc --noEmit
+              vp exec tsc --noEmit
           - name: decoders
             node-version: 24
             command: |
@@ -354,6 +354,8 @@ jobs:
               vp run verify
           - name: varlet
             node-version: 22
+            # Installing libvips-dev from a slow Ubuntu mirror can take over 10 minutes.
+            timeout: 20
             command: |
               node scripts/bootstrap.mjs
               # Report-only: oxlint 1.68.0 surfaces ts1038 ("A 'declare' modifier
@@ -488,6 +490,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes libx11-dev libxkbfile-dev
 
+      - name: Install Varlet's libvips development files
+        if: matrix.project.name == 'varlet'
+        # sharp 0.31.1 builds against system libvips, avoiding GitHub release downloads.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libvips-dev
+
       - name: Install vp CLI
         run: |
           # Place vp binary where install-global-cli.ts expects it (target/release/)
@@ -525,7 +534,7 @@ jobs:
       - name: Install Playwright chromium
         if: steps.pw.outputs.needs == 'true'
         working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}
-        run: npx playwright install chromium
+        run: vp exec playwright install chromium
 
       - name: Run vite-plus commands in ${{ matrix.project.name }}
         working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}

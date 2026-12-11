@@ -11,7 +11,7 @@ mod redact;
 
 use redact::{redact_output, redact_version_probe_output};
 
-const TS7_WARNING: &str = "warn: TypeScript 7.0 does not yet have a stable API and is experimental. Some options will be unavailable.";
+const TS7_WARNING: &str = "warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.";
 
 #[test]
 fn normalizes_pack_warning_interleavings_without_dropping_messages() {
@@ -233,6 +233,52 @@ fn preserves_transform_errors_and_incomplete_cache_hints() {
         "learn more: https://example.com/improving-performance\n",
     ] {
         assert_eq!(redact_output(input.to_owned(), &[], true), input.replace("2.8s", "<duration>"));
+    }
+}
+
+const ROLLDOWN_TIMINGS_HEADER: &str =
+    "[PLUGIN_TIMINGS] JavaScript callbacks ran for 1.3s of the 1.31s build (99%).\n";
+const ROLLDOWN_TIMINGS_LEARN_MORE: &str =
+    "Learn more at https://rolldown.rs/reference/InputOptions.checks#bundlertimings\n";
+
+#[test]
+fn omits_optional_rolldown_bundler_timings_block() {
+    let summary = "ℹ 2 files, total: 0.21 kB\n";
+    let done = "✔ Build complete in 1306ms\n";
+    for rows in [
+        "   1.22s     93%      1  1.22s  1.22s  plugin rolldown-plugin-dts:generate · buildStart\n",
+        concat!(
+            "  980ms     84%      1  980ms  980ms  plugin rolldown-plugin-dts:generate · buildStart\n",
+            "  120ms     10%      3   40ms   60ms  plugin vite-plus:external-dts-type-only · resolveId\n",
+        ),
+    ] {
+        let block = format!(
+            "{ROLLDOWN_TIMINGS_HEADER}\n  total  %build  calls   avg   max  callback\n{rows}\n{ROLLDOWN_TIMINGS_LEARN_MORE}\n"
+        );
+        let expected = redact_output(format!("{summary}{done}"), &[], true);
+        assert_eq!(redact_output(format!("{summary}{block}{done}"), &[], true), expected);
+        assert_eq!(
+            redact_output(format!("{summary}{block}{done}").replace('\n', "\r\n"), &[], true),
+            expected
+        );
+        assert_eq!(
+            redact_output(format!("{summary}{block}"), &[], true),
+            redact_output(summary.to_owned(), &[], true)
+        );
+    }
+}
+
+#[test]
+fn preserves_other_rolldown_diagnostics_and_incomplete_timing_blocks() {
+    for input in [
+        ROLLDOWN_TIMINGS_HEADER.to_owned(),
+        format!("{ROLLDOWN_TIMINGS_HEADER}\n{ROLLDOWN_TIMINGS_LEARN_MORE}"),
+        "[PLUGIN_WARNING] plugin rolldown-plugin-dts: declaration output is missing\n".to_owned(),
+    ] {
+        assert_eq!(
+            redact_output(input.clone(), &[], true),
+            input.replace("1.31s", "<duration>").replace("1.3s", "<duration>")
+        );
     }
 }
 

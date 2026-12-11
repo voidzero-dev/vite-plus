@@ -849,11 +849,14 @@ struct CoreToolSelection {
 
 /// Select Node.js and `tool` for a core shim and prepare the child PATH.
 ///
+/// The project in `project_dir` selects the package manager.
+///
 /// On failure, returns the user-facing messages, each printed with a `vp: `
 /// prefix. This function never executes the tool, so it can be tested directly.
 async fn select_core_tool(
     tool: &str,
     cwd: &AbsolutePathBuf,
+    project_dir: &AbsolutePath,
     env: ToolPathEnv,
 ) -> Result<CoreToolSelection, Vec<String>> {
     // Ensure Node.js is installed and locate its binary for PATH preparation.
@@ -895,7 +898,7 @@ async fn select_core_tool(
 
     // Package managers use a matching project pin or their family-specific
     // fallback. Node and bundled npm tools come from the selected Node.js runtime.
-    let tool_path = match resolve_package_manager_tool(cwd, tool).await {
+    let tool_path = match resolve_package_manager_tool(project_dir, tool).await {
         Ok(Some(path)) => path,
         Ok(None) => {
             let (runtime_path, tool_path) =
@@ -936,7 +939,8 @@ async fn select_core_tool(
 /// The caller supplies the tool selections eligible for inheritance.
 /// Returns an exit code to be used with std::process::exit.
 pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
-    tracing::debug!("dispatch: tool: {tool}, args: {:?}", args);
+    // Args can carry tokens or one-time passwords, so log only their count.
+    tracing::debug!(tool, arg_count = args.len(), "dispatch");
 
     // Handle vpx — standalone command, doesn't need recursion/bypass/shim-mode checks
     if tool == "vpx" {
@@ -1001,16 +1005,22 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     };
 
-    let CoreToolSelection { node_path, tool_path, resolution, child_env } =
-        match select_core_tool(tool, &cwd, env).await {
-            Ok(selection) => selection,
-            Err(messages) => {
-                for message in messages {
-                    eprintln!("vp: {message}");
-                }
-                return 1;
+    // The flags of a pnpm command decide which pnpm version runs it, and
+    // `--dir` names the project that declares the version. The child keeps the
+    // directory and the arguments, so pnpm applies `--dir` itself.
+    let line = vp_pm_cli::PnpmCommandLine::for_tool(tool, &cwd, args);
+    let project_dir = line.target_dir().unwrap_or_else(|| cwd.clone());
+    let selection =
+        vp_pm_cli::with_pnpm_command_line(line, select_core_tool(tool, &cwd, &project_dir, env));
+    let CoreToolSelection { node_path, tool_path, resolution, child_env } = match selection.await {
+        Ok(selection) => selection,
+        Err(messages) => {
+            for message in messages {
+                eprintln!("vp: {message}");
             }
-        };
+            return 1;
+        }
+    };
 
     // Save original PATH before we modify it - needed for npm global install check.
     // Only captured for npm to avoid unnecessary work on node/npx hot path.
@@ -1279,36 +1289,15 @@ async fn env_forbidden_shim_error(tool: &str) -> Option<Error> {
 
 /// Resolve version with caching.
 pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveCacheEntry, String> {
-    // Fast-path: VP_NODE_VERSION env var set by `vp env use`
-    // Skip all disk I/O for cache when session override is active
-    if let Some(env_version) = vp_shared::EnvConfig::get().node_version.as_deref() {
-        let env_version = env_version.trim();
-        if !env_version.is_empty() {
-            let provider = vp_js_runtime::NodeProvider::new();
-            let version = config::resolve_version_alias(env_version, &provider)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(ResolveCacheEntry {
-                version,
-                source: config::VERSION_ENV_VAR.to_string(),
-                project_root: None,
-                resolved_at: cache::now_timestamp(),
-                version_file_mtime: 0,
-                source_path: None,
-                is_range: false,
-            });
-        }
-    }
-
-    // Fast-path: session version file written by `vp env use`
-    if let Some(session_version) = config::read_session_version().await {
+    // Fast-path: a session override from `vp env use` skips the cache entirely.
+    if let Some(session) = config::resolve_session_version().await.map_err(|e| e.to_string())? {
         return Ok(ResolveCacheEntry {
-            version: session_version,
-            source: config::SESSION_VERSION_FILE.to_string(),
+            version: session.version,
+            source: session.source.to_string(),
             project_root: None,
             resolved_at: cache::now_timestamp(),
             version_file_mtime: 0,
-            source_path: None,
+            source_path: session.source_path.map(|path| path.as_path().display().to_string()),
             is_range: false,
         });
     }
@@ -1379,24 +1368,15 @@ async fn cached_project_source_still_current(
         && entry.source_path.as_deref() == Some(current_source_path.as_str()))
 }
 
-/// Directory of the managed Node.js installation for `version`
-/// (`<DATA>/js_runtime/node/<version>`).
-fn node_install_dir(version: &str) -> AbsolutePathBuf {
-    vp_shared::EnvConfig::get().dirs.data.join("js_runtime").join("node").join(version)
-}
-
 /// Ensure Node.js is installed.
 ///
 /// Fails under `VP_ENV_FORBIDDEN=1`, even for a cached version. Callers that
 /// support it select the system Node.js before reaching this function.
 pub(crate) async fn ensure_installed(version: &str) -> Result<AbsolutePathBuf, String> {
     vp_js_runtime::ensure_managed_node_allowed().map_err(|error| error.to_string())?;
-    let home_dir = node_install_dir(version);
-
-    #[cfg(windows)]
-    let binary_path = home_dir.join("node.exe");
-    #[cfg(not(windows))]
-    let binary_path = home_dir.join("bin").join("node");
+    let binary_path =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+            .get_binary_path();
 
     // Check if already installed
     if binary_path.as_path().exists() {
@@ -1476,27 +1456,50 @@ pub(crate) fn find_system_tool(tool: &str) -> Option<AbsolutePathBuf> {
     find_system_tool_in(tool, &cwd)
 }
 
+/// Like [`find_system_tool`], but only for a tool outside Vite+.
+///
+/// Call it before Vite+ adds a Node.js bin directory to PATH. A managed install
+/// first on PATH can belong to another managed Node.js, and reusing it would
+/// move that runtime ahead of the selected one. Look such a tool up again after
+/// the change, as before.
+pub(crate) fn find_tool_outside_vite_plus(tool: &str) -> Option<AbsolutePathBuf> {
+    find_system_tool(tool).filter(|path| {
+        !vp_command::is_managed_install(path.as_path())
+            && !vp_command::is_global_package(path.as_path())
+    })
+}
+
+/// Like [`find_system_tool`], but searches `path` instead of the process PATH.
+///
+/// Use it to select a tool as a child PATH would, without changing the process PATH.
+pub(crate) fn find_system_tool_on_path(
+    tool: &str,
+    path: &std::ffi::OsStr,
+) -> Option<AbsolutePathBuf> {
+    let cwd = current_dir().ok()?;
+    find_system_tool_on_path_in(tool, path, &cwd)
+}
+
 /// `cwd` only resolves relative PATH entries; it is a parameter so tests can
 /// exercise them without mutating the process-wide working directory.
 fn find_system_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
-    // Under VP_ENV_FORBIDDEN=1 a core tool is the first PATH match, which must
-    // be a system tool. Nothing managed is reused, and VP_BYPASS does not
-    // search past the shims either.
-    if is_env_forbidden_tool(tool) {
-        return match first_path_match(tool, cwd) {
-            FirstPathMatch::System(path) => Some(path),
-            FirstPathMatch::VpOwned(_) | FirstPathMatch::ViteShim(_) | FirstPathMatch::NotFound => {
-                None
-            }
-        };
+    find_system_tool_on_path_in(tool, &std::env::var_os("PATH")?, cwd)
+}
+
+fn find_system_tool_on_path_in(
+    tool: &str,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
+    // Restricted tools must use the first system match. Bypass cannot skip a shim.
+    let forbidden = is_env_forbidden_tool(tool);
+    if !forbidden && std::env::var_os(env_vars::VP_BYPASS).is_some() {
+        return find_external_tool_on_path_in(tool, path, cwd);
     }
-    if std::env::var_os(env_vars::VP_BYPASS).is_some() {
-        return find_external_tool_in(tool, cwd);
-    }
-    match first_path_match(tool, cwd) {
-        // A managed install first on PATH is a parent's selection, which system-first reuses.
-        FirstPathMatch::System(path) | FirstPathMatch::VpOwned(path) => Some(path),
-        FirstPathMatch::ViteShim(_) | FirstPathMatch::NotFound => None,
+    match first_path_match_in(tool, path, cwd) {
+        FirstPathMatch::System(path) => Some(path),
+        FirstPathMatch::VpOwned(path) if !forbidden => Some(path),
+        FirstPathMatch::VpOwned(_) | FirstPathMatch::ViteShim(_) | FirstPathMatch::NotFound => None,
     }
 }
 
@@ -1600,40 +1603,27 @@ fn system_tool_behind_shim(tool: &str) -> Error {
     Error::SystemToolBehindShim { tool: tool.into(), component }
 }
 
-/// Process-dependent inputs for [`vp_command::find_external_tool`].
-struct ExternalToolInputs {
-    path: std::ffi::OsString,
-    bypass: Vec<std::path::PathBuf>,
-    self_exe: Option<std::path::PathBuf>,
-}
-
-impl ExternalToolInputs {
-    /// Read PATH, `VP_BYPASS`, and the canonical `current_exe()`.
-    /// Returns `None` when PATH is unset.
-    fn from_process_env() -> Option<Self> {
-        let path = std::env::var_os("PATH")?;
-        // Parse VP_BYPASS as a PATH-style list of additional directories to skip.
-        // This prevents infinite loops when multiple vite-plus installations exist in PATH.
-        let bypass = std::env::var_os(env_vars::VP_BYPASS)
-            .map(|v| std::env::split_paths(&v).collect())
-            .unwrap_or_default();
-        let self_exe = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok());
-        Some(Self { path, bypass, self_exe })
-    }
-
-    fn query(&self) -> vp_command::ExternalToolQuery<'_> {
-        vp_command::ExternalToolQuery {
-            path: &self.path,
-            bypass: &self.bypass,
-            self_exe: self.self_exe.as_deref(),
-        }
-    }
-}
-
 /// Explicit bypass skips Vite+ installations and the directories listed by the caller.
+#[cfg(test)]
 fn find_external_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
-    let inputs = ExternalToolInputs::from_process_env()?;
-    vp_command::find_external_tool(tool, &inputs.query(), cwd)
+    find_external_tool_on_path_in(tool, &std::env::var_os("PATH")?, cwd)
+}
+
+/// Like `find_external_tool_in`, but searches `path` instead of the process PATH.
+fn find_external_tool_on_path_in(
+    tool: &str,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
+    // Bypass requires a process PATH even when inspecting a simulated child PATH.
+    std::env::var_os("PATH")?;
+    let bypass: Vec<_> = std::env::var_os(env_vars::VP_BYPASS)
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    let self_exe = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok());
+    let query =
+        vp_command::ExternalToolQuery { path, bypass: &bypass, self_exe: self_exe.as_deref() };
+    vp_command::find_external_tool(tool, &query, cwd)
 }
 
 #[cfg(test)]

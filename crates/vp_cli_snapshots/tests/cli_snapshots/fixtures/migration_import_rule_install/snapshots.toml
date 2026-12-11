@@ -5,7 +5,13 @@ local-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 comment = "After installation makes dynamic lint settings available, the upgrade keeps a direct Vitest dependency for the excluded template and removes it from the app."
 steps = [
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - templates\n  - packages/*\nnodeLinker: isolated\nhoist: false\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+packages:
+  - templates
+  - packages/*
+nodeLinker: isolated
+hoist: false
+'''], snapshot = false },
   { argv = ["vpt", "write-file", "templates/package.json", "{\"name\":\"template\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^5.0.0\"}}\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", "{\"name\":\"app\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^5.0.0\"}}\n"], snapshot = false },
   { argv = ["vpt", "cp", "unit.test.ts", "packages/app/unit.test.ts"], snapshot = false },
@@ -39,4 +45,42 @@ steps = [
   { argv = ["vpt", "rm", "install-requested"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
   ["vpt", "stat-file", "install-requested", "--assert", "missing"],
+]
+
+[[case]]
+name = "unresolved_lint_config_retains_vitest_peer"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A config that still throws after install keeps the upstream Vitest import and its Vite peer. Rerunning migration does not reinstall."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.2"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default () => { throw new Error('missing project setting'); };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".pnpmfile.cjs", "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'install-requested'), 'install');\nmodule.exports = {};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "unit.test.ts"],
+  ["node", "check-vite-peer.mjs"],
+  { argv = ["vpt", "cp", "pnpm-lock.yaml", "lockfile.before"], snapshot = false },
+  ["vpt", "stat-file", "install-requested", "--assert", "file"],
+  { argv = ["vpt", "rm", "install-requested"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "stat-file", "install-requested", "--assert", "missing"],
+  ["node", "-e", "const fs = require('node:fs'); require('node:assert/strict').deepEqual(fs.readFileSync('pnpm-lock.yaml'), fs.readFileSync('lockfile.before'));"],
+]
+
+[[case]]
+name = "unresolved_lint_config_skip_install"
+vp = "local"
+local-registry = true
+env = { VP_SKIP_INSTALL = "1" }
+comment = "Skipping dependency installation still supplies the retained Vitest peer for a later pnpm install."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vitest", "5.1.2"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default () => { throw new Error('missing project setting'); };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  ["vpt", "print-file", "package.json"],
+  { argv = ["pnpm", "install", "--no-frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  ["node", "check-vite-peer.mjs"],
 ]

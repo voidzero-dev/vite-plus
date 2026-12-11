@@ -303,23 +303,7 @@ async fn ensure_components_installed(
     package_manager: &Option<(PackageManagerType, String, String, Option<String>)>,
 ) -> Result<(), Error> {
     if let Some((resolved_version, _)) = node {
-        let home_dir = vp_shared::EnvConfig::get()
-            .dirs
-            .data
-            .join("js_runtime")
-            .join("node")
-            .join(resolved_version);
-
-        #[cfg(windows)]
-        let binary_path = home_dir.join("node.exe");
-        #[cfg(not(windows))]
-        let binary_path = home_dir.join("bin").join("node");
-
-        if !binary_path.as_path().exists() {
-            eprintln!("Installing Node.js v{}...", resolved_version);
-            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, resolved_version)
-                .await?;
-        }
+        super::ensure_node_installed(resolved_version).await?;
     }
     if let Some((kind, version, _, hash)) = package_manager {
         download_package_manager_for_cwd(cwd, *kind, version, hash.as_deref()).await?;

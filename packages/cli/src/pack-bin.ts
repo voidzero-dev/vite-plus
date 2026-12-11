@@ -3,10 +3,23 @@ import module from 'node:module';
 import path from 'node:path';
 
 import { cac } from 'cac';
-import type { InlineConfig, ResolvedConfig, TsdownHandle } from 'vite/pack';
+import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
 import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
+import { camelizeFlags, createConcurrencyExecutor } from 'vite/pack/internal';
 
-import { resolveViteConfig } from './resolve-vite-config.ts';
+import { loadUserConfig } from './load-user-config.ts';
+import { resolvePackConfig } from './pack-config.ts';
+import {
+  bundledTsrsVersion,
+  createDtsGeneratorEnvironment,
+  selectDtsGenerator,
+  usesBundledTsrs,
+  withTsrsWarningSuppressed,
+} from './pack-dts.ts';
+import { mergeFlags } from './pack-flags.ts';
+import { expandWorkspaceConfigs } from './pack-workspace.ts';
+import { rawConfigScope } from './raw-config-scope.ts';
+import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
 const RE_DTS = /\.d\.[cm]?ts$/;
@@ -94,7 +107,7 @@ cli
   .option('--debug [feat]', 'Show debug logs')
   .option('--target <target>', 'Bundle target, e.g "es2015", "esnext"')
   .option('-l, --logLevel <level>', 'Set log level: info, warn, error, silent')
-  .option('--fail-on-warn', 'Fail on warnings', { default: true })
+  .option('--fail-on-warn', 'Fail on warnings')
   .option('--no-write', 'Disable writing files to disk, incompatible with watch mode')
   .option('-d, --out-dir <dir>', 'Output directory', { default: 'dist' })
   .option('--treeshake', 'Tree-shake bundle', { default: true })
@@ -136,33 +149,121 @@ cli
     }
 
     async function runBuild(): Promise<TsdownHandle> {
-      const viteConfig =
-        flags.config === false
-          ? undefined
-          : await resolveViteConfig(process.cwd(), { traverseUp: true });
+      const loaded = flags.config === false ? undefined : await resolvePackConfig(process.cwd());
+      const configDeps = new Set(loaded?.dependencies);
+      const pack = loaded?.config.pack;
+      const packConfigs = Array.isArray(pack) ? pack : [pack ?? {}];
 
-      const configDeps = new Set<string>();
-      if (viteConfig?.configFile) {
-        // Vite uses forward slashes, but watcher events use native path separators.
-        configDeps.add(path.normalize(viteConfig.configFile));
+      // In workspace mode, each package reads the `pack` block of its own vite
+      // config, where tsdown reads the package's tsdown config. A glob that
+      // selects the root package, as in `['.', 'packages/*']`, finds the root
+      // config again. Its block is already the base of the merge, and a second
+      // merge would add every root plugin twice.
+      async function loadPackageConfigs(packageDir: string): Promise<Array<UserConfig>> {
+        const packageConfigFile = flags.config === false ? undefined : findViteConfig(packageDir);
+        if (
+          packageConfigFile === undefined ||
+          (loaded !== undefined && path.resolve(packageConfigFile) === path.resolve(loaded.path))
+        ) {
+          return [];
+        }
+        const packageConfig = await loadUserConfig({
+          cwd: packageDir,
+          configFile: packageConfigFile,
+          fields: ['pack'],
+        });
+        packageConfig?.dependencies.forEach((dependency) => configDeps.add(dependency));
+        const packageBlock = packageConfig?.config.pack;
+        if (packageBlock === undefined) {
+          return [];
+        }
+        return Array.isArray(packageBlock) ? packageBlock : [packageBlock];
       }
 
+      // A package without its own vite config reads the shared config of the
+      // workspace root. The `pack.workspace` globs of that config are relative
+      // to the root, so `vp pack` builds only the current package with the root
+      // block. The `-W` flag still expands from the current directory.
+      const inheritsRootConfig =
+        loaded !== undefined &&
+        path.resolve(path.dirname(loaded.path)) !== path.resolve(process.cwd());
+
+      // One executor for all configs, so `--concurrency` limits the builds of
+      // every pack block and every workspace package together.
+      const runConcurrently = createConcurrencyExecutor(flags.concurrency);
       const configs: Array<ResolvedConfig> = [];
-      const packConfigs = Array.isArray(viteConfig?.pack)
-        ? viteConfig.pack
-        : [viteConfig?.pack ?? {}];
+      const dtsEnvironment = createDtsGeneratorEnvironment();
+      // The first config that uses tsrs with its notice, and the `typescript` path
+      // that kept upstream selection.
+      let tsrsNotice: { config: ResolvedConfig; message: () => string } | undefined;
+      let typescriptPath: string | undefined;
       for (const packConfig of packConfigs) {
-        const merged = { ...packConfig, ...flags };
-        // Default after merging so `pack.envPrefix` from the config file is kept.
-        merged.envPrefix ??= DEFAULT_ENV_PREFIXES;
-        // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
-        if (merged.dts) {
-          const existingPlugins = Array.isArray(merged.plugins) ? merged.plugins : [];
-          merged.plugins = [...existingPlugins, externalDtsTypeOnlyPlugin()];
+        // In workspace mode, `expandWorkspaceConfigs` merges the flags into each package.
+        const expandedConfigs =
+          inheritsRootConfig && flags.workspace === undefined
+            ? [mergeFlags(packConfig, flags)]
+            : await expandWorkspaceConfigs(packConfig, { flags, loadPackageConfigs });
+        for (const expanded of expandedConfigs) {
+          // Default after merging so `pack.envPrefix` from the config file is kept.
+          expanded.envPrefix ??= DEFAULT_ENV_PREFIXES;
+          // When Vite+ supplies its own tsrs, the plugin's experimental notice must
+          // not fail a `failOnWarn` build, and an info line replaces it. tsdown builds
+          // its logger during resolution, so add the entry before resolution.
+          if (usesBundledTsrs(expanded.dts)) {
+            expanded.suppressWarnings = withTsrsWarningSuppressed(expanded.suppressWarnings);
+          }
+          // Keep postcss/lightningcss external to the dts bundle (see plugin doc)
+          if (expanded.dts) {
+            expanded.plugins = [expanded.plugins, externalDtsTypeOnlyPlugin()];
+          }
+          // --from-vite reads the file again for top-level plugins and aliases.
+          // Defer factories so tsdown only initializes the plugins it consumes.
+          const resolvedConfig = await rawConfigScope.run('pack', () =>
+            resolveUserConfig(expanded, flags, configDeps, runConcurrently),
+          );
+          for (const config of resolvedConfig) {
+            config.configDeps.forEach((dep) => configDeps.add(dep));
+            // tsdown has resolved declaration enablement, including inference from package.json.
+            const selection = selectDtsGenerator(config, dtsEnvironment);
+            config.dts = selection.dts;
+            if (selection.kind === 'tsrs' || selection.kind === 'explicit-tsrs') {
+              const reason =
+                selection.kind === 'tsrs' ? ' because `typescript` is not installed' : '';
+              if (selection.bundled) {
+                tsrsNotice ??= {
+                  config,
+                  message: () =>
+                    `Generating declarations with bundled tsrs v${bundledTsrsVersion()} (experimental)${reason}`,
+                };
+              } else if (reason) {
+                // The user's tsrs keeps the upstream warning. Still name the reason.
+                tsrsNotice ??= {
+                  config,
+                  message: () =>
+                    `Generating declarations with the tsrs in dts.tsrs.moduleUrl (experimental)${reason}`,
+                };
+              }
+            } else if (selection.kind === 'unchanged') {
+              typescriptPath ??= selection.typescriptPath;
+            }
+          }
+          configs.push(...resolvedConfig);
         }
-        const resolvedConfig = await resolveUserConfig(merged, flags, configDeps);
-        resolvedConfig.forEach((config) => config.configDeps.forEach((dep) => configDeps.add(dep)));
-        configs.push(...resolvedConfig);
+      }
+      if (configs.length === 0) {
+        // Mirrors tsdown's `resolveConfig`, so a `--filter` that matches nothing
+        // or a workspace without buildable packages is not a silent no-op build.
+        throw new Error('No valid configuration found.');
+      }
+      if (flags.concurrency !== undefined && configs.some((config) => config.watch)) {
+        globalLogger.warn('`--concurrency` is not supported in watch mode and will be ignored.');
+      }
+      if (tsrsNotice) {
+        tsrsNotice.config.logger.info(tsrsNotice.message());
+      } else if (typescriptPath && cli.options.debug) {
+        globalLogger.info(
+          `Declarations use the default generator selection because \`typescript\` resolves to ${typescriptPath}`,
+        );
       }
 
       return buildWithConfigs(configs, configDeps, runBuild);
@@ -173,6 +274,7 @@ cli
 
 export async function runCLI(): Promise<void> {
   cli.parse(process.argv, { run: false });
+  camelizeFlags(cli.options);
 
   const debug: unknown = cli.options.debug;
   if (

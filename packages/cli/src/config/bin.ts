@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { parseConfigArgs } from '../../binding/index.js';
 import { updateExistingAgentInstructions } from '../utils/agent.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { SKIP_LIFECYCLE_CONFIG_ENV } from '../utils/constants.ts';
 import { findLegacyVitestAliasConfig } from '../utils/legacy-vitest-alias.ts';
 import { defaultInteractive, promptGitHooks } from '../utils/prompts.ts';
 import { errorMsg, log } from '../utils/terminal.ts';
@@ -15,13 +16,17 @@ import {
 } from './hooks.ts';
 
 async function main() {
+  const lifecycleEvent = process.env.npm_lifecycle_event;
+  const isLifecycleScript = lifecycleEvent === 'prepare' || lifecycleEvent === 'postinstall';
+  if (isLifecycleScript && process.env[SKIP_LIFECYCLE_CONFIG_ENV] === '1') {
+    return;
+  }
+
   const args = unwrapCliParseOutcome(parseConfigArgs(process.argv.slice(3)));
   const dir = args.hooksDir;
   const skipHooks = args.hooks === false;
   const skipAgent = args.agent === false;
   const interactive = defaultInteractive();
-  const lifecycleEvent = process.env.npm_lifecycle_event;
-  const isLifecycleScript = lifecycleEvent === 'prepare' || lifecycleEvent === 'postinstall';
   const root = process.cwd();
 
   const staleVitestAliasConfig = findLegacyVitestAliasConfig(root);
@@ -41,11 +46,17 @@ async function main() {
   } else if (!skipHooks) {
     const location = resolveHooksLocation(dir);
     if ('isError' in location) {
-      if (location.message) {
-        log(location.message);
-      }
-      if (location.isError) {
-        process.exit(1);
+      if (location.reason === 'git-not-found') {
+        // A container image without git (alpine, node:*-slim) runs `prepare: vp config`
+        // on each install. Nothing there can run a Git hook, so skip the hooks step.
+        log(`skip install (${location.message})`);
+      } else {
+        if (location.message) {
+          log(location.message);
+        }
+        if (location.isError) {
+          process.exit(1);
+        }
       }
     } else {
       const isFirstHooksRun = !existsSync(join(location.baseDir, location.dir, '_', 'pre-commit'));

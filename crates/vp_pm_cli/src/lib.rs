@@ -15,6 +15,7 @@ mod error;
 mod lifecycle_env;
 mod local_cli;
 mod package_manager;
+mod pnpm_switch;
 mod request;
 pub(crate) mod resolution;
 mod shim;
@@ -37,16 +38,18 @@ pub use local_cli::{is_available_for_local_cli, managed_for_local_cli, provide_f
 pub use package_manager::{
     EnvironmentPackageManagerResolution, PackageManager, PackageManagerBuilder,
     PackageManagerResolution, PackageManagerSource, PackageManagerType, VERIFIED_NAMESPACE,
-    bootstrap_pnpm, download_package_manager, download_package_manager_for_cwd,
-    ensure_package_manager_bin, fetch_package_manager_versions,
+    bootstrap_pnpm, cached_dist_tag_version, download_package_manager,
+    download_package_manager_for_cwd, ensure_package_manager_bin, fetch_package_manager_versions,
     fetch_package_manager_versions_for_cwd, get_package_manager_type_and_version,
     install_cache_key, installed_package_manager_dir, is_package_manager_dist_tag,
     npm_version_from_package_json, package_manager_bin_path, package_manager_install_dir,
     resolve_environment_package_manager, resolve_environment_package_manager_spec,
     resolve_package_manager_from_package_json, resolve_package_manager_install_dir,
     resolve_package_manager_version, resolve_package_manager_version_for_cwd,
+    system_version_for_project,
 };
-pub use request::HttpClient;
+pub use pnpm_switch::{PnpmCommandLine, with_pnpm_command_line};
+pub use request::{HttpClient, is_not_found};
 pub use resolution::{
     AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, ConfigCommand, DedupeArgs, DeprecateArgs,
     DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand, LinkArgs, ListArgs, LoginArgs,

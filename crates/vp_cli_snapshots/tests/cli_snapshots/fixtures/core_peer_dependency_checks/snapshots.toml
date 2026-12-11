@@ -15,7 +15,12 @@ vp = "global"
 local-registry = true
 comment = "The same strict pnpm peer checks in the layout that vp migrate writes, with the vite@* alias override and no peer rule."
 steps = [
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "strictPeerDependencies: true\nminimumReleaseAge: 0\noverrides:\n  vite@*: npm:@voidzero-dev/vite-plus-core@latest\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+strictPeerDependencies: true
+minimumReleaseAge: 0
+overrides:
+  vite@*: npm:@voidzero-dev/vite-plus-core@latest
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], timeout = 120000, snapshot = false },
   { argv = ["node", "check-peers.mjs"], timeout = 120000 },
 ]

@@ -197,13 +197,17 @@ jobs:
 
       # Unset the empty RUSTFLAGS from `cargo xwin env` so Cargo merges
       # xwin's target flags with the Windows flags in .cargo/config.toml.
+      # The vendored `rolldown` package's tests use the `RewriteSameSizeWithOldMtime`
+      # variant only under `cfg(unix)`, so `-D warnings` rejects them on Windows.
+      # Excluding the package skips its tests; its library still gets checked as
+      # a dependency. Remove the exclusion after Rolldown fixes the warning.
       - name: Check Windows target
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
           cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
-          cargo check --all-targets --all-features --target x86_64-pc-windows-msvc
+          cargo check --workspace --exclude rolldown --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
       # vp_cli_snapshots is excluded there too: its snapshot suite needs a
@@ -259,7 +263,7 @@ jobs:
         with:
           name: windows-test-archive
 
-      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
 
@@ -373,18 +377,33 @@ jobs:
           just lint
           # RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items
 
-      - uses: crate-ci/typos@7f9d0819ca1c008ade73f4b41fa9d258d48f605b # v1.51.1
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
           files: .
 
       - name: Install docs dependencies
         run: pnpm -C docs install --frozen-lockfile
 
-      # Retry once because `pnpm dedupe --check` re-resolves all dependencies and
-      # can non-deterministically flag optional transitive peers (e.g. oxc-resolver
-      # via dts-resolver) as dedup-able depending on async resolution order.
+      # `pnpm dedupe --check` resolves all dependencies again with live registry
+      # metadata, so it can fail when no dependency can be deduplicated:
+      # - The async resolution order can flag optional transitive peers (e.g.
+      #   oxc-resolver via dts-resolver) as dedup-able. One retry covers this.
+      # - A package deprecated after the last lockfile write makes pnpm add a
+      #   `deprecated:` line. pnpm then reports that no dependency resolution
+      #   would change. The step warns and passes, and the daily upgrade-deps
+      #   workflow refreshes the lockfile with `pnpm dedupe`.
       - name: Deduplicate dependencies
-        run: pnpm dedupe --check || pnpm dedupe --check
+        run: |
+          log="$RUNNER_TEMP/dedupe-check.log"
+          check() { pnpm dedupe --check 2>&1 | tee "$log"; }
+          if check || check; then
+            exit 0
+          fi
+          if grep -qF 'no dependency resolution would change' "$log"; then
+            echo "::warning title=Stale lockfile metadata::pnpm-lock.yaml has stale registry metadata and no dependency to deduplicate. Run 'pnpm dedupe' to refresh it."
+            exit 0
+          fi
+          exit 1
 
       - wait: rust-lint
 
@@ -504,6 +523,13 @@ jobs:
       - name: Run unit tests
         run: vp env exec --node ${{ matrix.test-node }} node packages/cli/dist/bin.js test run
         env:
+          RUST_BACKTRACE: '1'
+          RUST_MIN_STACK: 8388608
+
+      - name: Test completion integration
+        run: vp env exec --node ${{ matrix.test-node }} node packages/tools/src/test-completion.ts
+        env:
+          VP_COMPLETION_CONSUMER_BIN: ${{ github.workspace }}/target/${{ matrix.target }}/release/vp${{ runner.os == 'Windows' && '.exe' || '' }}
           RUST_BACKTRACE: '1'
           RUST_MIN_STACK: 8388608
 
@@ -1003,7 +1029,7 @@ jobs:
         run: cargo test -p vp_cli_snapshots --no-run --message-format=json > "$RUNNER_TEMP/snapshot-test-build.json"
 
       - name: Test snapshot runner utilities
-        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit
+        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit --test prewarm_unit
 
       - name: Package CLI test binaries
         run: |
@@ -1209,7 +1235,7 @@ jobs:
         with:
           name: windows-snapshot-test-archive
 
-      - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
 
@@ -1419,6 +1445,16 @@ jobs:
               tsc --version
               vp uninstall -g typescript
 
+              # Without a CA store, the bundled Mozilla roots keep HTTPS working
+              # on musl. Drop the cached Node.js index so that the command
+              # connects, and check the trace line of the fallback.
+              data_dir=\$(VP_DUMP_DIRS=1 vp | awk '\$1 == \"data\" { print \$2 }')
+              rm -f \"\$data_dir/js_runtime/node/index_cache.json\"
+              mv /etc/ssl /etc/ssl.hidden
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 || { cat /tmp/fallback.log; exit 1; }
+              grep -F 'bundled Mozilla root certificates' /tmp/fallback.log || { cat /tmp/fallback.log; exit 1; }
+              mv /etc/ssl.hidden /etc/ssl
+
               git config --global --add safe.directory /workspace
               RUST_BACKTRACE=1 pnpm test:unit
             "
@@ -1429,6 +1465,8 @@ jobs:
   # is built inside a bookworm container so the binary's glibc floor matches
   # the runtime image, then runs in node:24-bookworm-slim (the image from the
   # report) where HTTPS must work through the bundled Mozilla roots fallback.
+  # The same image checks that SSL_CERT_FILE, which replaces the system store
+  # on Linux, is never widened with the bundled roots.
   certless-image-test:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -1467,11 +1505,19 @@ jobs:
       - name: Restore Cargo cache ownership
         run: sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo/registry" "$HOME/.cargo/git" target
 
+      # A CA that signed no server certificate, for the restricted trust store check.
+      - name: Create a private CA
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout /dev/null -subj "/CN=vp test private CA" -days 1 \
+            -out "$RUNNER_TEMP/private-ca.pem"
+
       - name: Run vp in node:24-bookworm-slim without a CA store
         run: |
           docker run --rm \
             -e VP_NODE_DIST_MIRROR \
             -v "${{ github.workspace }}/target/debug/vp:/usr/local/bin/vp:ro" \
+            -v "$RUNNER_TEMP/private-ca.pem:/private-ca.pem:ro" \
             node:24-bookworm-slim bash -c '
               set -ex
               # The image must actually lack the CA bundle, or this job stops
@@ -1479,9 +1525,38 @@ jobs:
               test ! -e /etc/ssl/certs/ca-certificates.crt
               # Exercise commands on the mounted build without installing a published package.
               touch /usr/local/bin/.vp-setup-complete
-              vp --version
+
+              # Run the failing checks first. Once the Node.js index is cached
+              # (`vp --version` also caches it), vp answers from the cache when
+              # a request fails.
+
+              # SSL_CERT_FILE replaces the system store on Linux. A file that
+              # supplies no certificates fails the client build and is named in
+              # the error; vp does not fall back to the bundled roots.
+              if SSL_CERT_FILE=/missing.pem vp env list-remote --lts > /tmp/missing.log 2>&1; then
+                cat /tmp/missing.log
+                exit 1
+              fi
+              grep -F "SSL_CERT_FILE=\"/missing.pem\" replaces the system CA store" /tmp/missing.log \
+                || { cat /tmp/missing.log; exit 1; }
+
+              # A populated trust store stays authoritative: with only the
+              # private CA, the certificate of the mirror is rejected.
+              if SSL_CERT_FILE=/private-ca.pem vp env list-remote --lts > /tmp/restricted.log 2>&1; then
+                cat /tmp/restricted.log
+                exit 1
+              fi
+              grep -Fi "certificate" /tmp/restricted.log || { cat /tmp/restricted.log; exit 1; }
+
               # HTTPS to the Node.js mirror through the shared client; exits nonzero
-              # without the bundled-roots fallback.
+              # without the bundled-roots fallback. The trace line shows that the
+              # bundled roots, not a CA file in the image, verified the server.
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 \
+                || { cat /tmp/fallback.log; exit 1; }
+              grep -F "bundled Mozilla root certificates" /tmp/fallback.log \
+                || { cat /tmp/fallback.log; exit 1; }
+              vp --version
+              # The index is cached now; this run checks its content.
               vp env list-remote --lts --json > /tmp/vp-versions.json
               node -e "const versions = require(\"/tmp/vp-versions.json\"); if (!versions.node?.length) process.exit(1)"
             '

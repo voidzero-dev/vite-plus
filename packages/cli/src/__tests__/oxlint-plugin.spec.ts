@@ -51,6 +51,16 @@ const vitestPeerPackageSource = path.join(
   import.meta.dirname,
   'fixtures/vitest-peer-package/src/index.ts',
 );
+// Migration keeps a browser package declared at runtime, including as optional,
+// so only that package's imports stay upstream.
+const vitestBrowserOptionalPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-optional-package/src/index.ts',
+);
+const vitestBrowserPreviewPeerPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-preview-peer-package/src/index.ts',
+);
 // `vite` and `vitest` only as devDependencies: the imports are still reported.
 const viteDevPackageConfig = path.join(
   import.meta.dirname,
@@ -332,6 +342,11 @@ new RuleTester({
       `export { 'defineRule' as rule } from 'oxlint'`,
       `import { RuleTester } from 'oxlint/plugins-dev'`,
     ].map((code) => ({ code, filename: oxlintOptionalPluginPackageFilename })),
+    // Migration keeps optional `oxlint`, so its plugin API imports stay upstream too.
+    {
+      code: `import { defineRule } from 'oxlint'`,
+      filename: oxlintOptionalToolPackageFilename,
+    },
     // `declare module` keeps the upstream module identity, so augmentations
     // still merge with the upstream declarations.
     {
@@ -435,6 +450,14 @@ new RuleTester({
       code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vitest/config';\nimport { page } from '@vitest/browser/context';`,
       filename: vitestPeerPackageSource,
     },
+    {
+      code: `export * from '@vitest/browser';\nimport { page } from '@vitest/browser/context';\nimport { userEvent } from '@vitest/browser/locators';`,
+      filename: vitestBrowserOptionalPackageSource,
+    },
+    {
+      code: `export * from '@vitest/browser-preview';`,
+      filename: vitestBrowserPreviewPeerPackageSource,
+    },
     // `vite-plus` exports no `rolldown` subpaths, so these stay on `vite` even
     // in config entry files (same as the migrate rewriter).
     {
@@ -445,15 +468,12 @@ new RuleTester({
       code: `import { viteJsonPlugin } from 'vite/rolldown/plugins'`,
       filename: 'vite.config.ts',
     },
+    {
+      code: `import vitePackage from 'vite/package.json' with { type: 'json' }`,
+      filename: 'vite.config.mjs',
+    },
   ],
   invalid: [
-    {
-      // Optional oxlint retains the existing tool-migration policy.
-      code: `import { defineRule } from 'oxlint'`,
-      filename: oxlintOptionalToolPackageFilename,
-      errors: 1,
-      output: `import { defineRule } from 'vite-plus/lint/plugins'`,
-    },
     {
       code: `import { definePlugin, defineRule } from '@oxlint/plugins'`,
       errors: 1,
@@ -569,6 +589,32 @@ new RuleTester({
       errors: 1,
       filename: vitePeerPackageConfig,
       output: `import { expect } from 'vite-plus/test'`,
+    },
+    {
+      // Keeping one browser package doesn't keep `vitest` or the other browser package.
+      code: `export * from '@vitest/browser-preview';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from 'vite-plus/test/browser-preview';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      code: `export * from '@vitest/browser';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `export * from 'vite-plus/test/browser';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      // Removed and types-only entries of a kept browser package still migrate.
+      code: `export * from '@vitest/browser/providers/webdriverio';`,
+      errors: 1,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from '@vitest/browser-webdriverio';`,
+    },
+    {
+      code: `import { page } from '@vitest/browser-preview/context';\nexport * from '@vitest/browser-preview/provider';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `import { page } from 'vite-plus/test/browser/context';\nexport * from 'vite-plus/test/browser/providers/preview';`,
     },
     {
       code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vite';`,

@@ -11,6 +11,20 @@
 //! excluded — they're well-known and benefit less from constant definitions.
 //! The `XDG_*_HOME` base-directory variables are the exception: they
 //! participate in `VpDirs` path resolution, so they get constants too.
+//!
+//! # Adding a new variable
+//!
+//! `vp run` hides `VP_*` variables from cached tasks unless they are listed in
+//! `vp_untracked_env_vars()` in `packages/cli/binding/src/cli/mod.rs`. When
+//! you add a variable here, decide whether it belongs in that list:
+//!
+//! - **Add it** if a `vp`/`vpx` process spawned inside a task needs the same
+//!   value to behave consistently, such as runtime or layout configuration
+//!   (`VP_HOME`, `VP_NODE_VERSION`). Listed variables are passed through
+//!   without affecting the cache key.
+//! - **Leave it out** if it carries secrets, controls the task runner itself
+//!   (`VP_REMOTE_CACHE*`, `VP_RUN*`), or is a one-shot handoff marker meant only
+//!   for the next process (`VP_RAW_SUBCOMMAND`, `VP_DUMP_DIRS`).
 
 // ── Config: read once at startup via EnvConfig ──────────────────────────
 
@@ -216,6 +230,11 @@ pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.
 pub const VP_CLI_BIN: &str = "VP_CLI_BIN";
 
+/// Path to the external `vp` binary that ran the installation it set up, as
+/// `VP_CLI_BIN` names. A `vp run` task that finds this binary on `PATH` runs
+/// the global CLI.
+pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
+
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 
@@ -237,16 +256,22 @@ pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 /// (10 minutes). Duration formats like `10m` may be supported later.
 pub const VP_DOWNLOAD_TIMEOUT: &str = "VP_DOWNLOAD_TIMEOUT";
 
-/// Path to a PEM bundle of extra CA certificates to trust for HTTPS.
+/// Path to a PEM bundle of CA certificates to trust for HTTPS.
 ///
 /// Industry-standard env var also set by tools like Socket Firewall Free.
 ///
-/// Note on semantics: vp treats this as **additive** to the system trust
-/// store (matches Node.js's `NODE_EXTRA_CA_CERTS`), not as a replacement.
-/// This differs from OpenSSL/curl/git, which use `SSL_CERT_FILE` as the
-/// *sole* trusted bundle. Users who want strict isolation should also
-/// restrict outbound traffic at the network layer.
+/// The semantics depend on the platform. On macOS and Windows, vp adds the
+/// bundle to the system trust store. On Linux and other non-Apple Unix
+/// targets, the bundle replaces the system store, as in OpenSSL and curl: the
+/// TLS verifier reads only `SSL_CERT_FILE` and [`SSL_CERT_DIR`] when either
+/// is set. See `crate::http` for details.
 pub const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
+
+/// Directories of CA certificates to trust for HTTPS, separated by `:`.
+///
+/// OpenSSL convention. Only Linux and other non-Apple Unix targets read it:
+/// there, together with [`SSL_CERT_FILE`], it replaces the system trust store.
+pub const SSL_CERT_DIR: &str = "SSL_CERT_DIR";
 
 /// Path to a PEM bundle of extra CA certificates to trust for HTTPS.
 ///
@@ -257,8 +282,9 @@ pub const NODE_EXTRA_CA_CERTS: &str = "NODE_EXTRA_CA_CERTS";
 
 /// Disable HTTPS certificate verification in vp's shared HTTP client.
 ///
-/// Diagnostic escape hatch only. Setting this to any value triggers a loud
-/// startup warning. Do not use in production.
+/// Diagnostic escape hatch only. A truthy value (`1`, `true`, `yes`, `on`,
+/// case-insensitive) disables verification and triggers a loud startup
+/// warning. Do not use in production.
 pub const VP_INSECURE_TLS: &str = "VP_INSECURE_TLS";
 
 // ── Testing / Development ───────────────────────────────────────────────

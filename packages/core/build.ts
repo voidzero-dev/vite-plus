@@ -16,10 +16,12 @@ import type { BuildOptions, RolldownOptions } from 'rolldown';
 import { build } from 'rolldown';
 import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
+import { findMinimumForRange, isRangeSubset } from 'verkit';
 
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
+import type { PackageManifest } from '../tools/src/package-manifest.ts';
 import { readPackageManifest } from '../tools/src/package-manifest.ts';
 import { assertViteConfigPatched } from '../tools/src/patch-vite-config.ts';
 import { buildCjsDeps } from './build-support/build-cjs-deps.js';
@@ -66,6 +68,9 @@ try {
     { cause: error },
   );
 }
+// The copy and build steps below only add files. Remove the previous output so
+// chunks from an earlier Rolldown or Vite checkout do not ship in the package.
+await rm(join(projectDir, 'dist'), { recursive: true, force: true });
 await bundleRolldownPluginutils();
 await bundleRolldown();
 await buildVite();
@@ -161,13 +166,12 @@ async function buildVite() {
                 // (mod.url) instead of the raw URL parameter for relative path
                 // resolution. The raw `url` can be a file:// URL (e.g. from
                 // VitePress's `import(pathToFileURL(entryPath).href)`) which
-                // pathe.resolve cannot handle as an absolute path, producing
-                // malformed paths like "<cwd>/file:<path>".
+                // pathe.join normalizes into a malformed "file:/..." path.
                 // mod.url is always a server-normalized URL (e.g. /@fs/...)
-                // that posixResolve handles correctly.
+                // that posixJoin handles correctly.
                 magicString.replace(
-                  `if (dep[0] === '.') {\n        dep = posixResolve(posixDirname(url), dep)\n      }`,
-                  `if (dep[0] === '.') {\n        dep = posixResolve(posixDirname(mod.url), dep)\n      }`,
+                  'posixJoin(posixDirname(url), dep)',
+                  'posixJoin(posixDirname(mod.url), dep)',
                 );
                 return {
                   code: magicString,
@@ -247,14 +251,6 @@ async function buildVite() {
           );
         }),
       ];
-    }
-
-    if (config.experimental) {
-      config.experimental.nativeMagicString = true;
-    } else {
-      config.experimental = {
-        nativeMagicString: true,
-      };
     }
 
     if (!hasSingleOutput(config)) {
@@ -373,8 +369,10 @@ async function bundleRolldown() {
   if (!rolldownVersion) {
     throw new Error('Missing Rolldown package version');
   }
+  // Rolldown 1.3.4 calls a lazy `(__require())` helper; earlier releases call
+  // `__require.resolve` directly.
   const webContainerVersionLookup =
-    'JSON.parse(fs.readFileSync(__require.resolve("rolldown/package.json"), "utf-8")).version';
+    /JSON\.parse\(fs\.readFileSync\((?:__require|\(\/\* @__PURE__ \*\/ __require\(\)\))\.resolve\("rolldown\/package\.json"\), "utf-8"\)\)\.version/g;
   let webContainerVersionRewrites = 0;
   const rolldownFiles = new Set<string>();
 
@@ -485,16 +483,18 @@ async function bundleTsdown() {
   // in and they cannot be bundled. Both are core `dependencies`, so they resolve
   // at runtime and CSS bundling works without users installing anything.
   //
-  // `yuku-parser` (used by `rolldown-plugin-dts`) loads native bindings through
-  // `yuku-core`. Keep it external and declare it as a core dependency so the
-  // native loader resolves its platform package at runtime. Pin its version
-  // to the one resolved by the bundled plugin. `yuku-ast` and
-  // `yuku-codegen` are pure JavaScript in Yuku 0.19 and are bundled into core.
+  // The declaration plugin imports `yuku` and `yuku/utils`. Keep them external
+  // so Yuku can resolve its native binding for the user's platform.
+  //
+  // The declaration plugin resolves `tsrs` at runtime and loads its native
+  // binding. Keep it external. It is a core `dependency`, not a peer, so the
+  // peer list above does not cover it.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
-    'yuku-parser',
+    'tsrs',
+    'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
 
@@ -502,10 +502,13 @@ async function bundleTsdown() {
 
   // Re-build tsdown cli plus the bundled `@tsdown/exe` and `@tsdown/css`
   // extensions as stable named entries (`tsdown-exe.js`, `tsdown-css.js`).
+  // `internal` is `tsdown/internal`, exported as `vite/pack/internal` for
+  // `vp pack`, which expands `pack.workspace` with its `resolveWorkspace`.
   await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
       index: join(tsdownSourceDir, 'dist/index.mjs'),
+      internal: join(tsdownSourceDir, 'dist/internal.mjs'),
       'tsdown-exe': require.resolve('@tsdown/exe'),
       'tsdown-css': require.resolve('@tsdown/css'),
     },
@@ -541,6 +544,7 @@ async function bundleTsdown() {
   await build({
     input: {
       'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
+      'internal-types': join(tsdownSourceDir, 'dist/internal.d.mts'),
     },
     output: {
       format: 'esm',
@@ -551,7 +555,7 @@ async function bundleTsdown() {
       RewriteImportsPlugin,
       dts({
         generator: 'oxc',
-        dtsInput: true,
+        dtsOnly: true,
       }),
     ],
   });
@@ -568,65 +572,29 @@ async function bundleTsdown() {
 
 async function brandTsdown() {
   const tsdownDistDir = join(projectDir, 'dist/tsdown');
-  const buildFiles = await glob(toPosixPath(join(tsdownDistDir, 'build-*.js')), { absolute: true });
-  // The logger code lives in a shared chunk whose name depends on rolldown's
-  // chunking (e.g. `main-*.js` or `debug-*.js`), so scan every chunk for it.
-  const loggerCandidateFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), {
-    absolute: true,
-  });
-  if (buildFiles.length === 0) {
-    throw new Error('brandTsdown: no build chunk found in dist/tsdown/');
+  // Rolldown's chunking decides which shared chunk holds the patched code: the
+  // missing-entry message (`build-*.js` or `options-*.js`) and the logger
+  // (`main-*.js` or `debug-*.js`). Scan every chunk.
+  const chunkFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
+  if (chunkFiles.length === 0) {
+    throw new Error('brandTsdown: no chunk found in dist/tsdown/');
   }
 
   const search = '"tsdown <your-file>"';
   const replacement = '"vp pack <your-file>"';
-  const buildErrorPatches = [
-    {
-      search:
-        'else throw new Error(`${nameLabel} No input files, try "vp pack <your-file>" or create src/index.ts`);',
-      replacement:
-        'else throw new Error(`${nameLabel ? `${nameLabel} ` : ""}No input files, try "vp pack <your-file>" or create src/index.ts`);',
-    },
-    {
-      search:
-        'if (entries.length === 0) throw new Error(`${nameLabel} Cannot find entry: ${JSON.stringify(entry)}`);',
-      replacement:
-        'if (entries.length === 0) throw new Error(`${nameLabel ? `${nameLabel} ` : ""}Cannot find entry: ${JSON.stringify(entry)}`);',
-    },
-  ];
   let patched = false;
-  let buildErrorsPatched = false;
 
-  for (const buildFile of buildFiles) {
-    let content = await readFile(buildFile, 'utf8');
-    let changed = false;
-    if (!content.includes(search)) {
-      // Keep going to apply other safety patches below.
-    } else {
-      content = content.replace(search, replacement);
-      console.log(`Branded tsdown → vp pack in ${buildFile}`);
+  for (const chunkFile of chunkFiles) {
+    const content = await readFile(chunkFile, 'utf8');
+    if (content.includes(search)) {
+      await writeFile(chunkFile, content.replace(search, replacement), 'utf8');
+      console.log(`Branded tsdown → vp pack in ${chunkFile}`);
       patched = true;
-      changed = true;
-    }
-
-    for (const { search, replacement } of buildErrorPatches) {
-      if (content.includes(search)) {
-        content = content.replaceAll(search, replacement);
-        buildErrorsPatched = true;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await writeFile(buildFile, content, 'utf8');
     }
   }
 
   if (!patched) {
     throw new Error(`brandTsdown: pattern ${search} not found in any build chunk`);
-  }
-  if (!buildErrorsPatched) {
-    throw new Error('brandTsdown: build error message patterns not found in any build chunk');
   }
 
   // The styleText proxy is local to the logger chunk, but Rolldown may rename
@@ -646,7 +614,7 @@ async function brandTsdown() {
   ];
   let loggerPatched = false;
 
-  for (const candidateFile of loggerCandidateFiles) {
+  for (const candidateFile of chunkFiles) {
     let content = await readFile(candidateFile, 'utf8');
     let changed = false;
     for (const { search, replacement } of loggerPatches) {
@@ -749,6 +717,14 @@ async function wireBundledTsdownExtensions() {
   }
 }
 
+function requireTypeScriptPeerRange(pkg: PackageManifest, name: string): string {
+  const range = pkg.peerDependencies?.typescript;
+  if (!range?.trim()) {
+    throw new Error(`Missing peerDependencies.typescript in ${name}/package.json`);
+  }
+  return range;
+}
+
 async function mergePackageJson() {
   const tsdownPkgPath = join(tsdownSourceDir, 'package.json');
   const rolldownPkgPath = join(rolldownSourceDir, 'package.json');
@@ -766,16 +742,26 @@ async function mergePackageJson() {
       'rolldown-plugin-dts/package.json',
     ),
   );
+  // tsdown declares stable TypeScript peers. Its declaration plugin also accepts
+  // prereleases that provide the native declaration emit API.
+  const typescriptRange = requireTypeScriptPeerRange(tsdownPkg, 'tsdown');
+  const compilerPrereleases = requireTypeScriptPeerRange(dtsPkg, 'rolldown-plugin-dts')
+    .split(/\s*\|\|\s*/)
+    .filter(
+      (range) =>
+        findMinimumForRange(range)?.prerelease?.length && !isRangeSubset(range, typescriptRange),
+    );
 
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
-  // dts plugin still resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `@typescript/native-preview` from core at runtime,
-  // and its declarations import their types, so isolated installs need them
-  // declared here.
+  // dts plugin still resolves `vue-tsc`, `@volar/typescript` and
+  // `@vue/language-core` from core at runtime, and its declarations import their
+  // types, so isolated installs need them declared here. `tsrs` is a core
+  // `dependency` instead (see the deletion below).
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
     ...vitePkg.peerDependencies,
+    typescript: [typescriptRange, ...compilerPrereleases].join(' || '),
   };
 
   // Merge peerDependenciesMeta from rolldown-plugin-dts, tsdown and vite
@@ -788,6 +774,14 @@ async function mergePackageJson() {
   // `rolldown` is bundled into core (see bundleRolldown).
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
+
+  // `tsrs` is a core `dependency` at the catalog version that `vite-plus` also
+  // ships. pnpm resolves core's peers from the package that depends on core. As
+  // an optional peer, `tsrs` resolved for the core under `vite-plus` but not for
+  // a direct `vite` alias to core, so one workspace got two core variants and
+  // two Vitest instances (#3742).
+  delete destPkg.peerDependencies.tsrs;
+  delete destPkg.peerDependenciesMeta.tsrs;
 
   // `@tsdown/exe` and `@tsdown/css` are bundled into core (see bundleTsdown), so
   // they must not be advertised as peers anymore. `lightningcss` (which the

@@ -18,7 +18,12 @@ import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
 import { hasOnlyInjectedDefaults, rewriteToolLintStagedConfigFiles } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import { rewritePackageScriptFields, warnMigration } from './shared.ts';
+import type { DependencyBag } from './shared.ts';
+import {
+  removeReplacedDevDependency,
+  rewritePackageScriptFields,
+  warnMigration,
+} from './shared.ts';
 
 export function detectPrettierProject(projectPath: string, packages?: Array<WorkspacePackage>) {
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -55,6 +60,58 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
 }
 
 /**
+ * Oxfmt lists conversion notes under "Please review:" on stderr after a successful migration.
+ * The `printWidth` note reports a default that Oxfmt kept, so it can be omitted.
+ */
+function extractReviewNotes(output: Buffer): string | undefined {
+  const lines = output.toString().replaceAll('\r\n', '\n').split('\n');
+  const start = lines.findIndex((line) => line.trim() === 'Please review:');
+  if (start === -1) {
+    return undefined;
+  }
+  const listIndent = lines[start + 1]?.search(/\S/) ?? 0;
+  const notes: Array<string> = [];
+  let isStaticEvaluationNote = false;
+  let hasUnmigratedSettings = false;
+  for (const line of lines.slice(start + 1)) {
+    // The list ends at the first line not indented under it. A JS Prettier
+    // config that Oxfmt evaluated can print its own output after the list.
+    const indent = line.search(/\S/);
+    if (indent <= 0) {
+      break;
+    }
+    const note = line.trimEnd();
+    const noteText = note.slice(indent);
+    if (indent <= listIndent) {
+      isStaticEvaluationNote = /^- `[^`]+` was evaluated and migrated as static values,/.test(
+        noteText,
+      );
+      if (
+        /^- "printWidth" is not set in Prettier config, defaulting to \d+ \(Oxfmt default: \d+\)$/.test(
+          noteText,
+        )
+      ) {
+        continue;
+      }
+    }
+    hasUnmigratedSettings ||= !isStaticEvaluationNote;
+
+    const summaryLine =
+      isStaticEvaluationNote && noteText === 'port it to `oxfmt.config.ts` manually if needed'
+        ? note.replace('`oxfmt.config.ts`', 'the `fmt` block in `vite.config.*`')
+        : note;
+    notes.push(`  ${summaryLine}`);
+  }
+  if (notes.length === 0) {
+    return undefined;
+  }
+  const heading = hasUnmigratedSettings
+    ? 'Oxfmt did not migrate some Prettier settings:'
+    : 'Review the migrated Prettier configuration:';
+  return [heading, ...notes].join('\n');
+}
+
+/**
  * Run `vp fmt --migrate=prettier` step with graceful error handling.
  * Unsupported config formats are skipped; other errors still fail migration.
  */
@@ -63,7 +120,7 @@ async function runPrettierMigrateStep(
   spinner: ReturnType<typeof getSpinner>,
   failMessage: string,
   manualHint: string,
-): Promise<'migrated' | 'skipped' | 'failed'> {
+): Promise<{ status: 'migrated' | 'skipped' | 'failed'; reviewNotes?: string }> {
   try {
     const result = await runCommandSilently({
       ...getVpCommand(['fmt', '--migrate=prettier']),
@@ -85,16 +142,16 @@ async function runPrettierMigrateStep(
         promptLog.info(
           'Keeping Prettier. Convert its config to JSON or JS and run `vp migrate --full` to migrate it later.',
         );
-        return 'skipped';
+        return { status: 'skipped' };
       }
       promptLog.info(manualHint);
-      return 'failed';
+      return { status: 'failed' };
     }
-    return 'migrated';
+    return { status: 'migrated', reviewNotes: extractReviewNotes(result.stderr) };
   } catch {
     spinner.stop(failMessage);
     promptLog.info(manualHint);
-    return 'failed';
+    return { status: 'failed' };
   }
 }
 
@@ -155,13 +212,16 @@ export async function migratePrettierToOxfmt(
         'Prettier migration failed',
         'You can run `vp fmt --migrate=prettier` manually later',
       );
-      if (result !== 'migrated') {
+      if (result.status !== 'migrated') {
         if (viteConfigPath && originalViteConfig !== undefined) {
           fs.writeFileSync(viteConfigPath, originalViteConfig);
         }
-        return result;
+        return result.status;
       }
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
+      if (result.reviewNotes) {
+        warnMigration(result.reviewNotes, options?.report);
+      }
     } finally {
       if (tempPrettierConfig) {
         try {
@@ -255,28 +315,19 @@ function rewritePrettierPackageJson(packageJsonPath: string): void {
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
-  editJsonFile<{
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-    scripts?: Record<string, string>;
-    'lint-staged'?: Record<string, string | Array<string>>;
-  }>(packageJsonPath, (pkg) => {
-    let changed = false;
-    // Remove prettier and prettier-plugin-* dependencies
-    if (pkg.devDependencies) {
-      for (const dep of Object.keys(pkg.devDependencies)) {
-        if (dep === 'prettier' || dep.startsWith('prettier-plugin-')) {
-          delete pkg.devDependencies[dep];
-          changed = true;
-        }
-      }
+  editJsonFile<
+    DependencyBag & {
+      scripts?: Record<string, string>;
+      'lint-staged'?: Record<string, string | Array<string>>;
     }
-    if (pkg.dependencies) {
-      for (const dep of Object.keys(pkg.dependencies)) {
-        if (dep === 'prettier' || dep.startsWith('prettier-plugin-')) {
-          delete pkg.dependencies[dep];
-          changed = true;
-        }
+  >(packageJsonPath, (pkg) => {
+    let changed = false;
+    for (const dep of Object.keys(pkg.devDependencies ?? {})) {
+      if (
+        (dep === 'prettier' || dep.startsWith('prettier-plugin-')) &&
+        removeReplacedDevDependency(pkg, dep)
+      ) {
+        changed = true;
       }
     }
     const scriptsChanged = rewritePackageScriptFields(pkg, rewritePrettier);

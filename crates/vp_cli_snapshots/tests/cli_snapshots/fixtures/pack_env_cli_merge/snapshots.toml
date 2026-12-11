@@ -1,0 +1,13 @@
+[[case]]
+name = "pack_env_cli_merge"
+vp = "local"
+comment = """
+The --env flags add variables to pack.env.
+When a key appears in both places, the flag supplies its value.
+"""
+steps = [
+  ["vp", "pack", "--logLevel", "silent"],
+  ["vpt", "print-file", "dist/index.mjs"],
+  ["vp", "pack", "--logLevel", "silent", "--env.FROM_CLI=cli-value", "--env.SHARED=cli-shared"],
+  ["vpt", "print-file", "dist/index.mjs"],
+]

@@ -6,6 +6,8 @@ See [Check usage](/guide/check#usage) for the execution order and how to skip fo
 
 This is useful when a project wants to keep most of the toolchain but skip one step by default. For example, a team that lints but does not format can disable `check.fmt` so a plain `vp check` (the command agents and contributors run most) only lints, without anyone needing to remember `--no-fmt`.
 
+Declare `check`, `lint`, and `fmt` in the exported config or return them from a config function. When `vp check` decides which steps to run and which config file to pass to each tool, it ignores changes from Vite plugin hooks.
+
 ## Example
 
 ```ts [vite.config.ts]

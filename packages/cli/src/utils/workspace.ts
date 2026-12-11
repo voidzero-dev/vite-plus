@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { minimatch } from 'minimatch';
 import { globSync } from 'tinyglobby';
+import { isPrerelease } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
@@ -10,6 +12,7 @@ import type { DependencyType } from '../types/index.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
+import { versionAtLeast } from './catalog.ts';
 import { editJsonFile, readJsonFile } from './json.ts';
 import { getScopeFromPackageName } from './package.ts';
 import { editYamlFile, readYamlFile } from './yaml.ts';
@@ -163,20 +166,96 @@ export function discoverWorkspacePackages(
   return packages;
 }
 
+/**
+ * Whether Yarn may hand commands to another release through `yarnPath`.
+ * Mirrors `may_delegate` in crates/vp_pm_cli/src/yarn_path.rs without running Yarn.
+ */
+function yarnMayDelegate(rootDir: string): boolean {
+  const rcNames = ['.yarnrc.yml', '.yarnrc'];
+  for (const [name, value] of Object.entries(process.env)) {
+    // Berry matches `YARN_*` names without regard to case.
+    const upperName = name.toUpperCase();
+    if (upperName === 'YARN_YARN_PATH') {
+      return true;
+    }
+    if (upperName === 'YARN_RC_FILENAME' && value) {
+      rcNames.push(value);
+    }
+  }
+  const dirs: Array<string> = [];
+  for (let dir = path.resolve(rootDir); ; dir = path.dirname(dir)) {
+    dirs.push(dir);
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  dirs.push(os.homedir());
+  return dirs.some((dir) =>
+    rcNames.some((name) => {
+      try {
+        const content = fs.readFileSync(path.join(dir, name), 'utf8');
+        // Classic spells the setting `yarn-path`, Berry spells it `yarnPath`.
+        return content.includes('yarnPath') || content.includes('yarn-path');
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+
+/**
+ * Whether the workspace runs Yarn Classic, which rejects the `workspace:` protocol
+ * and links a workspace package only when its version satisfies the dependency range.
+ */
+export function isYarnClassicWorkspace(
+  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
+): boolean {
+  return (
+    workspaceInfo.packageManager === PackageManager.yarn &&
+    !versionAtLeast(workspaceInfo.packageManagerVersion, '2.0.0', []) &&
+    // A delegated release may be Yarn Berry, which needs `workspace:` when transparent workspaces are off.
+    !yarnMayDelegate(workspaceInfo.rootDir)
+  );
+}
+
+/**
+ * The version spec that links a workspace package. npm and Yarn Classic reject
+ * the `workspace:` protocol, but they link a same-named workspace package for `*`.
+ */
+export function workspaceDependencySpec(
+  workspaceInfo: Pick<WorkspaceInfo, 'rootDir' | 'packageManager' | 'packageManagerVersion'>,
+  packageVersion: string | undefined,
+): string {
+  if (workspaceInfo.packageManager === PackageManager.npm) {
+    return '*';
+  }
+  if (isYarnClassicWorkspace(workspaceInfo)) {
+    // Yarn Classic's `*` excludes prereleases and would resolve a same-named registry package.
+    return packageVersion && isPrerelease(packageVersion) ? packageVersion : '*';
+  }
+  return 'workspace:*';
+}
+
 // Update package.json with workspace dependencies
 export function updatePackageJsonWithDeps(
-  rootDir: string,
+  workspaceInfo: Pick<
+    WorkspaceInfo,
+    'rootDir' | 'packageManager' | 'packageManagerVersion' | 'packages'
+  >,
   projectDir: string,
   dependencies: Array<string>,
   dependencyType: DependencyType,
 ) {
-  const packageJsonPath = path.join(rootDir, projectDir, 'package.json');
+  const packageJsonPath = path.join(workspaceInfo.rootDir, projectDir, 'package.json');
   editJsonFile<{ [key in DependencyType]?: Record<string, string> }>(packageJsonPath, (pkg) => {
     if (!pkg[dependencyType]) {
       pkg[dependencyType] = {};
     }
     for (const dep of dependencies) {
-      pkg[dependencyType][dep] = 'workspace:*';
+      pkg[dependencyType][dep] = workspaceDependencySpec(
+        workspaceInfo,
+        workspaceInfo.packages.find((workspacePackage) => workspacePackage.name === dep)?.version,
+      );
     }
     return pkg;
   });

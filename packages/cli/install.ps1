@@ -92,10 +92,16 @@ function Exit-Installer {
     throw $script:InstallStopSignal
 }
 
+# Replace URL credentials with ***, matching vp's RedactedUrl, so registry tokens stay out of logs.
+function Hide-UrlCredentials {
+    param([string]$Text)
+    return $Text -replace '([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]+@', '$1***@'
+}
+
 function Write-Error-Exit {
     param([string]$Message)
     Write-Host "error: " -ForegroundColor Red -NoNewline
-    Write-Host $Message
+    Write-Host (Hide-UrlCredentials $Message)
     Exit-Installer
 }
 

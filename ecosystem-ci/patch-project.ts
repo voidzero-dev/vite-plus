@@ -1,4 +1,4 @@
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -121,6 +121,21 @@ if (project === 'rollipop') {
 }
 
 if (project === 'vinext') {
+  // Apply the Oxlint 1.96 loop fix before linting so the four switch directives
+  // keep their line numbers. The patch also covers the two React context
+  // declarations and the redundant escape that fail vinext's strict check.
+  // Vite 8.4.1 requires options on transform and load (vitejs/vite#24257).
+  // Drop the hook patch once vinext's tests pass those options.
+  execFileSync(
+    'git',
+    [
+      'apply',
+      join(import.meta.dirname, 'vinext-oxlint.patch'),
+      join(import.meta.dirname, 'vinext-vite-hooks.patch'),
+    ],
+    { cwd: repoRoot, stdio: 'inherit' },
+  );
+
   // vinext sets `minimumReleaseAge` (24h) which blocks fresh upstream upgrades
   // (e.g. oxc 0.129.0 published <24h ago). Disable it for the ecosystem run so
   // upgrade-deps PRs can install transitive deps that were just published.
@@ -360,8 +375,49 @@ if (project === 'bun-vite-template') {
 // Install through the local registry. `vp migrate` already pinned
 // `vite-plus@<version>` in package.json exactly like a real migration, so no
 // manual rewrite of the Vite+ version is needed.
-execSync(`${cli} install --no-frozen-lockfile`, {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: { ...process.env, ...registryEnv, ...releaseAgeEnv },
-});
+const installEnv = { ...process.env, ...registryEnv, ...releaseAgeEnv };
+// Stream both outputs to the CI log and keep a copy of them. pnpm 11 prints
+// ERR_PNPM_IGNORED_BUILDS to stdout, and pnpm 12 prints it to stderr.
+async function install() {
+  const child = spawn(`${cli} install --no-frozen-lockfile`, {
+    cwd: repoRoot,
+    env: installEnv,
+    shell: true,
+    stdio: ['inherit', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    process.stdout.write(chunk);
+    output += chunk;
+  });
+  child.stderr.on('data', (chunk: string) => {
+    process.stderr.write(chunk);
+    output += chunk;
+  });
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  return { status, output };
+}
+
+let installResult = await install();
+// pnpm >= 11 fails every install while a dependency build waits for a
+// decision. `vp migrate` lists those builds and tells the user to approve or
+// deny them, so approve them here. pnpm 10 and other package managers only
+// warn, so their projects keep the builds skipped.
+if (installResult.status !== 0 && installResult.output.includes('ERR_PNPM_IGNORED_BUILDS')) {
+  execSync(`${cli} pm approve-builds --all`, {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: installEnv,
+  });
+  installResult = await install();
+}
+if (installResult.status !== 0) {
+  throw new Error(
+    `${cli} install --no-frozen-lockfile failed with exit code ${installResult.status}`,
+  );
+}

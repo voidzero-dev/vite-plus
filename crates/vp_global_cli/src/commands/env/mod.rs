@@ -28,13 +28,70 @@ use std::{io, process::ExitStatus};
 
 #[cfg(windows)]
 pub(crate) use setup::{cleanup_legacy_windows_shim, get_trampoline_path, remove_or_rename_to_old};
-use vt_path::AbsolutePathBuf;
+pub(crate) use spec::EnvScope;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
     cli::{EnvArgs, EnvSubcommands, exit_status},
     commands::shell::{Shell, detect_shell},
     error::Error,
 };
+
+/// Run `path --version` and return the version without a `v` prefix.
+pub(crate) async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
+    let output =
+        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
+}
+
+/// Probe the executable in the directory where it will run. External version
+/// managers can select a different Node.js for each working directory.
+pub(crate) async fn system_node(cwd: &AbsolutePath) -> Option<(AbsolutePathBuf, String)> {
+    let node = crate::shim::dispatch::find_tool_outside_vite_plus("node")?;
+    let version = node_version(&node, cwd).await?;
+    Some((node, version))
+}
+
+/// Download a managed Node.js version, printing a line only when it is not installed yet.
+async fn ensure_node_installed(version: &str) -> Result<(), vp_js_runtime::Error> {
+    let binary = vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+        .get_binary_path();
+    if !binary.as_path().exists() {
+        vp_shared::output::raw_stderr(&format!("Installing Node.js v{version}..."));
+        vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, version).await?;
+    }
+    Ok(())
+}
+
+/// Run `node --version` in `cwd` and return the version without a `v` prefix.
+pub(crate) async fn node_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Option<String> {
+    let output = tokio::process::Command::new(node.as_path())
+        .current_dir(cwd.as_path())
+        .arg("--version")
+        .env_remove("NODE_OPTIONS")
+        .output()
+        .await
+        .ok()?;
+    parse_node_version(&output)
+}
+
+pub(super) fn parse_node_version(output: &std::process::Output) -> Option<String> {
+    let version = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    (output.status.success() && !version.is_empty()).then(|| version.to_owned())
+}
+
+fn management_component(scope: EnvScope) -> String {
+    match scope {
+        EnvScope::All => "Node.js and package-manager management".into(),
+        EnvScope::Node => "Node.js management".into(),
+        EnvScope::PackageManagers => "Package-manager management".into(),
+        EnvScope::PackageManager(package_manager) => format!("{package_manager} management"),
+    }
+}
 
 fn print_env_header() {
     vp_shared::header::print_header();
@@ -81,8 +138,8 @@ pub async fn execute(cwd: AbsolutePathBuf, args: EnvArgs) -> Result<ExitStatus, 
                 current::execute(cwd, scope, json).await
             }
             crate::cli::EnvSubcommands::Print { scope } => print_env(cwd, scope).await,
-            crate::cli::EnvSubcommands::Default { values, unset } => {
-                default::execute(values, unset).await
+            crate::cli::EnvSubcommands::Default { values, unset, no_install } => {
+                default::execute(cwd, values, unset, no_install).await
             }
             crate::cli::EnvSubcommands::On { scope } => on::execute(scope).await,
             crate::cli::EnvSubcommands::Off { scope } => off::execute(scope).await,
@@ -151,7 +208,7 @@ pub async fn execute(cwd: AbsolutePathBuf, args: EnvArgs) -> Result<ExitStatus, 
 
 /// Print shell snippet for setting environment (`vp env print`)
 async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitStatus, Error> {
-    let scope = spec::EnvScope::parse(scope.as_deref())?;
+    let scope = EnvScope::parse(scope.as_deref())?;
     let modes = config::load_config().await?;
     let mut bin_dirs = Vec::new();
     if scope.includes_node() {
@@ -187,7 +244,7 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
                 Some(package_manager) => Some(
                     package_manager::resolve_current_or_fallback_for(&cwd, package_manager).await?,
                 ),
-                None => package_manager::resolve_current_for(&cwd, None).await?,
+                None => package_manager::resolve_selection(&cwd, selected, None).await?,
             };
             if let Some(resolution) = resolution {
                 let (install_dir, _, _) = vp_pm_cli::download_package_manager_for_cwd(

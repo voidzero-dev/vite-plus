@@ -15,7 +15,8 @@ import {
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import { rewriteScriptMap } from './shared.ts';
+import type { DependencyBag } from './shared.ts';
+import { declaresRuntimeDependency, rewriteScriptMap } from './shared.ts';
 
 const RULES_YAML_PATH = path.join(rulesDir, 'vite-tools.yml');
 
@@ -66,6 +67,30 @@ export function getScriptRulesYaml(skipStagedMigration?: boolean): string {
   return cachedRulesYamlNoLintStaged;
 }
 
+// Script rules that replace a tool's command. A package that still declares the tool
+// at runtime should keep calling it. Consumers of that package may not have Vite+ on PATH.
+const RUNTIME_TOOL_SCRIPT_RULES = [
+  ['tsdown', 'id: replace-tsdown'],
+  ['oxlint', 'id: replace-oxlint'],
+  ['oxfmt', 'id: replace-oxfmt'],
+] as const;
+
+export function scriptRulesYamlForPackage(
+  pkg: DependencyBag,
+  skipStagedMigration?: boolean,
+): string {
+  const yaml = getScriptRulesYaml(skipStagedMigration);
+  const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
+    declaresRuntimeDependency(pkg, name) ? [rule] : [],
+  );
+  if (keptRules.length === 0) {
+    return yaml;
+  }
+  return splitRuleDocuments(yaml)
+    .filter((document) => !keptRules.some((rule) => document.includes(rule)))
+    .join('\n');
+}
+
 export function readPrepareRulesYaml(): string {
   cachedPrepareRulesYaml ??= fs.readFileSync(PREPARE_RULES_YAML_PATH, 'utf8');
   return cachedPrepareRulesYaml;
@@ -73,6 +98,7 @@ export function readPrepareRulesYaml(): string {
 
 type CoreMigrationWorkspace = {
   rootDir: string;
+  workspacePatterns?: Array<string>;
   packages?: Array<WorkspacePackage>;
 };
 
@@ -98,11 +124,11 @@ function hasCorePackageScriptRewrites(projectPath: string): boolean {
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
-  const pkg = readJsonFile(packageJsonPath) as { scripts?: Record<string, string> };
+  const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
   if (!pkg.scripts) {
     return false;
   }
-  return !!rewriteScripts(JSON.stringify(pkg.scripts), getScriptRulesYaml(true));
+  return !!rewriteScripts(JSON.stringify(pkg.scripts), scriptRulesYamlForPackage(pkg, true));
 }
 
 function rewriteCorePackageScripts(projectPath: string): boolean {
@@ -112,12 +138,12 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
   }
 
   let changed = false;
-  editJsonFile<{ scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
+  editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
     if (!pkg.scripts) {
       return undefined;
     }
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, getScriptRulesYaml(true)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
     );
     if (!updated) {
       return undefined;
@@ -135,7 +161,9 @@ export function detectPendingCoreMigration(
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   return {
     scripts: projectPaths.some((projectPath) => hasCorePackageScriptRewrites(projectPath)),
-    tsconfigTypes: projectPaths.some((projectPath) => hasTsconfigTypesToRewrite(projectPath)),
+    tsconfigTypes: projectPaths.some((projectPath) =>
+      hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
+    ),
   };
 }
 
@@ -167,7 +195,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   if (pending.tsconfigTypes) {
     for (const projectPath of projectPaths) {
       result.tsconfigTypes =
-        rewriteTsconfigTypes(projectPath, silent, report) || result.tsconfigTypes;
+        rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo) || result.tsconfigTypes;
     }
   }
 

@@ -178,20 +178,46 @@ where
 /// Save configuration to disk.
 pub async fn save_config(config: &Config) -> Result<(), Error> {
     let config_path = get_config_path()?;
-
-    // Ensure directory exists
-    if let Some(parent) = config_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
+    let parent = config_path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "config path has no parent")
+    })?;
+    tokio::fs::create_dir_all(parent).await?;
 
     let content = serde_json::to_string_pretty(config)?;
-    tokio::fs::write(&config_path, content).await?;
+    vp_shared::replace_file_durably(&config_path, content.as_bytes())?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use vp_shared::{EnvConfig, env_vars};
+
     use super::*;
+
+    #[tokio::test]
+    async fn save_config_replaces_file_without_leaving_temp_files() {
+        let home = tempfile::tempdir().unwrap();
+        EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(home.path().as_os_str()))],
+            |_| async {
+                let mut config =
+                    Config { default_node_version: Some("20.18.0".into()), ..Default::default() };
+                save_config(&config).await.unwrap();
+                config.default_node_version = Some("22.12.0".into());
+                save_config(&config).await.unwrap();
+
+                let loaded = load_config().await.unwrap();
+                assert_eq!(loaded.default_node_version.as_deref(), Some("22.12.0"));
+                let config_path = get_config_path().unwrap();
+                let files: Vec<_> = std::fs::read_dir(config_path.parent().unwrap())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                assert_eq!(files, [CONFIG_FILE]);
+            },
+        )
+        .await;
+    }
 
     #[test]
     fn node_only_mode_change_leaves_package_managers_undecided() {

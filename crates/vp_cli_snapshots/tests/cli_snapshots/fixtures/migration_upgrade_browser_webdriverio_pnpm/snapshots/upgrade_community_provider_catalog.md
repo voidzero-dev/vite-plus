@@ -41,6 +41,7 @@ VITE+ - The Unified Toolchain for the Web
 {
   "devDependencies": {
     "@vitest/browser-webdriverio": "catalog:browser",
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "webdriverio": "^9.20.0",
     "vitest": "catalog:"
@@ -73,11 +74,6 @@ overrides:
 allowBuilds:
   edgedriver: true
   geckodriver: true
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```
 
 ## `vp migrate --no-interactive`

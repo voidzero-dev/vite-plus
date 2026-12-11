@@ -6,6 +6,55 @@ prewarm-package-managers = false
 steps = [["node", "verify.mjs", "system-pm"]]
 
 [[case]]
+name = "managed_node_precedes_later_node_path"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "managed-node-later"]]
+
+[[case]]
+name = "system_npm_precedes_managed_node_npm"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "system-npm"]]
+
+[[case]]
+name = "managed_npm_matches_install_in_subdirectory"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "managed-npm-subdir"]]
+
+[[case]]
+name = "other_managed_npm_keeps_selected_node_first"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "other-managed-npm"]]
+
+[[case]]
+name = "relative_system_npm_keeps_managed_node_first"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "relative-system-npm"]]
+
+[[case]]
+name = "system_npx_follows_selected_npm"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "system-npx"]]
+
+[[case]]
+name = "managed_node_npm_without_system_npm"
+vp = "global"
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.mjs", "no-system-npm"]]
+
+[[case]]
 name = "managed_shim_preserves_system_node_path"
 vp = "global"
 skip-platforms = ["windows"]

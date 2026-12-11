@@ -61,6 +61,15 @@ pub struct Args {
     pub command: Option<Commands>,
 }
 
+impl Args {
+    pub fn with_preview_separator(mut self, raw: &[String], raw_subcommand: Option<&str>) -> Self {
+        if let Some(Commands::Preview { args }) = &mut self.command {
+            vp_shared::restore_preview_separator(raw, args, raw_subcommand);
+        }
+        self
+    }
+}
+
 /// Available commands
 #[derive(Subcommand, Debug)]
 pub enum Commands {
@@ -330,6 +339,10 @@ Examples:
         /// Clear defaults instead of setting them
         #[arg(long)]
         unset: bool,
+
+        /// Set the defaults without downloading them first
+        #[arg(long)]
+        no_install: bool,
     },
 
     /// Enable managed mode for Node.js, package managers, or one package manager
@@ -727,38 +740,42 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    let selected = commands::env::package_manager::resolve_current_spec(&cwd).await?;
-    let result = if let Some(selected) = selected.as_ref()
-        && commands::env::config::load_config()
-            .await?
-            .package_manager_shim_mode_for(selected.package_manager_type)
-            == commands::env::config::ShimMode::SystemFirst
-        && let Some(system_path) =
-            crate::shim::dispatch::find_system_tool(&selected.package_manager_type.to_string())
-        && let Some(manager) = vp_pm_cli::PackageManager::from_system_executable(
-            selected.package_manager_type,
-            &system_path,
-            &cwd,
-        )
-        .await
-    {
-        vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
-    } else {
-        let selected = commands::env::package_manager::resolve_current(&cwd).await?;
-        match selected {
-            Some(selected) => {
-                vp_pm_cli::dispatch_with_package_manager(&cwd, command, &selected).await?
-            }
-            None => vp_pm_cli::dispatch_with_metadata(&cwd, command).await?,
-        }
-    };
+    // The flags of the command decide which pnpm version runs it, so the PATH
+    // setup and the dispatch select the package manager for the same command.
+    let pnpm_command_line = command.pnpm_command_line(&cwd);
+    let result = vp_pm_cli::with_pnpm_command_line(
+        pnpm_command_line,
+        dispatch_package_manager_command(&cwd, command),
+    )
+    .await?;
     if result.status.success()
         && let Some(packages) = result.why_hint_packages.as_deref()
     {
         print_toolchain_why_hint(&cwd, packages);
     }
     Ok(result.status)
+}
+
+/// Prepare PATH, then run `command` with the selected package manager.
+async fn dispatch_package_manager_command(
+    cwd: &vt_path::AbsolutePath,
+    command: PackageManagerCommand,
+) -> Result<vp_pm_cli::DispatchResult, Error> {
+    let system_first = commands::prepend_js_runtime_to_path_env(cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(cwd).await
+    {
+        vp_pm_cli::dispatch_with_resolved_package_manager(cwd, command, manager).await?
+    } else {
+        let selected = commands::env::package_manager::resolve_current(cwd).await?;
+        match selected {
+            Some(selected) => {
+                vp_pm_cli::dispatch_with_package_manager(cwd, command, &selected).await?
+            }
+            None => vp_pm_cli::dispatch_with_metadata(cwd, command).await?,
+        }
+    };
+    Ok(result)
 }
 
 fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
@@ -773,12 +790,11 @@ fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
 }
 
 fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain::Manifest> {
-    let manifest_path =
-        if let Some(bin_js) = crate::js_executor::JsExecutor::resolve_local_vite_plus(cwd) {
-            bin_js.parent()?.join("toolchain.json")
-        } else {
-            crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
-        };
+    let manifest_path = if let Some(bin_js) = vp_shared::resolve_local_vite_plus(cwd) {
+        bin_js.parent()?.join("toolchain.json")
+    } else {
+        crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
+    };
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 
@@ -1121,7 +1137,7 @@ pub async fn run_command_with_options(
             crate::apply_chdir(&cwd, dir).map_err(|message| Error::UserMessage(message.into()))?;
     }
 
-    // Handle --version flag (Category B: delegates to JS)
+    // Version reporting runs in Rust even before Homebrew installs the JS package.
     if args.version {
         return commands::version::execute(cwd).await;
     }
@@ -1320,6 +1336,19 @@ pub fn command_for_completion() -> clap::Command {
     let mut cmd = Args::command();
     sanitize_subcommand_aliases_for_completion(&mut cmd);
     cmd
+}
+
+/// Build the completion command for a request whose `-C` directory does not
+/// exist. The task completer would list the tasks of the invocation directory,
+/// where the completed command never runs, so it offers none.
+pub fn command_for_completion_without_tasks() -> clap::Command {
+    command_for_completion().mut_subcommand("run", |run| {
+        run.mut_arg("args", |args| args.add(ArgValueCompleter::new(no_task_completions)))
+    })
+}
+
+fn no_task_completions(_current: &OsStr) -> Vec<clap_complete::CompletionCandidate> {
+    Vec::new()
 }
 
 /// Build a clap Command with custom help formatting matching the JS CLI output.

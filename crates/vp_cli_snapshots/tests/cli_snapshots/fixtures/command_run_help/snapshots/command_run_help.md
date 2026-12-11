@@ -23,6 +23,7 @@ Options:
   -v, --verbose            Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run
   --cache                  Force caching on for all tasks and scripts
   --no-cache               Force caching off for all tasks and scripts
+  --remote-cache <MODE>    Set remote cache mode: off, read, or read-write
   --log <MODE>             Set output mode: interleaved (default), labeled, or grouped
   --concurrency-limit <N>  Maximum number of tasks to run concurrently (default: 4)
   --parallel               Run tasks without dependency ordering; concurrency is unlimited unless `--concurrency-limit` is specified
@@ -66,6 +67,7 @@ Options:
   -v, --verbose            Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run
   --cache                  Force caching on for all tasks and scripts
   --no-cache               Force caching off for all tasks and scripts
+  --remote-cache <MODE>    Set remote cache mode: off, read, or read-write
   --log <MODE>             Set output mode: interleaved (default), labeled, or grouped
   --concurrency-limit <N>  Maximum number of tasks to run concurrently (default: 4)
   --parallel               Run tasks without dependency ordering; concurrency is unlimited unless `--concurrency-limit` is specified

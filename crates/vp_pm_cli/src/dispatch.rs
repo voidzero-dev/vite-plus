@@ -13,6 +13,7 @@ use crate::{
     download_package_manager_for_cwd,
     error::Error,
     package_manager_override,
+    pnpm_switch::with_pnpm_command_line,
     resolution::{CommandResolution, run_resolution},
 };
 
@@ -83,7 +84,11 @@ async fn dispatch_with_manager(
             } else {
                 let builder =
                     PackageManager::builder(cwd).package_manager_type(PackageManagerType::Pnpm);
-                if local_cli { builder.for_local_cli() } else { builder }.build().await?
+                let builder = if local_cli { builder.for_local_cli() } else { builder };
+                // The flags of the command decide which pnpm version runs it.
+                // The global CLI sets the same command line before its PATH
+                // setup. The local CLI sets it only here.
+                with_pnpm_command_line(command.pnpm_command_line(cwd), builder.build()).await?
             }
         }
         ManagerSource::Environment(package_manager) => {
@@ -102,9 +107,12 @@ async fn dispatch_with_manager(
     let why_hint_packages = command.why_hint_packages(package_manager).map(<[String]>::to_vec);
     let mut resolution = command.resolve_for_manager(&manager)?;
     if let CommandResolution::Run(command) = &mut resolution.outcome
-        && PackageManagerType::from_name(&command.program) == Some(package_manager)
+        && (PackageManagerType::from_name(&command.program) == Some(package_manager)
+            || manager.bin_names().contains(&command.program.as_str()))
     {
         // Run the manager used for version checks without changing its children's PATH.
+        // An alias such as npx comes from the same installation: npm 6 runs `vp dlx`
+        // through npx, and the npx first on PATH can belong to another npm.
         command.program = manager.bin_prefix.join(&command.program).to_string();
     }
     let status = run_resolution(cwd, resolution, render_diagnostics).await?;

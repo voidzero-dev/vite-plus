@@ -2,17 +2,17 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable};
 use js_semver::{Range, Version};
-use tempfile::TempDir;
 use vp_shared::OnFail;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
 use crate::{
     Error, Platform,
+    cache::remove_dir_best_effort,
     dev_engines::{PackageJson, read_node_version_file, read_nvmrc_file},
     download::{
-        download_file, download_text, extract_archive, lock_installation, move_to_cache,
-        verify_file_hash,
+        download_bytes, download_file, download_text, extract_archive, lock_installation,
+        move_to_cache, verify_file_hash,
     },
     provider::{HashVerification, JsRuntimeProvider, ShasumsSignature},
     providers::NodeProvider,
@@ -59,6 +59,43 @@ impl JsRuntime {
             self.install_dir.clone()
         } else {
             self.install_dir.join(&self.bin_dir_relative_path)
+        }
+    }
+
+    /// Describe the managed install of `version` without downloading it.
+    ///
+    /// The paths match what [`download_runtime`] installs, so callers can check
+    /// whether the version is installed or locate its binaries.
+    #[must_use]
+    pub fn managed(runtime_type: JsRuntimeType, version: &str) -> Self {
+        match runtime_type {
+            JsRuntimeType::Node => {
+                Self::managed_with_provider(&NodeProvider::new(), runtime_type, version)
+            }
+        }
+    }
+
+    /// Directory that holds every managed install of `runtime_type`.
+    #[must_use]
+    pub fn managed_dir(runtime_type: JsRuntimeType) -> AbsolutePathBuf {
+        match runtime_type {
+            JsRuntimeType::Node => crate::cache::runtime_root().join(NodeProvider::new().name()),
+        }
+    }
+
+    fn managed_with_provider<P: JsRuntimeProvider>(
+        provider: &P,
+        runtime_type: JsRuntimeType,
+        version: &str,
+    ) -> Self {
+        let platform = Platform::current();
+        // Cache path: <DATA>/js_runtime/{runtime}/{version}/
+        Self {
+            runtime_type,
+            version: version.into(),
+            install_dir: crate::cache::runtime_root().join(provider.name()).join(version),
+            binary_relative_path: provider.binary_relative_path(platform),
+            bin_dir_relative_path: provider.bin_dir_relative_path(platform),
         }
     }
 
@@ -121,15 +158,15 @@ pub async fn download_runtime(
 
 /// Fetch the SHASUMS content to parse for the expected archive hash.
 ///
-/// With a signature, fetch and PGP-verify the clearsigned `.asc`. When no
-/// signature is available (the unofficial musl builds, or a custom mirror that
-/// publishes only `SHASUMS256.txt`) it falls back to the plain SHASUMS and warns
-/// that the download is verified by checksum only. The official source requires
-/// the signature, and a downloaded but invalid signature always fails.
+/// With a signature, fetch and PGP-verify it (see [`resolve_signed_shasums`]).
+/// When no signature is available (the unofficial musl builds, or a custom
+/// mirror that publishes only `SHASUMS256.txt`) it falls back to the plain
+/// SHASUMS and logs that the download is verified by checksum only.
 async fn resolve_shasums_content(
     plain_url: &str,
     signature: Option<&ShasumsSignature>,
     archive_filename: &str,
+    version: &str,
 ) -> Result<String, Error> {
     // Escape hatch: skip PGP verification entirely (e.g. to work around a stale
     // keyring or a signature-fetch failure). The SHA-256 checksum still runs, so
@@ -147,15 +184,107 @@ async fn resolve_shasums_content(
         log_checksum_only(archive_filename);
         return download_text(plain_url).await;
     };
+    resolve_signed_shasums(plain_url, signature, archive_filename, version).await
+}
+
+/// Fetch the SHASUMS content through its PGP signature.
+///
+/// The clearsigned `.asc` comes first. If its download fails and the signature
+/// is required (the official source), verify the detached signature over the
+/// plain SHASUMS instead. A custom mirror falls back to the plain SHASUMS
+/// without a signature. A downloaded signature that fails verification always
+/// fails, and no other source is tried.
+async fn resolve_signed_shasums(
+    plain_url: &str,
+    signature: &ShasumsSignature,
+    archive_filename: &str,
+    version: &str,
+) -> Result<String, Error> {
     match download_text(&signature.url).await {
-        Ok(signed) => crate::pgp_verify::verify_signed_shasums(signed, archive_filename).await,
-        Err(e) if signature.required => Err(e),
+        Ok(signed) => {
+            let file = release_file_name(version, &signature.url);
+            crate::pgp_verify::verify_signed_shasums(signed, &file).await
+        }
+        Err(clearsigned_error) if signature.required => {
+            resolve_detached_shasums(plain_url, signature, version, clearsigned_error).await
+        }
         Err(_) => {
             // A custom mirror may publish only the plain SHASUMS256.txt.
             log_checksum_only(archive_filename);
             download_text(plain_url).await
         }
     }
+}
+
+/// Download the plain SHASUMS and its detached signature after the clearsigned
+/// download failed, and verify the signature over the exact downloaded bytes.
+///
+/// # Errors
+///
+/// Returns [`Error::SignedShasumsUnavailable`] with the cause of each failed
+/// download if either file fails to download.
+async fn resolve_detached_shasums(
+    plain_url: &str,
+    signature: &ShasumsSignature,
+    version: &str,
+    clearsigned_error: Error,
+) -> Result<String, Error> {
+    let detached_file = release_file_name(version, &signature.detached_url);
+    tracing::debug!(
+        "{clearsigned_error}; verifying the detached signature {detached_file} instead"
+    );
+
+    let (shasums, detached) =
+        tokio::join!(download_bytes(plain_url), download_bytes(&signature.detached_url));
+    match (shasums, detached) {
+        (Ok(shasums), Ok(detached)) => {
+            crate::pgp_verify::verify_detached_shasums(shasums, detached, &detached_file).await
+        }
+        (shasums, detached) => Err(Error::SignedShasumsUnavailable {
+            version: version.into(),
+            failures: format_download_failures([
+                (signature.url.as_str(), Some(clearsigned_error)),
+                (plain_url, shasums.err()),
+                (signature.detached_url.as_str(), detached.err()),
+            ]),
+        }),
+    }
+}
+
+/// Name a release file in diagnostics as `v<version>/<file>`, for example
+/// `v22.13.1/SHASUMS256.txt.asc`.
+///
+/// A private mirror can carry an access token in its URL path, so signature
+/// verification errors use this name and not the mirror URL.
+fn release_file_name(version: &str, url: &str) -> Str {
+    vt_str::format!("v{version}/{}", url_file_name(url))
+}
+
+/// Return the last path segment of a URL.
+fn url_file_name(url: &str) -> &str {
+    url.rsplit_once('/').map_or(url, |(_, file)| file)
+}
+
+/// Format each failed download as an indented `<file>: <cause>` line.
+///
+/// The cause is the HTTP status or network error. The file is the last path
+/// segment of its URL, which holds no credentials.
+fn format_download_failures<'a>(
+    downloads: impl IntoIterator<Item = (&'a str, Option<Error>)>,
+) -> Str {
+    use std::fmt::Write;
+
+    let mut lines = String::new();
+    for (url, error) in downloads {
+        let Some(error) = error else { continue };
+        let file = url_file_name(url);
+        let cause = match error {
+            Error::DownloadFailed { reason, .. } => reason,
+            other => other.to_string().into(),
+        };
+        let _ = write!(lines, "\n  {file}: {cause}");
+    }
+    lines.into()
 }
 
 /// Record that a runtime download is verified by SHA-256 checksum only because
@@ -191,10 +320,6 @@ pub fn ensure_managed_node_allowed() -> Result<(), Error> {
 /// Returns an error if download, verification, or extraction fails, or
 /// [`Error::DisabledByEnvForbidden`] for Node.js when `VP_ENV_FORBIDDEN=1`, even
 /// when the version is already cached.
-///
-/// # Panics
-///
-/// Panics if the temp directory path is not absolute (should not happen in practice).
 pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     provider: &P,
     runtime_type: JsRuntimeType,
@@ -205,16 +330,8 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         JsRuntimeType::Node => ensure_managed_node_allowed()?,
     }
     let platform = Platform::current();
-    let cache_dir = crate::cache::get_cache_dir()?;
-
-    // Cache path: <DATA>/js_runtime/{runtime}/{version}/
-    let runtime = JsRuntime {
-        runtime_type,
-        version: version.into(),
-        install_dir: cache_dir.join(provider.name()).join(version),
-        binary_relative_path: provider.binary_relative_path(platform),
-        bin_dir_relative_path: provider.bin_dir_relative_path(platform),
-    };
+    let runtime_dir = crate::cache::runtime_root().join(provider.name());
+    let runtime = JsRuntime::managed_with_provider(provider, runtime_type, version);
     let install_dir = &runtime.install_dir;
     let binary_path = runtime.get_binary_path();
 
@@ -236,11 +353,9 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // Get download info from provider
     let download_info = provider.get_download_info(version, platform);
 
-    // Create temp directory for download under cache_dir to ensure rename works
-    // (rename fails with EXDEV if source and target are on different filesystems)
-    let temp_dir = TempDir::new_in(&cache_dir)?;
-    let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-    let archive_path = temp_path.join(&download_info.archive_filename);
+    // Staying beside the install dir keeps the final rename on one filesystem.
+    let staging_path = crate::cache::staging_dir(&runtime_dir, version);
+    let archive_path = staging_path.join(&download_info.archive_filename);
 
     // Resolve the expected hash once. The SHASUMS fetch/verify/parse is
     // deterministic (parse and signature failures are permanent and the fetch
@@ -248,15 +363,20 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // retry below.
     let expected_hash: Option<Str> = match &download_info.hash_verification {
         HashVerification::ShasumsFile { url, signature } => {
-            let shasums_content =
-                resolve_shasums_content(url, signature.as_ref(), &download_info.archive_filename)
-                    .await?;
+            let shasums_content = resolve_shasums_content(
+                url,
+                signature.as_ref(),
+                &download_info.archive_filename,
+                version,
+            )
+            .await?;
             Some(provider.parse_shasums(&shasums_content, &download_info.archive_filename)?)
         }
         HashVerification::None => None,
     };
 
-    let extracted_path = temp_path.join(&download_info.extracted_dir_name);
+    let extracted_path = staging_path.join(&download_info.extracted_dir_name);
+    tokio::fs::create_dir_all(&staging_path).await?;
 
     // Retry the download → verify → extract pipeline on transient corruption.
     // `download_file` already retries the network layer (and surfaces an
@@ -264,17 +384,28 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     // excludes), so this layer only re-downloads when a complete-but-corrupt
     // archive fails hash verification or extraction. Each attempt starts from a
     // clean extraction target so a partial prior attempt can't interfere.
-    (|| async {
-        download_file(&download_info.archive_url, &archive_path, &download_message).await?;
+    let pipeline = (|| async {
+        let staged_archive_verified = match &expected_hash {
+            Some(expected_hash) => {
+                verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename)
+                    .await
+                    .is_ok()
+            }
+            None => false,
+        };
+        if !staged_archive_verified {
+            download_file(&download_info.archive_url, &archive_path, &download_message).await?;
 
-        if let Some(expected_hash) = &expected_hash {
-            verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename).await?;
+            if let Some(expected_hash) = &expected_hash {
+                verify_file_hash(&archive_path, expected_hash, &download_info.archive_filename)
+                    .await?;
+            }
         }
 
         if tokio::fs::try_exists(&extracted_path).await.unwrap_or(false) {
             tokio::fs::remove_dir_all(&extracted_path).await?;
         }
-        extract_archive(&archive_path, &temp_path, download_info.archive_format).await?;
+        extract_archive(&archive_path, &staging_path, download_info.archive_format).await?;
 
         Ok::<(), Error>(())
     })
@@ -285,10 +416,20 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
-    .await?;
+    .await;
+    if let Err(error) = pipeline {
+        if matches!(error, Error::DownloadFailed { .. }) {
+            remove_dir_best_effort(&extracted_path).await;
+        } else {
+            remove_dir_best_effort(&staging_path).await;
+        }
+        return Err(error);
+    }
 
     // Move extracted directory to cache location
-    move_to_cache(&extracted_path, install_dir, &binary_path).await?;
+    let published = move_to_cache(&extracted_path, install_dir, &binary_path).await;
+    remove_dir_best_effort(&staging_path).await;
+    published?;
 
     tracing::info!("{} {version} installed at {install_dir:?}", provider.name());
 
@@ -902,6 +1043,7 @@ mod tests {
     use vp_shared::env_vars;
 
     use super::*;
+    use crate::provider::{ArchiveFormat, DownloadInfo};
 
     /// A fixed version index, so resolved versions don't move with new Node.js releases.
     const NODE_INDEX: &str = r#"[
@@ -1325,6 +1467,292 @@ mod tests {
         .await;
     }
 
+    /// A killed install leaves its staging dir behind, so the next install must
+    /// resume that partial archive and then remove the staging dir.
+    #[tokio::test]
+    async fn test_interrupted_download_resumes_from_staging() {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha256};
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let version = "20.17.0";
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
+                let archive = mock_runtime_archive(&info);
+                let hash = hex::encode(Sha256::digest(&archive));
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/SHASUMS256.txt"));
+                        then.status(200).body(format!("{hash}  {}\n", info.archive_filename));
+                    })
+                    .await;
+
+                let node_dir = crate::cache::get_cache_dir().unwrap().join("node");
+                let staging = node_dir.join(format!(".{version}.staging"));
+                let split_at = archive.len() / 2;
+                tokio::fs::create_dir_all(&staging).await.unwrap();
+                tokio::fs::write(staging.join(&info.archive_filename), &archive[..split_at])
+                    .await
+                    .unwrap();
+
+                let archive_path = format!("/v{version}/{}", info.archive_filename);
+                let resumed = server
+                    .mock_async(|when, then| {
+                        when.method(GET)
+                            .path(&archive_path)
+                            .header("range", format!("bytes={split_at}-"));
+                        then.status(206)
+                            .header(
+                                "content-range",
+                                format!("bytes {split_at}-{}/{}", archive.len() - 1, archive.len()),
+                            )
+                            .body(&archive[split_at..]);
+                    })
+                    .await;
+                let restarted = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(&archive_path);
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let runtime = download_runtime(JsRuntimeType::Node, version).await.unwrap();
+
+                assert_eq!(
+                    tokio::fs::read(runtime.get_binary_path()).await.unwrap(),
+                    b"mock node binary"
+                );
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
+                resumed.assert_hits_async(1).await;
+                restarted.assert_hits_async(0).await;
+            },
+        )
+        .await;
+    }
+
+    /// Shared setup for tests that stage an archive before installing 20.17.0.
+    async fn mock_staged_install(
+        server: &httpmock::MockServer,
+        staged: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> (AbsolutePathBuf, crate::provider::DownloadInfo, Vec<u8>) {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha256};
+
+        let info = NodeProvider::new().get_download_info("20.17.0", Platform::current());
+        let archive = mock_runtime_archive(&info);
+        let hash = hex::encode(Sha256::digest(&archive));
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/v20.17.0/SHASUMS256.txt");
+                then.status(200).body(format!("{hash}  {}\n", info.archive_filename));
+            })
+            .await;
+        let staging = crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+        tokio::fs::create_dir_all(&staging).await.unwrap();
+        tokio::fs::write(staging.join(&info.archive_filename), staged(&archive)).await.unwrap();
+        (staging, info, archive)
+    }
+
+    /// An attempt killed during extraction leaves a complete archive, which the
+    /// next attempt must install without downloading it again.
+    #[tokio::test]
+    async fn test_verified_staged_archive_is_not_downloaded_again() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let (staging, info, _) = mock_staged_install(&server, <[u8]>::to_vec).await;
+                let archive_requests = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v20.17.0/{}", info.archive_filename));
+                        then.status(500);
+                    })
+                    .await;
+
+                let runtime = download_runtime(JsRuntimeType::Node, "20.17.0").await.unwrap();
+
+                assert_eq!(
+                    tokio::fs::read(runtime.get_binary_path()).await.unwrap(),
+                    b"mock node binary"
+                );
+                archive_requests.assert_hits_async(0).await;
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
+            },
+        )
+        .await;
+    }
+
+    /// A mirror that stays busy fails the install but keeps the partial archive
+    /// for the next attempt, instead of restarting the download from zero.
+    #[tokio::test]
+    async fn test_busy_mirror_keeps_the_partial_archive() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let (staging, info, archive) =
+                    mock_staged_install(&server, |archive| archive[..archive.len() / 2].to_vec())
+                        .await;
+                let archive_path = format!("/v20.17.0/{}", info.archive_filename);
+                let ranged = server
+                    .mock_async(|when, then| {
+                        when.method(GET)
+                            .path(&archive_path)
+                            .header("range", format!("bytes={}-", archive.len() / 2));
+                        then.status(503);
+                    })
+                    .await;
+                let restarted = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(&archive_path);
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let result = download_runtime(JsRuntimeType::Node, "20.17.0").await;
+
+                assert!(matches!(result, Err(Error::DownloadFailed { .. })), "{result:?}");
+                assert!(ranged.hits_async().await > 1, "the busy mirror is retried");
+                restarted.assert_hits_async(0).await;
+                assert_eq!(
+                    tokio::fs::read(staging.join(&info.archive_filename)).await.unwrap(),
+                    archive[..archive.len() / 2]
+                );
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_failed_verification_removes_staging() {
+        use httpmock::prelude::*;
+
+        let vp_home = TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+            ],
+            |_| async {
+                let version = "20.17.0";
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
+                let archive = mock_runtime_archive(&info);
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/SHASUMS256.txt"));
+                        then.status(200).body(format!(
+                            "{}  {}\n",
+                            "0".repeat(64),
+                            info.archive_filename
+                        ));
+                    })
+                    .await;
+                server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/v{version}/{}", info.archive_filename));
+                        then.status(200).body(&archive);
+                    })
+                    .await;
+
+                let result = download_runtime(JsRuntimeType::Node, version).await;
+
+                assert!(matches!(result, Err(Error::HashMismatch { .. })), "{result:?}");
+                let staging =
+                    crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_failed_publish_removes_staging() {
+        with_mock_mirror(&["20.18.0"], |_| async {
+            // A file where the install dir belongs makes publishing fail.
+            let node_dir = crate::cache::get_cache_dir().unwrap().join("node");
+            tokio::fs::create_dir_all(&node_dir).await.unwrap();
+            tokio::fs::write(node_dir.join("20.18.0"), b"not a directory").await.unwrap();
+
+            assert!(download_runtime(JsRuntimeType::Node, "20.18.0").await.is_err());
+            assert!(!tokio::fs::try_exists(node_dir.join(".20.18.0.staging")).await.unwrap());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_remove_abandoned_downloads() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, vp_home.path().as_os_str())],
+            |_| async {
+                let cache_dir = crate::cache::get_cache_dir().unwrap();
+                let node_dir = cache_dir.join("node");
+                let legacy = cache_dir.join(".tmpAbC123");
+                let legacy_in_progress = cache_dir.join(".tmpDeF456");
+                let legacy_unknown = cache_dir.join(".tmpGhI789");
+                let legacy_prerelease = cache_dir.join(".tmpJkL012");
+                let abandoned = node_dir.join(".20.0.0.staging");
+                let in_progress = node_dir.join(".22.0.0.staging");
+                let installed = node_dir.join("20.0.0");
+                for (dir, file) in [
+                    (&legacy, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&legacy_in_progress, "node-v22.0.0-linux-x64.tar.gz"),
+                    (&legacy_unknown, "partial"),
+                    (&legacy_prerelease, "node-v27.0.0-alpha.0-linux-x64.tar.gz"),
+                    (&abandoned, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&in_progress, "node-v22.0.0-linux-x64.tar.gz"),
+                    (&installed, "node"),
+                ] {
+                    tokio::fs::create_dir_all(dir).await.unwrap();
+                    tokio::fs::write(dir.join(file), b"partial").await.unwrap();
+                }
+
+                let _lock = lock_installation(&node_dir.join("22.0.0"), "22.0.0").await.unwrap();
+                let _prerelease_lock =
+                    lock_installation(&node_dir.join("27.0.0-alpha.0"), "27.0.0-alpha.0")
+                        .await
+                        .unwrap();
+                assert_eq!(crate::remove_abandoned_downloads().await.unwrap(), 2);
+
+                assert!(!tokio::fs::try_exists(&legacy).await.unwrap());
+                assert!(!tokio::fs::try_exists(&abandoned).await.unwrap());
+                for kept in [
+                    &legacy_in_progress,
+                    &legacy_unknown,
+                    &legacy_prerelease,
+                    &in_progress,
+                    &installed,
+                ] {
+                    assert!(tokio::fs::try_exists(kept).await.unwrap(), "{kept:?} was removed");
+                }
+            },
+        )
+        .await;
+    }
+
     fn mock_runtime_archive(info: &crate::provider::DownloadInfo) -> Vec<u8> {
         use std::io::{Cursor, Write};
 
@@ -1440,6 +1868,9 @@ mod tests {
                     assert!(matches!(result, Err(Error::HashNotFound { .. })));
                 }
                 checksums.assert_hits_async(2).await;
+                let staging =
+                    crate::cache::get_cache_dir().unwrap().join("node").join(".20.17.0.staging");
+                assert!(!tokio::fs::try_exists(&staging).await.unwrap());
             },
         )
         .await;
@@ -2242,5 +2673,295 @@ mod tests {
             )
             .await;
         }
+    }
+
+    /// `JsRuntime::managed` describes the same paths that `download_runtime` uses.
+    #[tokio::test]
+    async fn test_managed_runtime_matches_downloaded_runtime() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(vp_home.path().as_os_str()))],
+            |_| async {
+                let managed = JsRuntime::managed(JsRuntimeType::Node, "24.0.0");
+                let binary = managed.get_binary_path();
+                std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+                std::fs::write(&binary, "").unwrap();
+
+                // The binary exists, so this returns the cached runtime without a download.
+                let downloaded = download_runtime(JsRuntimeType::Node, "24.0.0").await.unwrap();
+                assert_eq!(managed.install_dir, downloaded.install_dir);
+                assert_eq!(binary, downloaded.get_binary_path());
+                assert_eq!(managed.get_bin_prefix(), downloaded.get_bin_prefix());
+                assert_eq!(
+                    JsRuntime::managed_dir(JsRuntimeType::Node).join("24.0.0"),
+                    downloaded.install_dir
+                );
+            },
+        )
+        .await;
+    }
+
+    /// The release whose real, signed checksum files are vendored in `assets/test`.
+    const SIGNED_VERSION: &str = "22.13.1";
+    const SIGNED_ARCHIVE: &str = "node-v22.13.1-linux-x64.tar.gz";
+    const SIGNED_ARCHIVE_HASH: &str =
+        "666148b9fe0c7e1301cc1b029e33a45e9e4a893f68d2d2bb1cc88a931a88a004";
+    const CLEARSIGNED_SHASUMS: &str = include_str!("assets/test/SHASUMS256-v22.13.1.txt.asc");
+    const PLAIN_SHASUMS: &str = include_str!("assets/test/SHASUMS256-v22.13.1.txt");
+    const DETACHED_SIGNATURE: &[u8] = include_bytes!("assets/test/SHASUMS256-v22.13.1.txt.sig");
+
+    /// Serve one checksum file of [`SIGNED_VERSION`] with `status` and `body`.
+    async fn mock_release_file<'a>(
+        server: &'a httpmock::MockServer,
+        file: &str,
+        status: u16,
+        body: impl AsRef<[u8]>,
+    ) -> httpmock::Mock<'a> {
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET).path(format!("/v{SIGNED_VERSION}/{file}"));
+                then.status(status).body(body);
+            })
+            .await
+    }
+
+    /// The checksum URLs of [`SIGNED_VERSION`] under `base_url`.
+    fn signed_release_urls(base_url: &str, required: bool) -> (Str, ShasumsSignature) {
+        let release = format!("{base_url}/v{SIGNED_VERSION}");
+        let signature = ShasumsSignature {
+            url: format!("{release}/SHASUMS256.txt.asc").into(),
+            detached_url: format!("{release}/SHASUMS256.txt.sig").into(),
+            required,
+        };
+        (format!("{release}/SHASUMS256.txt").into(), signature)
+    }
+
+    /// Resolve the checksums of [`SIGNED_ARCHIVE`] from `base_url`. `required`
+    /// is `true` for the official host and `false` for a custom mirror.
+    ///
+    /// This reads no environment variable, so these tests run in parallel
+    /// without the `EnvConfig` lock while each waits for download retries.
+    async fn resolve_release_shasums(base_url: &str, required: bool) -> Result<String, Error> {
+        let (plain_url, signature) = signed_release_urls(base_url, required);
+        resolve_signed_shasums(&plain_url, &signature, SIGNED_ARCHIVE, SIGNED_VERSION).await
+    }
+
+    fn signed_archive_hash(shasums: &str) -> Str {
+        NodeProvider::new().parse_shasums(shasums, SIGNED_ARCHIVE).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_valid_clearsigned_shasums_skip_detached_files() {
+        let server = httpmock::MockServer::start_async().await;
+        let clearsigned =
+            mock_release_file(&server, "SHASUMS256.txt.asc", 200, CLEARSIGNED_SHASUMS).await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), true).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        clearsigned.assert_hits_async(1).await;
+        plain.assert_hits_async(0).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    /// Issue #3702: a proxy blocks only `SHASUMS256.txt.asc`.
+    #[tokio::test]
+    async fn test_blocked_clearsigned_shasums_use_detached_signature() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), true).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        plain.assert_hits_async(1).await;
+        detached.assert_hits_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn test_invalid_clearsigned_shasums_do_not_fall_back() {
+        let server = httpmock::MockServer::start_async().await;
+        let tampered_hash = format!("7{}", &SIGNED_ARCHIVE_HASH[1..]);
+        let tampered = CLEARSIGNED_SHASUMS.replacen(SIGNED_ARCHIVE_HASH, &tampered_hash, 1);
+        assert_ne!(tampered, CLEARSIGNED_SHASUMS);
+        mock_release_file(&server, "SHASUMS256.txt.asc", 200, tampered).await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        assert!(error.to_string().contains("for v22.13.1/SHASUMS256.txt.asc:"), "{error}");
+        plain.assert_hits_async(0).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn test_tampered_shasums_fail_detached_verification() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        let tampered = PLAIN_SHASUMS.replacen(SIGNED_ARCHIVE_HASH, &"0".repeat(64), 1);
+        assert_ne!(tampered, PLAIN_SHASUMS);
+        mock_release_file(&server, "SHASUMS256.txt", 200, tampered).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        assert!(error.to_string().contains("for v22.13.1/SHASUMS256.txt.sig:"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_invalid_detached_signature_fails() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, "not a signature").await;
+
+        let error = resolve_release_shasums(&server.base_url(), true).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_unavailable_signed_shasums_report_each_download_failure() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 404, "Not Found").await;
+        let base_url = format!("http://user:secret@{}", server.address());
+
+        let error = resolve_release_shasums(&base_url, true).await.unwrap_err();
+
+        let message = error.to_string();
+        for expected in [
+            "Node.js v22.13.1",
+            "SHASUMS256.txt.asc: HTTP status client error (403 Forbidden)",
+            "SHASUMS256.txt.sig: HTTP status client error (404 Not Found)",
+            env_vars::VP_NODE_DIST_MIRROR,
+            env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY,
+            "https://viteplus.dev/guide/env#node-js-signature-verification",
+        ] {
+            assert!(message.contains(expected), "missing {expected:?} in: {message}");
+        }
+        // The plain checksum file downloaded, so it is not a failure.
+        assert!(!message.contains("SHASUMS256.txt:"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn test_custom_mirror_without_clearsigned_shasums_skips_detached_signature() {
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 404, "Not Found").await;
+        let plain = mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        let detached =
+            mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+
+        let shasums = resolve_release_shasums(&server.base_url(), false).await.unwrap();
+
+        assert_eq!(signed_archive_hash(&shasums), SIGNED_ARCHIVE_HASH);
+        plain.assert_hits_async(1).await;
+        detached.assert_hits_async(0).await;
+    }
+
+    /// A private mirror can carry an access token in its path. A proxy block
+    /// page served with HTTP 200 fails verification, and the error names the
+    /// file without the mirror URL.
+    #[tokio::test]
+    async fn test_signature_error_hides_mirror_path() {
+        let server = httpmock::MockServer::start_async().await;
+        let prefix = "/DEMO_TOKEN/org/repo/generic/node";
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path(format!("{prefix}/v{SIGNED_VERSION}/SHASUMS256.txt.asc"));
+                then.status(200).body("<html>Blocked by proxy</html>");
+            })
+            .await;
+
+        let base_url = format!("{}{prefix}", server.base_url());
+        let error = resolve_release_shasums(&base_url, false).await.unwrap_err();
+
+        assert!(matches!(error, Error::SignatureVerificationFailed { .. }), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("for v22.13.1/SHASUMS256.txt.asc:"), "{message}");
+        assert!(!message.contains("DEMO_TOKEN"), "{message}");
+    }
+
+    /// Serves [`SIGNED_ARCHIVE`] from a mock server and requires its signature,
+    /// as [`NodeProvider`] does for the official host.
+    struct SignedReleaseProvider {
+        base_url: String,
+    }
+
+    impl JsRuntimeProvider for SignedReleaseProvider {
+        fn name(&self) -> &'static str {
+            "node"
+        }
+
+        fn platform_string(&self, _platform: Platform) -> Str {
+            "linux-x64".into()
+        }
+
+        fn get_download_info(&self, version: &str, _platform: Platform) -> DownloadInfo {
+            let (url, signature) = signed_release_urls(&self.base_url, true);
+            DownloadInfo {
+                archive_url: format!("{}/v{version}/{SIGNED_ARCHIVE}", self.base_url).into(),
+                archive_filename: SIGNED_ARCHIVE.into(),
+                archive_format: ArchiveFormat::TarGz,
+                hash_verification: HashVerification::ShasumsFile {
+                    url,
+                    signature: Some(signature),
+                },
+                extracted_dir_name: format!("node-v{version}-linux-x64").into(),
+            }
+        }
+
+        fn binary_relative_path(&self, _platform: Platform) -> Str {
+            "bin/node".into()
+        }
+
+        fn bin_dir_relative_path(&self, _platform: Platform) -> Str {
+            "bin".into()
+        }
+
+        fn parse_shasums(&self, shasums_content: &str, filename: &str) -> Result<Str, Error> {
+            NodeProvider::new().parse_shasums(shasums_content, filename)
+        }
+    }
+
+    /// The archive is checked against the checksums that the detached
+    /// signature verified.
+    #[tokio::test]
+    async fn test_archive_is_checked_against_detached_checksums() {
+        let vp_home = TempDir::new().unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        mock_release_file(&server, "SHASUMS256.txt.asc", 403, "Forbidden").await;
+        mock_release_file(&server, "SHASUMS256.txt", 200, PLAIN_SHASUMS).await;
+        mock_release_file(&server, "SHASUMS256.txt.sig", 200, DETACHED_SIGNATURE).await;
+        let archive = mock_release_file(&server, SIGNED_ARCHIVE, 200, "not the release").await;
+        let provider = SignedReleaseProvider { base_url: server.base_url() };
+
+        let error = vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, None),
+            ],
+            |_| download_runtime_with_provider(&provider, JsRuntimeType::Node, SIGNED_VERSION),
+        )
+        .await
+        .unwrap_err();
+
+        match error {
+            Error::HashMismatch { expected, .. } => assert_eq!(expected, SIGNED_ARCHIVE_HASH),
+            other => panic!("expected a hash mismatch, got: {other}"),
+        }
+        assert!(archive.hits_async().await > 0);
     }
 }

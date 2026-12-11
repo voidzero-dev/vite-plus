@@ -31,7 +31,10 @@ ARG VP_NODE_DIST_MIRROR=https://nodejs.org/dist
 # Toolchain image: include git (+ openssh-client for git+ssh dependencies) and a
 # C/C++ build toolchain so native addons (for example better-sqlite3 or sharp)
 # can compile during `vp install`. `sudo` provides the non-root vp user an
-# escape hatch to root (see the sudoers entry below).
+# escape hatch to root (see the sudoers entry below). Official Node.js builds
+# load libatomic.so.1 since 25.0.0, and the distroless tip in
+# docs/guide/docker.md copies it from this image, so list libatomic1 by name:
+# build-essential also installs it, but only as a dependency.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -39,6 +42,7 @@ RUN apt-get update \
       git \
       openssh-client \
       build-essential \
+      libatomic1 \
       python3 \
       pkg-config \
       sudo \

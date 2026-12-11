@@ -217,11 +217,13 @@ export async function comparePreviewBinaries({
   }
 }
 
-export async function postSizeComment({ github, context, core, prNumber, body }) {
+// A same-repo PR publishes a build that trails its head (see the authorize job in
+// publish-preview-register.yml), so only a fork PR requires the current head.
+export async function postSizeComment({ github, context, core, prNumber, body, isFork = true }) {
   const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: prNumber });
   if (
     pr.state !== 'open' ||
-    pr.head.sha !== context.payload.workflow_run.head_sha ||
+    (isFork && pr.head.sha !== context.payload.workflow_run.head_sha) ||
     !pr.labels.some((label) => label.name === 'preview-build')
   ) {
     core.info('The PR changed after this preview build; skipping its size comment.');

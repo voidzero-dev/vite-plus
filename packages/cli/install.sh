@@ -62,14 +62,20 @@ warn() {
   echo -e "${YELLOW}warn${NC}: $1" >&2
 }
 
+# Replace URL credentials with ***, matching vp's RedactedUrl, so registry tokens stay out of logs.
+redact_url_credentials() {
+  printf '%s' "$1" | sed -E 's|([A-Za-z][A-Za-z0-9+.-]*://)[^/?#[:space:]]+@|\1***@|g'
+}
+
 error() {
-  echo -e "${RED}error${NC}: $1" >&2
+  echo -e "${RED}error${NC}: $(redact_url_credentials "$1")" >&2
   exit 1
 }
 
 print_curl_error() {
   local exit_code="$1"
-  local url="$2"
+  local url
+  url=$(redact_url_credentials "$2")
 
   # Map curl exit codes to user-friendly messages
   local error_desc

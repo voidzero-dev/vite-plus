@@ -1,6 +1,6 @@
 [package]
 name = "vite-plus-cli"
-version = "1.8.0"
+version = "1.10.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,7 +16,10 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 cow-utils = { workspace = true }
+dunce = { workspace = true }
 rustc-hash = { workspace = true }
+same-file = { workspace = true }
+pathdiff = { workspace = true }
 napi = { workspace = true }
 napi-derive = { workspace = true }
 petgraph = { workspace = true }
@@ -32,7 +35,7 @@ vp_error = { workspace = true }
 vp_migration = { workspace = true }
 vp_pm_cli = { workspace = true }
 vt_path = { workspace = true }
-vp_shared = { workspace = true }
+vp_shared = { workspace = true, features = ["local-vite-plus"] }
 vp_static_config = { workspace = true }
 vp_toolchain = { workspace = true }
 vt_str = { workspace = true }

@@ -24,7 +24,7 @@ import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
-import { setBlocking } from './utils/stdio.ts';
+import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log } from './utils/terminal.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 
@@ -35,19 +35,20 @@ setUserAgent();
 const { stdout, stderr } = process;
 ensureBlockingStdio();
 
-/**
- * Loading a config through Vite imports `node:process` as ESM, and building that
- * namespace reads every `process` getter, so `process.stdin` is created and its
- * descriptor becomes non-blocking, TTY or pipe. Tasks inherit that descriptor, and a
- * blocking read there fails with EAGAIN. `ensureBlockingStdio()` leaves terminals
- * alone, so restore blocking reads through the stream handle, as `vpx` does before
- * exec.
- */
-function restoreBlockingStdin(): void {
-  if (process.platform === 'win32') {
-    return;
+// Load config code only when Rust needs the JavaScript fallback.
+async function loadCliConfig(
+  command: 'check' | 'run',
+  err: Error | null,
+  cwd: string,
+): Promise<string> {
+  const { resolveConfigFields } = await import('./resolve-vite-config.js');
+  if (err) {
+    throw err;
   }
-  setBlocking(process.stdin, true);
+  const config = await resolveConfigFields(command, cwd);
+  // Rust can spawn tasks as soon as this promise settles.
+  restoreBlockingStdin();
+  return config;
 }
 
 /**
@@ -182,16 +183,8 @@ if (maybePrintCommandHelp(args)) {
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      // Only task/config-metadata commands need this resolver. Importing it
-      // eagerly also loads Vitest and Vite before `vp dev` starts Vite in
-      // this process.
-      resolveUniversalViteConfig: async (err, cwd) => {
-        const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
-        const config = await resolveUniversalViteConfig(err, cwd);
-        // Rust spawns tasks only after this promise settles.
-        restoreBlockingStdin();
-        return config;
-      },
+      resolveCheckConfig: (err, cwd) => loadCliConfig('check', err, cwd),
+      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,
       explicitChdir,
       // A Worker cannot change the working directory, so it keeps Vite in a

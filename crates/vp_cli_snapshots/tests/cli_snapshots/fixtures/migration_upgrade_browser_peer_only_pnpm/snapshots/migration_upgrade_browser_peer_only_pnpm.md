@@ -24,6 +24,7 @@ provider, Playwright, and package-local Vitest are installed
 {
   "name": "migration-upgrade-browser-peer-only-pnpm",
   "devDependencies": {
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "playwright": "*",
@@ -55,11 +56,6 @@ catalog:
 overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```
 
 ## `vp migrate --no-interactive`

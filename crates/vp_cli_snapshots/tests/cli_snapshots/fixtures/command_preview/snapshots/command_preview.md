@@ -8,7 +8,7 @@ without a build, preview stops on the missing dist directory before it tries the
 
 ```
 error when starting preview server:
-Error: The directory "dist" does not exist. Did you build your project?
+  Error: The directory "dist" does not exist. Did you build your project?
 ```
 
 ## `vpt mkdir dist`
@@ -22,5 +22,5 @@ intentionally use an invalid port (exceeds 0-65535) to trigger port error
 
 ```
 error when starting preview server:
-Error: No available ports found between 12312312312 and 65535
+  Error: No available ports found between 12312312312 and 65535
 ```

@@ -1,14 +1,36 @@
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
+import type { WorkspaceInfo } from '../../types/index.ts';
 import { displayRelative } from '../../utils/path.ts';
 import {
+  findReferencedTsconfigFiles,
   findTsconfigFiles,
   hasTypesToRewriteInTsconfig,
   removeDeprecatedTsconfigFalseOption,
   rewriteTypesInTsconfig,
 } from '../../utils/tsconfig.ts';
 import type { MigrationReport } from '../report.ts';
-import { warnMigration } from './shared.ts';
+import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
+
+// A package that declares tsdown at runtime keeps its tsdown imports, so its
+// tsconfig keeps the `tsdown/client` types too.
+function keepsTsdown(projectPath: string): boolean {
+  return packageDeclaresRuntimeDependency(projectPath, 'tsdown');
+}
+
+type TsconfigWorkspace = Partial<Pick<WorkspaceInfo, 'packages' | 'workspacePatterns'>>;
+
+function findTypeConfigs(projectPath: string, workspace?: TsconfigWorkspace): Array<string> {
+  // A standalone pnpm project can have a workspace file just for catalogs or overrides.
+  if (
+    workspace &&
+    !workspace.packages?.some((pkg) => pkg.path !== '.') &&
+    !workspace.workspacePatterns?.some((pattern) => pattern !== '.')
+  ) {
+    return findReferencedTsconfigFiles(projectPath);
+  }
+  return findTsconfigFiles(projectPath);
+}
 
 export function cleanupDeprecatedTsconfigOptions(
   projectPath: string,
@@ -39,11 +61,13 @@ export function rewriteTsconfigTypes(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  workspace?: TsconfigWorkspace,
 ): boolean {
   let changed = false;
-  const files = findTsconfigFiles(projectPath);
+  const keepTsdown = keepsTsdown(projectPath);
+  const files = findTypeConfigs(projectPath, workspace);
   for (const filePath of files) {
-    if (rewriteTypesInTsconfig(filePath)) {
+    if (rewriteTypesInTsconfig(filePath, keepTsdown)) {
       changed = true;
       if (report) {
         report.removedConfigCount++;
@@ -56,6 +80,12 @@ export function rewriteTsconfigTypes(
   return changed;
 }
 
-export function hasTsconfigTypesToRewrite(projectPath: string): boolean {
-  return findTsconfigFiles(projectPath).some((filePath) => hasTypesToRewriteInTsconfig(filePath));
+export function hasTsconfigTypesToRewrite(
+  projectPath: string,
+  workspace?: TsconfigWorkspace,
+): boolean {
+  const keepTsdown = keepsTsdown(projectPath);
+  return findTypeConfigs(projectPath, workspace).some((filePath) =>
+    hasTypesToRewriteInTsconfig(filePath, keepTsdown),
+  );
 }

@@ -15,7 +15,7 @@ use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
 use super::{
-    config, package_manager as package_manager_resolution,
+    config, package_manager as package_manager_resolution, read_tool_version,
     spec::parse_package_manager_spec_with_hash,
 };
 use crate::{
@@ -54,7 +54,23 @@ pub async fn execute(
         .or_else(|| npm_version.map(|version| format!("npm@{version}")));
 
     if node_version.is_some() || package_manager.is_some() {
-        return execute_with_version(cwd, node_version, package_manager.as_deref(), &command).await;
+        // The flags of a direct pnpm command decide which pnpm version runs
+        // it, and `--dir` names the project that declares the version. An
+        // explicit package manager reads neither.
+        let line = match package_manager {
+            None => vp_pm_cli::PnpmCommandLine::for_tool(&command[0], cwd, &command[1..]),
+            Some(_) => vp_pm_cli::PnpmCommandLine::default(),
+        };
+        let project_dir = line.target_dir();
+        let project_dir = project_dir.as_deref().unwrap_or(cwd);
+        let execution = execute_with_version(
+            cwd,
+            project_dir,
+            node_version,
+            package_manager.as_deref(),
+            &command,
+        );
+        return vp_pm_cli::with_pnpm_command_line(line, execution).await;
     }
 
     // No --node provided - check if first command is a shim tool
@@ -139,8 +155,11 @@ fn normalize_wrapper_command_inner(command: &[String], from_wrapper: bool) -> Ve
 }
 
 /// Execute a command with an explicitly specified Node.js version.
+///
+/// Without an explicit package manager, the project in `project_dir` selects it.
 async fn execute_with_version(
     cwd: &AbsolutePath,
+    project_dir: &AbsolutePath,
     node_version: Option<&str>,
     package_manager: Option<&str>,
     command: &[String],
@@ -179,8 +198,8 @@ async fn execute_with_version(
             resolve_package_manager_version_for_cwd(cwd, kind, &selector).await?.to_string();
         Some((kind, version, hash))
     } else {
-        let selected = package_manager_resolution::resolve_current_spec(cwd).await?;
-        if let Some(selected) = selected
+        let selected = package_manager_resolution::resolve_current_spec(project_dir).await?;
+        if let Some(selected) = &selected
             && modes.package_manager_shim_mode_for(selected.package_manager_type)
                 == config::ShimMode::SystemFirst
             && let Some(path) =
@@ -205,13 +224,15 @@ async fn execute_with_version(
                 Some(format!("{}@{system_version}", selected.package_manager_type));
             None
         } else {
-            package_manager_resolution::resolve_current(cwd).await?.map(|resolution| {
-                (
-                    resolution.package_manager_type,
-                    resolution.version.to_string(),
-                    resolution.hash.map(|hash| hash.to_string()),
-                )
-            })
+            package_manager_resolution::resolve_selection(project_dir, selected, None).await?.map(
+                |resolution| {
+                    (
+                        resolution.package_manager_type,
+                        resolution.version.to_string(),
+                        resolution.hash.map(|hash| hash.to_string()),
+                    )
+                },
+            )
         }
     };
     let resolved_package_manager = if system_package_manager.is_some() {
@@ -275,15 +296,6 @@ async fn execute_with_version(
     let status = child.status().await?;
 
     Ok(status)
-}
-
-async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
 }
 
 #[cfg(test)]

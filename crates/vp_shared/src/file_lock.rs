@@ -1,7 +1,7 @@
 //! Cross-process file locks for asynchronous installation workflows.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io,
 };
 
@@ -15,18 +15,33 @@ use vt_path::AbsolutePath;
 pub async fn lock_exclusive(path: &AbsolutePath) -> io::Result<File> {
     let path = path.to_absolute_path_buf();
     tokio::task::spawn_blocking(move || {
-        // Truncation can fail on Windows while another process holds the lock.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.as_path())?;
+        let file = open_lock_file(&path)?;
         file.lock()?;
         Ok(file)
     })
     .await
     .map_err(io::Error::other)?
+}
+
+/// Take an exclusive lock without waiting, or return `None` while another
+/// holder has it. Lock file handling matches [`lock_exclusive`].
+pub async fn try_lock_exclusive(path: &AbsolutePath) -> io::Result<Option<File>> {
+    let path = path.to_absolute_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = open_lock_file(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn open_lock_file(path: &AbsolutePath) -> io::Result<File> {
+    // Truncation can fail on Windows while another process holds the lock.
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())
 }
 
 #[cfg(test)]
@@ -52,9 +67,17 @@ mod tests {
 
         let contender = File::open(&path).unwrap();
         assert!(matches!(contender.try_lock(), Err(fs::TryLockError::WouldBlock)));
-        drop(second);
-        assert!(contender.try_lock().is_ok());
         drop(contender);
+        drop(second);
+        // The lock belongs to the open file description. A parallel test that
+        // starts a child process while `second` is open gives the child a copy
+        // of the descriptor, and the copy keeps the lock until the exec or exit
+        // of the child closes it. Wait for the release, as for `first` above.
+        let third = tokio::time::timeout(Duration::from_secs(5), lock_exclusive(&path))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(third);
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep contents");
     }
 

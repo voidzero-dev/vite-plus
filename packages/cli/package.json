@@ -1,6 +1,6 @@
 {
   "name": "vite-plus",
-  "version": "1.8.0",
+  "version": "1.10.0",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -19,7 +19,7 @@
     "vpx": "./bin/vpx"
   },
   "files": [
-    "AGENTS.md",
+    "AGENTS.template.md",
     "bin",
     "dist",
     "binding/*.node",
@@ -61,6 +61,10 @@
     },
     "./bin": {
       "import": "./dist/bin.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
     },
     "./fmt": {
       "types": "./dist/fmt.d.ts",

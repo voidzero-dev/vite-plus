@@ -1,0 +1,9 @@
+{
+  "extends": [
+    "./base.json"
+  ],
+  "options": {
+    "typeAware": false,
+    "typeCheck": false
+  }
+}

@@ -21,3 +21,13 @@ export function setBlocking(
     handle.setBlocking(blocking);
   }
 }
+
+/**
+ * Importing `node:process` as ESM reads `process.stdin` and puts its descriptor
+ * into non-blocking mode. Child processes inherit it and can fail with EAGAIN.
+ */
+export function restoreBlockingStdin(): void {
+  if (process.platform !== 'win32') {
+    setBlocking(process.stdin, true);
+  }
+}

@@ -258,6 +258,60 @@ pub(crate) fn package_manager_prepend(pm: &vp_pm_cli::PackageManager) -> Prepend
     PrependOptions { dedupe_anywhere: !pm.is_managed() }
 }
 
+/// Vite+ runtime and layout environment variables passed through to cached tasks
+/// without fingerprinting.
+///
+/// Explicitly excludes runner-only and secret-bearing variables such as
+/// `VP_REMOTE_CACHE*`, `VP_RUN*`, and one-shot handoff markers like
+/// `VP_RAW_SUBCOMMAND` and `VP_DUMP_DIRS`.
+///
+/// Review this list whenever a variable is added to `vp_shared::env_vars`; see
+/// the "Adding a new variable" section in that module's docs.
+fn vp_untracked_env_vars() -> Vec<Str> {
+    [
+        env_vars::VP_HOME,
+        env_vars::VP_BIN_DIR,
+        env_vars::VP_DATA_DIR,
+        env_vars::VP_CACHE_DIR,
+        env_vars::VP_LOG,
+        env_vars::VP_NODE_DIST_MIRROR,
+        env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY,
+        env_vars::VP_NODE_VERSION,
+        env_vars::VP_SKIP_STATIC_CONFIG,
+        env_vars::VP_PACKAGE_MANAGER,
+        env_vars::VP_NPM_VERSION,
+        env_vars::VP_PNPM_VERSION,
+        env_vars::VP_YARN_VERSION,
+        env_vars::VP_BUN_VERSION,
+        env_vars::VP_NODE_MANAGER,
+        env_vars::VP_PM_MANAGER,
+        env_vars::VP_NPM_MANAGER,
+        env_vars::VP_PNPM_MANAGER,
+        env_vars::VP_YARN_MANAGER,
+        env_vars::VP_BUN_MANAGER,
+        env_vars::VP_ENV_FORBIDDEN,
+        env_vars::VP_DEBUG_SHIM,
+        env_vars::VP_SHELL,
+        env_vars::VP_GLOBAL_CLI_JS_SCRIPTS_DIR,
+        env_vars::VP_BYPASS,
+        env_vars::VP_PATH_INJECTED_TOOLS,
+        env_vars::VP_ACTIVE_NODE,
+        env_vars::VP_EMIT_MILESTONES,
+        env_vars::VP_CLI_BIN,
+        env_vars::VP_CLI_LAUNCHER,
+        env_vars::VP_GLOBAL_VERSION,
+        env_vars::VP_USER_AGENT,
+        env_vars::VP_DOWNLOAD_TIMEOUT,
+        env_vars::VP_INSECURE_TLS,
+        env_vars::VP_TRAMPOLINE_PATH,
+        "VP_VERSION",
+        "VP_NO_UPDATE_CHECK",
+    ]
+    .into_iter()
+    .map(Str::from)
+    .collect()
+}
+
 /// Execute a vite-task command (run, cache) through Session.
 async fn execute_vite_task_command(
     command: vt::Command,
@@ -310,6 +364,8 @@ async fn execute_vite_task_command(
         command_handler: &mut command_handler,
         user_config_loader: &mut config_loader,
         program_name: Str::from("vp"),
+        extra_untracked_env: vp_untracked_env_vars(),
+        remote_cache_tls: Arc::new(remote_cache_tls),
     })?;
 
     // Main execution (consumes session). vite-task prints any errors itself
@@ -317,6 +373,22 @@ async fn execute_vite_task_command(
     let status = session.main(command).await;
 
     Ok(status)
+}
+
+/// Remote cache requests trust the same certificates as vp's other requests.
+/// vt asks only when it creates its first remote cache client.
+fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
+    // A CA variable or proxy that breaks vp's client usually breaks vt's client
+    // too, and vt reports only that the build failed. vp's error names the
+    // cause. vt calls this function once, so the warning prints once.
+    if let Err(err) = vp_shared::shared_http_client() {
+        vp_shared::output::warn(&format!("remote cache: {err}"));
+    }
+    let tls = vp_shared::shared_tls_settings();
+    vt::remote_cache::TlsConfig {
+        extra_roots: tls.extra_roots,
+        danger_accept_invalid_certs: tls.danger_accept_invalid_certs,
+    }
 }
 
 fn execute_toolchain_command(
@@ -394,7 +466,8 @@ fn print_toolchain_why_hint(options: Option<&CliOptions>, packages: &[String]) {
 /// * `options` - Optional CLI options with resolver functions
 /// * `args` - Optional CLI arguments. If None, uses env::args(). This allows NAPI bindings
 ///            to pass process.argv.slice(2) to avoid including node binary and script path.
-#[tracing::instrument(skip(options))]
+// Args can carry tokens or one-time passwords, so the span omits them.
+#[tracing::instrument(skip(options, args))]
 pub async fn main(
     cwd: AbsolutePathBuf,
     options: Option<CliOptions>,
@@ -425,7 +498,10 @@ pub async fn main(
     };
 
     match cli_args {
-        CLIArgs::Synthesizable(subcmd) => {
+        CLIArgs::Synthesizable(mut subcmd) => {
+            if let SynthesizableSubcommand::Preview { args } = &mut subcmd {
+                vp_shared::restore_preview_separator(&args_vec, args, raw_subcommand.as_deref());
+            }
             // Only the built-ins can be mistaken for a script. `run`/`cache`
             // below are the script path itself; `install` and friends
             // legitimately trigger a project's `install` lifecycle scripts

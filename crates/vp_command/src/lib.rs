@@ -24,9 +24,9 @@ mod ps1_shim;
 
 pub use external_tool::{
     ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
-    is_managed_install,
+    is_global_package, is_managed_install,
 };
-pub use ps1_shim::rewrite_cmd_to_powershell;
+pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
 
 bitflags! {
     /// File-system operations observed for one path.
@@ -199,11 +199,12 @@ where
     let cwd = cwd.as_ref();
     let (program, prefix_args) = resolve_program(bin_name, envs, cwd)?;
     let args: Vec<OsString> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    // User args can carry tokens or one-time passwords, so log only their count.
     tracing::debug!(
         target: "vp_command::spawn",
         program = %program.as_path().display(),
         prefix_args = ?prefix_args,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn",
     );
@@ -243,7 +244,7 @@ where
     tracing::debug!(
         target: "vp_command::spawn",
         bin_name,
-        args = ?args,
+        arg_count = args.len(),
         cwd = %cwd.as_path().display(),
         "spawn (fspy)",
     );
@@ -599,6 +600,7 @@ mod tests {
     }
 
     mod run_command_tests {
+        use vp_shared::EnvConfig;
 
         use super::*;
 
@@ -612,7 +614,10 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command("npm", &["--version"], &envs, &temp_dir_path).await;
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command("npm", &["--version"], &envs, &temp_dir_path)
+            })
+            .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
         }
 
@@ -636,6 +641,8 @@ mod tests {
     }
 
     mod run_command_with_fspy_tests {
+        use vp_shared::EnvConfig;
+
         use super::*;
 
         #[tokio::test]
@@ -648,9 +655,10 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result =
+            let result = EnvConfig::with_path_tools_async(|| {
                 run_command_with_fspy("node", &["-p", "process.cwd()"], &envs, &temp_dir_path)
-                    .await;
+            })
+            .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();
             assert!(cmd_result.status.success());
@@ -666,12 +674,17 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command_with_fspy(
-                "node",
-                &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');'done'"],
-                &envs,
-                &temp_dir_path,
-            )
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy(
+                    "node",
+                    &[
+                        "-p",
+                        "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');'done'",
+                    ],
+                    &envs,
+                    &temp_dir_path,
+                )
+            })
             .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();
@@ -701,12 +714,14 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
             )]);
-            let result = run_command_with_fspy(
-                "node",
-                &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}'); fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'); 'done'"],
-                &envs,
-                &temp_dir_path,
-            )
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy(
+                    "node",
+                    &["-p", "fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}'); fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'); 'done'"],
+                    &envs,
+                    &temp_dir_path,
+                )
+            })
             .await;
             assert!(result.is_ok(), "Should run command successfully, but got error: {:?}", result);
             let cmd_result = result.unwrap();

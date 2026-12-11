@@ -28,6 +28,7 @@ pub(crate) struct ResolvedUniversalViteConfig {
 pub struct ResolveCommandResult {
     pub bin_path: Arc<OsStr>,
     pub envs: Vec<(String, String)>,
+    pub skip_vitest_run_prefix: bool,
 }
 
 /// Built-in subcommands that resolve to a concrete tool (oxlint, vitest, vite, etc.)
@@ -197,6 +198,7 @@ pub struct CliOptions {
     pub doc: BoxedResolverFn,
     pub toolchain_manifest_path: String,
     pub vite_plus_package_path: String,
+    pub resolve_check_config: ViteConfigResolverFn,
     pub resolve_universal_vite_config: ViteConfigResolverFn,
     /// Host Node.js version (`process.version`), used for the package-manager
     /// lifecycle env user agent.

@@ -96,6 +96,17 @@ VP_PNPM_VERSION=10.20.0 pnpm --version
 
 The overrides apply in managed mode. A package manager can also perform its own version switching after Vite+ launches it; for example, pnpm 11+'s [`pmOnFail`](https://pnpm.io/settings/cli#pmonfail) defaults to `download` and may switch back to the version in `package.json`. To let Vite+ control the pnpm version, set `pmOnFail: ignore` in the project's `pnpm-workspace.yaml`. In pnpm 10, the corresponding setting is `managePackageManagerVersions`.
 
+When `devEngines.packageManager` declares a pnpm version range, Vite+ selects the version that `pnpm-lock.yaml` locks within that range, because pnpm switches to that version on startup. pnpm 11+ records it in the env document at the start of the lockfile (`importers["."].packageManagerDependencies.pnpm`). When `lockfileDir` or `--lockfile-dir` moves the lockfile, Vite+ reads it from that directory. The lockfile is that of the project that pnpm runs the command in: `pnpm --dir docs install` selects the version for the project in `docs`, and `--ignore-workspace` makes a workspace package a standalone project.
+
+Vite+ ignores the lock when pnpm does not switch versions:
+
+- `pmOnFail`, or the `onFail` of the `devEngines` entry, is not `download`.
+- `lockfile` is `false`, as with `--no-lockfile`.
+- `PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS` is `false`.
+- The command is one that pnpm runs with the version that started it, such as `pnpm dlx`, a global install, or `pnpm config get` without `--location project`.
+
+Vite+ reads `pmOnFail`, `lockfile`, and `lockfileDir` from the same sources as pnpm, in pnpm's order of priority: the command line, `PNPM_CONFIG_*` environment variables, then `pnpm-workspace.yaml`. `pmOnFail` also comes from pnpm's global `config.yaml`, which has the lowest priority. The command line is that of the `pnpm` shim, of a vp command such as `vp install --no-lockfile`, or of the pnpm command that `vp env exec --node <version>` runs. Options after a script name belong to the script: `pnpm build --dir ../dist` and `pnpm run build --dir ../dist` use the pnpm of the current project. Without a usable lock, Vite+ selects the highest installed version that satisfies the range, then the latest satisfying release.
+
 A project selection applies only to its matching shims. For example, pnpm controls `pnpm`, `pnpx`, `pn`, and `pnx`; invoking `npm` still resolves npm independently. Without a matching project selection, a named shim uses its configured default version and otherwise uses the latest release without prompting. The npm shim falls back to Node's bundled npm. `vp env use npm` selects standalone npm's latest release for the current shell when no project version or global default is configured.
 
 Package-manager specs follow npm's order: an exact version, then a semver range, then a dist-tag. `default` is an alias of `latest`, except for npm, where it selects the npm on `PATH`.
@@ -190,6 +201,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 ### Manage
 
 - `vp env default` shows the global Node.js default and each configured package-manager version. Bare versions set Node.js; qualified specs such as `pnpm@10.18.0` set that package manager's shim default without replacing the defaults for Bun, Yarn, or npm. `--unset` clears all defaults unless scoped.
+- `vp env default <version>` installs the selected versions before it saves them, so a failed download leaves the previous defaults unchanged. Use `--no-install` to save the defaults and download them on first use.
 - `vp env default <lts|latest>` and package-manager dist-tags such as `pnpm@latest` or `pnpm@latest-10` re-resolve on each use, so the default follows the tag, including new majors for `latest`. Other versions and ranges, such as `24` or `pnpm@10`, resolve to an exact version when set.
 - `vp env pin` shows or writes project pins. Node.js pins use the current directory. Package-manager pins use the workspace root `package.json`, or the current project `package.json` outside a workspace. Pinning both components can update two different files.
 
@@ -201,7 +213,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env use` activates the complete project environment. Explicit specs override selected components; `--unset` clears both unless scoped.
 - `vp env install` installs the complete resolved environment, a selected component, or explicit specs.
 - `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`.
-- `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved.
+- `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
 - `vp env exec` runs a command in the resolved environment. Use `--node` and `--package-manager`; `--npm` is an alias for `--package-manager npm@…`.
 - `vp node` uses the resolved Node.js runtime and exposes the selected package-manager path to child processes. It runs Node.js as is, so TypeScript files get Node.js type stripping only; [`vpx <file>`](/guide/vpx#running-scripts) runs them on the same runtime with full TypeScript support.
 
@@ -331,6 +343,8 @@ For firewall rules, see [Network Hosts](/guide/global-cli#network-hosts).
 ## Node.js Signature Verification
 
 When installing Node.js from the official `nodejs.org` distribution, Vite+ downloads the PGP-signed `SHASUMS256.txt.asc` and verifies it against the bundled Node.js release keys before trusting any checksum. This protects against a tampered `SHASUMS256.txt` paired with a matching malicious archive. The SHA-256 checksum of the downloaded archive is always verified afterward.
+
+If the `SHASUMS256.txt.asc` download fails, for example because a proxy blocks it, Vite+ downloads `SHASUMS256.txt` and its detached signature `SHASUMS256.txt.sig` from the same release directory and verifies them with the same keys. If neither signed file downloads, the install stops and lists each failed file with its HTTP status or network error. Allow these files in your proxy rules, or set `VP_NODE_DIST_MIRROR` to a trusted mirror. An invalid signature stops the install at once: Vite+ does not try the other file and does not fall back to checksum-only verification.
 
 Custom mirrors (`VP_NODE_DIST_MIRROR`) that publish only the plain `SHASUMS256.txt` fall back to checksum-only verification. A mirror that does publish a `.asc` still has its signature verified, and an invalid signature is a hard error.
 
