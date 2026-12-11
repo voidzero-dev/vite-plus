@@ -6,10 +6,12 @@ import path from 'node:path';
 import { getEnv } from '@voidzero-dev/vite-task-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { readLiteralConfig } from '../../binding/index.js';
 import { resolveConfigFields } from '../resolve-vite-config.ts';
 import { parseJsonObject } from '../utils/json-value.ts';
 
 vi.mock('@voidzero-dev/vite-task-client', { spy: true });
+vi.mock('../../binding/index.js', { spy: true });
 
 let dir: string;
 
@@ -20,6 +22,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.mocked(getEnv).mockReset();
+  vi.mocked(readLiteralConfig).mockClear();
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -49,5 +52,16 @@ it.each([
       fmt: { semi: true },
       lint: { rules: {} },
     });
+  },
+);
+
+// Rust runs its own static read before calling this fallback.
+it.each(['check', 'run'] as const)(
+  'loads %s settings without a second static read',
+  async (command) => {
+    const file = path.join(dir, 'vite.config.mjs');
+    writeFileSync(file, 'export default { check: {}, fmt: {}, lint: {}, run: {} }');
+    expect(parseJsonObject(await resolveConfigFields(command, dir)).configFile).toBe(file);
+    expect(readLiteralConfig).not.toHaveBeenCalled();
   },
 );
