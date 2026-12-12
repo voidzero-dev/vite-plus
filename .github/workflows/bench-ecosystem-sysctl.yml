@@ -1,0 +1,130 @@
+# One-off comparison using the scheduled Linux package build at 7c4814b21.
+name: Ecosystem CI writeback benchmark
+
+on:
+  push:
+    branches: [bench/eco-sysctl-20261212]
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VP_NODE_DIST_MIRROR: ${{ vars.VP_NODE_DIST_MIRROR || 'https://nodejs.org/dist' }}
+
+jobs:
+  benchmark:
+    name: ${{ matrix.project.name }} / ${{ matrix.writeback }} / ${{ matrix.trial }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.project.timeout || 10 }}
+    env:
+      ECOSYSTEM_VITEST_PORT: '7357'
+      VP_NODE_VERSION: ''
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3, 4, 5]
+        project:
+          - name: dify
+            node-version: 24
+            directory: web
+            # Leave time for tests after migration and the Next.js build.
+            timeout: 20
+            command: |
+              vp run type-check
+              vp run build
+              vp run test real-browser-flicker.test.tsx workflow-onboarding-integration.test.tsx
+          - name: tiptap
+            node-version: 24
+            command: |
+              vp run build && vp run build:demos
+              vp run lint
+              vp run test:unit
+        writeback: [default, tuned]
+
+    steps:
+      - name: Record runner and initial writeback counters
+        run: |
+          grep -m1 '^model name' /proc/cpuinfo
+          sysctl vm.dirty_background_ratio vm.dirty_ratio vm.dirty_expire_centisecs vm.dirty_writeback_centisecs
+          grep -E '^(pgpgout|nr_dirty|nr_written) ' /proc/vmstat
+          cat /proc/pressure/io
+
+      # Limit the VM-wide changes to the tuned arm on disposable GitHub-hosted runners.
+      - name: Delay writeback
+        if: matrix.writeback == 'tuned'
+        run: |
+          sudo sysctl -w vm.dirty_background_ratio=50 vm.dirty_ratio=80 \
+            vm.dirty_expire_centisecs=60000 vm.dirty_writeback_centisecs=60000
+
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      # The project clone only needs the bootstrap Node.js from the clone action.
+      - name: Clone ecosystem project
+        id: ecosystem-project
+        background: true
+        run: |
+          git config --global core.autocrlf false
+          node ecosystem-ci/clone.ts "$ECOSYSTEM_PROJECT"
+        env:
+          ECOSYSTEM_PROJECT: ${{ matrix.project.name }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.project.node-version }}
+          package-manager-cache: false
+
+      - name: Download vite-plus packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vite-plus-packages-ubuntu-24.04
+          run-id: 48903475345
+          github-token: ${{ github.token }}
+          path: tmp/tgz
+
+      - name: Install vp CLI
+        run: |
+          mkdir -p target/release
+          cp tmp/tgz/vp target/release/vp
+          chmod +x target/release/vp
+          tarballs=("$GITHUB_WORKSPACE"/tmp/tgz/vite-plus-[0-9]*.tgz)
+          node "$GITHUB_WORKSPACE"/packages/tools/src/install-global-cli.ts --tgz "${tarballs[0]}"
+          echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
+
+      - wait: ecosystem-project
+
+      - name: Migrate in ${{ matrix.project.name }}
+        working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}
+        # patch-project.ts starts a local npm registry serving the packed
+        # local build (it stays up for the later steps; the registry env is
+        # exported via GITHUB_ENV), then runs `vp migrate` and the follow-up
+        # `vp install` through it, with pnpm's minimumReleaseAge gate disabled
+        # so freshly published upstream deps install. See its comments.
+        run: node "$GITHUB_WORKSPACE/ecosystem-ci/patch-project.ts" ${{ matrix.project.name }}
+
+      - name: Record writeback counters after migration
+        run: |
+          grep -E '^(pgpgout|nr_dirty|nr_written) ' /proc/vmstat
+          cat /proc/pressure/io
+
+      - name: Verify local packages installed
+        working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}
+        run: node "$GITHUB_WORKSPACE/ecosystem-ci/verify-install.ts"
+
+      - name: Run vite-plus commands in ${{ matrix.project.name }}
+        working-directory: ${{ runner.temp }}/vite-plus-ecosystem-ci/${{ matrix.project.name }}${{ matrix.project.directory && format('/{0}', matrix.project.directory) || '' }}
+        env:
+          NODE_OPTIONS: ''
+        run: ${{ matrix.project.command }}
+
+      - name: Record final writeback counters
+        if: always()
+        run: |
+          grep -E '^(pgpgout|nr_dirty|nr_written) ' /proc/vmstat
+          cat /proc/pressure/io
