@@ -88,10 +88,11 @@ const ZED_SETTINGS = {
       {
         format_on_save: 'on',
         prettier: { allowed: false },
-        formatter: [
-          { language_server: { name: 'oxfmt' } },
-          ...(ZED_OXLINT_LANGUAGES.has(language) ? [{ code_action: 'source.fixAll.oxc' }] : []),
-        ],
+        // Zed runs these before the formatter, so oxfmt formats the fixed code
+        ...(ZED_OXLINT_LANGUAGES.has(language)
+          ? { code_actions_on_format: { 'source.fixAll.oxc': true } }
+          : {}),
+        formatter: [{ language_server: { name: 'oxfmt' } }],
       },
     ]),
   ),

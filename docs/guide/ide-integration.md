@@ -78,42 +78,32 @@ You can also manually set up the Zed config:
     "JavaScript": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "JSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "TypeScript": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "TSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "Vue.js": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     }
   }
 }
