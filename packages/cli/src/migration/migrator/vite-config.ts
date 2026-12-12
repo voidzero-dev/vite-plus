@@ -593,16 +593,24 @@ export function injectLintTypeCheckDefaults(
   );
 }
 
+const TANSTACK_FMT_DEFAULTS = { ignorePatterns: ['src/routeTree.gen.ts'] };
+
 export function injectFmtDefaults(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  directDependencies?: ReadonlySet<string>,
 ): void {
+  const usesTanStackRouter = [
+    '@tanstack/react-start',
+    '@tanstack/solid-start',
+    '@tanstack/router-plugin',
+  ].some((name) => directDependencies?.has(name));
   injectConfigDefaults(
     projectPath,
     'fmt',
     '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify({}),
+    JSON.stringify(usesTanStackRouter ? TANSTACK_FMT_DEFAULTS : {}),
     silent,
     report,
   );
@@ -734,16 +742,15 @@ function followsSpread(node: unknown, offset: number): boolean | undefined {
 
 /**
  * Whether the existing `configKey` block holds only the defaults that Vite+
- * writes on its own. A tool config merged later already carries these defaults,
- * so it can replace such a block without losing anything the user wrote.
+ * writes on its own and a migrated tool config can replace.
  */
 export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: string): boolean {
   // The blocks `injectFmtDefaults` and `injectLintTypeCheckDefaults` write.
   const injected =
     configKey === 'fmt'
-      ? {}
+      ? [{}, TANSTACK_FMT_DEFAULTS]
       : configKey === 'lint'
-        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
+        ? [createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })]
         : undefined;
   if (!injected) {
     return false;
@@ -760,8 +767,13 @@ export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: strin
       return false;
     }
     const existing = staticValue(value.text);
-    const expected = staticValue(JSON.stringify(injected));
-    return !!existing && !!expected && sameStaticValue(existing, expected);
+    return (
+      !!existing &&
+      injected.some((config) => {
+        const expected = staticValue(JSON.stringify(config));
+        return !!expected && sameStaticValue(existing, expected);
+      })
+    );
   } catch {
     return false;
   }

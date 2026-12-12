@@ -10091,6 +10091,38 @@ describe('Vite config migration — merging standalone configs', () => {
     expect(report.warnings).toEqual([expect.stringContaining('Failed to merge')]);
   });
 
+  it.each([
+    ['@tanstack/react-start', 'dependencies'],
+    ['@tanstack/solid-start', 'dependencies'],
+    ['@tanstack/router-plugin', 'devDependencies'],
+  ])('ignores the generated route tree by default for %s', (dependency, field) => {
+    writePkgAt(tmpDir, { name: 'test', [field]: { [dependency]: '*' } });
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      'fmt: {"ignorePatterns":["src/routeTree.gen.ts"]}',
+    );
+  });
+
+  it.each(['vite.config.ts', '.oxfmtrc.json'])(
+    'preserves existing formatter settings from %s for TanStack Start',
+    (filename) => {
+      writePkgAt(tmpDir, { name: 'test', dependencies: { '@tanstack/react-start': '*' } });
+      const fmt = '{"singleQuote":true,"ignorePatterns":["vendor/**"]}';
+      fs.writeFileSync(
+        path.join(tmpDir, filename),
+        filename === 'vite.config.ts' ? `export default { fmt: ${fmt} };\n` : fmt,
+      );
+
+      rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+      const config = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+      expect(config.match(/\bfmt\s*:/g)).toHaveLength(1);
+      expect(config).toContain(`fmt: ${fmt}`);
+    },
+  );
+
   it('does not duplicate fmt block when vite.config.ts already has one and .oxfmtrc.jsonc exists', () => {
     fs.writeFileSync(
       path.join(tmpDir, 'vite.config.ts'),

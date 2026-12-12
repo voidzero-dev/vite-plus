@@ -252,19 +252,20 @@ describe('Prettier migration', () => {
   });
 
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
-  // first `vp migrate` injects `fmt: {}` even when Prettier stays.
+  // first `vp migrate` injects formatter defaults even when Prettier stays.
   it.each([
-    [0, 'migrated'],
-    [1, 'failed'],
+    [0, 'migrated', '{}'],
+    [1, 'failed', '{}'],
+    [0, 'migrated', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
   ] as const)(
-    'clears the injected empty fmt block for the conversion (exit code %s)',
-    async (exitCode, outcome) => {
+    'clears injected fmt defaults for the conversion (exit %s, %s, %s)',
+    async (exitCode, outcome, fmt) => {
       fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
       const viteConfigPath = path.join(projectPath, 'vite.config.ts');
       const viteConfig = `import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
-  fmt: {},
+  fmt: ${fmt},
   lint: { rules: {} },
 });
 `;
