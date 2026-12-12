@@ -1,8 +1,12 @@
+import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import lintStagedPackageJson from 'lint-staged/package.json' with { type: 'json' };
+import type { UserConfig } from 'tsdown';
 import { defineConfig } from 'tsdown';
+
+import { createCollectBundledPackagesPlugin } from '../../scripts/generate-license.ts';
 
 if (typeof lintStagedPackageJson?.version !== 'string') {
   throw new Error('Expected lint-staged to have a package version');
@@ -62,117 +66,139 @@ const inlineLintStagedVersionPlugin = {
   },
 };
 
-export default defineConfig([
-  // ESM — all entry points bundled to dist/
-  {
-    name: 'cli',
-    entry: {
-      bin: './src/bin.ts',
-      index: './src/index.ts',
-      'define-config': './src/define-config.ts',
-      config: './src/load-user-config.ts',
-      fmt: './src/fmt.ts',
-      lint: './src/lint.ts',
-      'lint-plugins': './src/lint-plugins.ts',
-      'lint-plugins-dev': './src/lint-plugins-dev.ts',
-      'oxlint-plugin': './src/oxlint-plugin.ts',
-      pack: './src/pack.ts',
-      'pack-bin': './src/pack-bin.ts',
-      // Global commands — explicit entries ensure lazy loading via dynamic import in bin.ts.
-      // Without these, tsdown inlines them into bin.js, breaking on-demand loading.
-      'create/bin': './src/create/bin.ts',
-      'migration/bin': './src/migration/bin.ts',
-      'migration/compat/worker': './src/migration/compat/worker.ts',
-      'sync-versions/bin': './src/sync-versions/bin.ts',
-      version: './src/version.ts',
-      'config/bin': './src/config/bin.ts',
-      'hooks/bin': './src/hooks/bin.ts',
-      'staged/bin': './src/staged/bin.ts',
-      // `vpx <script>` loader: `--import` entry and its off-thread ESM hooks
-      // (the `--require` preload is built as CommonJS below).
-      'script-register': './src/script-register.ts',
-      'script-esm-hooks': './src/script-esm-hooks.ts',
-      // Public Node.js preload; reuses the emitted loader entries above/below.
-      register: './src/register.ts',
-      // `vpx --watch`: oxc-node's watcher with that loader.
-      'script-watch': './src/script-watch.ts',
-      // Project-local `vpx` bin; kept apart from bin.js so it loads no binding.
-      'vpx-bin': './src/vpx-bin.ts',
+const bundledPackagesFile = process.env.VP_BUNDLED_PACKAGES_FILE;
+const collectBundledPackagesPlugin = bundledPackagesFile
+  ? createCollectBundledPackagesPlugin((packages) => {
+      appendFileSync(bundledPackagesFile, `${Array.from(packages).join('\n')}\n`);
+    })
+  : undefined;
+
+function withBundledPackagesCollector(configs: Array<UserConfig>): Array<UserConfig> {
+  if (!collectBundledPackagesPlugin) {
+    return configs;
+  }
+
+  return configs.map((config) => ({
+    ...config,
+    plugins: config.plugins
+      ? [config.plugins, collectBundledPackagesPlugin]
+      : [collectBundledPackagesPlugin],
+  }));
+}
+
+export default defineConfig(
+  withBundledPackagesCollector([
+    // ESM — all entry points bundled to dist/
+    {
+      name: 'cli',
+      entry: {
+        bin: './src/bin.ts',
+        index: './src/index.ts',
+        'define-config': './src/define-config.ts',
+        config: './src/load-user-config.ts',
+        fmt: './src/fmt.ts',
+        lint: './src/lint.ts',
+        'lint-plugins': './src/lint-plugins.ts',
+        'lint-plugins-dev': './src/lint-plugins-dev.ts',
+        'oxlint-plugin': './src/oxlint-plugin.ts',
+        pack: './src/pack.ts',
+        'pack-bin': './src/pack-bin.ts',
+        // Global commands — explicit entries ensure lazy loading via dynamic import in bin.ts.
+        // Without these, tsdown inlines them into bin.js, breaking on-demand loading.
+        'create/bin': './src/create/bin.ts',
+        'migration/bin': './src/migration/bin.ts',
+        'migration/compat/worker': './src/migration/compat/worker.ts',
+        'sync-versions/bin': './src/sync-versions/bin.ts',
+        version: './src/version.ts',
+        'config/bin': './src/config/bin.ts',
+        'hooks/bin': './src/hooks/bin.ts',
+        'staged/bin': './src/staged/bin.ts',
+        // `vpx <script>` loader: `--import` entry and its off-thread ESM hooks
+        // (the `--require` preload is built as CommonJS below).
+        'script-register': './src/script-register.ts',
+        'script-esm-hooks': './src/script-esm-hooks.ts',
+        // Public Node.js preload; reuses the emitted loader entries above/below.
+        register: './src/register.ts',
+        // `vpx --watch`: oxc-node's watcher with that loader.
+        'script-watch': './src/script-watch.ts',
+        // Project-local `vpx` bin; kept apart from bin.js so it loads no binding.
+        'vpx-bin': './src/vpx-bin.ts',
+      },
+      outDir: 'dist',
+      format: 'esm',
+      fixedExtension: false,
+      shims: true,
+      dts: true,
+      clean: true,
+      // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
+      deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+      inputOptions: {
+        resolve: {
+          // Prefer ESM entry (module field) over CJS/UMD (main field) for bundled deps.
+          // Without this, packages like jsonc-parser resolve to their UMD entry which
+          // has internal require('./impl/...') calls that break in bundled ESM output.
+          mainFields: ['module', 'main'],
+        },
+      },
+      plugins: [fixVersionsPathPlugin, inlineLintStagedVersionPlugin, vendoredWatcherPlugin],
     },
-    outDir: 'dist',
-    format: 'esm',
-    fixedExtension: false,
-    shims: true,
-    dts: true,
-    clean: true,
-    // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
-    deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
-    inputOptions: {
-      resolve: {
-        // Prefer ESM entry (module field) over CJS/UMD (main field) for bundled deps.
-        // Without this, packages like jsonc-parser resolve to their UMD entry which
-        // has internal require('./impl/...') calls that break in bundled ESM output.
-        mainFields: ['module', 'main'],
+
+    // `vpx <script>` `--require` preload. CommonJS, so it loads before any user
+    // `--require` without going through `require(esm)`; see src/script-preload.ts.
+    {
+      name: 'script-preload',
+      entry: {
+        'script-preload': './src/script-preload.ts',
+      },
+      outDir: 'dist',
+      format: 'cjs',
+      fixedExtension: true,
+      shims: true,
+      dts: false,
+      clean: false,
+      deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+      outputOptions: {
+        codeSplitting: false,
       },
     },
-    plugins: [fixVersionsPathPlugin, inlineLintStagedVersionPlugin, vendoredWatcherPlugin],
-  },
 
-  // `vpx <script>` `--require` preload. CommonJS, so it loads before any user
-  // `--require` without going through `require(esm)`; see src/script-preload.ts.
-  {
-    name: 'script-preload',
-    entry: {
-      'script-preload': './src/script-preload.ts',
-    },
-    outDir: 'dist',
-    format: 'cjs',
-    fixedExtension: true,
-    shims: true,
-    dts: false,
-    clean: false,
-    deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
-    outputOptions: {
-      codeSplitting: false,
-    },
-  },
-
-  // Standalone machine protocol shipped with the prebuilt `vp` archive.
-  // Keep this as one self-contained file so Containerbase can extract the
-  // verified release asset without installing npm dependencies.
-  {
-    name: 'sync-versions',
-    entry: {
-      'sync-versions/bin': './src/sync-versions/bin.ts',
-    },
-    outDir: 'dist',
-    format: 'esm',
-    fixedExtension: true,
-    dts: false,
-    clean: false,
-    outputOptions: {
-      codeSplitting: false,
-    },
-    inputOptions: {
-      resolve: {
-        mainFields: ['module', 'main'],
+    // Standalone machine protocol shipped with the prebuilt `vp` archive.
+    // Keep this as one self-contained file so Containerbase can extract the
+    // verified release asset without installing npm dependencies.
+    {
+      name: 'sync-versions',
+      entry: {
+        'sync-versions/bin': './src/sync-versions/bin.ts',
+      },
+      outDir: 'dist',
+      format: 'esm',
+      fixedExtension: true,
+      dts: false,
+      clean: false,
+      outputOptions: {
+        codeSplitting: false,
+      },
+      inputOptions: {
+        resolve: {
+          mainFields: ['module', 'main'],
+        },
       },
     },
-  },
 
-  // CJS — dual-format entries
-  {
-    name: 'cli-cjs',
-    entry: {
-      'define-config': './src/define-config.ts',
-      index: './src/index.cts',
-      // Match @oxlint/plugins' CJS support for compiled plugins. plugins-dev
-      // uses its ESM entry for both import and require, matching upstream.
-      'lint-plugins': './src/lint-plugins.ts',
+    // CJS — dual-format entries
+    {
+      name: 'cli-cjs',
+      entry: {
+        'define-config': './src/define-config.ts',
+        index: './src/index.cts',
+        // Match @oxlint/plugins' CJS support for compiled plugins. plugins-dev
+        // uses its ESM entry for both import and require, matching upstream.
+        'lint-plugins': './src/lint-plugins.ts',
+      },
+      outDir: 'dist',
+      format: 'cjs',
+      dts: false,
+      clean: false,
     },
-    outDir: 'dist',
-    format: 'cjs',
-    dts: false,
-    clean: false,
-  },
-]);
+  ]),
+);
