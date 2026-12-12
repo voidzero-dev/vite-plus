@@ -122,11 +122,13 @@ skip-platforms = ["windows"]
 unset-env = ["VP_CLI_TEST", "VP_NO_UPDATE_CHECK", "CI"]
 env = { VP_SELF_SETUP_NO_MODIFY_PATH = "1", NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
 steps = [
-  { argv = ["vpt", "mkdir", "-p", "brew-prefix/bin", "home"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "brew-prefix/bin"], snapshot = false },
   { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "brew-prefix/bin/vp"], snapshot = false },
   { argv = ["vpt", "write-file", "brew-prefix/INSTALL_RECEIPT.json", '{"homebrew_version":"7.0.2","source":{"tap":"fengmk2/core"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "brew-prefix/node_modules/vite-plus/package.json", '{"name":"vite-plus"}'], snapshot = false },
   { argv = ["vpt", "write-file", "brew-prefix/node_modules/vite-plus/dist/bin.js", "console.log('bundled CLI');"], snapshot = false },
+  { argv = ["./brew-prefix/bin/vp", "upgrade", "--check", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], comment = "Reject conflicting upgrade flags before first-use setup", continue-on-failure = true },
+  ["vpt", "stat-file", "home", "--assert", "missing"],
   { argv = ["./brew-prefix/bin/vp", "--help"], envs = [["VP_HOME", "${workspace}/home"], ["VP_NODE_MANAGER", "no"], ["VP_PM_MANAGER", "no"]], snapshot = false },
   { argv = ["./home/bin/vp", "upgrade"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
   { argv = ["./home/bin/vp", "upgrade", "--force"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
