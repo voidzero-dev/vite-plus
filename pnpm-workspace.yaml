@@ -21,8 +21,8 @@ catalog:
   # Kept at the oxlint version by .github/scripts/upgrade-deps.ts
   '@oxlint/plugins': =1.97.0
   '@rolldown/pluginutils': ^1.0.0
-  '@tsdown/css': =0.23.9
-  '@tsdown/exe': =0.23.9
+  '@tsdown/css': =0.23.10
+  '@tsdown/exe': =0.23.10
   '@types/cross-spawn': ^6.0.6
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2
@@ -67,7 +67,7 @@ catalog:
   signal-exit: 4.1.0
   source-map: 0.8.0
   tinyglobby: ^0.2.15
-  tsdown: =0.23.9
+  tsdown: =0.23.10
   tsrs: =7.1.0-rc.3
   typescript: ~7.0.2
   valibot: 1.5.0
@@ -139,6 +139,11 @@ minimumReleaseAgeExclude:
   - '@yuku-toolchain/win32-arm64@0.30.1'
   - '@yuku-toolchain/win32-x64@0.30.1'
 overrides:
+  # tsdown 1.0 preview (rolldown/tsdown#1153). Remove these pins at release.
+  # To refresh these tarballs only, run pnpm install --config.block-exotic-subdeps=false.
+  tsdown: https://pkg.pr.new/tsdown@c5bbcc3
+  '@tsdown/css': https://pkg.pr.new/@tsdown/css@c5bbcc3
+  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@c5bbcc3
   # tsrs provides the type-aware backend for Oxlint, including the vendored Vite workspace.
   oxlint-tsgolint: '-'
   rolldown: workspace:rolldown@*

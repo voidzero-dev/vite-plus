@@ -105,9 +105,9 @@ should hit cache from sub dir
 ~/packages/array-config$ vp pack ◉ cache hit, replaying
 ℹ entry: ./src/sub/index.ts
 ℹ tsconfig: tsconfig.json
+ℹ Generating declarations with bundled tsrs <version> (experimental) because TypeScript 7.0 lacks the declaration emit API
 ℹ Build start
-warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.
-ℹ Emit types with typescript@7.0.2
+ℹ Emit types with tsrs
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
@@ -125,9 +125,9 @@ should hit cache from root after sub dir build
 ~/packages/array-config$ vp pack ◉ cache hit, replaying
 ℹ entry: ./src/sub/index.ts
 ℹ tsconfig: tsconfig.json
+ℹ Generating declarations with bundled tsrs <version> (experimental) because TypeScript 7.0 lacks the declaration emit API
 ℹ Build start
-warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.
-ℹ Emit types with typescript@7.0.2
+ℹ Emit types with tsrs
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

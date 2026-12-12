@@ -92,14 +92,14 @@ function usesSourcemaps(project: Project, source: string): boolean {
   );
 }
 
-// TypeScript 7.0 already supplied the native CLI under the typescript package name.
-function usesClassicCompiler(
+// TypeScript 7.0 supplied the native CLI but lacks the API that tsgo now needs.
+function compilerKind(
   dir: string,
   spec?: string,
   resolveCatalog?: CatalogDependencyResolver,
-) {
+): 'classic' | '7.0' | 'native' | undefined {
   if (!spec) {
-    return true;
+    return 'classic';
   }
   const range = spec.startsWith('catalog:') ? resolveCatalog?.(spec, 'typescript') : spec;
   if (!range || !normalizeRange(range)) {
@@ -107,10 +107,13 @@ function usesClassicCompiler(
   }
   const options = { includePrerelease: true };
   if (isRangeSubset(range, '<7.0.0-0', options)) {
-    return true;
+    return 'classic';
   }
-  if (isRangeSubset(range, '>=7.0.0-0', options)) {
-    return false;
+  if (isRangeSubset(range, '>=7.0.0-0 <7.1.0-0', options)) {
+    return '7.0';
+  }
+  if (isRangeSubset(range, '>=7.1.0-0', options)) {
+    return 'native';
   }
   const installed = detectPackageMetadata(dir, 'typescript');
   if (
@@ -118,9 +121,13 @@ function usesClassicCompiler(
     installed.version !== undefined &&
     satisfies(installed.version, range, options)
   ) {
-    return getMajor(installed.version) < 7;
+    if (getMajor(installed.version) < 7) {
+      return 'classic';
+    }
+    return installed.version.startsWith('7.0.') ? '7.0' : 'native';
   }
-  return undefined;
+  // A range such as ^7.0.0 is native, but it does not prove that 7.0 is installed.
+  return isRangeSubset(range, '>=7.0.0-0', options) ? 'native' : undefined;
 }
 
 // The preview also ships a standalone tsgo command and an experimental JS API.
@@ -361,9 +368,14 @@ export function migrateNativePreviewPack(
         workspace.packageManagerVersion,
       );
     }
-    const classic = usesClassicCompiler(compiler.dir, effective, resolveCatalog);
-    if (classic === false) {
-      // Migration does not change this package, but the config must keep `tsgo` for it.
+    const kind = compilerKind(compiler.dir, effective, resolveCatalog);
+    if (kind === 'native' || kind === '7.0') {
+      if (kind === '7.0' && pack.kind === 'tsgo') {
+        warnings.push(
+          `Review ${displayRelative(pack.file, workspace.rootDir)}. The tsgo declaration generator no longer supports TypeScript 7.0. Remove dts.generator to let vp pack select a generator, or install TypeScript 7.1 or later.`,
+        );
+      }
+      // Migration must not select the classic generator for a TypeScript 7 user.
       if (!typescript7Users.has(pack.file)) {
         typescript7Users.set(pack.file, compiler);
       }
@@ -374,7 +386,7 @@ export function migrateNativePreviewPack(
     if (!owner) {
       continue;
     }
-    if (pack.kind === 'manual' || classic === undefined || owner.pkg.peerDependencies?.[PREVIEW]) {
+    if (pack.kind === 'manual' || kind === undefined || owner.pkg.peerDependencies?.[PREVIEW]) {
       retainPreview.add(owner);
       if (!reviewCompiler.has(compiler)) {
         reviewCompiler.set(compiler, pack.file);

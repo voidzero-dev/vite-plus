@@ -206,12 +206,6 @@ catalogs:
     '@rolldown/pluginutils':
       specifier: ^1.0.0
       version: 1.0.1
-    '@tsdown/css':
-      specifier: '=0.23.9'
-      version: 0.23.9
-    '@tsdown/exe':
-      specifier: '=0.23.9'
-      version: 0.23.9
     '@types/cross-spawn':
       specifier: ^6.0.6
       version: 6.0.6
@@ -341,9 +335,6 @@ catalogs:
     tinyglobby:
       specifier: ^0.2.15
       version: 0.2.17
-    tsdown:
-      specifier: '=0.23.9'
-      version: 0.23.9
     tsrs:
       specifier: '=7.1.0-rc.3'
       version: 7.1.0-rc.3
@@ -370,6 +361,9 @@ catalogs:
       version: 4.6.7
 
 overrides:
+  tsdown: https://pkg.pr.new/tsdown@c5bbcc3
+  '@tsdown/css': https://pkg.pr.new/@tsdown/css@c5bbcc3
+  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@c5bbcc3
   oxlint-tsgolint: '-'
   rolldown: workspace:rolldown@*
   vite: workspace:@voidzero-dev/vite-plus-core@*
@@ -560,8 +554,8 @@ importers:
         specifier: 'catalog:'
         version: 0.2.17
       tsdown:
-        specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        specifier: https://pkg.pr.new/tsdown@c5bbcc3
+        version: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1)
       validate-npm-package-name:
         specifier: 'catalog:'
         version: 8.0.0
@@ -663,11 +657,11 @@ importers:
         specifier: 'catalog:'
         version: 1.0.3
       '@tsdown/css':
-        specifier: 'catalog:'
-        version: 0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@0.23.9)(tsx@4.23.15)(yaml@2.9.1)
+        specifier: https://pkg.pr.new/@tsdown/css@c5bbcc3
+        version: https://pkg.pr.new/@tsdown/css@c5bbcc3(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))(tsx@4.23.15)(yaml@2.9.1)
       '@tsdown/exe':
-        specifier: 'catalog:'
-        version: 0.23.9(tsdown@0.23.9)
+        specifier: https://pkg.pr.new/@tsdown/exe@c5bbcc3
+        version: https://pkg.pr.new/@tsdown/exe@c5bbcc3(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))
       '@vitejs/devtools':
         specifier: ^0.9.1
         version: 0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core)
@@ -714,8 +708,8 @@ importers:
         specifier: ^1.2.2
         version: 1.2.2
       tsdown:
-        specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        specifier: https://pkg.pr.new/tsdown@c5bbcc3
+        version: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -764,8 +758,8 @@ importers:
         specifier: 'catalog:'
         version: 4.1.0
       tsdown:
-        specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        specifier: https://pkg.pr.new/tsdown@c5bbcc3
+        version: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1)
 
   packages/tools:
     devDependencies:
@@ -3646,8 +3640,9 @@ packages:
   '@tootallnate/quickjs-emscripten@0.23.0':
     resolution: {integrity: sha512-C5Mc6rdnsaJDjO3UpGW/CQTHtCKaYlScZTly4JIu97Jxo/odCiH0ITnDXSJPTOrEKk/ycSZ0AOgTmkDtkOsvIA==}
 
-  '@tsdown/css@0.23.9':
-    resolution: {integrity: sha512-tl9gMS1kCFpqjeWLnzG+2vxvXIQL7tp1HuwRrK0bSzbb4DLqpoFQ/cDvJORkRnEA244DbUEvl3xXM4jTeIqlmQ==}
+  '@tsdown/css@https://pkg.pr.new/@tsdown/css@c5bbcc3':
+    resolution: {integrity: sha512-yHwjJWIGBtq+uF4+AgmXQoWeUyO5Ob0eo6/1q9F3rIalYhZZ5/e8yGqH9B4qOI2C97Z70ticuR0Wg45EjdmHlw==, tarball: https://pkg.pr.new/@tsdown/css@c5bbcc3}
+    version: 0.23.10
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       postcss: ^8.4.0
@@ -3655,7 +3650,7 @@ packages:
       postcss-modules: ^6.0.0 || ^7.0.0 || ^8.0.0 || ^9.0.0
       sass: '*'
       sass-embedded: '*'
-      tsdown: 0.23.9
+      tsdown: 0.23.10
     peerDependenciesMeta:
       postcss:
         optional: true
@@ -3668,11 +3663,12 @@ packages:
       sass-embedded:
         optional: true
 
-  '@tsdown/exe@0.23.9':
-    resolution: {integrity: sha512-18Knox7yxnKUcrGSXG0xPDhXQmpBc7H1VyR6vVp2vc2rqcntiVu29QIKsHD5HsGtpPKpAWuacWo6llSFv9HLmA==}
+  '@tsdown/exe@https://pkg.pr.new/@tsdown/exe@c5bbcc3':
+    resolution: {integrity: sha512-nkBnXsbl8dN9/p83Kxk3pofT0u0024PVQ7VWWmyR8WYOLG9HcG/BWKqoREz5/XKQLxmyVnil0+jFdjyvnotIxA==, tarball: https://pkg.pr.new/@tsdown/exe@c5bbcc3}
+    version: 0.23.10
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
-      tsdown: 0.23.9
+      tsdown: 0.23.10
 
   '@tsrs/darwin-arm64@7.1.0-rc.1':
     resolution: {integrity: sha512-gJ/897Ua83wKmqt0Lw/z4H5rPG7UaxPUG5W8aeKj5cMjHZooBhCjF+16OxU8D+AdAsOOjeOpMZVTQF9PRfAMFA==}
@@ -6280,6 +6276,29 @@ packages:
       vue-tsc:
         optional: true
 
+  rolldown-plugin-dts@https://pkg.pr.new/rolldown-plugin-dts@e239df3:
+    resolution: {integrity: sha512-MIzD2o6vU7qydgbyTZ2n3arGwZBI2RfJR1dm1FUigIdK6GwULhghOeEnkiaLEt9GgYrCq9vIl5B9V17z5Kuf6g==, tarball: https://pkg.pr.new/rolldown-plugin-dts@e239df3}
+    version: 0.31.0
+    engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
+    peerDependencies:
+      '@volar/typescript': ~2.4.0
+      '@vue/language-core': ^3.2.0
+      rolldown: workspace:rolldown@*
+      tsrs: '*'
+      typescript: ^5.0.0 || ^6.0.0 || ~7.1.0-0 || ~7.1.1-0
+      vue-tsc: ^3.2.0
+    peerDependenciesMeta:
+      '@volar/typescript':
+        optional: true
+      '@vue/language-core':
+        optional: true
+      tsrs:
+        optional: true
+      typescript:
+        optional: true
+      vue-tsc:
+        optional: true
+
   rollup-plugin-license@3.7.2:
     resolution: {integrity: sha512-xsEifZTR9xIFzgXqhNEoWmdM8mwLyEynXr50krGTCv/OhBAXS8+YFDWpD7pdT3Q1DZdt9T9yu7sACEfYiRdq8A==}
     engines: {node: '>=14.0.0'}
@@ -6755,14 +6774,13 @@ packages:
     peerDependencies:
       typescript: '>=4.0.0'
 
-  tsdown@0.23.9:
-    resolution: {integrity: sha512-pbihVDEv/VoOfe1U1ub1/MA7ha42F1D5Q4HjQyGPRlmqp7Y6QuWDYzr/7DNg4h20M1DFVHsOQ5JBWjZ2mt/S4Q==}
+  tsdown@https://pkg.pr.new/tsdown@c5bbcc3:
+    resolution: {integrity: sha512-ZOaVJ9S0SJJ8O0qjQ9TJYXikYh6xJBR3fMdyCvu8HXf1PrbRZL1VKbaS6iPLbj4kpRFOvxaFdsTJkyZmMUtKbA==, tarball: https://pkg.pr.new/tsdown@c5bbcc3}
+    version: 0.23.10
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@arethetypeswrong/core': ^0.18.1
-      '@tsdown/css': 0.23.9
-      '@tsdown/exe': 0.23.9
       '@vitejs/devtools': '*'
       publint: ^0.3.8
       tsx: '*'
@@ -6771,10 +6789,6 @@ packages:
       unrun: '*'
     peerDependenciesMeta:
       '@arethetypeswrong/core':
-        optional: true
-      '@tsdown/css':
-        optional: true
-      '@tsdown/exe':
         optional: true
       '@vitejs/devtools':
         optional: true
@@ -9113,12 +9127,12 @@ snapshots:
 
   '@tootallnate/quickjs-emscripten@0.23.0': {}
 
-  '@tsdown/css@0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@0.23.9)(tsx@4.23.15)(yaml@2.9.1)':
+  '@tsdown/css@https://pkg.pr.new/@tsdown/css@c5bbcc3(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1))(tsx@4.23.15)(yaml@2.9.1)':
     dependencies:
       lightningcss: 1.33.0
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.34)(tsx@4.23.15)(yaml@2.9.1)
       rolldown: link:rolldown/packages/rolldown
-      tsdown: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+      tsdown: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1)
     optionalDependencies:
       postcss: 8.5.34
       postcss-import: 16.2.0(postcss@8.5.34)
@@ -9130,11 +9144,35 @@ snapshots:
       - tsx
       - yaml
 
-  '@tsdown/exe@0.23.9(tsdown@0.23.9)':
+  '@tsdown/css@https://pkg.pr.new/@tsdown/css@c5bbcc3(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))(tsx@4.23.15)(yaml@2.9.1)':
+    dependencies:
+      lightningcss: 1.33.0
+      postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.34)(tsx@4.23.15)(yaml@2.9.1)
+      rolldown: link:rolldown/packages/rolldown
+      tsdown: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1)
+    optionalDependencies:
+      postcss: 8.5.34
+      postcss-import: 16.2.0(postcss@8.5.34)
+      postcss-modules: 9.1.4(postcss@8.5.34)
+      sass: 1.108.2
+      sass-embedded: 1.108.2(source-map-js@1.3.0)
+    transitivePeerDependencies:
+      - jiti
+      - tsx
+      - yaml
+
+  '@tsdown/exe@https://pkg.pr.new/@tsdown/exe@c5bbcc3(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1))':
     dependencies:
       obug: 3.0.0
       tinyexec: 1.5.1
-      tsdown: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+      tsdown: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1)
+      verkit: 0.5.0
+
+  '@tsdown/exe@https://pkg.pr.new/@tsdown/exe@c5bbcc3(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))':
+    dependencies:
+      obug: 3.0.0
+      tinyexec: 1.5.1
+      tsdown: https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1)
       verkit: 0.5.0
 
   '@tsrs/darwin-arm64@7.1.0-rc.1':
@@ -11819,6 +11857,36 @@ snapshots:
       - '@yuku-toolchain/wasm'
       - oxc-resolver
 
+  rolldown-plugin-dts@https://pkg.pr.new/rolldown-plugin-dts@e239df3(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.3)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3)):
+    dependencies:
+      get-tsconfig: 5.0.0-beta.7
+      obug: 3.0.0
+      rolldown: link:rolldown/packages/rolldown
+      yuku: 0.30.1
+    optionalDependencies:
+      '@volar/typescript': 2.4.28
+      '@vue/language-core': 3.3.12
+      tsrs: 7.1.0-rc.3
+      typescript: 6.0.3
+      vue-tsc: 3.3.12(typescript@6.0.3)
+    transitivePeerDependencies:
+      - '@yuku-toolchain/wasm'
+
+  rolldown-plugin-dts@https://pkg.pr.new/rolldown-plugin-dts@e239df3(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.3)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2)):
+    dependencies:
+      get-tsconfig: 5.0.0-beta.7
+      obug: 3.0.0
+      rolldown: link:rolldown/packages/rolldown
+      yuku: 0.30.1
+    optionalDependencies:
+      '@volar/typescript': 2.4.28
+      '@vue/language-core': 3.3.12
+      tsrs: 7.1.0-rc.3
+      typescript: 7.0.2
+      vue-tsc: 3.3.12(typescript@7.0.2)
+    transitivePeerDependencies:
+      - '@yuku-toolchain/wasm'
+
   rollup-plugin-license@3.7.2(picomatch@4.0.7)(rollup@4.63.1):
     dependencies:
       commenting: 1.1.0
@@ -12280,8 +12348,10 @@ snapshots:
       typescript: 7.0.2
     optional: true
 
-  tsdown@0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2)):
+  tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1):
     dependencies:
+      '@tsdown/css': https://pkg.pr.new/@tsdown/css@c5bbcc3(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1))(tsx@4.23.15)(yaml@2.9.1)
+      '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@c5bbcc3(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@6.0.3)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@6.0.3))(yaml@2.9.1))
       cac: 7.1.1
       defu: 6.1.7
       empathic: 2.1.0
@@ -12290,7 +12360,7 @@ snapshots:
       obug: 3.0.0
       picomatch: 4.0.7
       rolldown: link:rolldown/packages/rolldown
-      rolldown-plugin-dts: 0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.3)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
+      rolldown-plugin-dts: https://pkg.pr.new/rolldown-plugin-dts@e239df3(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.3)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3))
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyps: 0.5.2
@@ -12298,8 +12368,46 @@ snapshots:
       verkit: 0.5.0
     optionalDependencies:
       '@arethetypeswrong/core': 0.18.2
-      '@tsdown/css': 0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@0.23.9)(tsx@4.23.15)(yaml@2.9.1)
-      '@tsdown/exe': 0.23.9(tsdown@0.23.9)
+      '@vitejs/devtools': 0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core)
+      publint: 0.3.25
+      tsx: 4.23.15
+      typescript: 6.0.3
+      unplugin-unused: 0.5.6
+      unrun: 0.3.1
+    transitivePeerDependencies:
+      - '@volar/typescript'
+      - '@vue/language-core'
+      - '@yuku-toolchain/wasm'
+      - jiti
+      - postcss
+      - postcss-import
+      - postcss-modules
+      - sass
+      - sass-embedded
+      - tsrs
+      - vue-tsc
+      - yaml
+
+  tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1):
+    dependencies:
+      '@tsdown/css': https://pkg.pr.new/@tsdown/css@c5bbcc3(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))(tsx@4.23.15)(yaml@2.9.1)
+      '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@c5bbcc3(tsdown@https://pkg.pr.new/tsdown@c5bbcc3(@arethetypeswrong/core@0.18.2)(@vitejs/devtools@0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.34))(postcss-modules@9.1.4(postcss@8.5.34))(postcss@8.5.34)(publint@0.3.25)(sass-embedded@1.108.2(source-map-js@1.3.0))(sass@1.108.2)(tsrs@7.1.0-rc.3)(tsx@4.23.15)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))(yaml@2.9.1))
+      cac: 7.1.1
+      defu: 6.1.7
+      empathic: 2.1.0
+      hookable: 6.1.2
+      import-without-cache: 0.4.1
+      obug: 3.0.0
+      picomatch: 4.0.7
+      rolldown: link:rolldown/packages/rolldown
+      rolldown-plugin-dts: https://pkg.pr.new/rolldown-plugin-dts@e239df3(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.3)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
+      tinyexec: 1.5.1
+      tinyglobby: 0.2.17
+      tinyps: 0.5.2
+      unconfig-core: 7.5.0
+      verkit: 0.5.0
+    optionalDependencies:
+      '@arethetypeswrong/core': 0.18.2
       '@vitejs/devtools': 0.9.1(crossws@0.4.17(srvx@1.0.6))(srvx@1.0.6)(vite@packages+core)
       publint: 0.3.25
       tsx: 4.23.15
@@ -12310,9 +12418,15 @@ snapshots:
       - '@volar/typescript'
       - '@vue/language-core'
       - '@yuku-toolchain/wasm'
-      - oxc-resolver
+      - jiti
+      - postcss
+      - postcss-import
+      - postcss-modules
+      - sass
+      - sass-embedded
       - tsrs
       - vue-tsc
+      - yaml
 
   tslib@2.8.1: {}
 

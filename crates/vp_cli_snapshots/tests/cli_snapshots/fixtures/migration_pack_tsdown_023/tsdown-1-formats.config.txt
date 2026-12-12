@@ -1,0 +1,14 @@
+export default {
+  pack: {
+    entry: 'src/index.ts',
+    external: ['shared'],
+    dts: { emitDtsOnly: true, parallel: false },
+    format: {
+      esm: {
+        external: ['esm-only'],
+        dts: { emitDtsOnly: false, parallel: true },
+      },
+      cjs: {},
+    },
+  },
+};
