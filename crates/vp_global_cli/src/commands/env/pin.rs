@@ -335,7 +335,7 @@ async fn do_pin(
 /// Confirm overwriting an existing pin with a different version.
 ///
 /// Returns `false` when the pin is already at `resolved_version` or when the
-/// user declines the overwrite prompt (`force` skips the prompt only).
+/// user declines the overwrite prompt.
 fn confirm_overwrite_pin(
     source_label: &str,
     existing_version: &str,
@@ -346,7 +346,7 @@ fn confirm_overwrite_pin(
         vp_shared::output::print_stdout_line(format_args!("Already pinned to {resolved_version}"));
         return Ok(false);
     }
-    if force {
+    if force || !vp_shared::is_stdin_terminal() {
         return Ok(true);
     }
 
@@ -356,6 +356,9 @@ fn confirm_overwrite_pin(
     vp_shared::output::print_stdout_line(format_args!(""));
     vp_shared::output::print_stdout(format_args!("Overwrite with {resolved_version}? (Y/n): "));
     std::io::stdout().flush()?;
+    if std::env::var(vp_shared::env_vars::VP_EMIT_MILESTONES).as_deref() == Ok("1") {
+        vt_pty_terminal_test_client::mark_milestone("confirm:env-pin:ready");
+    }
 
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
@@ -834,7 +837,7 @@ async fn pin_package_manager(
         let existing = format!("{name}@{version}");
         let next = format!("{package_manager}@{resolved}");
         if existing != next {
-            if !force {
+            if !force && vp_shared::is_stdin_terminal() {
                 print_package_manager_target(&package_json_path, cwd, field);
             }
             if !confirm_overwrite_pin("Package manager already pinned to", &existing, &next, force)?
