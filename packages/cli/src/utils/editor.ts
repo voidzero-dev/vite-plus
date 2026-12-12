@@ -88,9 +88,12 @@ const ZED_SETTINGS = {
       {
         format_on_save: 'on',
         prettier: { allowed: false },
+        // Zed runs formatter entries in order; run the fix-all code action before
+        // oxfmt so lint fixes are applied to the saved text and formatted after
+        // (mirrors VS Code, which runs code actions before format on save).
         formatter: [
-          { language_server: { name: 'oxfmt' } },
           ...(ZED_OXLINT_LANGUAGES.has(language) ? [{ code_action: 'source.fixAll.oxc' }] : []),
+          { language_server: { name: 'oxfmt' } },
         ],
       },
     ]),

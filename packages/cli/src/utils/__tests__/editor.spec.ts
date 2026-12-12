@@ -533,10 +533,16 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
 
     const fixAll = { code_action: 'source.fixAll.oxc' };
+    const oxfmtFormatter = { language_server: { name: 'oxfmt' } };
     for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
-      expect(settings).toHaveProperty(['languages', language, 'formatter', 1], fixAll);
+      // The code action must run first so oxfmt formats the fixed code
+      // (regression test for https://github.com/voidzero-dev/vite-plus/issues/3830).
+      expect(settings).toHaveProperty(
+        ['languages', language, 'formatter'],
+        [fixAll, oxfmtFormatter],
+      );
     }
-    expect(settings).not.toHaveProperty(['languages', 'CSS', 'formatter', 1]);
+    expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], [oxfmtFormatter]);
   });
 
   it('writes multiple editor configs in one call', async () => {

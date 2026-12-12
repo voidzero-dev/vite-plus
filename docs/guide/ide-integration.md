@@ -79,40 +79,40 @@ You can also manually set up the Zed config:
       "format_on_save": "on",
       "prettier": { "allowed": false },
       "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+        { "language_server": { "name": "oxfmt" } }
       ]
     },
     "JSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
       "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+        { "language_server": { "name": "oxfmt" } }
       ]
     },
     "TypeScript": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
       "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+        { "language_server": { "name": "oxfmt" } }
       ]
     },
     "TSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
       "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+        { "language_server": { "name": "oxfmt" } }
       ]
     },
     "Vue.js": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
       "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+        { "language_server": { "name": "oxfmt" } }
       ]
     }
   }
@@ -120,6 +120,8 @@ You can also manually set up the Zed config:
 ```
 
 When `vite-plus` is declared in the root `package.json`, oxc-zed starts the language servers through `vp lint --lsp` and `vp fmt --lsp`, so format-on-save reads the `fmt` block from your `vite.config.*` file without a `fmt.configPath` setting. Setting `fmt.disableNestedConfig` prevents nested Oxfmt configs from diverging from the root Vite+ config. The full generated config covers additional languages (CSS, HTML, JSON, Markdown, etc.) — run `vp create` or `vp migrate` to get the complete file written automatically.
+
+The `source.fixAll.oxc` code action is listed before the oxfmt entry because Zed runs the `formatter` entries in order: Oxlint fixes are applied to the saved text first, and oxfmt then formats the fixed code — matching VS Code, which runs code actions before format on save.
 
 ## JetBrains (IntelliJ, WebStorm, etc...)
 
