@@ -414,7 +414,7 @@ export function installGitHooks(
         );
         return false;
       }
-      if (!migrateStandaloneLintStagedConfig(projectPath, packages, report)) {
+      if (!migrateStandaloneLintStagedConfig(projectPath, packages, silent, report)) {
         return false;
       }
     } else {
@@ -511,6 +511,7 @@ export function installGitHooks(
 function migrateStandaloneLintStagedConfig(
   projectPath: string,
   packages: ReadonlyArray<WorkspacePackage>,
+  silent: boolean,
   report?: MigrationReport,
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -532,7 +533,7 @@ function migrateStandaloneLintStagedConfig(
     );
     return false;
   }
-  rewriteLintStagedConfigFile(projectPath, report);
+  rewriteLintStagedConfigFile(projectPath, report, { filename: '.lintstagedrc.json', silent });
   if (!hasStagedConfigInViteConfig(projectPath)) {
     return false;
   }

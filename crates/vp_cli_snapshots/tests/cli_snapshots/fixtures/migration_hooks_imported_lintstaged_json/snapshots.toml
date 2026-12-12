@@ -1,0 +1,15 @@
+[[case]]
+name = "migration_hooks_imported_lintstaged_json"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "Adding hooks keeps the lint-staged JSON that vite.config.ts imports."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", ".lintstagedrc.json"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent"] },
+  { argv = ["vpt", "stat-file", ".lintstagedrc.json", "--assert", "file"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".vite-hooks/pre-commit"] },
+  { argv = ["vp", "build"] },
+]

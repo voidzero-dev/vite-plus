@@ -1,0 +1,7 @@
+{
+  "name": "migration-hooks-imported-lintstaged-json",
+  "type": "module",
+  "devDependencies": {
+    "vite-plus": "latest"
+  }
+}
