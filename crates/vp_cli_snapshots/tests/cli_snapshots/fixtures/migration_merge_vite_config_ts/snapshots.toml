@@ -24,6 +24,33 @@ steps = [
 ]
 
 [[case]]
+name = "migration_merge_jsonc_line_comment"
+vp = "global"
+comment = "A trailing JSONC comment must not hide the next Vite setting."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default { base: "/app/" };'], snapshot = false },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.jsonc", '{"semi": false} // project convention'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "grep-file", "vite.config.ts", 'fmt: {"semi": false}, // project convention'],
+  ["node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", "import config from './vite.config.ts'; console.log(config.fmt.semi, config.base)"],
+  ["vpt", "stat-file", ".oxfmtrc.jsonc", "--assert", "missing"],
+]
+
+[[case]]
+name = "migration_merge_jsonc_invalid"
+vp = "global"
+comment = "Keep the standalone config when inserting it would produce invalid TypeScript."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default { base: "/app/" };'], snapshot = false },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.jsonc", '{"semi": }'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "grep-file", "vite.config.ts", "fmt: {}"],
+  ["vpt", "print-file", ".oxfmtrc.jsonc"],
+]
+
+[[case]]
 name = "migration_merge_partial_returns"
 vp = "global"
 comment = "Keep the standalone configs when a direct callback return cannot receive the merged settings."

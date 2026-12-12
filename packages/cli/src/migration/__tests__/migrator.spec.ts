@@ -10059,7 +10059,7 @@ export default defineConfig({
 // Regression: templates such as `create-fate` ship a populated vite.config.ts
 // alongside a standalone `.oxfmtrc.jsonc` / `.oxlintrc.json`. The merge step
 // must not insert a second `fmt:` / `lint:` block when one is already present.
-describe('rewriteStandaloneProject — preserves existing fmt/lint blocks', () => {
+describe('Vite config migration — merging standalone configs', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -10072,6 +10072,23 @@ describe('rewriteStandaloneProject — preserves existing fmt/lint blocks', () =
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('preserves both files when the merged Vite config cannot be parsed', () => {
+    const vitePath = path.join(tmpDir, 'vite.config.ts');
+    const fmtPath = path.join(tmpDir, '.oxfmtrc.jsonc');
+    const viteConfig = 'export default { plugins: [] };';
+    const fmtConfig = '{"semi": }';
+    fs.writeFileSync(vitePath, viteConfig);
+    fs.writeFileSync(fmtPath, fmtConfig);
+    const report = createMigrationReport();
+
+    mergeViteConfigFiles(tmpDir, true, report);
+
+    expect(fs.readFileSync(vitePath, 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(fmtPath, 'utf8')).toBe(fmtConfig);
+    expect(report.mergedConfigCount).toBe(0);
+    expect(report.warnings).toEqual([expect.stringContaining('Failed to merge')]);
   });
 
   it('does not duplicate fmt block when vite.config.ts already has one and .oxfmtrc.jsonc exists', () => {
