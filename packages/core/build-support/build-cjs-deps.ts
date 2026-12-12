@@ -1,6 +1,7 @@
 import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { BuildOptions } from 'rolldown';
 import { build } from 'rolldown';
 
 export function createModuleEntryFileName(module: string) {
@@ -9,7 +10,11 @@ export function createModuleEntryFileName(module: string) {
   return `npm_entry_${module.replaceAll('/', '_').replace('.js', '')}.cjs`;
 }
 
-export async function buildCjsDeps(modules: Set<string>, distDir: string) {
+export async function buildCjsDeps(
+  modules: Set<string>,
+  distDir: string,
+  plugins?: BuildOptions['plugins'],
+) {
   const distFiles = new Set<string>();
   for (const module of modules) {
     const filename = createModuleEntryFileName(module);
@@ -24,6 +29,7 @@ export async function buildCjsDeps(modules: Set<string>, distDir: string) {
     input: Array.from(distFiles),
     platform: 'node',
     treeshake: true,
+    plugins,
     output: {
       format: 'cjs',
       dir: distDir,

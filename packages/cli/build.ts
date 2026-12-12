@@ -19,9 +19,10 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -162,13 +163,14 @@ const customFlags = new Set(['--skip-native', '--skip-ts', '--skip-format']);
 const napiArgs = process.argv.slice(2).filter((arg) => !customFlags.has(arg));
 
 if (!skipTs) {
-  buildWithTsdown();
+  const bundledPackageNames = buildWithTsdown();
   generateLicenseFile({
     title: 'Vite-Plus CLI license',
     packageName: 'Vite-Plus',
     outputPath: join(projectDir, 'LICENSE'),
     coreLicensePath: join(projectDir, '..', '..', 'LICENSE'),
     bundledPaths: [join(projectDir, 'dist')],
+    bundledPackageNames,
     resolveFrom: [projectDir],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
@@ -239,12 +241,34 @@ async function buildNapiBinding() {
   }
 }
 
-function buildWithTsdown() {
+function buildWithTsdown(): Set<string> {
   const tsdown = createRequire(import.meta.url).resolve('tsdown/run');
-  execFileSync(process.execPath, [tsdown], {
-    cwd: projectDir,
-    stdio: 'inherit',
-  });
+  const tempDir = mkdtempSync(join(tmpdir(), 'vp-cli-bundled-packages-'));
+  const bundledPackagesFile = join(tempDir, 'packages.txt');
+
+  try {
+    execFileSync(process.execPath, [tsdown], {
+      cwd: projectDir,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        VP_BUNDLED_PACKAGES_FILE: bundledPackagesFile,
+      },
+    });
+
+    if (!existsSync(bundledPackagesFile)) {
+      return new Set();
+    }
+
+    return new Set(
+      readFileSync(bundledPackagesFile, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 /**
