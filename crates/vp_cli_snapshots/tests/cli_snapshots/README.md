@@ -323,7 +323,8 @@ is identical on every platform:
 `test -f x && cmd` guards keep their short-circuit), `vpt write-file`,
 `vpt touch-file`, `vpt replace-file-content`, `vpt list-dir`, `vpt mkdir`,
 `vpt rm`, `vpt cp`, `vpt chmod`, `vpt grep-file`, `vpt json-edit`,
-`vpt pipe-stdin <data> -- <argv>`,
+`vpt pipe-stdin <data> -- <argv>` (closes stdin after writing),
+`vpt pipe-stdin --keep-open -- <argv>` (leaves an empty pipe open),
 `vpt head-lines <count> -- <argv>` (closes the child's stdout after the selected
 lines), plus task payloads for `vp run` tests:
 `vpt print`, `vpt print-color`, `vpt print-env`, `vpt print-cwd`,

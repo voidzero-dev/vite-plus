@@ -43,9 +43,12 @@ steps = [
 name = "node_version_pin_reports_created_then_updated"
 vp = "global"
 seed-runtime = false
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:9" }
 steps = [
+  # The cache fingerprint matches the mirror so exact versions resolve offline.
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/index_cache.json", '{"expires_at":4102444800,"source_fingerprint":"sha256.59b7003c27a8fce5a678e30ddd9e9326b7dcf2cbeb484ef0ed75dc0ee2d20dd3","versions":[{"version":"v22.13.0"},{"version":"v24.11.0"}]}'], snapshot = false },
   { argv = ["vp", "env", "pin", "22.13.0", "--target", "node-version", "--no-install"], comment = "a new .node-version is reported as created" },
-  { argv = ["vp", "env", "pin", "24.11.0", "--no-install", "--force"], comment = "overwriting the existing .node-version is reported as updated" },
+  { argv = ["vpt", "pipe-stdin", "--keep-open", "--", "vp", "env", "pin", "24.11.0", "--no-install"], tty = false, timeout = 10000, comment = "an open stdin pipe still allows the update to complete" },
   ["vpt", "print-file", ".node-version"],
 ]
 
@@ -118,7 +121,10 @@ name = "declining_nvmrc_overwrite_keeps_the_existing_setup"
 vp = "global"
 seed-runtime = false
 steps = [
-  ["vpt", "pipe-stdin", "n\n", "--", "vp", "env", "pin", "22.13.0", "--no-install"],
+  { argv = ["vp", "env", "pin", "22.13.0", "--no-install"], interactions = [
+    { expect-milestone = "confirm:env-pin:ready" },
+    { write-line = "n" },
+  ] },
   ["vpt", "print-file", ".nvmrc", "package.json"],
 ]
 

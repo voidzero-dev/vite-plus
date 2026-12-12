@@ -91,7 +91,10 @@ steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"packageManager\": \"pnpm@10.18.0+sha512.keep\"}\n"], snapshot = false },
   { argv = ["vp", "env", "pin", "pnpm@10.18.0", "--no-install"], comment = "same-value pin preserves the integrity suffix and reports no changes" },
   { argv = ["vpt", "print-file", "package.json"], comment = "the no-op preserves the original declaration" },
-  { argv = ["vpt", "pipe-stdin", "y\n", "--", "vp", "env", "pin", "pnpm@10.19.0", "--no-install"], comment = "the target precedes confirmation and follows success" },
+  { argv = ["vp", "env", "pin", "pnpm@10.19.0", "--no-install"], comment = "the target precedes confirmation and follows success", interactions = [
+    { expect-milestone = "confirm:env-pin:ready" },
+    { write-line = "y" },
+  ] },
   { argv = ["vpt", "print-file", "package.json"] },
 ]
 
