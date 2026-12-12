@@ -1369,6 +1369,7 @@ mod tests {
         }
         let resolution = resolved.map(|(version, source)| config::VersionResolution {
             version: version.into(),
+            project_version_spec: None,
             source: source.into(),
             source_path: None,
             project_root: Some(temp_path.clone()),

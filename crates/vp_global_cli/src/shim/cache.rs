@@ -23,6 +23,8 @@ const DEFAULT_MAX_ENTRIES: usize = 4096;
 pub struct ResolveCacheEntry {
     /// The resolved version string (e.g., "20.18.0")
     pub version: String,
+    /// The project version requirement used to resolve this entry.
+    pub project_version_spec: Option<String>,
     /// The source of the version (e.g., ".node-version", "engines.node")
     pub source: String,
     /// Project root directory (if applicable)
@@ -102,21 +104,15 @@ impl ResolveCache {
         let key = cwd.as_path().to_string_lossy().to_string();
 
         // LRU eviction if needed
-        if self.entries.len() >= DEFAULT_MAX_ENTRIES {
+        if self.entries.len() >= DEFAULT_MAX_ENTRIES && !self.entries.contains_key(&key) {
             self.evict_oldest();
         }
 
         self.entries.insert(key, entry);
     }
 
-    /// Check if an entry is still valid based on source file mtime and range status.
-    ///
-    /// For exact versions: Uses mtime-based validation only (cache valid until file changes)
-    /// For range versions: Uses both mtime AND time-based expiry (1 hour TTL)
-    ///
-    /// This ensures range versions like "20" or "^20.0.0" are periodically re-resolved
-    /// to pick up new releases, while exact versions like "20.18.0" only re-resolve
-    /// when the source file is modified.
+    /// Validate the cached mtime when a source path is set.
+    /// Range entries and entries without a source path expire after one hour.
     fn is_entry_valid(&self, entry: &ResolveCacheEntry) -> bool {
         // For range versions (including LTS aliases), always apply time-based expiry
         // This ensures we periodically re-resolve to pick up new releases
@@ -231,6 +227,7 @@ mod tests {
         // with source_path set (from .node-version file) and resolved 2 hours ago
         let entry = ResolveCacheEntry {
             version: "20.20.0".to_string(),
+            project_version_spec: Some("20".to_string()),
             source: ".node-version".to_string(),
             project_root: None,
             resolved_at: now_timestamp() - 7200, // 2 hours ago (> 1 hour TTL)
@@ -280,6 +277,7 @@ mod tests {
         // Create an entry for an exact version resolved 2 hours ago
         let entry = ResolveCacheEntry {
             version: "20.18.0".to_string(),
+            project_version_spec: Some("20.18.0".to_string()),
             source: ".node-version".to_string(),
             project_root: None,
             resolved_at: now_timestamp() - 7200, // 2 hours ago
@@ -320,6 +318,7 @@ mod tests {
         // Create an entry for a range version resolved recently (30 minutes ago)
         let entry = ResolveCacheEntry {
             version: "20.20.0".to_string(),
+            project_version_spec: Some("20".to_string()),
             source: ".node-version".to_string(),
             project_root: None,
             resolved_at: now_timestamp() - 1800, // 30 minutes ago (< 1 hour TTL)
@@ -341,12 +340,54 @@ mod tests {
     }
 
     #[test]
+    fn test_refresh_legacy_v2_entry_at_capacity() {
+        let temp_dir = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let version_file = cwd.join(".node-version");
+        std::fs::write(&version_file, "22.23.0").unwrap();
+
+        let cache_file = cwd.join("resolve_cache.json");
+        let legacy_cache = serde_json::json!({
+            "version": 2,
+            "entries": {
+                (cwd.as_path().to_string_lossy()): {
+                    "version": "22.23.0",
+                    "source": ".node-version",
+                    "project_root": cwd.as_path().to_string_lossy(),
+                    "resolved_at": now_timestamp(),
+                    "version_file_mtime": get_file_mtime(&version_file).unwrap(),
+                    "source_path": version_file.as_path().to_string_lossy(),
+                    "is_range": false,
+                }
+            }
+        });
+        std::fs::write(&cache_file, legacy_cache.to_string()).unwrap();
+
+        let mut cache = ResolveCache::load(&cache_file);
+        let entry = cache.get(&cwd).unwrap().clone();
+        assert_eq!(entry.version, "22.23.0");
+        assert_eq!(entry.project_version_spec, None);
+
+        let older_entry = ResolveCacheEntry { resolved_at: 0, ..entry.clone() };
+        for index in 1..DEFAULT_MAX_ENTRIES {
+            cache.insert(&cwd.join(format!("project-{index}")), older_entry.clone());
+        }
+        let refreshed =
+            ResolveCacheEntry { project_version_spec: Some(entry.version.clone()), ..entry };
+        cache.insert(&cwd, refreshed);
+
+        assert_eq!(cache.entries.len(), DEFAULT_MAX_ENTRIES);
+        assert_eq!(cache.get(&cwd).unwrap().project_version_spec.as_deref(), Some("22.23.0"));
+    }
+
+    #[test]
     fn test_save_atomically_replaces_cache_without_leaving_temp_files() {
         let temp_dir = TempDir::new().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let cache_file = temp_path.join("cache").join("resolve_cache.json");
         let entry = |version: &str| ResolveCacheEntry {
             version: version.to_string(),
+            project_version_spec: Some(version.to_string()),
             source: ".node-version".to_string(),
             project_root: None,
             resolved_at: now_timestamp(),
@@ -396,6 +437,7 @@ mod tests {
                 &temp_path,
                 ResolveCacheEntry {
                     version: "20.18.0".to_string(),
+                    project_version_spec: Some("20.18.0".to_string()),
                     source: ".node-version".to_string(),
                     project_root: None,
                     resolved_at: now_timestamp(),

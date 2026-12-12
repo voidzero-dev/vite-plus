@@ -17,6 +17,8 @@ use crate::error::Error;
 pub struct VersionResolution {
     /// The resolved version string (e.g., "20.18.0")
     pub version: String,
+    /// The project version requirement before resolving it to an exact version.
+    pub project_version_spec: Option<String>,
     /// The source of the version (e.g., ".node-version", "engines.node", "default")
     pub source: String,
     /// Path to the source file (if applicable)
@@ -186,6 +188,7 @@ pub async fn resolve_session_version() -> Result<Option<VersionResolution>, Erro
             let version = resolve_version_alias(env_version, &NodeProvider::new()).await?;
             return Ok(Some(VersionResolution {
                 version,
+                project_version_spec: None,
                 source: VERSION_ENV_VAR.into(),
                 source_path: None,
                 project_root: None,
@@ -196,6 +199,7 @@ pub async fn resolve_session_version() -> Result<Option<VersionResolution>, Erro
 
     Ok(read_session_version().await.map(|version| VersionResolution {
         version,
+        project_version_spec: None,
         source: SESSION_VERSION_FILE.into(),
         source_path: get_session_version_path().ok(),
         project_root: None,
@@ -232,6 +236,7 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
         let resolved = resolve_version_string(&project_source.version, &provider).await?;
         return Ok(VersionResolution {
             version: resolved,
+            project_version_spec: Some(project_source.version.to_string()),
             source: project_source.source.to_string(),
             source_path: Some(project_source.source_path),
             project_root: Some(project_source.project_root),
@@ -250,6 +255,7 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
             || !NodeProvider::is_exact_version(&default_version);
         return Ok(VersionResolution {
             version: resolved,
+            project_version_spec: None,
             source: "default".into(),
             // Don't set source_path for aliases (lts, latest) so cache can refresh
             source_path: if is_alias { None } else { Some(get_config_path()?) },
@@ -262,6 +268,7 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
     let version = provider.resolve_latest_version().await?;
     Ok(VersionResolution {
         version: version.to_string(),
+        project_version_spec: None,
         source: "lts".into(),
         source_path: None,
         project_root: None,
@@ -333,7 +340,7 @@ pub async fn resolve_version_alias(
 
 /// Run `test` with `vars` and a local `VP_NODE_DIST_MIRROR`, so version resolution stays offline.
 #[cfg(test)]
-pub(super) async fn with_mock_node_index<Fut: Future<Output = ()>>(
+pub(crate) async fn with_mock_node_index<Fut: Future<Output = ()>>(
     vars: impl IntoIterator<Item = (&'static str, &std::ffi::OsStr)>,
     test: impl FnOnce() -> Fut,
 ) {
