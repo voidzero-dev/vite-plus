@@ -1113,6 +1113,11 @@ fn remove_dev_engines_package_manager(
     if remove_field {
         dev_engines.remove("packageManager");
     }
+    // Clean up an emptied `devEngines` object, like the node-runtime remover
+    // (rfcs/dev-engines.md §2.5: `devEngines` is removed when it becomes empty)
+    if changed && dev_engines.is_empty() {
+        obj.remove("devEngines");
+    }
     changed
 }
 
@@ -1278,6 +1283,51 @@ mod tests {
         ));
         assert!(manifest["devEngines"].get("packageManager").is_none());
         assert_eq!(manifest["devEngines"]["runtime"]["version"], "22.0.0");
+    }
+
+    #[test]
+    fn remove_last_package_manager_entry_removes_emptied_dev_engines() {
+        let mut manifest = serde_json::json!({
+            "name": "x",
+            "private": true,
+            "devEngines": {
+                "packageManager": { "name": "pnpm", "version": "10.18.0" }
+            }
+        });
+        assert!(remove_dev_engines_package_manager(
+            manifest.as_object_mut().unwrap(),
+            PackageManagerType::Pnpm,
+        ));
+        assert!(manifest.get("devEngines").is_none());
+        assert_eq!(manifest["name"].as_str().unwrap(), "x");
+    }
+
+    #[tokio::test]
+    async fn unpin_dev_engines_scope_removes_emptied_dev_engines() {
+        let temp_dir = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        tokio::fs::write(
+            cwd.join("package.json"),
+            concat!(
+                "{\n",
+                "  \"name\": \"x\",\n",
+                "  \"private\": true,\n",
+                "  \"devEngines\": {\n",
+                "    \"runtime\": { \"name\": \"node\", \"version\": \"22.0.0\", \"onFail\": \"download\" },\n",
+                "    \"packageManager\": { \"name\": \"pnpm\", \"version\": \"10.18.0\", \"onFail\": \"download\" }\n",
+                "  }\n",
+                "}\n"
+            ),
+        )
+        .await
+        .unwrap();
+
+        do_unpin_scope(&cwd, EnvScope::All, Some(PinTarget::DevEngines)).await.unwrap();
+
+        let manifest = tokio::fs::read_to_string(cwd.join("package.json")).await.unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert!(pkg.get("devEngines").is_none());
+        assert_eq!(pkg["name"].as_str().unwrap(), "x");
     }
 
     #[tokio::test]
