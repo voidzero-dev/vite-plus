@@ -42,9 +42,8 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     }
 
     if let Some(homebrew) = crate::homebrew::current() {
-        let check = options.check && !options.rollback;
-        let action = if check { "outdated" } else { "upgrade" };
-        let purpose = if check { "check for updates" } else { "update it" };
+        let action = if options.check { "outdated" } else { "upgrade" };
+        let purpose = if options.check { "check for updates" } else { "update it" };
         let mut message = format!(
             "{} manages this installation. Run `brew {action} {}` to {purpose}.",
             homebrew.source_label(),
@@ -63,7 +62,7 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
                 homebrew.formula,
             ));
         }
-        if check {
+        if options.check {
             if !options.silent {
                 output::info(&message);
             }
