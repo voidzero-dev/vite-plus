@@ -24,7 +24,6 @@ the effective top-level packageManager remains intact
 {
   "name": "command-env-pin-package-manager",
   "private": true,
-  "packageManager": "pnpm@10.18.0",
-  "devEngines": {}
+  "packageManager": "pnpm@10.18.0"
 }
 ```
