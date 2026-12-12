@@ -46,7 +46,6 @@ VITE+ - The Unified Toolchain for the Web
 
 ```
 {
-  "name": "standalone",
-  "devEngines": {}
+  "name": "standalone"
 }
 ```
