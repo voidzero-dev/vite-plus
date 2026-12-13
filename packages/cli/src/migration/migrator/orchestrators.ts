@@ -360,7 +360,8 @@ export function rewriteStandaloneProject(
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
-  injectFmtDefaults(projectPath, silent, report);
+  const directDependencies = originalOxlintDependencies.get(projectPath);
+  injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });

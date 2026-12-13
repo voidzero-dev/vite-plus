@@ -17,6 +17,7 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   runCommandSilently: vi.fn<typeof runCommandSilently>(),
 }));
 
+import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
 import { migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
@@ -252,19 +253,21 @@ describe('Prettier migration', () => {
   });
 
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
-  // first `vp migrate` injects `fmt: {}` even when Prettier stays.
+  // first `vp migrate` injects formatter defaults even when Prettier stays.
   it.each([
-    [0, 'migrated'],
-    [1, 'failed'],
+    [0, 'migrated', '{}'],
+    [1, 'failed', '{}'],
+    [0, 'migrated', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
+    [1, 'failed', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
   ] as const)(
-    'clears the injected empty fmt block for the conversion (exit code %s)',
-    async (exitCode, outcome) => {
+    'clears injected fmt defaults for the conversion (exit %s, %s, %s)',
+    async (exitCode, outcome, fmt) => {
       fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
       const viteConfigPath = path.join(projectPath, 'vite.config.ts');
       const viteConfig = `import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
-  fmt: {},
+  fmt: ${fmt},
   lint: { rules: {} },
 });
 `;
@@ -288,6 +291,39 @@ export default defineConfig({
       expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(exitCode !== 0);
     },
   );
+
+  it.each([
+    ['{ semi: false }', ['src/routeTree.gen.ts']],
+    ['{ semi: false, ignorePatterns: ["目录/**"] }', ['目录/**', 'src/routeTree.gen.ts']],
+    [
+      '{ semi: false, ignorePatterns: ["fixtures/**", "src/routeTree.gen.ts"] }',
+      ['fixtures/**', 'src/routeTree.gen.ts'],
+    ],
+  ])('preserves the route-tree ignore after Prettier produces %s', async (fmt, expected) => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(
+      viteConfigPath,
+      'export default { fmt: { ignorePatterns: ["src/routeTree.gen.ts"] }, lint: {} };\n',
+    );
+    mockRunCommandSilently.mockImplementation(async () => {
+      const config = fs.readFileSync(viteConfigPath, 'utf8');
+      fs.writeFileSync(
+        viteConfigPath,
+        config.replace('export default {', 'export default { fmt: ' + fmt + ','),
+      );
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, { silent: true }),
+    ).resolves.toBe('migrated');
+
+    const config: unknown = JSON.parse(
+      readLiteralConfig(viteConfigPath, ['fmt', 'lint']) ?? 'null',
+    );
+    expect(config).toEqual({ fmt: { semi: false, ignorePatterns: expected }, lint: {} });
+  });
 
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
