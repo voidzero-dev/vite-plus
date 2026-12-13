@@ -132,6 +132,8 @@ pub struct DevCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
+    /// Diagnostic to print before starting Vite.
+    pub note: Option<String>,
 }
 
 impl From<cli::InProcessCommand> for DevCommand {
@@ -140,6 +142,7 @@ impl From<cli::InProcessCommand> for DevCommand {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            note: command.note.map(|note| note.to_string()),
             env: command
                 .env
                 .into_iter()

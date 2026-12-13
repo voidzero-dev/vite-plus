@@ -4149,6 +4149,8 @@ export interface DevCommand {
   cwd: string;
   /** Environment variables that differ from the launcher's environment. */
   env: Record<string, string>;
+  /** Diagnostic to print before starting Vite. */
+  note?: string;
 }
 
 /** Build documentation links with the same compiled origin as the native CLI. */

@@ -19,15 +19,8 @@ const NPM_LIFECYCLE_EVENT_ENV_NAME: &str = "npm_lifecycle_event";
 /// invocation takes the first argument before help normalization.
 pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     let Some(command) = command.filter(|command| !command.is_empty()) else { return };
-    // A task spawned this command, so the user is already on a script-running
-    // path. npm-compatible runners set `npm_lifecycle_event`; Vite Task uses
-    // its own marker.
-    if std::env::var_os(env_vars::VP_RUN).is_some()
-        || std::env::var_os(NPM_LIFECYCLE_EVENT_ENV_NAME).is_some_and(|event| !event.is_empty())
-    {
-        return;
-    }
-    if !has_package_json_script(cwd, command) {
+    let Some((_, manifest)) = package_for_note(cwd) else { return };
+    if !manifest["scripts"][command].is_string() {
         return;
     }
 
@@ -39,20 +32,17 @@ pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     ));
 }
 
-/// Whether the package enclosing `cwd` defines a `<name>` script.
-///
-/// Walks up to the nearest `package.json`, which is the package `vp run`
-/// resolves the task from, so the note holds when a built-in runs from a
-/// subdirectory. It stops there rather than climbing to a package that happens
-/// to define the script: `vpr <name>` would not reach that one either.
-fn has_package_json_script(cwd: &AbsolutePath, name: &str) -> bool {
-    let Ok(package) = vt_workspace::find_package_root(cwd) else { return false };
-    serde_json::from_slice::<serde_json::Value>(package.package_json.content()).is_ok_and(
-        |manifest| {
-            manifest
-                .get("scripts")
-                .and_then(|scripts| scripts.get(name))
-                .is_some_and(serde_json::Value::is_string)
-        },
-    )
+/// Read the nearest package, where `vp run` would look for a task. A command
+/// spawned by a script or task is already on that path and needs no note.
+pub fn package_for_note(cwd: &AbsolutePath) -> Option<(&AbsolutePath, serde_json::Value)> {
+    if std::env::var_os(env_vars::VP_RUN).is_some()
+        || std::env::var_os(NPM_LIFECYCLE_EVENT_ENV_NAME).is_some_and(|event| !event.is_empty())
+    {
+        return None;
+    }
+    let package = vt_workspace::find_package_root(cwd).ok()?;
+    let content = package.package_json.content();
+    let manifest =
+        serde_json::from_slice(content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(content)).ok()?;
+    Some((package.path, manifest))
 }

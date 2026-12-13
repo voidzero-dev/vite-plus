@@ -1,5 +1,5 @@
 {
-  "name": "framework-note",
+  "name": "astro-site",
   "private": true,
   "type": "module",
   "dependencies": {

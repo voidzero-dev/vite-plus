@@ -215,6 +215,7 @@ pub struct InProcessCommand {
     pub cwd: AbsolutePathBuf,
     /// Environment variables that differ from the launcher's environment.
     pub env: Vec<(Str, Str)>,
+    pub note: Option<Str>,
 }
 
 /// What a command did: it ran and exited, or it is for the launcher to run.

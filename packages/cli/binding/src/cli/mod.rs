@@ -3,13 +3,12 @@
 //! This module contains all the CLI-related code.
 //! It handles argument parsing, command dispatching, and orchestration of the task execution.
 
+mod dev_note;
 mod execution;
-mod framework_note;
 mod handler;
 mod help;
 mod lifecycle_env;
 mod resolver;
-mod script_note;
 mod types;
 
 use std::{borrow::Cow, env, ffi::OsStr, sync::Arc};
@@ -25,6 +24,7 @@ pub use types::{
 };
 pub(crate) use types::{CapturedCommandOutput, EnvMap};
 use vp_app_target::AppTarget;
+use vp_cli_help::script_note;
 use vp_error::Error;
 pub use vp_shared::init_tracing;
 use vp_shared::{PrependOptions, env_vars, prepend_tools_to_path_env};
@@ -48,7 +48,7 @@ use self::{
 async fn execute_direct_subcommand(
     mut subcommand: SynthesizableSubcommand,
     raw_args: &[String],
-    invoked_command: Option<&str>,
+    raw_subcommand: Option<&str>,
     cwd: &AbsolutePathBuf,
     options: Option<CliOptions>,
     explicit_chdir: bool,
@@ -61,11 +61,18 @@ async fn execute_direct_subcommand(
         vp_shared::restore_leading_arg_separator(raw_args, args);
     }
 
+    // A bare dev command gets a single note after selecting its package.
+    // Other built-ins keep their script note in the invocation directory.
+    let bare_command = subcommand.bare_app_command();
+    if bare_command != Some("dev") {
+        script_note::print(raw_subcommand, cwd);
+    }
+
     // A bare app command at a workspace root resolves its target first
     // (defaultPackage, package listing); the command then runs as if invoked
     // in the resolved directory (rfcs/cwd-flag.md). An explicit `-C`,
     // including a directory that the global CLI already selected, skips this.
-    let target = match subcommand.bare_app_command().filter(|_| !explicit_chdir) {
+    let target = match bare_command.filter(|_| !explicit_chdir) {
         Some(command) => vp_app_target::resolve_app_target(command, cwd)?,
         None => AppTarget::CurrentDir(None),
     };
@@ -75,20 +82,12 @@ async fn execute_direct_subcommand(
         AppTarget::CurrentDir(workspace_root) => (cwd.clone(), workspace_root, false),
     };
     let cwd = &cwd;
-
-    // Both hints must describe the resolved package, not the invocation directory.
-    let script_note_printed =
-        script_note::print(invoked_command, cwd, retargeted || explicit_chdir);
-    // Only show the framework hint for bare dev. Explicit Vite arguments
-    // can select another root or config.
-    if let SynthesizableSubcommand::Dev { args } = &mut subcommand
-        && args.is_empty()
-        && (script_note_printed || framework_note::print(cwd, retargeted || explicit_chdir))
-    {
-        // Vite runs in a child process and cannot see the parent's output.
-        // Preserve the hint when its startup banner would clear the screen.
-        args.push("--clearScreen=false".into());
-    }
+    // Older global CLIs pass an empty spelling after handling the note.
+    let note = if bare_command == Some("dev") && raw_subcommand == Some("dev") {
+        dev_note::resolve(cwd)
+    } else {
+        None
+    };
 
     // The resolver hands back the workspace root it already found whenever the
     // command runs in the unchanged cwd (never after a -C/elicitation
@@ -175,7 +174,8 @@ async fn execute_direct_subcommand(
                 )
                 .await?
             } else {
-                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_dev).await;
+                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_dev, note)
+                    .await;
             }
         }
     };

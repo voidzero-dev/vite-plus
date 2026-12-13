@@ -39,8 +39,14 @@ pub async fn execute_app(
         return execute_local(cwd, command, args, raw_subcommand, explicit_chdir).await;
     }
 
-    // The note refers to a script in the directory where the user ran vp.
-    script_note::print(raw_subcommand.or(Some(command)), &cwd);
+    // The dev launcher prints its note for the selected package. Other app
+    // commands still point at scripts in the invocation directory.
+    let forwarded = if command == "dev" {
+        Some(command)
+    } else {
+        script_note::print(raw_subcommand.or(Some(command)), &cwd);
+        Some("")
+    };
     let target = vp_app_target::resolve_app_target(command, &cwd)
         .map_err(|error| Error::Other(vt_str::format!("{error:#}")))?;
     let cwd = match target {
@@ -48,8 +54,7 @@ pub async fn execute_app(
         AppTarget::Dir(dir) => dir,
         AppTarget::Exit(code) => return Ok(crate::cli::exit_status(i32::from(code))),
     };
-    // The local CLI must not select a target again or repeat the note.
-    execute_local(cwd, command, args, Some(""), true).await
+    execute_local(cwd, command, args, forwarded, true).await
 }
 
 async fn execute_local(

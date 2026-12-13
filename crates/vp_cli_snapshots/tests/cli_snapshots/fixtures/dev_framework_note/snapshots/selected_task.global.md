@@ -1,14 +1,22 @@
-# dev_framework_note_picker
+# selected_task
 
-The hint identifies the selected package and ignores the workspace root's dev script.
+The picker selects a Nuxt package with a configured dev task. Keep its custom flags by suggesting the task.
 
 ## `vpt write-file pnpm-workspace.yaml 'packages:
   - app
-  - plain
+  - other
 '`
 
 
-## `vpt json-edit package.json scripts.dev 'astro dev'`
+## `vpt write-file other/package.json '{"name":"other","private":true}'`
+
+
+## `vpt touch-file other/index.html`
+
+
+## `vpt write-file app/vite.config.ts 'import base from '\''../vite.config.ts'\'';
+export default { ...base, run: { tasks: { dev: { command: '\''nuxt dev --open'\'' } } } };
+'`
 
 
 ## `vp dev`
@@ -16,11 +24,13 @@ The hint identifies the selected package and ignores the workspace root's dev sc
 **→ expect-milestone:** `package-select::0`
 
 ```
+VITE+ - The Unified Toolchain for the Web
+
 Select a package to dev (↑/↓, Enter to run, type to search):
 
-  › nuxt-app       app
-    plain-app      plain
-    framework-note .
+  › nuxt-app   app
+    other      other
+    astro-site .
 ```
 
 **← write:** `nuxt-app`
@@ -28,6 +38,8 @@ Select a package to dev (↑/↓, Enter to run, type to search):
 **→ expect-milestone:** `package-select:nuxt-app:0`
 
 ```
+VITE+ - The Unified Toolchain for the Web
+
 Select a package to dev (↑/↓, Enter to run, type to search): nuxt-app
 
   › nuxt-app app
@@ -38,9 +50,11 @@ Select a package to dev (↑/↓, Enter to run, type to search): nuxt-app
 **→ expect-milestone:** `dev-server:ready`
 
 ```
+VITE+ - The Unified Toolchain for the Web
+
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: This package depends on Nuxt and has no dev script or task. `vp dev` starts the Vite dev server. To start the Nuxt dev server, change to `<workspace>/app` and run `vp exec nuxt dev`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vp run dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 
@@ -51,9 +65,11 @@ note: This package depends on Nuxt and has no dev script or task. `vp dev` start
 **← write-line:** `q`
 
 ```
+VITE+ - The Unified Toolchain for the Web
+
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: This package depends on Nuxt and has no dev script or task. `vp dev` starts the Vite dev server. To start the Nuxt dev server, change to `<workspace>/app` and run `vp exec nuxt dev`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vp run dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 

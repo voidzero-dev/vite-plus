@@ -1,9 +1,9 @@
 # Run
 
-Use `vp run <name>` to run a script from `package.json` or a task defined under `run.tasks` in `vite.config.ts`. It supports caching, dependency ordering, and running commands across workspace packages. You can use it through either the [global CLI](/guide/global-cli) or the [project-local CLI](/guide/local-cli).
+`vp run` runs `package.json` scripts and tasks defined in `vite.config.ts`. It works like `pnpm run`, with caching, dependency ordering, and workspace-aware execution built in. The task runner is available from both the [global CLI](/guide/global-cli) and the [project-local CLI](/guide/local-cli).
 
 ::: tip
-`vpr` is shorthand for `vp run`. You can replace `vp run` with `vpr` in the examples below.
+`vpr` is available as a standalone shorthand for `vp run`. All examples below work with both `vp run` and `vpr`.
 :::
 
 ::: info
@@ -12,59 +12,52 @@ Vite Task parses simple commands and `&&` chains itself instead of passing them 
 
 ## Overview
 
-Start with the scripts in your project's `package.json`:
+Use `vp run` with existing `package.json` scripts:
 
 ```json [package.json]
 {
   "scripts": {
-    "build": "vp build",
-    "lint": "vp lint",
-    "test": "vp test"
+    "build": "node compile-legacy-app.js",
+    "test": "jest"
   }
 }
 ```
 
-Run a script by name:
-
-```bash
-vp run build
-```
-
-This runs the `build` script, which calls the built-in `vp build` command:
+`vp run build` executes the associated build script:
 
 ```
-$ vp build
+$ node compile-legacy-app.js
+
+building legacy app for production...
+
 ✓ built in 69s
 ```
 
-Run `vp run` without a name to select a script or task interactively:
+Use `vp run` without a task name to use the interactive task runner:
 
 ```
 Select a task (↑/↓, Enter to run, type to search):
 
-  › build: vp build
-    lint: vp lint
-    test: vp test
+  › build: node compile-legacy-app.js
+    test: jest
 ```
 
-With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to complete script and task names from your project.
+With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to complete task names from your project.
 
 ## Built-in Commands vs Scripts
 
-`vp <command>` runs a built-in command. `vp run <name>` runs the script or task your project defines with that name. Defining a script or task does not override a built-in command:
+`vp dev` is a built-in command. `vp run dev` is your `dev` script. Built-in commands cannot be overwritten, so adding a `dev` script does not change what `vp dev` does:
 
-| Command                    | What it runs                                                           |
-| -------------------------- | ---------------------------------------------------------------------- |
-| `vp dev`                   | The built-in Vite dev server                                           |
-| `vp run dev` / `vpr dev`   | The `dev` script in `package.json`, or the `dev` task in `run.tasks`   |
-| `vp test`                  | The built-in Vitest command                                            |
-| `vp run test` / `vpr test` | The `test` script in `package.json`, or the `test` task in `run.tasks` |
+| Command                    | What it runs                                                              |
+| -------------------------- | ------------------------------------------------------------------------- |
+| `vp dev`                   | The built-in Vite dev server                                              |
+| `vp run dev` / `vpr dev`   | The `dev` script in `package.json`, or a `dev` task in `vite.config.ts`   |
+| `vp test`                  | The built-in Vitest command                                               |
+| `vp run test` / `vpr test` | The `test` script in `package.json`, or a `test` task in `vite.config.ts` |
 
 `build`, `preview`, `lint`, `fmt`, `check`, and `pack` work the same way.
 
-Use `vp run <name>` when you want your project's command. For example, in an Astro project with a `"dev": "astro dev"` script, `vp run dev` starts Astro. `vp dev` starts the built-in Vite dev server.
-
-If your Astro, Nuxt, or VitePress project has no `dev` script or task, running `vp dev` without arguments can suggest a framework command such as `vp exec astro dev` or `vp exec vitepress dev docs`. The command still starts the Vite dev server.
+If the project defines that script or task, run it with `vp run <name>`. For example, with a `"dev": "astro dev"` script, `vp run dev` starts Astro, while `vp dev` ignores the script and starts Vite.
 
 ## Passing Arguments
 
@@ -79,40 +72,36 @@ Unlike [`vp create`](/guide/create#template-options), `vp run` does not need a `
 
 ## Caching
 
-By default, `vp run` caches [tasks defined in `vite.config.ts`](#task-definitions), but not `package.json` scripts. Add `--cache` to cache a script run:
+`package.json` scripts are not cached by default. Use `--cache` to enable caching:
 
 ```bash
 vp run --cache build
 ```
 
 ```
-$ vp build
+$ node compile-legacy-app.js
 ✓ built in 69s
 ```
 
-When the inputs are unchanged, `vp run` replays the cached output and restores the output files on the next run:
+If nothing changes, the output is replayed from the cache on the next run:
 
 ```
-$ vp build ◉ cache hit, replaying
+$ node compile-legacy-app.js ◉ cache hit, replaying
 ✓ built in 69s
 
 ---
 vp run: cache hit, 69s saved.
 ```
 
-If an input changes, `vp run` runs the command again:
+If an input changes, the task runs again:
 
 ```
-$ vp build ○ cache miss: 'src/main.ts' modified, executing
+$ node compile-legacy-app.js ○ cache miss: 'legacy/index.js' modified, executing
 ```
-
-`vp run` uses [automatic data tracking](/guide/automatic-data-tracking) to identify cache inputs and outputs. See [When Is Caching Enabled?](/guide/cache#when-is-caching-enabled) for how flags and configuration control caching.
 
 ## Task Definitions
 
-Define a task under `run.tasks` in `vite.config.ts` when you need dependency ordering or cache configuration. Each task needs an explicit `command`.
-
-To convert the `build` script above into a task, remove it from `package.json` and add it to `run.tasks`. A name must appear in only one of these files. The `lint` and `test` scripts can stay in `package.json`:
+Vite Task [automatically tracks](/guide/automatic-data-tracking) what each task needs for caching. You can define tasks directly in `vite.config.ts` to enable caching by default or control which files and environment variables affect cache behavior.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -123,6 +112,9 @@ export default defineConfig({
       build: {
         command: 'vp build',
         dependsOn: ['lint'],
+        cache: {
+          env: ['NODE_ENV'],
+        },
       },
       deploy: {
         command: 'deploy-script --prod',
@@ -134,15 +126,19 @@ export default defineConfig({
 });
 ```
 
-You still run the build with `vp run build`. It now waits for `lint` and uses caching by default. The `deploy` task disables caching because it changes an external system.
+If you want to run an existing `package.json` script as-is, use `vp run <script>`. If you want task-level caching, dependencies, or environment/input controls, define a task with an explicit `command`. A task name can come from `vite.config.ts` or `package.json`, but not both.
 
-See [Run Config](/config/run) to configure environment variables, file inputs, outputs, and other task settings.
+::: info
+Tasks defined in `vite.config.ts` are cached by default. `package.json` scripts are not. See [When Is Caching Enabled?](/guide/cache#when-is-caching-enabled) for the full resolution order.
+:::
+
+See [Run Config](/config/run) for the full `run` block reference.
 
 ## Task Dependencies
 
-Use [`dependsOn`](/config/run#dependson) to declare which scripts or tasks must finish before a task starts. In the configuration above, `deploy` waits for `build` and `test`, and `build` waits for `lint`.
+Use [`dependsOn`](/config/run#dependson) to run tasks in the right order. Running `vp run deploy` with the config above runs `build` and `test` first.
 
-String entries name a script or task in the current package or another workspace package:
+String task names in `dependsOn` reference tasks in the current or another package:
 
 ```ts [vite.config.ts]
 dependsOn: [
@@ -151,7 +147,7 @@ dependsOn: [
 ];
 ```
 
-Use the object form to run a named script or task in each workspace dependency. For example, move `test` from `package.json` into `run.tasks` to make it wait for dependency builds:
+Use the object form when you need to reference all tasks with a given name from the current package's dependencies:
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -168,7 +164,7 @@ export default defineConfig({
 });
 ```
 
-In this example, `vp run test` checks the current package's `dependencies`. It runs `build` in each direct workspace dependency that defines that script or task before it starts `test`.
+In this example, `vp run test` checks the current package's `dependencies`. For each direct workspace dependency that defines `build`, Vite Task runs that dependency's `build` task before `test`.
 
 Use an array when you need more than one dependency field:
 
@@ -178,38 +174,40 @@ dependsOn: [{ task: 'build', from: ['dependencies', 'devDependencies'] }];
 
 ## Running in a Workspace
 
-By default, `vp run` selects the script or task from the package containing your current working directory:
+With no package-selection flags, `vp run` runs the task in the package in your current working directory:
 
 ```bash
 cd packages/app
 vp run build
 ```
 
-To select another workspace package, use `<package>#<name>`:
+You can also target a package explicitly from anywhere:
 
 ```bash
 vp run @my/app#build
 ```
 
-The `-r` and `-t` options use the workspace dependencies declared in each package's `package.json` to determine which packages run and in what order. Use [`dependsOn`](#task-dependencies) for additional ordering between named scripts and tasks.
+Workspace package ordering is based on the normal monorepo dependency graph declared in each package's `package.json`. In other words, when Vite+ talks about package dependencies, it means the regular `dependencies` relationships between workspace packages, not a separate task-runner-specific graph.
 
 ### Recursive (`-r`)
 
-Run the named script or task across workspace packages, in dependency order:
+Run the task in every workspace package, in dependency order:
 
 ```bash
 vp run -r build
 ```
 
+That dependency order comes from the workspace packages referenced through `package.json` dependencies.
+
 ### Transitive (`-t`)
 
-Run the named script or task in a package and its workspace dependencies:
+Run the task in one package and all of its dependencies:
 
 ```bash
 vp run -t @my/app#build
 ```
 
-If `@my/app` depends on `@my/utils`, which depends on `@my/core`, this runs `build` in `@my/core`, then `@my/utils`, then `@my/app`.
+If `@my/app` depends on `@my/utils`, which depends on `@my/core`, this runs all three in order. Vite+ resolves that chain from the normal workspace package dependencies declared in `package.json`.
 
 ### Filter (`--filter`)
 
@@ -235,13 +233,13 @@ vp run --filter "...@my/core" build
 vp run --filter "@my/*" --filter "!@my/utils" build
 ```
 
-With multiple `--filter` flags, `vp run` selects packages that match any inclusion filter, then removes packages that match an exclusion filter.
+Multiple `--filter` flags are combined as a union. Exclusion filters are applied after all inclusions.
 
-`vp run` prints a warning for each filter that matches no packages. If no packages are selected, it exits successfully without running any commands. Add `--fail-if-no-match` to fail the run when any filter matches no packages.
+When a `--filter` matches no packages, Vite+ prints a warning and exits successfully. Pass `--fail-if-no-match` to abort the run when any filter matches nothing instead.
 
 ### Workspace Root (`-w`)
 
-Run the named script or task in the workspace root package:
+Explicitly run the task in the workspace root package:
 
 ```bash
 vp run -w build
@@ -249,7 +247,7 @@ vp run -w build
 
 ## Compound Commands
 
-`vp run` splits commands joined with `&&` into subtasks, unless they also use other shell syntax. It runs these subtasks in order. When [caching is enabled](/guide/cache#when-is-caching-enabled), each subtask has its own cache entry. This works for both scripts and tasks:
+Commands joined with `&&` are split into independent sub-tasks, unless they also use other shell syntax. Each sub-task is cached separately when [caching is enabled](/guide/cache#when-is-caching-enabled). This works for both `vite.config.ts` tasks and `package.json` scripts:
 
 ```json [package.json]
 {
@@ -259,11 +257,7 @@ vp run -w build
 }
 ```
 
-Run the `check` script with caching enabled:
-
-```bash
-vp run --cache check
-```
+Now, run `vp run --cache check`:
 
 ```
 $ vp lint
@@ -276,7 +270,7 @@ $ vp build
 vp run: 0/2 cache hit (0%), 2/2 successful.
 ```
 
-If only a build input changes, such as `index.html`, the next `vp run --cache check` reuses the lint result and runs the build again:
+Each sub-task has its own cache entry. For example, if a file used only by the build changes, such as `index.html`, only the build runs again the next time `vp run --cache check` is called:
 
 ```
 $ vp lint ◉ cache hit, replaying
@@ -307,7 +301,7 @@ Prefixes may not work on every platform when the command also uses other shell s
 
 ### Nested `vp run`
 
-When a script or task calls `vp run`, the selected commands become part of the same run. With caching enabled, each nested command has its own cache entry:
+When a command contains `vp run`, Vite Task inlines it as separate tasks instead of spawning a nested process. Each sub-task is cached independently and output stays flat:
 
 ```json [package.json]
 {
@@ -317,17 +311,17 @@ When a script or task calls `vp run`, the selected commands become part of the s
 }
 ```
 
-Running `vp run ci` runs `lint`, `test`, and `build` in order:
+Running `vp run ci` expands into three tasks:
 
 ```mermaid
 graph LR
   lint --> test --> build
 ```
 
-You can also use flags in nested commands. For example, `vp run -r build` inside a script runs `build` across workspace packages.
+Flags also work inside nested scripts. For example, `vp run -r build` inside a script expands into individual build tasks for every package.
 
 ::: info
-To run `build` across a workspace, you can define this script in the root `package.json`:
+A common monorepo pattern is a root script that runs a task recursively:
 
 ```json [package.json (root) ~vscode-icons:file-type-node~]
 {
@@ -337,7 +331,9 @@ To run `build` across a workspace, you can define this script in the root `packa
 }
 ```
 
-The recursive run includes the root package, whose `build` script would call itself. `vp run` skips that self-reference and runs `build` in the other packages.
+This creates a potential recursion: root's `build` -> `vp run -r build` -> includes root's `build` -> ...
+
+Vite Task detects this and prunes the self-reference automatically, so other packages build normally.
 :::
 
 ## Execution Summary
@@ -371,7 +367,7 @@ Task Details:
 
 When a task misses the cache, the summary lists every change that caused the miss. Use `-vv` (or `--verbose --verbose`) to also list each cached run's unchanged inputs, under `Unchanged:`, and the files a cache hit restores, under `Outputs:`. If a run hits the cache when you expected a miss, `-vv` shows whether the file you edited is an input at all.
 
-Use `--last-details` to show the summary from the last run without running any commands again:
+Use `--last-details` to show the summary from the last run without running tasks again:
 
 ```bash
 vp run --last-details
@@ -429,27 +425,27 @@ Install the packages as dependencies of your project. DevTools loads integration
 
 ## Concurrency
 
-By default, `vp run` runs up to four scripts or tasks at a time. Use `--concurrency-limit` to change this limit:
+By default, up to 4 tasks run at the same time. Use `--concurrency-limit` to change this:
 
 ```bash
-# Run up to 8 builds at once
+# Run up to 8 tasks at once
 vp run -r --concurrency-limit 8 build
 
-# Run one build at a time
+# Run tasks one at a time
 vp run -r --concurrency-limit 1 build
 ```
 
-You can also set the limit with the `VP_RUN_CONCURRENCY_LIMIT` environment variable. The `--concurrency-limit` flag takes priority.
+The limit can also be set via the `VP_RUN_CONCURRENCY_LIMIT` environment variable. The `--concurrency-limit` flag takes priority over the environment variable.
 
 ### Parallel Mode
 
-Use `--parallel` to start the selected scripts and tasks without dependency ordering or a concurrency limit:
+Use `--parallel` to ignore task dependencies and run all tasks at once with unlimited concurrency:
 
 ```bash
 vp run -r --parallel dev
 ```
 
-This is useful for independent commands, such as dev servers in different packages. Combine `--parallel` with `--concurrency-limit` to limit how many run at once:
+This is useful when tasks are independent and you want maximum throughput. You can combine `--parallel` with `--concurrency-limit` to run tasks without dependency ordering but still cap the number of concurrent tasks:
 
 ```bash
 vp run -r --parallel --concurrency-limit 4 dev
@@ -457,7 +453,7 @@ vp run -r --parallel --concurrency-limit 4 dev
 
 ## Additional Arguments
 
-`vp run` passes arguments after the script or task name to its command:
+Arguments after the task name are passed through to the task command:
 
 ```bash
 vp run test --reporter verbose

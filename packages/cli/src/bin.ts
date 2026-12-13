@@ -25,7 +25,7 @@ import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
-import { accent, errorMsg, log } from './utils/terminal.ts';
+import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
@@ -68,6 +68,11 @@ async function runInProcess(command: DevCommand): Promise<void> {
         setBlocking(stream, false);
       }
     }
+  }
+  // Vite checks Node's bytesWritten before clearing the startup screen.
+  // A note written directly by Rust is invisible to that check.
+  if (command.note) {
+    noteMsg(command.note);
   }
   await import(pathToFileURL(command.entry).href);
 }
