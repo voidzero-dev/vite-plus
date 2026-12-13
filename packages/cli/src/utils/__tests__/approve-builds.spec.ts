@@ -360,6 +360,18 @@ describe('resolveApproveBuildTargets', () => {
     expect(resolveApproveBuildTargets(dir, ['better-sqlite3'], undefined)).toEqual([]);
   });
 
+  it('includes template-declared dependencies that pnpm reports as pending', () => {
+    writePkg({ dependencies: { 'better-sqlite3': '^11.0.0' } });
+    expect(
+      resolveApproveBuildTargets(
+        dir,
+        ['better-sqlite3', 'workerd', 'esbuild', 'workerd'],
+        PackageManager.pnpm,
+        new Set(['workerd', 'lightningcss']),
+      ),
+    ).toEqual(['better-sqlite3', 'workerd']);
+  });
+
   it('returns [] when there are no pending builds', () => {
     writePkg({ dependencies: { 'better-sqlite3': '^11.0.0' } });
     expect(resolveApproveBuildTargets(dir, undefined, PackageManager.pnpm)).toEqual([]);

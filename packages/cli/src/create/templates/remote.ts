@@ -86,7 +86,7 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
   const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
   const rootWorkspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
   if (!fs.existsSync(workspacePath) || !fs.existsSync(rootWorkspacePath)) {
-    return;
+    return undefined;
   }
   const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
   const packages = doc.get('packages', true);
@@ -101,13 +101,13 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
     (packages !== undefined &&
       (!isSeq(packages) || packages.items.length !== 1 || packages.get(0) !== '.'))
   ) {
-    return;
+    return undefined;
   }
 
   const rootDoc = parseDocument(fs.readFileSync(rootWorkspacePath, 'utf8'));
   const rootPackages = rootDoc.get('packages', true);
   if (rootDoc.errors.length > 0 || !isSeq(rootPackages)) {
-    return;
+    return undefined;
   }
   const patterns = rootPackages.items.map((item) => (isScalar(item) ? item.value : undefined));
   if (
@@ -116,7 +116,19 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
       (file) => path.relative(projectPath, file) === 'package.json',
     )
   ) {
-    return;
+    return undefined;
+  }
+
+  const buildRules = doc.get('allowBuilds', true);
+  const allowBuilds = isMap(buildRules) ? buildRules : undefined;
+  const onlyBuiltDependencies = doc.get('onlyBuiltDependencies', true);
+  let builds: Array<unknown> = isSeq(onlyBuiltDependencies)
+    ? onlyBuiltDependencies.items.filter(isScalar).map((item) => item.value)
+    : [];
+  for (const { key, value } of allowBuilds?.items ?? []) {
+    if (isScalar(key) && isScalar(value) && value.value === true) {
+      builds.push(key.value);
+    }
   }
 
   const lockfilePath = path.join(projectPath, 'pnpm-lock.yaml');
@@ -137,6 +149,8 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
     if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
       return undefined;
     }
+    const manifestBuilds = pkg.pnpm.onlyBuiltDependencies;
+    builds = builds.concat(Array.isArray(manifestBuilds) ? manifestBuilds : []);
     delete pkg.pnpm.onlyBuiltDependencies;
     if (Object.keys(pkg.pnpm).length === 0) {
       delete pkg.pnpm;
@@ -164,6 +178,10 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
     fs.rmSync(lockfilePath, { force: true });
   }
   fs.unlinkSync(workspacePath);
+  const names = builds.filter(
+    (name): name is string => typeof name === 'string' && allowBuilds?.get(name) !== false,
+  );
+  return new Set(names);
 }
 
 // Run a remote template command and support detect the created project directory

@@ -310,14 +310,16 @@ const GATED_BUILD_PACKAGE_MANAGERS: ReadonlySet<PackageManager> = new Set([
  * Narrow a package manager's gated builds down to the ones worth surfacing
  * during `vp create`: packages the generated project depends on directly.
  * Transitive gated builds (e.g. `esbuild` pulled in by Vite) are noise the user
- * did not choose, so they are dropped. Returns `[]` for package managers that
- * do not gate build scripts (npm < 12, yarn classic), since there is nothing to
- * approve.
+ * did not choose, so they are dropped, unless the template declared them in its
+ * own pnpm config (`templateBuilds`, e.g. `workerd` in Cloudflare templates).
+ * Returns `[]` for package managers that do not gate build scripts (npm < 12,
+ * yarn classic), since there is nothing to approve.
  */
 export function resolveApproveBuildTargets(
   projectDir: string,
   pendingBuilds: Array<string> | undefined,
   packageManager: PackageManager | undefined,
+  templateBuilds?: ReadonlySet<string>,
 ): Array<string> {
   if (
     !packageManager ||
@@ -334,6 +336,7 @@ export function resolveApproveBuildTargets(
     return [];
   }
   const direct = collectDirectDependencyNames(pkg);
+  templateBuilds?.forEach((name) => direct.add(name));
   const deduped = [...new Set(pendingBuilds)];
   return filterToDirectDependencies(deduped, direct);
 }
@@ -560,7 +563,7 @@ export interface ApproveBuildsOptions {
   packageManager: PackageManager | undefined;
   /** Resolved package-manager version, used to gate version-specific behavior. */
   packageManagerVersion?: string;
-  /** Direct-dependency packages with gated build scripts (already filtered). */
+  /** Gated build scripts from direct dependencies or template-declared builds (already filtered). */
   targets: Array<string>;
   interactive: boolean;
   /** `--approve-builds`: approve and build every target without prompting. */

@@ -83,19 +83,35 @@ describe('removeStandalonePnpmConfig', () => {
   });
 
   it.each([
-    ['C3', '# Approve native builds\nallowBuilds:\n  esbuild: true\n  workerd: true\n'],
-    ['Hono', 'onlyBuiltDependencies:\n  - esbuild\n  - workerd\nallowBuilds:\n  esbuild: false\n'],
-    ['a manifest-level approval list', 'packages: [.]\n'],
-  ])('cleans up %s while preserving the root YAML', (_, scaffoldConfig) => {
-    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
-    fs.writeFileSync(appWorkspace, scaffoldConfig);
+    [
+      'C3',
+      '# Approve native builds\nallowBuilds:\n  esbuild: true\n  workerd: true\n  sharp: false\n',
+      ['esbuild', 'lightningcss', 'workerd'],
+    ],
+    [
+      'Hono',
+      'onlyBuiltDependencies:\n  - esbuild\n  - workerd\n',
+      ['esbuild', 'lightningcss', 'workerd'],
+    ],
+    ['a manifest-level approval list', 'packages: [.]\n', ['esbuild', 'lightningcss']],
+    [
+      'a scaffold that explicitly disallows a listed build',
+      'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { esbuild: false }\n',
+      ['lightningcss', 'workerd'],
+    ],
+  ])(
+    'returns the discarded build declarations for %s and keeps the root YAML',
+    (_, scaffoldConfig, builds) => {
+      const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+      fs.writeFileSync(appWorkspace, scaffoldConfig);
 
-    clean();
+      expect(clean()).toEqual(new Set(builds));
 
-    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
-    expect(fs.existsSync(appWorkspace)).toBe(false);
-    expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
-  });
+      expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
+      expect(fs.existsSync(appWorkspace)).toBe(false);
+      expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
+    },
+  );
 
   it('preserves other package settings and installed dependencies', () => {
     const registry = '@scope:registry=https://registry.example.test/\n';
@@ -140,7 +156,7 @@ describe('removeStandalonePnpmConfig', () => {
     fs.writeFileSync(appNpmrc, npmrc);
     fs.writeFileSync(appLockfile, lockfile);
 
-    clean();
+    expect(clean()).toBeUndefined();
 
     expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootYaml);
     expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(appConfig);

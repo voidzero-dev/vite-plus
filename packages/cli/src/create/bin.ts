@@ -827,7 +827,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   };
 
   // After a successful install, surface gated build scripts (native builds like
-  // better-sqlite3 the template added as a direct dependency) that the package
+  // better-sqlite3 the template added as a direct dependency, or builds a
+  // third-party template declared in its own pnpm config) that the package
   // manager blocked, and let the user approve them. `projectPath` is the created package
   // whose direct deps decide what is worth prompting for; `installCwd` is where
   // the package manager (and `node_modules`) lives.
@@ -840,6 +841,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     projectPath: string,
     installCwd: string,
     summary: CommandRunSummary | undefined,
+    templateBuilds?: ReadonlySet<string>,
   ) => {
     if (summary?.status !== 'installed') {
       return;
@@ -856,6 +858,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       projectPath,
       pendingBuilds,
       workspaceInfo.packageManager,
+      templateBuilds,
     );
     if (targets.length === 0) {
       return;
@@ -1457,12 +1460,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+    let templateBuilds: ReadonlySet<string> | undefined;
     if (
       !isDirectScaffoldTemplate &&
       workspaceInfo.packageManager === PackageManager.pnpm &&
       projectDir !== '.'
     ) {
-      removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
+      templateBuilds = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
@@ -1519,7 +1523,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installArgs,
       installOptions,
     );
-    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
+    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary, templateBuilds);
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
     formatPaths = registeredConfigPath
