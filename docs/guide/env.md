@@ -222,7 +222,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env current` shows the current resolved environment
 - `vp env doctor` runs environment diagnostics. Append `node` to focus on Node.js, `pm` for all package managers, or `npm`, `pnpm`, `yarn`, or `bun` for a specific package manager.
 - `vp env which` shows which tool path will be used
-- `vp env list` shows separate Node.js, npm, pnpm, Yarn, and Bun sections; selectors narrow output
+- `vp env list` shows all locally managed versions, including Node.js and pnpm downloads from [global CLI setup](/guide/global-cli#install). Use a selector such as `vp env list node` to narrow the output.
 - `vp env list-remote` fetches Node.js and all four PM registries concurrently; selectors narrow network work. `--lts` implicitly selects Node.js.
 
 ## Project Setup
@@ -304,23 +304,25 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 }
 ```
 
-`list --json` and `list-remote --json` group the component arrays:
+`list --json` and `list-remote --json` group versions by component. This example shows `vp env list --json` after a fresh installation.
 
 ```json
 {
-  "node": [],
+  "node": [{ "version": "24.24.0", "current": false, "default": false }],
   "package_managers": {
+    "bun": [],
     "npm": [],
-    "pnpm": [],
-    "yarn": [],
-    "bun": []
+    "pnpm": [{ "version": "10.34.10", "current": false, "default": false }],
+    "yarn": []
   }
 }
 ```
 
-Selectors omit unselected top-level fields or PM families. Registry listing is all-or-error: Vite+ prints no partial human or JSON result when any selected registry request fails.
+`current` marks the selected version and `default` marks the configured default. The list does not record how each version was installed.
 
-Every `list --json` entry carries `version`, `current`, and `default`. `list` also sets `internal` to `true` for the copies the installer keeps for itself — the Node.js runtime and pinned pnpm that setup downloads to install the global CLI. The shims run such a copy only when your resolution or default selects the same version, in which case it is also `current` or `default` and `internal` is `false`.
+To check whether the selected tools are installed, read `node.installed` and `package_manager.installed` in `vp env current --json`. If no package manager is selected, the output omits `package_manager`. Use `vp env current pnpm --json` to check the `pnpm` shim directly.
+
+Selectors omit unselected top-level fields or PM families. Registry listing is all-or-error: Vite+ prints no partial human or JSON result when any selected registry request fails.
 
 ## Custom Node.js Mirror
 

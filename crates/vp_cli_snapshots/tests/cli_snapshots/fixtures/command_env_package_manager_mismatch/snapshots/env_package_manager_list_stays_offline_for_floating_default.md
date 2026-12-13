@@ -24,8 +24,7 @@ local listing remains available when a floating default cannot reach the registr
       {
         "version": "10.18.0",
         "current": true,
-        "default": false,
-        "internal": false
+        "default": false
       }
     ]
   }
