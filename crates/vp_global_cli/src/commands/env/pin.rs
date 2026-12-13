@@ -18,7 +18,7 @@ use vp_shared::output;
 use vt_path::AbsolutePathBuf;
 
 use super::{
-    config::{get_config_path, load_config, resolve_version_alias},
+    config::{get_config_path, load_config, resolve_project_version_source, resolve_version_alias},
     package_manager,
     spec::{EnvScope, EnvSpecs},
 };
@@ -287,13 +287,8 @@ async fn do_pin(
                 ));
             }
             let pinned = pin_dev_engines(cwd, version, &resolved_version, was_alias, force).await?;
-            // .node-version still wins resolution, so warn that the devEngines pin
-            // is shadowed until it is removed
             if pinned && node_version_exists {
-                output::warn(&format!(
-                    "{NODE_VERSION_FILE} still takes precedence over devEngines.runtime. Remove \
-                     it with 'vp env unpin --target node-version' if devEngines should win."
-                ));
+                report_node_version_precedence(cwd, &resolved_version).await;
             }
             pinned
         }
@@ -514,6 +509,61 @@ async fn pin_dev_engines(
     ));
 
     Ok(true)
+}
+
+/// What `vp env pin` reports after writing `devEngines.runtime` while
+/// `.node-version` still selects the version.
+#[derive(Debug, PartialEq, Eq)]
+enum NodeVersionPrecedence {
+    /// `.node-version` satisfies the new `devEngines.runtime`, or is not an
+    /// exact version that can be checked against it
+    Info(String),
+    /// `.node-version` is an exact version outside `devEngines.runtime`
+    Warn(String),
+}
+
+/// Report which Node.js version Vite+ keeps using after `devEngines.runtime`
+/// was written while `.node-version` exists.
+async fn report_node_version_precedence(cwd: &AbsolutePathBuf, declared: &str) {
+    match node_version_precedence(cwd, declared).await {
+        Some(NodeVersionPrecedence::Info(message)) => output::info(&message),
+        Some(NodeVersionPrecedence::Warn(message)) => output::warn(&message),
+        None => {}
+    }
+}
+
+/// Describe the `.node-version` that still selects the version over the
+/// `declared` devEngines.runtime, or `None` when it does not select it (for
+/// example when it is empty or invalid, so the new devEngines pin wins).
+///
+/// The version is the one the shared project selection reads from the file
+/// (first line, trimmed, without a `v` prefix). Like the `vp env doctor`
+/// check, only an exact version can fail to satisfy the declared range;
+/// partial versions and aliases resolve later, so they are not reported as a
+/// conflict here.
+async fn node_version_precedence(
+    cwd: &AbsolutePathBuf,
+    declared: &str,
+) -> Option<NodeVersionPrecedence> {
+    let selected = resolve_project_version_source(cwd, false).await.ok()??;
+    if selected.source != VersionSource::NodeVersionFile {
+        return None;
+    }
+    let node_version = selected.version;
+
+    let conflicts = js_semver::Version::parse(&node_version).is_ok_and(|version| {
+        js_semver::Range::parse(declared).is_ok_and(|range| !range.satisfies(&version))
+    });
+    Some(if conflicts {
+        NodeVersionPrecedence::Warn(format!(
+            "Vite+ will continue to use Node.js {node_version} from {NODE_VERSION_FILE}, which \
+             does not satisfy devEngines.runtime \"{declared}\". Run 'vp env doctor' for details."
+        ))
+    } else {
+        NodeVersionPrecedence::Info(format!(
+            "Vite+ will continue to use Node.js {node_version} from {NODE_VERSION_FILE}."
+        ))
+    })
 }
 
 /// Read the devEngines.runtime node entry version from the current directory's
@@ -1801,6 +1851,79 @@ mod tests {
 
         let content = tokio::fs::read_to_string(temp_path.join("package.json")).await.unwrap();
         assert_eq!(content, original);
+    }
+
+    /// Write `.node-version` beside a devEngines.runtime pin of `declared` and
+    /// describe which one Vite+ keeps using.
+    async fn node_version_precedence_for(
+        node_version: &str,
+        declared: &str,
+    ) -> Option<NodeVersionPrecedence> {
+        let temp_dir = TempDir::new().unwrap();
+        let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        tokio::fs::write(temp_path.join(NODE_VERSION_FILE), node_version).await.unwrap();
+        tokio::fs::write(
+            temp_path.join(PACKAGE_JSON_FILE),
+            format!(r#"{{"devEngines":{{"runtime":{{"name":"node","version":"{declared}"}}}}}}"#),
+        )
+        .await
+        .unwrap();
+        node_version_precedence(&temp_path, declared).await
+    }
+
+    #[tokio::test]
+    async fn test_node_version_precedence_info_when_satisfied() {
+        assert_eq!(
+            node_version_precedence_for("22.13.0\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js 22.13.0 from .node-version.".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_node_version_precedence_warn_when_not_satisfied() {
+        assert_eq!(
+            node_version_precedence_for("20.18.0\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Warn(
+                "Vite+ will continue to use Node.js 20.18.0 from .node-version, which does not \
+                 satisfy devEngines.runtime \"22.13.0\". Run 'vp env doctor' for details."
+                    .into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_node_version_precedence_reports_the_selected_version() {
+        // Whitespace and a `v` prefix are normalized like version selection does
+        assert_eq!(
+            node_version_precedence_for("  v22.13.0  \n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js 22.13.0 from .node-version.".into()
+            ))
+        );
+        // Partial versions and aliases resolve later, so like `vp env doctor`
+        // they are reported as written, not as a conflict
+        assert_eq!(
+            node_version_precedence_for("20\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js 20 from .node-version.".into()
+            ))
+        );
+        assert_eq!(
+            node_version_precedence_for("lts/*\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js lts/* from .node-version.".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_node_version_precedence_silent_when_dev_engines_wins() {
+        // An empty or invalid .node-version does not select the version, so
+        // the new devEngines.runtime pin is the one Vite+ uses
+        assert_eq!(node_version_precedence_for("\n", "22.13.0").await, None);
+        assert_eq!(node_version_precedence_for("not-a-version\n", "22.13.0").await, None);
     }
 
     #[tokio::test]
