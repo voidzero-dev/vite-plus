@@ -1096,7 +1096,8 @@ jobs:
                 sudo apt-get update
                 sudo apt-get install --yes "$snapshot_shell"
               else
-                brew install "$snapshot_shell"
+                # The snapshots only need the binaries. Fish 4.9.3 can fail during Homebrew's post-install step.
+                brew install --skip-post-install "$snapshot_shell"
               fi
             fi
             "$snapshot_shell" --version

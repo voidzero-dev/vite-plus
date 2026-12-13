@@ -1434,7 +1434,7 @@ fn write_dist_tag_cache(path: &AbsolutePath, version: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, version)
+    vp_shared::replace_file(path, version.as_bytes())
 }
 
 async fn fetch_dist_tag_version(
@@ -3439,6 +3439,9 @@ mod tests {
                 expire_cache();
                 first.delete();
 
+                // Keep a reader open across the refresh to detect in-place writes.
+                #[cfg(unix)]
+                let reader = fs::File::open(&cache_path).unwrap();
                 let mut refreshed = server.mock(|when, then| {
                     when.method(GET).path("/bun/latest");
                     then.status(200).json_body(serde_json::json!({ "version": "2.0.0" }));
@@ -3450,6 +3453,8 @@ mod tests {
                     "2.0.0"
                 );
                 refreshed.assert_hits(1);
+                #[cfg(unix)]
+                assert_eq!(io::read_to_string(reader).unwrap(), "1.0.0");
 
                 expire_cache();
                 refreshed.delete();
