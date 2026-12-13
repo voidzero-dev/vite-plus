@@ -31,11 +31,20 @@ function requireNode(range) {
 }
 
 // Serve a release index that marks `lts` as the only LTS version.
-async function startMirror(lts) {
+async function startMirror(lts, { revalidate = false } = {}) {
   const mirror = { hits: 0 };
   const versions = ['24.1.0', '22.12.0'].map((v) => ({ version: `v${v}`, lts: v === lts && 'Fixture' }));
   mirror.server = createServer((request, response) => {
     mirror.hits += 1;
+    if (revalidate) {
+      response.setHeader('cache-control', 'max-age=0');
+      response.setHeader('etag', '"index"');
+      if (mirror.hits > 1) {
+        assert.equal(request.headers['if-none-match'], '"index"');
+        response.writeHead(304).end();
+        return;
+      }
+    }
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify(versions));
   });
@@ -62,16 +71,21 @@ async function selectedNode(mirrorUrl) {
   installNode('24.1.0');
   requireNode('>=22');
   const first = await startMirror('24.1.0');
-  const second = await startMirror('22.12.0');
+  const second = await startMirror('22.12.0', { revalidate: true });
   try {
     assert.equal(await selectedNode(first.url), 'v24.1.0');
     assert.equal(await selectedNode(second.url), 'v22.12.0');
     assert.deepEqual([first.hits, second.hits], [1, 1]);
+    console.log("After a mirror switch, the new mirror's index selects the LTS install.");
+
+    assert.equal(await selectedNode(second.url), 'v22.12.0');
+    assert.equal(await selectedNode(second.url), 'v22.12.0');
+    assert.equal(second.hits, 3);
+    console.log('A 304 with max-age=0 revalidates the index on the next lookup.');
   } finally {
     first.server.close();
     second.server.close();
   }
-  console.log("After a mirror switch, the new mirror's index selects the LTS install.");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
