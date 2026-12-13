@@ -20,7 +20,8 @@ local Node.js listing remains available when a floating default cannot reach its
     {
       "version": "20.18.0",
       "current": false,
-      "default": false
+      "default": false,
+      "internal": false
     }
   ]
 }

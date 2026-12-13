@@ -10,6 +10,7 @@ use vp_pm_cli::{
     PackageManagerType, VERIFIED_NAMESPACE, cached_dist_tag_version, installed_package_manager_dir,
     is_package_manager_dist_tag, package_manager_bin_path,
 };
+use vp_setup::{DEFAULT_INSTALL_NODE_VERSION, install::PINNED_PNPM_VERSION};
 use vt_path::AbsolutePathBuf;
 
 use super::{config, package_manager, spec::EnvScope};
@@ -20,6 +21,10 @@ struct InstalledVersionJson {
     version: String,
     current: bool,
     default: bool,
+    /// The copy the installer keeps for itself — the runtime or pinned pnpm
+    /// setup downloads to install the global CLI — not a version the shims
+    /// resolve for the user.
+    internal: bool,
 }
 
 #[derive(Serialize)]
@@ -44,6 +49,19 @@ pub(super) fn list_installed_versions(directory: &std::path::Path) -> Vec<String
         .collect::<Vec<_>>();
     versions.sort_by_cached_key(|version| js_semver::Version::parse(version).ok());
     versions
+}
+
+/// Whether a listed version is one the installer keeps for itself: it matches
+/// the installation runtime or the pinned bootstrap pnpm that setup downloads to
+/// install the global CLI, and the user's current resolution and configured
+/// default do not also select it, so the shims never run this copy.
+fn is_installer_internal(
+    version: &str,
+    current: bool,
+    default: bool,
+    installer_pin: Option<&str>,
+) -> bool {
+    installer_pin.is_some_and(|pin| pin.trim_start_matches('v') == version) && !current && !default
 }
 
 pub async fn execute(
@@ -114,10 +132,20 @@ pub async fn execute(
             vp_js_runtime::JsRuntime::managed_dir(vp_js_runtime::JsRuntimeType::Node).as_path(),
         )
         .into_iter()
-        .map(|version| InstalledVersionJson {
-            current: current_node.as_deref() == Some(version.as_str()),
-            default: default_node.as_deref() == Some(version.as_str()),
-            version,
+        .map(|version| {
+            let current = current_node.as_deref() == Some(version.as_str());
+            let default = default_node.as_deref() == Some(version.as_str());
+            InstalledVersionJson {
+                internal: is_installer_internal(
+                    &version,
+                    current,
+                    default,
+                    Some(DEFAULT_INSTALL_NODE_VERSION),
+                ),
+                version,
+                current,
+                default,
+            }
         })
         .collect::<Vec<_>>()
     });
@@ -130,14 +158,28 @@ pub async fn execute(
                 .map(|kind| {
                     let versions = list_complete_package_manager_versions(&home, kind)
                         .into_iter()
-                        .map(|version| InstalledVersionJson {
-                            current: current_pm.as_ref().is_some_and(|current| {
+                        .map(|version| {
+                            let current = current_pm.as_ref().is_some_and(|current| {
                                 current.package_manager_type == kind
                                     && current.version.as_str() == version
-                            }),
-                            default: default_package_manager_versions.get(&kind.to_string())
-                                == Some(&version),
-                            version,
+                            });
+                            let default = default_package_manager_versions.get(&kind.to_string())
+                                == Some(&version);
+                            // Only pnpm has an installer-internal pin; the other
+                            // families never carry setup's bootstrap copy.
+                            let installer_pin =
+                                (kind == PackageManagerType::Pnpm).then_some(PINNED_PNPM_VERSION);
+                            InstalledVersionJson {
+                                internal: is_installer_internal(
+                                    &version,
+                                    current,
+                                    default,
+                                    installer_pin,
+                                ),
+                                version,
+                                current,
+                                default,
+                            }
                         })
                         .collect();
                     (kind.to_string(), versions)
@@ -230,6 +272,9 @@ fn print_section(title: &str, versions: &[InstalledVersionJson], node: bool) {
         if version.default {
             markers.push("default");
         }
+        if version.internal {
+            markers.push("internal");
+        }
         let suffix = if markers.is_empty() {
             String::new()
         } else if colorize {
@@ -252,4 +297,21 @@ fn print_section(title: &str, versions: &[InstalledVersionJson], node: bool) {
 
 pub(super) fn use_color() -> bool {
     console::colors_enabled()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the installer's pinned versions are internal, and only while the
+    /// user's resolution or default does not also select them.
+    #[test]
+    fn internal_requires_the_installer_pin_and_no_user_selection() {
+        assert!(is_installer_internal("24.24.0", false, false, Some("24.24.0")));
+        assert!(is_installer_internal("24.24.0", false, false, Some("v24.24.0")));
+        assert!(!is_installer_internal("20.18.0", false, false, Some("24.24.0")));
+        assert!(!is_installer_internal("24.24.0", true, false, Some("24.24.0")));
+        assert!(!is_installer_internal("24.24.0", false, true, Some("24.24.0")));
+        assert!(!is_installer_internal("24.24.0", false, false, None));
+    }
 }

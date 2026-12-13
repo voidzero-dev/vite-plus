@@ -122,7 +122,10 @@ pub async fn extract_platform_package(
 
 /// The pnpm version pinned in the wrapper package.json for global installs.
 /// This ensures consistent install behavior regardless of the user's global pnpm version.
-const PINNED_PNPM_VERSION: &str = "10.34.10";
+///
+/// Public so `vp env list` can report the managed copy of this version as
+/// installer-internal instead of as one the user installed.
+pub const PINNED_PNPM_VERSION: &str = "10.34.10";
 
 /// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
 /// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this

@@ -320,6 +320,8 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 
 Selectors omit unselected top-level fields or PM families. Registry listing is all-or-error: Vite+ prints no partial human or JSON result when any selected registry request fails.
 
+Every `list --json` entry carries `version`, `current`, and `default`. `list` also sets `internal` to `true` for the copies the installer keeps for itself — the Node.js runtime and pinned pnpm that setup downloads to install the global CLI. The shims run such a copy only when your resolution or default selects the same version, in which case it is also `current` or `default` and `internal` is `false`.
+
 ## Custom Node.js Mirror
 
 Set `VP_NODE_DIST_MIRROR` to use a mirror for Node.js version lookups and downloads. The default URL depends on your platform.
