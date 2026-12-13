@@ -39,6 +39,7 @@ describe('executeRemoteTemplate', () => {
   const workspaceConfig = 'allowBuilds:\n  esbuild: true\n  lightningcss: true\npackages:\n  - .\n';
   const cloudflareConfig = 'allowBuilds:\n  esbuild: true\n  workerd: true\npackages:\n  - .\n';
   const npmrc = 'ignore-workspace-root-check=true\n';
+  const lockfile = 'lockfileVersion: "9.0"\n';
   let root: string;
   let project: string;
   let rootWorkspacePath: string;
@@ -70,10 +71,15 @@ describe('executeRemoteTemplate', () => {
     fs.writeFileSync(rootWorkspacePath, rootWithApprovals);
     fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
     fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+    fs.writeFileSync(path.join(project, 'pnpm-lock.yaml'), lockfile);
+    const rootLockPath = path.join(root, 'pnpm-lock.yaml');
+    fs.writeFileSync(rootLockPath, lockfile);
 
     await create();
 
     expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+    expect(fs.existsSync(path.join(project, 'pnpm-lock.yaml'))).toBe(false);
+    expect(fs.readFileSync(rootLockPath, 'utf8')).toBe(lockfile);
     expect(fs.existsSync(path.join(project, '.npmrc'))).toBe(false);
     expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
     expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootWithApprovals);
@@ -88,6 +94,39 @@ describe('executeRemoteTemplate', () => {
       `${rootConfig}allowBuilds:\n  esbuild: true\n  workerd: true\n`,
     );
     expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+  });
+
+  it('merges an allowBuilds-only configuration from Create Cloudflare', async () => {
+    const configPath = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(
+      configPath,
+      '# Approve native builds\nallowBuilds:\n  esbuild: true\n  workerd: true\n',
+    );
+    const virtualStorePath = path.join(project, 'node_modules', '.pnpm');
+    fs.mkdirSync(virtualStorePath, { recursive: true });
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(
+      `${rootConfig}allowBuilds:\n  esbuild: true\n  workerd: true\n`,
+    );
+    expect(fs.existsSync(configPath)).toBe(false);
+    expect(fs.existsSync(virtualStorePath)).toBe(true);
+  });
+
+  it('merges both approval fields from a Hono scaffold and honors explicit decisions', async () => {
+    const configPath = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(
+      configPath,
+      'onlyBuiltDependencies:\n  - esbuild\n  - workerd\nallowBuilds:\n  esbuild: false\n',
+    );
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(
+      `${rootConfig}allowBuilds:\n  esbuild: false\n  workerd: true\n`,
+    );
+    expect(fs.existsSync(configPath)).toBe(false);
   });
 
   it('keeps the root build decision when merging Cloudflare scaffold approvals', async () => {
@@ -120,6 +159,67 @@ describe('executeRemoteTemplate', () => {
     expect(readJsonFile(path.join(project, 'package.json')).pnpm).toEqual({
       overrides: { react: '19.0.0' },
     });
+  });
+
+  it.each([
+    ['delegates settings', 'include:\n  ./build-policy.yaml: [allowBuilds]\n'],
+    ['uses a legacy allow list', 'onlyBuiltDependencies:\n  - esbuild\n'],
+    ['uses a legacy deny list', 'neverBuiltDependencies:\n  - esbuild\n'],
+    ['excludes the app', "  - '!apps/web'\n"],
+  ])('preserves app files when the root %s', async (_, rootSettings) => {
+    const rootYaml = rootConfig + rootSettings;
+    fs.writeFileSync(rootWorkspacePath, rootYaml);
+    const appConfig = 'allowBuilds:\n  workerd: true\n';
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    const appNpmrc = path.join(project, '.npmrc');
+    const appManifest = path.join(project, 'package.json');
+    const appLockfile = path.join(project, 'pnpm-lock.yaml');
+    const manifest = fs.readFileSync(appManifest, 'utf8');
+    fs.writeFileSync(appWorkspace, appConfig);
+    fs.writeFileSync(appNpmrc, npmrc);
+    fs.writeFileSync(appLockfile, lockfile);
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootYaml);
+    expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(appConfig);
+    expect(fs.readFileSync(appNpmrc, 'utf8')).toBe(npmrc);
+    expect(fs.readFileSync(appManifest, 'utf8')).toBe(manifest);
+    expect(fs.readFileSync(appLockfile, 'utf8')).toBe(lockfile);
+  });
+
+  it.each([
+    ['pnpm-workspace.yaml', `${rootConfig}sharedWorkspaceLockfile: false\n`],
+    ['.npmrc', '# Keep package lockfiles\nshared-workspace-lockfile = false\n'],
+  ])('keeps the app lockfile when %s selects per-project lockfiles', async (file, contents) => {
+    fs.writeFileSync(path.join(root, file), contents);
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    const appLockfile = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(appWorkspace, cloudflareConfig);
+    fs.writeFileSync(appLockfile, lockfile);
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toContain('  workerd: true\n');
+    expect(fs.existsSync(appWorkspace)).toBe(false);
+    expect(fs.readFileSync(appLockfile, 'utf8')).toBe(lockfile);
+  });
+
+  it('preserves an app whose manifest contains its only build approvals', async () => {
+    const config = 'packages:\n  - .\n';
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(appWorkspace, config);
+    const appLockfile = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(appLockfile, lockfile);
+
+    await create();
+
+    expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(config);
+    expect(fs.readFileSync(appLockfile, 'utf8')).toBe(lockfile);
+    expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
+      'pnpm.onlyBuiltDependencies',
+      ['esbuild', 'lightningcss'],
+    );
   });
 
   it('preserves standalone settings when the invoking workspace has no pnpm configuration', async () => {
@@ -155,13 +255,20 @@ describe('executeRemoteTemplate', () => {
   it.each([
     ['a standalone project', false, workspaceConfig],
     ['a nested workspace', true, workspaceConfig.replace('  - .', '  - packages/*')],
+    ['a scaffold with a catalog', true, 'allowBuilds:\n  esbuild: true\ncatalog:\n  vite: 8.4.2\n'],
+    ['a scaffold with a non-Boolean decision', true, 'allowBuilds:\n  esbuild: "true"\n'],
+    ['a scaffold with a non-string legacy approval', true, 'onlyBuiltDependencies:\n  - true\n'],
   ] as const)('preserves the scaffold settings for %s', async (_, isMonorepo, yaml) => {
     fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), yaml);
     fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+    const lockPath = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(lockPath, lockfile);
 
     await create(isMonorepo);
 
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
     expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(yaml);
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe(lockfile);
     expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
     expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
       'pnpm.onlyBuiltDependencies',

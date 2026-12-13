@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
+import { minimatch } from 'minimatch';
 import colors from 'picocolors';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 
@@ -9,13 +10,22 @@ import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
-import { editJsonFile } from '../../utils/json.ts';
+import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists } from '../../utils/package.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
 import type { TemplateInfo } from './types.ts';
 
 const { gray, yellow } = colors;
+const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltDependencies']);
+const otherPnpmApprovalSettings = [
+  'include',
+  'onlyBuiltDependencies',
+  'onlyBuiltDependenciesFile',
+  'neverBuiltDependencies',
+  'ignoredBuiltDependencies',
+  'dangerouslyAllowAllBuilds',
+];
 
 export async function executeRemoteTemplate(
   workspaceInfo: WorkspaceInfo,
@@ -98,37 +108,100 @@ function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
   }
   const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
   const packages = doc.get('packages', true);
-  const allowBuilds = doc.get('allowBuilds', true);
   if (
     doc.errors.length > 0 ||
     !isMap(doc.contents) ||
-    doc.contents.items.length !== 2 ||
-    !isSeq(packages) ||
-    packages.items.length !== 1 ||
-    packages.get(0) !== '.' ||
-    !isMap(allowBuilds) ||
-    allowBuilds.items.some(({ value }) => !isScalar(value) || value.value !== true)
+    doc.contents.items.length === 0 ||
+    doc.contents.items.some(
+      ({ key }) =>
+        !isScalar(key) || typeof key.value !== 'string' || !standalonePnpmConfigKeys.has(key.value),
+    ) ||
+    (packages !== undefined &&
+      (!isSeq(packages) || packages.items.length !== 1 || packages.get(0) !== '.'))
   ) {
     return;
   }
 
+  const buildApprovals = new Map<string, boolean>();
+  const onlyBuiltDependencies = doc.get('onlyBuiltDependencies', true);
+  if (onlyBuiltDependencies !== undefined) {
+    if (!isSeq(onlyBuiltDependencies)) {
+      return;
+    }
+    for (const item of onlyBuiltDependencies.items) {
+      if (!isScalar(item) || typeof item.value !== 'string') {
+        return;
+      }
+      buildApprovals.set(item.value, true);
+    }
+  }
+  const allowBuilds = doc.get('allowBuilds', true);
+  if (allowBuilds !== undefined) {
+    if (!isMap(allowBuilds)) {
+      return;
+    }
+    for (const { key, value } of allowBuilds.items) {
+      if (
+        !isScalar(key) ||
+        typeof key.value !== 'string' ||
+        !isScalar(value) ||
+        typeof value.value !== 'boolean'
+      ) {
+        return;
+      }
+      buildApprovals.set(key.value, value.value);
+    }
+  }
+
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  if (buildApprovals.size === 0 && fs.existsSync(packageJsonPath)) {
+    const { pnpm } = readJsonFile(packageJsonPath);
+    if (isObjectValue(pnpm) && Object.hasOwn(pnpm, 'onlyBuiltDependencies')) {
+      return;
+    }
+  }
+
   const rootDoc = parseDocument(fs.readFileSync(rootWorkspacePath, 'utf8'));
+  const rootPackages = rootDoc.get('packages', true);
+  const relativeProjectPath = projectDir.split(path.sep).join('/');
+  const excluded =
+    isSeq(rootPackages) &&
+    rootPackages.items.some(
+      (item) =>
+        isScalar(item) &&
+        typeof item.value === 'string' &&
+        item.value.startsWith('!') &&
+        minimatch(relativeProjectPath, item.value.slice(1)),
+    );
   const rootAllowBuilds = rootDoc.get('allowBuilds', true);
   if (
     rootDoc.errors.length > 0 ||
     (rootDoc.contents !== null && !isMap(rootDoc.contents)) ||
-    (rootAllowBuilds !== undefined && !isMap(rootAllowBuilds))
+    (rootAllowBuilds !== undefined && !isMap(rootAllowBuilds)) ||
+    otherPnpmApprovalSettings.some((key) => rootDoc.has(key)) ||
+    excluded
   ) {
     return;
   }
+
+  const lockfilePath = path.join(projectPath, 'pnpm-lock.yaml');
+  const rootNpmrcPath = path.join(rootDir, '.npmrc');
+  const removeLockfile =
+    fs.existsSync(lockfilePath) &&
+    rootDoc.get('sharedWorkspaceLockfile') !== false &&
+    rootDoc.get('shared-workspace-lockfile') !== false &&
+    !(
+      fs.existsSync(rootNpmrcPath) &&
+      /^\uFEFF?[ \t]*shared-workspace-lockfile[ \t]*=[ \t]*(?:false|"false"|'false')[ \t]*(?:[#;].*)?$/m.test(
+        fs.readFileSync(rootNpmrcPath, 'utf8'),
+      )
+    );
+
   let changed = false;
-  for (const { key } of allowBuilds.items) {
-    if (!isScalar(key) || typeof key.value !== 'string') {
-      return;
-    }
-    const buildPath = ['allowBuilds', key.value];
+  for (const [name, approved] of buildApprovals) {
+    const buildPath = ['allowBuilds', name];
     if (!rootDoc.hasIn(buildPath)) {
-      rootDoc.setIn(buildPath, true);
+      rootDoc.setIn(buildPath, approved);
       changed = true;
     }
   }
@@ -136,7 +209,6 @@ function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
     fs.writeFileSync(rootWorkspacePath, rootDoc.toString({ singleQuote: true }));
   }
 
-  const packageJsonPath = path.join(projectPath, 'package.json');
   if (fs.existsSync(packageJsonPath)) {
     editJsonFile(packageJsonPath, (pkg) => {
       if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
@@ -166,6 +238,9 @@ function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
     }
   }
 
+  if (removeLockfile) {
+    fs.rmSync(lockfilePath, { force: true });
+  }
   fs.unlinkSync(workspacePath);
 }
 
