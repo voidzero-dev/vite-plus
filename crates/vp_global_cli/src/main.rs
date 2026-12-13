@@ -347,7 +347,24 @@ async fn is_homebrew_recovery_command(args: &[String]) -> bool {
     if !executable.is_some_and(|name| name == "vp" || name == "vp.exe") {
         return false;
     }
-    let Ok(args) = try_parse_args_from(args.iter().cloned()) else { return false };
+    let args = match try_parse_args_from(args.iter().cloned()) {
+        Ok(args) => args,
+        Err(err) if err.kind() == clap::error::ErrorKind::ArgumentConflict => {
+            use clap::error::{ContextKind, ContextValue};
+
+            // Report the upgrade conflict without triggering first-use setup.
+            let (Some(ContextValue::String(first)), Some(ContextValue::String(second))) =
+                (err.get(ContextKind::InvalidArg), err.get(ContextKind::PriorArg))
+            else {
+                return false;
+            };
+            return matches!(
+                (first.as_str(), second.as_str()),
+                ("--check", "--rollback") | ("--rollback", "--check")
+            );
+        }
+        Err(_) => return false,
+    };
     if args.version {
         // A fresh Homebrew install relies on `vp --version` to run first-start setup.
         return args.command.is_none() && commands::version::prefers_system_node().await;
@@ -734,6 +751,8 @@ mod tests {
             s(&["vp", "-Cproject", "implode", "--yes"]),
             s(&["vp", "-C=project", "upgrade", "--check"]),
             s(&["/brew/bin/vp", "upgrade", "--rollback"]),
+            s(&["vp", "upgrade", "--check", "--rollback"]),
+            s(&["vp", "-C", "project", "upgrade", "--rollback", "--check"]),
         ] {
             assert!(is_homebrew_recovery_command(&args).await, "{args:?}");
         }
@@ -743,6 +762,8 @@ mod tests {
             s(&["vp", "fmt"]),
             s(&["vp", "--version", "upgrade"]),
             s(&["vp", "implode", "--unknown"]),
+            s(&["vp", "upgrade", "--check", "--check"]),
+            s(&["node", "upgrade", "--check", "--rollback"]),
             s(&["vp", "run", "upgrade", "--check"]),
             s(&["vpr", "upgrade", "--check"]),
             s(&["/brew/bin/vpx", "env", "doctor"]),

@@ -88,7 +88,7 @@ export function resolveOxlintConfigExtends(
 }
 
 export function prepareOxlintConfigs(projectPaths: Array<string>): PreparedOxlintConfigs {
-  const configs: PreparedOxlintConfigs = new Map();
+  const configs: PreparedOxlintConfigs['configs'] = new Map();
   const cache = createConfigCache();
   for (const projectPath of projectPaths) {
     const filename = detectConfigs(projectPath).oxlintConfig;
@@ -122,7 +122,7 @@ export function prepareOxlintConfigs(projectPaths: Array<string>): PreparedOxlin
       file.shared = true;
     }
   }
-  return configs;
+  return { configs };
 }
 
 function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile>): void {
@@ -185,7 +185,7 @@ function retainConfigPath(filename: string, retained: Set<string>): void {
 }
 
 /** Retained JSON consumers still need their full inheritance graph on disk. */
-export function removeMigratedOxlintConfigs(configs: PreparedOxlintConfigs): boolean {
+export function removeMigratedOxlintConfigs({ configs }: PreparedOxlintConfigs): boolean {
   const files = new Set<OxlintConfigFile>();
   const retained = new Set<OxlintConfigFile>();
   const retainedPaths = new Set<string>();
