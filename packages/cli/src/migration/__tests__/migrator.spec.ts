@@ -7,7 +7,7 @@ import type { OxlintConfig } from 'oxlint';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
-import { rewriteScripts } from '../../../binding/index.js';
+import { readLiteralConfig, rewriteScripts } from '../../../binding/index.js';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import {
@@ -10122,6 +10122,55 @@ describe('Vite config migration — merging standalone configs', () => {
       expect(config).toContain(`fmt: ${fmt}`);
     },
   );
+
+  it.each([
+    ['empty object', '{}', ['src/routeTree.gen.ts']],
+    ['empty list', '{"ignorePatterns": []}', ['src/routeTree.gen.ts']],
+    ['null list', '{"ignorePatterns": null}', ['src/routeTree.gen.ts']],
+    [
+      'two ignore lists',
+      '{"ignorePatterns": ["fixtures/**"], "ignorePatterns": ["vendor/**"]}',
+      ['vendor/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'JSONC comment and trailing comma',
+      '{\n  // Keep this comment.\n  "singleQuote": true,\n  "ignorePatterns": [\n    "目录/**", // Fixtures only.\n  ],\n}',
+      ['目录/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'Unicode line separator after a comment',
+      '{"ignorePatterns": ["fixtures/**" // Fixtures\u2028,]}',
+      ['fixtures/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'explicit negation',
+      '{"ignorePatterns": ["fixtures/**", "!src/routeTree.gen.ts"]}',
+      ['fixtures/**', '!src/routeTree.gen.ts'],
+    ],
+  ])('preserves the TanStack ignore when merging a config with %s', (_name, input, expected) => {
+    const configPath = path.join(tmpDir, 'vite.config.ts');
+    const oxfmtPath = path.join(tmpDir, '.oxfmtrc.jsonc');
+    fs.writeFileSync(
+      configPath,
+      'export default { fmt: { ignorePatterns: ["src/routeTree.gen.ts"] } };\n',
+    );
+    fs.writeFileSync(oxfmtPath, input);
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    const config = fs.readFileSync(configPath, 'utf8');
+    const parsed: unknown = JSON.parse(readLiteralConfig(configPath, ['fmt']) ?? 'null');
+    expect(parsed).toMatchObject({ fmt: { ignorePatterns: expected } });
+    expect(fs.existsSync(oxfmtPath)).toBe(false);
+    const retained = [
+      '// Keep this comment.',
+      '"singleQuote": true',
+      '"目录/**", // Fixtures only.',
+    ];
+    expect(retained.filter((entry) => config.includes(entry))).toEqual(
+      retained.filter((entry) => input.includes(entry)),
+    );
+  });
 
   it('does not duplicate fmt block when vite.config.ts already has one and .oxfmtrc.jsonc exists', () => {
     fs.writeFileSync(
