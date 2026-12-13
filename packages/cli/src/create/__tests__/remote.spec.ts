@@ -19,8 +19,7 @@ vi.mock(import('../../utils/package.ts'), async (importOriginal) => ({
   checkNpmPackageExists: vi.fn<typeof checkNpmPackageExists>(async () => true),
 }));
 
-vi.mock(import('../command.ts'), async (importOriginal) => ({
-  ...(await importOriginal()),
+vi.mock(import('../command.ts'), () => ({
   runCommandAndDetectProjectDir: vi.fn<typeof runCommandAndDetectProjectDir>(),
 }));
 
@@ -36,15 +35,20 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 
 describe('executeRemoteTemplate', () => {
   const projectDir = 'apps/web';
+  const rootConfig = '# Workspace members\npackages:\n  - apps/*\n';
   const workspaceConfig = 'allowBuilds:\n  esbuild: true\n  lightningcss: true\npackages:\n  - .\n';
+  const cloudflareConfig = 'allowBuilds:\n  esbuild: true\n  workerd: true\npackages:\n  - .\n';
   const npmrc = 'ignore-workspace-root-check=true\n';
   let root: string;
   let project: string;
+  let rootWorkspacePath: string;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-remote-'));
     project = path.join(root, projectDir);
+    rootWorkspacePath = path.join(root, 'pnpm-workspace.yaml');
     fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(rootWorkspacePath, rootConfig);
     fs.writeFileSync(
       path.join(project, 'package.json'),
       JSON.stringify({ pnpm: { onlyBuiltDependencies: ['esbuild', 'lightningcss'] } }),
@@ -62,8 +66,8 @@ describe('executeRemoteTemplate', () => {
     );
 
   it('removes standalone pnpm settings from a new workspace member', async () => {
-    const rootConfig = 'packages:\n  - apps/*\n';
-    fs.writeFileSync(path.join(root, 'pnpm-workspace.yaml'), rootConfig);
+    const rootWithApprovals = `${rootConfig}\nallowBuilds:\n  esbuild: true # Build tools\n  lightningcss: true\n`;
+    fs.writeFileSync(rootWorkspacePath, rootWithApprovals);
     fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
     fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
 
@@ -72,13 +76,37 @@ describe('executeRemoteTemplate', () => {
     expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
     expect(fs.existsSync(path.join(project, '.npmrc'))).toBe(false);
     expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
-    expect(fs.readFileSync(path.join(root, 'pnpm-workspace.yaml'), 'utf8')).toBe(rootConfig);
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootWithApprovals);
+  });
+
+  it('adds the Cloudflare scaffold build approvals to the root workspace', async () => {
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), cloudflareConfig);
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(
+      `${rootConfig}allowBuilds:\n  esbuild: true\n  workerd: true\n`,
+    );
+    expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+  });
+
+  it('keeps the root build decision when merging Cloudflare scaffold approvals', async () => {
+    const rootWithDenial = `${rootConfig}\nallowBuilds:\n  esbuild: false # Build policy\n`;
+    fs.writeFileSync(rootWorkspacePath, rootWithDenial);
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), cloudflareConfig);
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(`${rootWithDenial}  workerd: true\n`);
   });
 
   it('preserves other package settings when removing the standalone pnpm configuration', async () => {
     const registry = '@scope:registry=https://registry.example.test/\n';
     fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
-    fs.writeFileSync(path.join(project, '.npmrc'), npmrc + registry);
+    fs.writeFileSync(
+      path.join(project, '.npmrc'),
+      `${registry}ignore-workspace-root-check = true\n`,
+    );
     fs.writeFileSync(
       path.join(project, 'package.json'),
       JSON.stringify({
@@ -92,6 +120,36 @@ describe('executeRemoteTemplate', () => {
     expect(readJsonFile(path.join(project, 'package.json')).pnpm).toEqual({
       overrides: { react: '19.0.0' },
     });
+  });
+
+  it('preserves standalone settings when the invoking workspace has no pnpm configuration', async () => {
+    fs.unlinkSync(rootWorkspacePath);
+    fs.writeFileSync(path.join(root, 'package.json'), '{"workspaces":["apps/*"]}');
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    await create();
+
+    expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(
+      workspaceConfig,
+    );
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
+    expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
+      'pnpm.onlyBuiltDependencies',
+      ['esbuild', 'lightningcss'],
+    );
+  });
+
+  it('cleans up a scaffold that only emitted a manifest template', async () => {
+    fs.renameSync(path.join(project, 'package.json'), path.join(project, 'example-package.json'));
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    await create();
+
+    expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.npmrc'))).toBe(false);
+    expect(fs.existsSync(path.join(project, 'package.json'))).toBe(false);
   });
 
   it.each([

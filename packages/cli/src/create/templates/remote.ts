@@ -73,7 +73,7 @@ export async function executeRemoteTemplate(
     result.projectDir &&
     result.projectDir !== '.'
   ) {
-    removeStandalonePnpmConfig(path.join(workspaceInfo.rootDir, result.projectDir));
+    removeStandalonePnpmConfig(workspaceInfo.rootDir, result.projectDir);
   }
   // Provide troubleshooting tips
   if (exitCode === 127) {
@@ -89,9 +89,11 @@ export async function executeRemoteTemplate(
   return result;
 }
 
-function removeStandalonePnpmConfig(projectPath: string) {
+function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
+  const projectPath = path.join(rootDir, projectDir);
   const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
-  if (!fs.existsSync(workspacePath)) {
+  const rootWorkspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspacePath) || !fs.existsSync(rootWorkspacePath)) {
     return;
   }
   const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
@@ -110,22 +112,49 @@ function removeStandalonePnpmConfig(projectPath: string) {
     return;
   }
 
-  editJsonFile(path.join(projectPath, 'package.json'), (pkg) => {
-    if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
-      return undefined;
+  const rootDoc = parseDocument(fs.readFileSync(rootWorkspacePath, 'utf8'));
+  const rootAllowBuilds = rootDoc.get('allowBuilds', true);
+  if (
+    rootDoc.errors.length > 0 ||
+    (rootDoc.contents !== null && !isMap(rootDoc.contents)) ||
+    (rootAllowBuilds !== undefined && !isMap(rootAllowBuilds))
+  ) {
+    return;
+  }
+  let changed = false;
+  for (const { key } of allowBuilds.items) {
+    if (!isScalar(key) || typeof key.value !== 'string') {
+      return;
     }
-    delete pkg.pnpm.onlyBuiltDependencies;
-    if (Object.keys(pkg.pnpm).length === 0) {
-      delete pkg.pnpm;
+    const buildPath = ['allowBuilds', key.value];
+    if (!rootDoc.hasIn(buildPath)) {
+      rootDoc.setIn(buildPath, true);
+      changed = true;
     }
-    return pkg;
-  });
+  }
+  if (changed) {
+    fs.writeFileSync(rootWorkspacePath, rootDoc.toString({ singleQuote: true }));
+  }
+
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  if (fs.existsSync(packageJsonPath)) {
+    editJsonFile(packageJsonPath, (pkg) => {
+      if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
+        return undefined;
+      }
+      delete pkg.pnpm.onlyBuiltDependencies;
+      if (Object.keys(pkg.pnpm).length === 0) {
+        delete pkg.pnpm;
+      }
+      return pkg;
+    });
+  }
 
   const npmrcPath = path.join(projectPath, '.npmrc');
   if (fs.existsSync(npmrcPath)) {
     const contents = fs.readFileSync(npmrcPath, 'utf8');
-    const remaining = contents.replace(
-      /^(\uFEFF?)ignore-workspace-root-check=true(?:\r?\n|$)/,
+    const remaining = contents.replaceAll(
+      /^(\uFEFF?)[ \t]*ignore-workspace-root-check[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)/gm,
       '$1',
     );
     if (remaining !== contents) {
