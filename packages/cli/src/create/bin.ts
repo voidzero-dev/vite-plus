@@ -1,13 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  intro,
-  isCancel,
-  log as promptLog,
-  multiselect,
-  spinner,
-} from '@voidzero-dev/vite-plus-prompts';
+import { intro, log as promptLog, spinner } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
@@ -49,7 +43,7 @@ import {
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
-import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
+import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
@@ -1386,58 +1380,41 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       );
       resumeCreateProgress();
     }
-    if (dependencyCandidates.length > 0) {
-      if (options.interactive) {
-        pauseCreateProgress();
-        const selectedDepTypeOptions = await multiselect({
-          testId: 'dependency-types',
-          message: `Add workspace dependencies to ${accent(projectDir)}?`,
-          options: [
-            {
-              value: DependencyType.dependencies,
-            },
-            {
-              value: DependencyType.devDependencies,
-            },
-            {
-              value: DependencyType.peerDependencies,
-            },
-            {
-              value: DependencyType.optionalDependencies,
-            },
-          ],
+    if (options.interactive && dependencyCandidates.length > 0) {
+      pauseCreateProgress();
+      const selectedDepTypes = await multiselect({
+        testId: 'dependency-types',
+        message: `Add workspace dependencies to ${accent(projectDir)}?`,
+        options: [
+          { value: DependencyType.dependencies },
+          { value: DependencyType.devDependencies },
+          { value: DependencyType.peerDependencies },
+          { value: DependencyType.optionalDependencies },
+        ],
+        required: false,
+      });
+
+      // Cancelling a later prompt should leave earlier selections out of package.json too.
+      const dependencies = new Map<DependencyType, Array<string>>();
+      for (const type of selectedDepTypes) {
+        const selected = await multiselect({
+          testId: 'workspace-dependencies',
+          message: `Which packages should be added as ${type} to ${success(projectDir)}?`,
+          options: dependencyCandidates.map((pkg) => ({
+            value: pkg.name,
+            label: pkg.path,
+          })),
           required: false,
         });
-
-        let selectedDepTypes: Array<DependencyType> = [];
-        if (!isCancel(selectedDepTypeOptions)) {
-          selectedDepTypes = selectedDepTypeOptions;
+        if (selected.length > 0) {
+          dependencies.set(type, selected);
         }
-
-        for (const selectedDepType of selectedDepTypes) {
-          const selected = await multiselect({
-            testId: 'workspace-dependencies',
-            message: `Which packages should be added as ${selectedDepType} to ${success(
-              projectDir,
-            )}?`,
-            options: dependencyCandidates.map((pkg) => ({
-              value: pkg.name,
-              label: pkg.path,
-            })),
-            required: false,
-          });
-          let selectedDeps: Array<string> = [];
-          if (!isCancel(selected)) {
-            selectedDeps = selected;
-          }
-
-          if (selectedDeps.length > 0) {
-            // FIXME: should use `vp add` command instead
-            updatePackageJsonWithDeps(workspaceInfo, projectDir, selectedDeps, selectedDepType);
-          }
-        }
-        resumeCreateProgress();
       }
+      for (const [type, selected] of dependencies) {
+        // FIXME: should use `vp add` command instead
+        updatePackageJsonWithDeps(workspaceInfo, projectDir, selected, type);
+      }
+      resumeCreateProgress();
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);

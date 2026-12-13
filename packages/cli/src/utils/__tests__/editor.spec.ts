@@ -205,6 +205,24 @@ describe('writeEditorConfigs', () => {
     }
   });
 
+  it('stops on cancellation instead of skipping a conflicting editor file', async () => {
+    const projectRoot = createTempDir();
+    const settings = path.join(projectRoot, '.vscode', 'settings.json');
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, '{}');
+    vi.spyOn(prompts, 'select').mockResolvedValue(prompts.CANCEL_SYMBOL);
+    vi.spyOn(prompts, 'cancel').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+
+    await expect(
+      writeEditorConfigs({ projectRoot, editorId: 'vscode', interactive: true, silent: true }),
+    ).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe('{}');
+  });
+
   it('merges existing vscode JSONC settings (comments, trailing commas)', async () => {
     const projectRoot = createTempDir();
 
