@@ -12,7 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ✓ Pinned Node.js version to 24.11.0
   Updated devEngines.runtime in <workspace>/package.json
-warn: Node.js <version> from .node-version conflicts with devEngines.runtime "24.11.0". Run 'vp env doctor' for details.
+warn: Node.js <version> from .node-version conflicts with devEngines.runtime "24.11.0". In this project, .node-version still takes precedence. Run 'vp env doctor' for details.
 note: Version will be downloaded on first use.
 ```
 
