@@ -343,4 +343,12 @@ describe('findPackageJsonFilesFromPatterns', () => {
   it('returns empty when given no patterns', () => {
     expect(findPackageJsonFilesFromPatterns([], tmpDir)).toEqual([]);
   });
+
+  it('skips installed dependencies under recursive workspace patterns', () => {
+    writeJson(path.join(tmpDir, 'apps/web/package.json'), { name: 'web' });
+    writeJson(path.join(tmpDir, 'apps/web/node_modules/dep/package.json'), { name: 'dep' });
+    expect(findPackageJsonFilesFromPatterns(['apps/**'], tmpDir)).toEqual([
+      `${tmpDir.replaceAll('\\', '/')}/apps/web/package.json`,
+    ]);
+  });
 });
