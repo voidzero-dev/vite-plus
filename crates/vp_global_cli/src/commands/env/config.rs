@@ -270,7 +270,10 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
 }
 
 /// Resolve a version string to an exact version.
-async fn resolve_version_string(version: &str, provider: &NodeProvider) -> Result<String, Error> {
+pub(crate) async fn resolve_version_string(
+    version: &str,
+    provider: &NodeProvider,
+) -> Result<String, Error> {
     // Check for LTS alias first (lts/*, lts/iron, lts/-1)
     if NodeProvider::is_lts_alias(version) {
         let resolved = provider.resolve_lts_alias(version).await?;
