@@ -1,17 +1,19 @@
 eval "$(VP_COMPLETE=bash vp)"
 
-# Return the request as a single candidate so a skipped lookup is visible too.
+# Write each request to the snapshot on fd 3, even if the adapter clears COMPREPLY.
 vp() {
     shift # Skip the -- separator.
-    printf 'index %s' "$_CLAP_COMPLETE_INDEX"
-    printf ' <%s>' "$@"
+    printf ' -> index %s' "$_CLAP_COMPLETE_INDEX" >&3
+    printf ' <%s>' "$@" >&3
+    printf 'candidate'
 }
 
 check() {
     local COMP_LINE=$1 COMP_CWORD=$2 COMP_TYPE=9 COMP_WORDBREAKS='=:'
     local COMP_WORDS=(vpr "${@:3}") COMPREPLY=()
-    _clap_complete_vpr
-    printf '%s -> %s\n' "$COMP_LINE" "${COMPREPLY[0]-no lookup}"
+    printf '%s' "$COMP_LINE"
+    _clap_complete_vpr 3>&1
+    printf ' -> %s\n' "${COMPREPLY[0]-no reply}"
 }
 
 check 'vpr review-' 1 review-
