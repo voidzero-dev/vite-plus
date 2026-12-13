@@ -554,8 +554,8 @@ async fn node_version_precedence(
     });
     Some(if conflicts {
         NodeVersionPrecedence::Warn(format!(
-            "Node.js {node_version} from {NODE_VERSION_FILE}, which still takes precedence \
-             in this project, conflicts with devEngines.runtime \"{declared}\". \
+            "Node.js {node_version} from {NODE_VERSION_FILE} conflicts with devEngines.runtime \
+             \"{declared}\" but still takes precedence in this project. \
              Run 'vp env doctor' for details."
         ))
     } else {
@@ -1888,8 +1888,8 @@ mod tests {
         assert_eq!(
             node_version_precedence_for("20.18.0\n", "22.13.0").await,
             Some(NodeVersionPrecedence::Warn(
-                "Node.js 20.18.0 from .node-version, which still takes precedence \
-                 in this project, conflicts with devEngines.runtime \"22.13.0\". \
+                "Node.js 20.18.0 from .node-version conflicts with devEngines.runtime \
+                 \"22.13.0\" but still takes precedence in this project. \
                  Run 'vp env doctor' for details."
                     .into()
             ))
