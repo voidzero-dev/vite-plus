@@ -1,6 +1,6 @@
 # command_self_setup_external_homebrew
 
-## `vpt mkdir -p brew-prefix/bin home`
+## `vpt mkdir -p brew-prefix/bin`
 
 
 ## `vpt cp $VP_HOME/bin/vp brew-prefix/bin/vp`
@@ -14,6 +14,26 @@
 
 ## `vpt write-file brew-prefix/node_modules/vite-plus/dist/bin.js 'console.log('\''bundled CLI'\'');'`
 
+
+## `VP_HOME=${workspace}/home ./brew-prefix/bin/vp upgrade --check --rollback`
+
+Reject conflicting upgrade flags before first-use setup
+
+**Exit code:** 2
+
+```
+error: the argument '--check' cannot be used with '--rollback'
+
+Usage: vp upgrade --check [VERSION]
+
+For more information, try '--help'.
+```
+
+## `vpt stat-file home --assert missing`
+
+```
+home: missing
+```
 
 ## `VP_HOME=${workspace}/home VP_NODE_MANAGER=no VP_PM_MANAGER=no ./brew-prefix/bin/vp --help`
 
