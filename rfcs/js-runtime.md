@@ -223,27 +223,17 @@ let runtime = download_runtime_for_project(&project_path).await?;
 // Version is resolved from .node-version > devEngines.runtime > engines.node
 ```
 
-## Cache Directory Structure
+## Runtime Directory Structure
 
-Following the PackageManager pattern:
-
-```
-$VP_HOME/js_runtime/{runtime}/{version}/
-```
-
-Examples:
-
-- Linux x64: `~/.vite-plus/js_runtime/node/22.13.1/`
-- macOS ARM: `~/.vite-plus/js_runtime/node/22.13.1/`
-- Windows x64: `%USERPROFILE%\.vite-plus\js_runtime\node\22.13.1\`
+[`VpDirs`](./directory-layout.md#category-mapping) resolves the data directory.
+Vite+ installs each runtime under `<DATA>/js_runtime/{runtime}/{version}/`.
 
 ### Version Index Cache
 
-The Node.js version index is cached locally to avoid repeated network requests:
-
-```
-$VP_HOME/js_runtime/node/index_cache.json
-```
+The Node.js provider stores its version index alongside the installed versions
+at `<DATA>/js_runtime/node/index_cache.json` to avoid repeated network requests.
+See the [runtime root](../crates/vp_js_runtime/src/cache.rs) and
+[Node.js provider](../crates/vp_js_runtime/src/providers/node.rs).
 
 Cache structure:
 
