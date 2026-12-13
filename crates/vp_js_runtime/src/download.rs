@@ -315,13 +315,13 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
         let mut request = client.get(url);
 
         if let Some(etag) = if_none_match {
-            request = request.header("If-None-Match", etag);
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
 
         let response = request.send().await?.error_for_status()?;
         let max_age = response
             .headers()
-            .get("cache-control")
+            .get(reqwest::header::CACHE_CONTROL)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_max_age);
 
@@ -332,7 +332,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
 
         let etag = response
             .headers()
-            .get("etag")
+            .get(reqwest::header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(std::convert::Into::into);
 
