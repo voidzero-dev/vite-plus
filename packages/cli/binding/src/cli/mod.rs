@@ -386,7 +386,7 @@ fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
     }
     let tls = vp_shared::shared_tls_settings();
     vt::remote_cache::TlsConfig {
-        extra_roots: tls.extra_roots,
+        roots: vt::remote_cache::TlsRoots::System { extra: tls.extra_roots },
         danger_accept_invalid_certs: tls.danger_accept_invalid_certs,
     }
 }
