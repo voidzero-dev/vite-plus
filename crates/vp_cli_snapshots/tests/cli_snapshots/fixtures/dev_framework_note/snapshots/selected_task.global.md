@@ -54,7 +54,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: `vp dev` starts Vite. To use the package's dev task, run `vp run dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vpr dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 
@@ -69,7 +69,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: `vp dev` starts Vite. To use the package's dev task, run `vp run dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vpr dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 

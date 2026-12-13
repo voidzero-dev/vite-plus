@@ -50,7 +50,7 @@ The app's dev script takes precedence over the Nuxt CLI.
 **→ expect-milestone:** `dev-server:ready`
 
 ```
-note: `vp dev` starts Vite. To use the package's dev script, run `vp run dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 
@@ -61,7 +61,7 @@ note: `vp dev` starts Vite. To use the package's dev script, run `vp run dev` in
 **← write-line:** `q`
 
 ```
-note: `vp dev` starts Vite. To use the package's dev script, run `vp run dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
 
   VITE+ <version>  ready in <duration>
 

@@ -26,7 +26,7 @@ fn suggestion(
     manifest: &Value,
 ) -> Option<(&'static str, &'static str)> {
     if manifest["scripts"]["dev"].is_string() {
-        return Some(("use the package's dev script", "vp run dev"));
+        return Some(("use the package's dev script", "vpr dev"));
     }
 
     // Only inspect config for direct dependencies with a separate dev CLI.
@@ -38,7 +38,7 @@ fn suggestion(
     let config = resolve_static_config(dir);
     match config.get("run") {
         Some(FieldValue::Json(run)) if run["tasks"].get("dev").is_some() => {
-            return Some(("use the package's dev task", "vp run dev"));
+            return Some(("use the package's dev task", "vpr dev"));
         }
         // Never execute a dynamic config or recommend bypassing a possible task.
         Some(FieldValue::NonStatic) => return None,
@@ -84,7 +84,7 @@ mod tests {
         for (source, expected) in [
             (
                 "export default { run: { tasks: { dev: { command: 'astro dev --open' } } } }",
-                Some("vp run dev"),
+                Some("vpr dev"),
             ),
             (
                 "export default { run: { tasks: { build: 'astro build' } } }",
@@ -98,7 +98,7 @@ mod tests {
         }
         let scripts =
             json!({"dependencies": {"astro": "*"}, "scripts": {"dev": "astro dev --open"}});
-        assert_eq!(suggestion(&dir, &dir, &scripts).unwrap().1, "vp run dev");
+        assert_eq!(suggestion(&dir, &dir, &scripts).unwrap().1, "vpr dev");
     }
 
     #[test]
