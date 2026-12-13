@@ -318,7 +318,7 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 }
 ```
 
-`current` marks the selected version and `default` marks the configured default. The list does not record how each version was installed.
+In `vp env list --json`, `current` marks the version Vite+ would select in managed mode. In [system-first mode](#environment-modes), run `vp env current --json` to see whether Vite+ uses a different version from `PATH`. The `default` flag marks the configured default. The list does not record how each version was installed.
 
 To check whether the selected tools are installed, read `node.installed` and `package_manager.installed` in `vp env current --json`. If no package manager is selected, the output omits `package_manager`. Use `vp env current pnpm --json` to check the `pnpm` shim directly.
 
