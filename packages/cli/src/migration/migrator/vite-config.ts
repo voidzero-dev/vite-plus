@@ -893,19 +893,8 @@ function mergeAndRemoveJsonConfig(
     return false;
   }
 
-  const originalViteConfig = fs.readFileSync(fullViteConfigPath, 'utf8');
-  const writtenModules: Array<string> = [];
+  let content = result.content;
   try {
-    for (const [filename, module] of modulePlan?.modules ?? []) {
-      const descriptor = fs.openSync(filename, 'wx');
-      writtenModules.push(filename);
-      try {
-        fs.writeFileSync(descriptor, module.content);
-      } finally {
-        fs.closeSync(descriptor);
-      }
-    }
-    let content = result.content;
     if (configKey === 'lint') {
       const pendingMarker = pendingOxlintMigrationMarker(jsonConfigPath);
       content = content
@@ -925,6 +914,27 @@ function mergeAndRemoveJsonConfig(
         prefix +
         '\n' +
         content.slice(offset);
+    }
+    parseSource(fullViteConfigPath, content);
+  } catch (error) {
+    warnMigration(
+      `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}: ${String(error)}`,
+      report,
+    );
+    return false;
+  }
+
+  const originalViteConfig = fs.readFileSync(fullViteConfigPath, 'utf8');
+  const writtenModules: Array<string> = [];
+  try {
+    for (const [filename, module] of modulePlan?.modules ?? []) {
+      const descriptor = fs.openSync(filename, 'wx');
+      writtenModules.push(filename);
+      try {
+        fs.writeFileSync(descriptor, module.content);
+      } finally {
+        fs.closeSync(descriptor);
+      }
     }
     fs.writeFileSync(fullViteConfigPath, content);
     if (!deferRemoval) {
