@@ -37,7 +37,7 @@ import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs } from '../detector.ts';
 import {
-  collectInstalledPackageNames,
+  collectInstalledPackageCounts,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
   removeMigratedOxlintConfigs,
@@ -366,7 +366,7 @@ export function retryPreservedOxlintConfigs(
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
   let updated = false;
-  for (const [filename, migration] of prepared) {
+  for (const [filename, migration] of prepared.configs) {
     const projectPath = path.dirname(filename);
     const configs = detectConfigs(projectPath);
     const existingViteConfig = configs.viteConfig && path.join(projectPath, configs.viteConfig);
@@ -433,7 +433,7 @@ function mergeOxlintConfigFile(
   }
   let migration: OxlintConfigMigration;
   try {
-    const prepared = preparedOxlintConfigs?.get(fullOxlintPath);
+    const prepared = preparedOxlintConfigs?.configs.get(fullOxlintPath);
     if (prepared instanceof Error) {
       throw prepared;
     }
@@ -486,26 +486,22 @@ function mergeOxlintConfigFile(
   } else {
     warnMigration(BASEURL_TSCONFIG_WARNING, report);
   }
-  // Drop references to plugins / jsPlugins / rules that won't resolve
-  // at lint time (e.g. `@oxlint/migrate` translating `@unocss/eslint-config`
-  // → `eslint-plugin-unocss` even when that package isn't installed).
-  // Resolve workspace package paths against `workspaceRoot` when the
-  // caller is processing a sub-package — otherwise the sanitizer would
-  // mistakenly look for `subPath/<sibling-pkg-path>` and miss the
-  // hoisted deps it's supposed to see.
+  // Only scan for hoisted plugins when a config actually needs sanitizing.
+  const availablePackages =
+    preparedOxlintConfigs?.installedPackageCounts ??
+    collectInstalledPackageCounts(workspaceRoot ?? projectPath, packages);
+  if (preparedOxlintConfigs) {
+    preparedOxlintConfigs.installedPackageCounts = availablePackages;
+  }
   // A pre-existing inheritance tree can declare JS plugins in another layer,
   // including local plugins whose namespace is only known at runtime. The
   // ESLint migration sanitizer cannot validate these rules independently.
   if (!oxlintJson.extends?.length) {
-    sanitizeMigratedOxlintConfig(
-      oxlintJson,
-      collectInstalledPackageNames(workspaceRoot ?? projectPath, packages),
-      report,
-    );
+    sanitizeMigratedOxlintConfig(oxlintJson, availablePackages, report);
   } else {
     sanitizeInheritedJsPlugins(
       sourceConfig,
-      collectInstalledPackageNames(workspaceRoot ?? projectPath, packages),
+      availablePackages,
       path.dirname(file.filename),
       report,
     );

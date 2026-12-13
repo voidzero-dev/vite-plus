@@ -92,7 +92,10 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
-export type PreparedOxlintConfigs = Map<string, OxlintConfigMigration | Error>;
+export interface PreparedOxlintConfigs {
+  configs: Map<string, OxlintConfigMigration | Error>;
+  installedPackageCounts?: Map<string, number>;
+}
 
 export interface OxlintModulePlan {
   configContent: string;

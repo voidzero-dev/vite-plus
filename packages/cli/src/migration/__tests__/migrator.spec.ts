@@ -68,7 +68,7 @@ const {
   mergeViteConfigFiles,
   mergeTsdownConfigFile,
   rewriteEslintPackageJson,
-  collectInstalledPackageNames,
+  collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
   detectIncompatibleEslintIntegration,
@@ -1433,7 +1433,7 @@ describe('rewriteEslintPackageJson', () => {
   });
 });
 
-describe('collectInstalledPackageNames', () => {
+describe('collectInstalledPackageCounts', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -1454,13 +1454,13 @@ describe('collectInstalledPackageNames', () => {
       devDependencies: { 'pkg-dev': '^1.0.0' },
       optionalDependencies: { 'pkg-opt': '^1.0.0' },
     });
-    const names = collectInstalledPackageNames(tmpDir);
-    expect(names.has('pkg-dep')).toBe(true);
-    expect(names.has('pkg-dev')).toBe(true);
-    expect(names.has('pkg-opt')).toBe(true);
+    const counts = collectInstalledPackageCounts(tmpDir);
+    expect(counts.get('pkg-dep')).toBe(1);
+    expect(counts.get('pkg-dev')).toBe(1);
+    expect(counts.get('pkg-opt')).toBe(1);
   });
 
-  it('excludes packages that appear only in peerDependencies', () => {
+  it('excludes peer-only packages and drops their JS plugins', () => {
     // A package's own peerDependencies are NOT installed in its
     // node_modules (the consumer must provide them). A jsPlugin that
     // exists only as a peer is therefore not actually loadable, so the
@@ -1469,19 +1469,12 @@ describe('collectInstalledPackageNames', () => {
       devDependencies: { vite: '^7.0.0' },
       peerDependencies: { 'eslint-plugin-only-peer': '^1.0.0' },
     });
-    const names = collectInstalledPackageNames(tmpDir);
-    expect(names.has('eslint-plugin-only-peer')).toBe(false);
-    expect(names.has('vite')).toBe(true);
-  });
+    const counts = collectInstalledPackageCounts(tmpDir);
+    expect(counts.has('eslint-plugin-only-peer')).toBe(false);
+    expect(counts.get('vite')).toBe(1);
 
-  it('drops a jsPlugin whose package is only a peerDependency (would fail to load at lint time)', () => {
-    writeRootPkg({
-      devDependencies: { vite: '^7.0.0' },
-      peerDependencies: { 'eslint-plugin-only-peer': '^1.0.0' },
-    });
-    const available = collectInstalledPackageNames(tmpDir);
     const config = { jsPlugins: ['eslint-plugin-only-peer'] };
-    sanitizeMigratedOxlintConfig(config, available);
+    sanitizeMigratedOxlintConfig(config, counts);
     expect(config.jsPlugins).toEqual([]);
   });
 });
