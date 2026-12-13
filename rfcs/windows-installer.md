@@ -130,17 +130,19 @@ vp_global_cli (existing)
 
 ### Interactive Mode (default)
 
-When run without flags (double-click or plain `vp-setup.exe`):
+When run without flags (double-click or plain `vp-setup.exe`), the installer
+shows the resolved [data and bin directories](./directory-layout.md#category-mapping).
 
 ```
 Welcome to Vite+ Installer!
 
 This will install the vp CLI and monorepo task runner.
 
-    Install directory: C:\Users\alice\.vite-plus
-    PATH modification: C:\Users\alice\.vite-plus\bin → User PATH
+    Data directory:    <DATA>
+    Bin directory:     <BIN>
+    PATH modification: <BIN> → User PATH
     Version:           latest
-    Node.js manager:   enabled
+    Node.js / package managers: enabled
 
   1) Proceed with installation (default)
   2) Customize installation
@@ -431,10 +433,10 @@ sequences. This rule also applies when callers redirect output to files.
 
 ```
 DisplayName     = "Vite+"
-UninstallString = "C:\Users\alice\.vite-plus\current\bin\vp.exe implode --yes"
+UninstallString = "<DATA>\current\bin\vp.exe implode --yes"
 DisplayVersion  = "0.3.0"
 Publisher       = "VoidZero"
-InstallLocation = "C:\Users\alice\.vite-plus"
+InstallLocation = "<DATA>"
 ```
 
 ## Distribution
