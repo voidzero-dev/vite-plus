@@ -511,8 +511,7 @@ async fn pin_dev_engines(
     Ok(true)
 }
 
-/// What `vp env pin` reports after writing `devEngines.runtime` while
-/// `.node-version` still selects the version.
+/// What `vp env pin` reports when `.node-version` takes precedence in the project.
 #[derive(Debug, PartialEq, Eq)]
 enum NodeVersionPrecedence {
     /// `.node-version` satisfies the new `devEngines.runtime`, or is not an
@@ -522,8 +521,7 @@ enum NodeVersionPrecedence {
     Warn(String),
 }
 
-/// Report which Node.js version Vite+ keeps using after `devEngines.runtime`
-/// was written while `.node-version` exists.
+/// Report project file precedence independently of any session override.
 async fn report_node_version_precedence(cwd: &AbsolutePathBuf, declared: &str) {
     match node_version_precedence(cwd, declared).await {
         Some(NodeVersionPrecedence::Info(message)) => output::info(&message),
@@ -556,12 +554,13 @@ async fn node_version_precedence(
     });
     Some(if conflicts {
         NodeVersionPrecedence::Warn(format!(
-            "Vite+ will continue to use Node.js {node_version} from {NODE_VERSION_FILE}, which \
-             does not satisfy devEngines.runtime \"{declared}\". Run 'vp env doctor' for details."
+            "Node.js {node_version} from {NODE_VERSION_FILE} conflicts with devEngines.runtime \
+             \"{declared}\". Run 'vp env doctor' for details."
         ))
     } else {
         NodeVersionPrecedence::Info(format!(
-            "Vite+ will continue to use Node.js {node_version} from {NODE_VERSION_FILE}."
+            "Node.js {node_version} from {NODE_VERSION_FILE} takes precedence over \
+             devEngines.runtime in this project."
         ))
     })
 }
@@ -1854,7 +1853,7 @@ mod tests {
     }
 
     /// Write `.node-version` beside a devEngines.runtime pin of `declared` and
-    /// describe which one Vite+ keeps using.
+    /// describe which project file takes precedence.
     async fn node_version_precedence_for(
         node_version: &str,
         declared: &str,
@@ -1876,7 +1875,9 @@ mod tests {
         assert_eq!(
             node_version_precedence_for("22.13.0\n", "22.13.0").await,
             Some(NodeVersionPrecedence::Info(
-                "Vite+ will continue to use Node.js 22.13.0 from .node-version.".into()
+                "Node.js 22.13.0 from .node-version takes precedence over devEngines.runtime \
+                 in this project."
+                    .into()
             ))
         );
     }
@@ -1886,8 +1887,8 @@ mod tests {
         assert_eq!(
             node_version_precedence_for("20.18.0\n", "22.13.0").await,
             Some(NodeVersionPrecedence::Warn(
-                "Vite+ will continue to use Node.js 20.18.0 from .node-version, which does not \
-                 satisfy devEngines.runtime \"22.13.0\". Run 'vp env doctor' for details."
+                "Node.js 20.18.0 from .node-version conflicts with devEngines.runtime \
+                 \"22.13.0\". Run 'vp env doctor' for details."
                     .into()
             ))
         );
@@ -1899,7 +1900,9 @@ mod tests {
         assert_eq!(
             node_version_precedence_for("  v22.13.0  \n", "22.13.0").await,
             Some(NodeVersionPrecedence::Info(
-                "Vite+ will continue to use Node.js 22.13.0 from .node-version.".into()
+                "Node.js 22.13.0 from .node-version takes precedence over devEngines.runtime \
+                 in this project."
+                    .into()
             ))
         );
         // Partial versions and aliases resolve later, so like `vp env doctor`
@@ -1907,21 +1910,24 @@ mod tests {
         assert_eq!(
             node_version_precedence_for("20\n", "22.13.0").await,
             Some(NodeVersionPrecedence::Info(
-                "Vite+ will continue to use Node.js 20 from .node-version.".into()
+                "Node.js 20 from .node-version takes precedence over devEngines.runtime \
+                 in this project."
+                    .into()
             ))
         );
         assert_eq!(
             node_version_precedence_for("lts/*\n", "22.13.0").await,
             Some(NodeVersionPrecedence::Info(
-                "Vite+ will continue to use Node.js lts/* from .node-version.".into()
+                "Node.js lts/* from .node-version takes precedence over devEngines.runtime \
+                 in this project."
+                    .into()
             ))
         );
     }
 
     #[tokio::test]
     async fn test_node_version_precedence_silent_when_dev_engines_wins() {
-        // An empty or invalid .node-version does not select the version, so
-        // the new devEngines.runtime pin is the one Vite+ uses
+        // An empty or invalid .node-version leaves devEngines.runtime in effect for the project.
         assert_eq!(node_version_precedence_for("\n", "22.13.0").await, None);
         assert_eq!(node_version_precedence_for("not-a-version\n", "22.13.0").await, None);
     }

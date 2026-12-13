@@ -12,7 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ✓ Pinned Node.js version to 22.13.0
   Updated devEngines.runtime in <workspace>/package.json
-info: Vite+ will continue to use Node.js <version> from .node-version.
+info: Node.js <version> from .node-version takes precedence over devEngines.runtime in this project.
 note: Version will be downloaded on first use.
 ```
 
