@@ -115,7 +115,7 @@ export function removeLintStagedFromPackageJson(packageJsonPath: string): void {
 export function rewriteLintStagedConfigFile(
   projectPath: string,
   report?: MigrationReport,
-  preserveImported?: { filename: string; silent: boolean },
+  silent = true,
 ): void {
   let hasUnsupported = false;
 
@@ -135,11 +135,13 @@ export function rewriteLintStagedConfigFile(
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     if (!viteConfigPath || !hasConfigKey(viteConfigPath, 'staged')) {
-      let imported = false;
-      if (preserveImported?.filename === filename && viteConfigPath !== undefined) {
+      let importingConfigPath: string | undefined;
+      if (filename === '.lintstagedrc.json' && viteConfigPath !== undefined) {
         const source = fs.readFileSync(viteConfigPath, 'utf8');
         try {
-          imported = configImports(viteConfigPath, source, [`./${filename}`]).length > 0;
+          if (configImports(viteConfigPath, source, [`./${filename}`]).length > 0) {
+            importingConfigPath = viteConfigPath;
+          }
         } catch {
           // CommonJS allows a top-level return that the import scan rejects.
         }
@@ -155,9 +157,11 @@ export function rewriteLintStagedConfigFile(
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
-      if (!imported) {
+      if (!importingConfigPath) {
         fs.unlinkSync(configPath);
-      } else if (preserveImported?.silent === false) {
+      } else if (report) {
+        report.preservedLintStagedConfig = { configPath, viteConfigPath: importingConfigPath };
+      } else if (!silent) {
         promptLog.info(`Preserved ${displayRelative(configPath)} because ${viteConfig} imports it`);
       }
       if (report) {

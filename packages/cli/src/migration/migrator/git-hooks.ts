@@ -533,7 +533,7 @@ function migrateStandaloneLintStagedConfig(
     );
     return false;
   }
-  rewriteLintStagedConfigFile(projectPath, report, { filename: '.lintstagedrc.json', silent });
+  rewriteLintStagedConfigFile(projectPath, report, silent);
   if (!hasStagedConfigInViteConfig(projectPath)) {
     return false;
   }

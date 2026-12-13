@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -10444,6 +10445,28 @@ describe('Git hook setup policy', () => {
     expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
   });
 
+  it('reports a retained lint-staged JSON during verbose hook setup', () => {
+    writePkgAt(tmpDir, { name: 'app', devDependencies: { 'vite-plus': 'latest' } });
+    fs.writeFileSync(path.join(tmpDir, '.lintstagedrc.json'), '{"*.ts":"node --version"}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import rules from './.lintstagedrc.json' with { type: 'json' };
+export default { define: { RULES: JSON.stringify(rules) } };
+`,
+    );
+    const info = vi.spyOn(promptLog, 'info').mockImplementation(() => undefined);
+    try {
+      expect(installGitHooks(tmpDir)).toBe(true);
+      expect(info).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /Preserved .*\.lintstagedrc\.json because vite\.config\.ts imports it/,
+        ),
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it('rewrites a lint-staged script when moving a standalone config', () => {
     fs.writeFileSync(
       path.join(tmpDir, 'package.json'),
@@ -10462,6 +10485,53 @@ describe('Git hook setup policy', () => {
     const pkg = readJson(path.join(tmpDir, 'package.json'));
     expect(pkg).toHaveProperty(['scripts', 'check-staged'], 'vp staged');
     expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+  });
+
+  it.each([
+    { layout: 'standalone', imported: true },
+    { layout: 'monorepo root', imported: true },
+    { layout: 'standalone', imported: false },
+  ])('migrates $layout lint-staged JSON (imported: $imported)', ({ layout, imported }) => {
+    writePkgAt(tmpDir, {
+      name: 'app',
+      private: true,
+      type: 'module',
+      devDependencies: { 'lint-staged': '^16.2.7', vite: '^8.0.0' },
+    });
+    const configPath = path.join(tmpDir, '.lintstagedrc.json');
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const rules = '{"*.ts":"oxlint --fix"}';
+    fs.writeFileSync(configPath, rules);
+    fs.writeFileSync(
+      viteConfigPath,
+      imported
+        ? `import rules from './.lintstagedrc.json' with { type: 'json' };
+export default { define: { RULES: JSON.stringify(rules) } };
+`
+        : 'export default {};\n',
+    );
+    const report = createMigrationReport();
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+
+    if (layout === 'monorepo root') {
+      writePkgAt(path.join(tmpDir, 'packages', 'child'), { name: 'child' });
+      fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+      workspaceInfo.isMonorepo = true;
+      workspaceInfo.workspacePatterns = ['packages/*'];
+      workspaceInfo.packages = [{ name: 'child', path: 'packages/child' }];
+      rewriteMonorepo(workspaceInfo, false, true, report);
+    } else {
+      rewriteStandaloneProject(tmpDir, workspaceInfo, false, true, report);
+    }
+
+    const remainingRules = fs.existsSync(configPath)
+      ? fs.readFileSync(configPath, 'utf8')
+      : undefined;
+    expect(remainingRules).toBe(imported ? rules : undefined);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"*.ts": "vp lint --fix"');
+    expect(report.preservedLintStagedConfig).toEqual(
+      imported ? { configPath, viteConfigPath } : undefined,
+    );
   });
 
   it.each([

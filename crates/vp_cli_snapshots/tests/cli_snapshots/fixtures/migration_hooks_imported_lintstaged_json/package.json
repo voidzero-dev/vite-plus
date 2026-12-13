@@ -1,7 +1,9 @@
 {
   "name": "migration-hooks-imported-lintstaged-json",
+  "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.11.2",
   "devDependencies": {
-    "vite-plus": "latest"
+    "vite": "^8.0.0"
   }
 }

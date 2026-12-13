@@ -22,6 +22,7 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 ✓ Dependencies installed in <duration>
 • 2 config updates applied
+• Kept .lintstagedrc.json because vite.config.ts imports it, and `vp staged` uses the copy in `staged`.
 • Git hooks configured
 • Package manager settings configured
 ```

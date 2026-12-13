@@ -13,3 +13,51 @@ steps = [
   { argv = ["vpt", "print-file", ".vite-hooks/pre-commit"] },
   { argv = ["vp", "build"] },
 ]
+
+[[case]]
+name = "migration_hooks_imported_lintstaged_json_fresh"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "First-time migration keeps the lint-staged JSON that vite.config.ts imports."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "."], snapshot = false },
+  { argv = ["git", "commit", "--quiet", "-m", "Fixture"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent"] },
+  { argv = ["vp", "build"] },
+  { argv = ["vpt", "stat-file", ".lintstagedrc.json", "--assert", "file"] },
+]
+
+[[case]]
+name = "migration_hooks_imported_lintstaged_json_monorepo"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "First-time migration keeps the lint-staged JSON that the root Vite config imports."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "."], snapshot = false },
+  { argv = ["git", "commit", "--quiet", "-m", "Fixture"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent"] },
+  { argv = ["vp", "build"] },
+  { argv = ["vpt", "stat-file", ".lintstagedrc.json", "--assert", "file"] },
+]
+
+[[case]]
+name = "migration_hooks_unimported_lintstaged_json"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "First-time migration inlines and removes unimported lint-staged JSON."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "."], snapshot = false },
+  { argv = ["git", "commit", "--quiet", "-m", "Fixture"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent"] },
+  { argv = ["vp", "build"] },
+  { argv = ["vpt", "stat-file", ".lintstagedrc.json", "--assert", "missing"] },
+]
