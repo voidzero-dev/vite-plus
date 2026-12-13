@@ -113,7 +113,11 @@ export function removeLintStagedFromPackageJson(packageJsonPath: string): void {
 
 // Migrate standalone lint-staged config files into staged in vite.config.ts.
 // JSON-parseable files are inlined automatically; non-JSON files get a warning.
-export function rewriteLintStagedConfigFile(projectPath: string, report?: MigrationReport): void {
+export function rewriteLintStagedConfigFile(
+  projectPath: string,
+  report?: MigrationReport,
+  silent = true,
+): void {
   let hasUnsupported = false;
 
   for (const filename of LINT_STAGED_JSON_CONFIG_FILES) {
@@ -129,9 +133,20 @@ export function rewriteLintStagedConfigFile(projectPath: string, report?: Migrat
       hasUnsupported = true;
       continue;
     }
-    // Merge the JSON config into vite.config.ts as "staged" and delete the file.
-    // Skip if staged already exists in vite.config.ts (already migrated by rewritePackageJson).
-    if (!hasStagedConfigInViteConfig(projectPath)) {
+    const { viteConfig } = detectConfigs(projectPath);
+    const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
+    if (!viteConfigPath || !hasConfigKey(viteConfigPath, 'staged')) {
+      let importingConfigPath: string | undefined;
+      if (filename === '.lintstagedrc.json' && viteConfigPath !== undefined) {
+        const source = fs.readFileSync(viteConfigPath, 'utf8');
+        try {
+          if (configImports(viteConfigPath, source, [`./${filename}`]).length > 0) {
+            importingConfigPath = viteConfigPath;
+          }
+        } catch {
+          // CommonJS allows a top-level return that the import scan rejects.
+        }
+      }
       const config = readJsonFile(configPath);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {};
@@ -143,7 +158,13 @@ export function rewriteLintStagedConfigFile(projectPath: string, report?: Migrat
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
-      fs.unlinkSync(configPath);
+      if (!importingConfigPath) {
+        fs.unlinkSync(configPath);
+      } else if (report) {
+        report.preservedLintStagedConfig = { configPath, viteConfigPath: importingConfigPath };
+      } else if (!silent) {
+        promptLog.info(`Preserved ${displayRelative(configPath)} because ${viteConfig} imports it`);
+      }
       if (report) {
         report.inlinedLintStagedConfigCount++;
       }

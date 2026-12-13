@@ -685,6 +685,12 @@ function showMigrationSummary(options: {
     }
     log(`${styleText('gray', '•')} ${parts.join(', ')}`);
   }
+  if (report.preservedLintStagedConfig) {
+    const { configPath, viteConfigPath } = report.preservedLintStagedConfig;
+    log(
+      `${styleText('gray', '•')} Kept ${displayRelative(configPath)} because ${displayRelative(viteConfigPath)} imports it, and \`vp staged\` uses the copy in \`staged\`.`,
+    );
+  }
   if (report.preservedUpstreamVitestImportFileCount > 0) {
     log(
       `${styleText('gray', '•')} Kept upstream \`vitest\` imports in ${report.preservedUpstreamVitestImportFileCount} ${
