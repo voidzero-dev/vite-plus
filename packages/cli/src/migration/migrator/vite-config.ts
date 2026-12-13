@@ -613,25 +613,80 @@ export function injectLintTypeCheckDefaults(
 
 const TANSTACK_FMT_DEFAULTS = { ignorePatterns: ['src/routeTree.gen.ts'] };
 
+const TANSTACK_ROUTER_PACKAGES = [
+  '@tanstack/react-start',
+  '@tanstack/solid-start',
+  '@tanstack/router-plugin',
+];
+
+export function usesTanStackRouter(directDependencies?: ReadonlySet<string>): boolean {
+  return TANSTACK_ROUTER_PACKAGES.some((name) => directDependencies?.has(name));
+}
+
+export function projectUsesTanStackRouter(projectPath: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  const names = new Set<string>([
+    ...Object.keys(pkg?.dependencies ?? {}),
+    ...Object.keys(pkg?.devDependencies ?? {}),
+    ...Object.keys(pkg?.optionalDependencies ?? {}),
+  ]);
+  return usesTanStackRouter(names);
+}
+
 export function injectFmtDefaults(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
   directDependencies?: ReadonlySet<string>,
 ): void {
-  const usesTanStackRouter = [
-    '@tanstack/react-start',
-    '@tanstack/solid-start',
-    '@tanstack/router-plugin',
-  ].some((name) => directDependencies?.has(name));
   injectConfigDefaults(
     projectPath,
     'fmt',
     '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify(usesTanStackRouter ? TANSTACK_FMT_DEFAULTS : {}),
+    JSON.stringify(usesTanStackRouter(directDependencies) ? TANSTACK_FMT_DEFAULTS : {}),
     silent,
     report,
   );
+}
+
+// TanStack Router rewrites its generated route tree with its own style on every
+// build, so no config that `vp check` resolves may format or lint the file. In a
+// monorepo the root `vite.config.ts` owns `fmt` and `lint` for every package,
+// and the generated tree can sit at any depth (e.g.
+// `apps/web/src/routeTree.gen.ts`), so the ignore must be a workspace-wide glob
+// rather than the app-relative pattern standalone projects get.
+const TANSTACK_ROUTE_TREE_MONOREPO_PATTERN = '**/routeTree.gen.ts';
+
+/**
+ * Add the generated TanStack Router route tree to the ignore patterns of the
+ * monorepo root config that owns `fmt` and `lint`. Appends to an existing
+ * `ignorePatterns` list and creates the block when the root config has none.
+ */
+export function injectMonorepoTanStackRouteTreeIgnore(
+  rootDir: string,
+  usesTanStackRouter: boolean,
+  silent = false,
+  report?: MigrationReport,
+): void {
+  if (!usesTanStackRouter) {
+    return;
+  }
+  const configs = detectConfigs(rootDir);
+  for (const configKey of ['fmt', 'lint'] as const) {
+    const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
+    if (viteConfigPath && hasConfigKey(viteConfigPath, configKey)) {
+      upsertConfigIgnorePattern(viteConfigPath, configKey, TANSTACK_ROUTE_TREE_MONOREPO_PATTERN);
+      continue;
+    }
+    injectConfigDefaults(
+      rootDir,
+      configKey,
+      `.vite-plus-${configKey}-route-tree-init.json`,
+      JSON.stringify({ ignorePatterns: [TANSTACK_ROUTE_TREE_MONOREPO_PATTERN] }),
+      silent,
+      report,
+    );
+  }
 }
 
 /**
@@ -842,7 +897,7 @@ export function hasOnlyTanStackFmtIgnore(viteConfigPath: string): boolean {
   return !!value && !!expected && sameStaticValue(value, expected);
 }
 
-function withTanStackFmtIgnore(text: string): string | undefined {
+function withRouteTreeIgnore(text: string, route: string): string | undefined {
   const statement = parseSource('fmt.ts', `(${text}\n)`).program.body[0];
   const fmt = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
   if (fmt?.type !== 'ObjectExpression') {
@@ -850,7 +905,6 @@ function withTanStackFmtIgnore(text: string): string | undefined {
   }
   const properties = fmt.properties.toReversed();
   const patterns = objectProperty({ ...fmt, properties }, 'ignorePatterns')?.value;
-  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
   const pattern = JSON.stringify(route);
   if (!patterns) {
     return `${text.slice(0, fmt.start)}"ignorePatterns": [${pattern}], ${text.slice(fmt.start)}`;
@@ -858,8 +912,17 @@ function withTanStackFmtIgnore(text: string): string | undefined {
   if (patterns.type === 'Literal' && patterns.value === null) {
     return `${text.slice(0, patterns.start - 1)}[${pattern}]${text.slice(patterns.end - 1)}`;
   }
+  if (patterns.type !== 'ArrayExpression') {
+    if (patterns.type === 'Literal') {
+      // A scalar literal is not a pattern list; leave the invalid config alone.
+      return undefined;
+    }
+    // A dynamic value (the monorepo root's `ignorePatterns: cloudflare.ignorePatterns`)
+    // cannot be appended in place, so preserve it as the spread head of a new list.
+    const spread = text.slice(patterns.start - 1, patterns.end - 1);
+    return `${text.slice(0, patterns.start - 1)}[...${spread}, ${pattern}]${text.slice(patterns.end - 1)}`;
+  }
   if (
-    patterns.type !== 'ArrayExpression' ||
     patterns.elements.some((entry) => isString(entry) && entry.value.replace(/^!/, '') === route)
   ) {
     return undefined;
@@ -872,14 +935,24 @@ function withTanStackFmtIgnore(text: string): string | undefined {
   return `${text.slice(0, start)}${comma}${tail.trimEnd()}\n${pattern}${text.slice(end)}`;
 }
 
-export function preserveTanStackFmtIgnore(viteConfigPath: string): void {
-  const fmt = existingConfigValue(viteConfigPath, 'fmt');
-  const updated = fmt && withTanStackFmtIgnore(fmt.text);
-  if (fmt && updated !== undefined) {
-    const { source, start, text } = fmt;
+function withTanStackFmtIgnore(text: string): string | undefined {
+  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
+  return withRouteTreeIgnore(text, route);
+}
+
+function upsertConfigIgnorePattern(viteConfigPath: string, configKey: string, route: string): void {
+  const existing = existingConfigValue(viteConfigPath, configKey);
+  const updated = existing && withRouteTreeIgnore(existing.text, route);
+  if (existing && updated !== undefined) {
+    const { source, start, text } = existing;
     const content = source.slice(0, start) + updated + source.slice(start + text.length);
     fs.writeFileSync(viteConfigPath, content);
   }
+}
+
+export function preserveTanStackFmtIgnore(viteConfigPath: string): void {
+  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
+  upsertConfigIgnorePattern(viteConfigPath, 'fmt', route);
 }
 
 function mergeAndRemoveJsonConfig(

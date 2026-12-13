@@ -65,6 +65,8 @@ const {
   injectCreateDefaultTemplate,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  injectMonorepoTanStackRouteTreeIgnore,
+  projectUsesTanStackRouter,
   ensureSvelteRuneGlobals,
   mergeViteConfigFiles,
   mergeTsdownConfigFile,
@@ -10352,6 +10354,133 @@ export default defineConfig({
     expect(
       fs.readFileSync(viteConfigPath, 'utf8').match(/^\/\/ vp migrate: pending /gm),
     ).toHaveLength(1);
+  });
+});
+
+// Regression: TanStack Router rewrites its generated route tree on every build.
+// Standalone projects get `fmt.ignorePatterns` next to the source (#3843), but
+// in a monorepo the root `vite.config.ts` owns `fmt` and `lint` for `vp check`,
+// so the root config must ignore the file workspace-wide (issue #3860).
+describe('monorepo route tree ignore for TanStack Router', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-monorepo-route-tree-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function writeMonorepoWithRootConfig(lintIgnore: string): void {
+    writePkgAt(tmpDir, {
+      name: 'root',
+      private: true,
+      workspaces: ['apps/*'],
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `export default {
+  fmt: {},
+  lint: {
+    ignorePatterns: ${lintIgnore},
+  },
+};
+`,
+    );
+  }
+
+  function monorepoWorkspace(): WorkspaceInfo {
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    workspace.isMonorepo = true;
+    workspace.workspacePatterns = ['apps/*'];
+    return workspace;
+  }
+
+  it('adds the route tree to the root fmt and lint blocks when a member uses TanStack Router', () => {
+    writeMonorepoWithRootConfig('shared.ignorePatterns');
+    writePkgAt(path.join(tmpDir, 'apps/web'), {
+      name: 'web',
+      dependencies: { '@tanstack/react-start': '*' },
+    });
+    const workspace = {
+      ...monorepoWorkspace(),
+      packages: [{ name: 'web', path: 'apps/web' }],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+
+    const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('"**/routeTree.gen.ts"');
+    expect(viteConfig.match(/\*\*\/routeTree\.gen\.ts/g)).toHaveLength(2);
+    // The root's dynamic ignore list survives as the spread head.
+    expect(viteConfig).toContain(
+      'ignorePatterns: [...shared.ignorePatterns, "**/routeTree.gen.ts"]',
+    );
+    // The member app did not grow its own config block.
+    expect(fs.existsSync(path.join(tmpDir, 'apps/web/vite.config.ts'))).toBe(false);
+    // Idempotent: a second migration does not duplicate the pattern.
+    const migrated = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(migrated);
+  });
+
+  it('appends to a static ignore list in the root config', () => {
+    writeMonorepoWithRootConfig("['vendor/**']");
+    writePkgAt(path.join(tmpDir, 'apps/web'), {
+      name: 'web',
+      dependencies: { '@tanstack/solid-start': '*' },
+    });
+    const workspace = {
+      ...monorepoWorkspace(),
+      packages: [{ name: 'web', path: 'apps/web' }],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+
+    const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain(`ignorePatterns: ['vendor/**',
+"**/routeTree.gen.ts"],`);
+  });
+
+  it('leaves a monorepo without TanStack Router unchanged', () => {
+    writeMonorepoWithRootConfig("['vendor/**']");
+    writePkgAt(path.join(tmpDir, 'apps/web'), { name: 'web', dependencies: { react: '*' } });
+    const workspace = {
+      ...monorepoWorkspace(),
+      packages: [{ name: 'web', path: 'apps/web' }],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).not.toContain(
+      'routeTree.gen.ts',
+    );
+  });
+
+  it('creates the ignore blocks when the root config has no fmt or lint key', () => {
+    writePkgAt(tmpDir, {
+      name: 'root',
+      private: true,
+      workspaces: ['apps/*'],
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default {};\n');
+    writePkgAt(path.join(tmpDir, 'apps/web'), {
+      name: 'web',
+      devDependencies: { '@tanstack/router-plugin': '*' },
+    });
+
+    injectMonorepoTanStackRouteTreeIgnore(
+      tmpDir,
+      projectUsesTanStackRouter(path.join(tmpDir, 'apps/web')),
+      true,
+    );
+
+    const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('fmt: {"ignorePatterns":["**/routeTree.gen.ts"]}');
+    expect(viteConfig).toContain('lint: {"ignorePatterns":["**/routeTree.gen.ts"]}');
   });
 });
 

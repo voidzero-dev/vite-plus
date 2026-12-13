@@ -30,6 +30,7 @@ import {
   hasOwnWebdriverioDependency,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  injectMonorepoTanStackRouteTreeIgnore,
   managedOverridePackages,
   mergeManagedPnpmOverrides,
   mergeManagedPnpmPeerDependencyRules,
@@ -62,6 +63,7 @@ import {
   sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
+  usesTanStackRouter,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
@@ -555,6 +557,14 @@ export function rewriteMonorepo(
   removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs);
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
+  injectMonorepoTanStackRouteTreeIgnore(
+    workspaceInfo.rootDir,
+    // The route tree is generated inside a member package, so detect the
+    // framework through any workspace manifest, not just the root's.
+    [...originalOxlintDependencies.values()].some((deps) => usesTanStackRouter(deps)),
+    silent,
+    report,
+  );
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });

@@ -21,10 +21,12 @@ import {
   detectTsupProject,
   hasFrameworkShim,
   injectCreateDefaultTemplate,
+  injectMonorepoTanStackRouteTreeIgnore,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
   promptTsupMigration,
+  projectUsesTanStackRouter,
   rewriteMonorepo,
   rewriteMonorepoProject,
   rewriteStandaloneProject,
@@ -1501,6 +1503,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       },
       supportCatalog,
     });
+    // TanStack Router rewrites its generated route tree on every build, and the
+    // root config owns `fmt` and `lint` in a monorepo, so exclude the file
+    // there for the newly added app.
+    injectMonorepoTanStackRouteTreeIgnore(
+      workspaceInfo.rootDir,
+      projectUsesTanStackRouter(fullPath),
+      compactOutput,
+    );
     if (isApplicationTemplate) {
       widenTsconfigInclude(fullPath);
     }
