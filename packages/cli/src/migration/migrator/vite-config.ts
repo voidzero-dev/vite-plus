@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { stripComments } from 'jsonc-parser';
 import { braceExpand } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
@@ -32,7 +33,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
-import { parseSource, sameStaticValue } from '../ast-utils.ts';
+import { isString, objectProperty, parseSource, sameStaticValue } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs } from '../detector.ts';
@@ -593,16 +594,24 @@ export function injectLintTypeCheckDefaults(
   );
 }
 
+const TANSTACK_FMT_DEFAULTS = { ignorePatterns: ['src/routeTree.gen.ts'] };
+
 export function injectFmtDefaults(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  directDependencies?: ReadonlySet<string>,
 ): void {
+  const usesTanStackRouter = [
+    '@tanstack/react-start',
+    '@tanstack/solid-start',
+    '@tanstack/router-plugin',
+  ].some((name) => directDependencies?.has(name));
   injectConfigDefaults(
     projectPath,
     'fmt',
     '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify({}),
+    JSON.stringify(usesTanStackRouter ? TANSTACK_FMT_DEFAULTS : {}),
     silent,
     report,
   );
@@ -734,16 +743,15 @@ function followsSpread(node: unknown, offset: number): boolean | undefined {
 
 /**
  * Whether the existing `configKey` block holds only the defaults that Vite+
- * writes on its own. A tool config merged later already carries these defaults,
- * so it can replace such a block without losing anything the user wrote.
+ * writes on its own and a migrated tool config can replace.
  */
 export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: string): boolean {
   // The blocks `injectFmtDefaults` and `injectLintTypeCheckDefaults` write.
   const injected =
     configKey === 'fmt'
-      ? {}
+      ? [{}, TANSTACK_FMT_DEFAULTS]
       : configKey === 'lint'
-        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
+        ? [createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })]
         : undefined;
   if (!injected) {
     return false;
@@ -760,8 +768,13 @@ export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: strin
       return false;
     }
     const existing = staticValue(value.text);
-    const expected = staticValue(JSON.stringify(injected));
-    return !!existing && !!expected && sameStaticValue(existing, expected);
+    return (
+      !!existing &&
+      injected.some((config) => {
+        const expected = staticValue(JSON.stringify(config));
+        return !!expected && sameStaticValue(existing, expected);
+      })
+    );
   } catch {
     return false;
   }
@@ -803,6 +816,53 @@ function existingConfigValue(
     start: before.length,
     text: source.slice(before.length, source.length - after.length),
   };
+}
+
+export function hasOnlyTanStackFmtIgnore(viteConfigPath: string): boolean {
+  const existing = existingConfigValue(viteConfigPath, 'fmt');
+  const value = existing && staticValue(existing.text);
+  const expected = staticValue(JSON.stringify(TANSTACK_FMT_DEFAULTS));
+  return !!value && !!expected && sameStaticValue(value, expected);
+}
+
+function withTanStackFmtIgnore(text: string): string | undefined {
+  const statement = parseSource('fmt.ts', `(${text}\n)`).program.body[0];
+  const fmt = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  if (fmt?.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  const properties = fmt.properties.toReversed();
+  const patterns = objectProperty({ ...fmt, properties }, 'ignorePatterns')?.value;
+  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
+  const pattern = JSON.stringify(route);
+  if (!patterns) {
+    return `${text.slice(0, fmt.start)}"ignorePatterns": [${pattern}], ${text.slice(fmt.start)}`;
+  }
+  if (patterns.type === 'Literal' && patterns.value === null) {
+    return `${text.slice(0, patterns.start - 1)}[${pattern}]${text.slice(patterns.end - 1)}`;
+  }
+  if (
+    patterns.type !== 'ArrayExpression' ||
+    patterns.elements.some((entry) => isString(entry) && entry.value.replace(/^!/, '') === route)
+  ) {
+    return undefined;
+  }
+  const end = patterns.end - 2;
+  const start = (patterns.elements.at(-1)?.end ?? end + 1) - 1;
+  const tail = text.slice(start, end);
+  const tokens = stripComments(tail.replaceAll(/[\u2028\u2029]/g, '\n'));
+  const comma = patterns.elements.length && !tokens.includes(',') ? ',' : '';
+  return `${text.slice(0, start)}${comma}${tail.trimEnd()}\n${pattern}${text.slice(end)}`;
+}
+
+export function preserveTanStackFmtIgnore(viteConfigPath: string): void {
+  const fmt = existingConfigValue(viteConfigPath, 'fmt');
+  const updated = fmt && withTanStackFmtIgnore(fmt.text);
+  if (fmt && updated !== undefined) {
+    const { source, start, text } = fmt;
+    const content = source.slice(0, start) + updated + source.slice(start + text.length);
+    fs.writeFileSync(viteConfigPath, content);
+  }
 }
 
 function mergeAndRemoveJsonConfig(
@@ -868,14 +928,18 @@ function mergeAndRemoveJsonConfig(
   // Only delete the original JSON after a successful merge. Resolved lint
   // configs contain object extends, which JSON Oxlint configs do not accept.
   const mergeConfig = replaceDefaults ? upsertJsonConfig : mergeJsonConfig;
+  let input = modulePlan?.configContent;
+  if (configKey === 'fmt' && replaceDefaults && hasOnlyTanStackFmtIgnore(fullViteConfigPath)) {
+    input = withTanStackFmtIgnore(fs.readFileSync(fullJsonConfigPath, 'utf8'));
+  }
   let result;
-  if (!modulePlan) {
+  if (input === undefined) {
     result = mergeConfig(fullViteConfigPath, fullJsonConfigPath, configKey);
   } else {
-    const tempDir = fs.mkdtempSync(path.join(projectPath, '.vite-plus-lint-'));
+    const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
     try {
       const tempConfig = path.join(tempDir, 'config.json');
-      fs.writeFileSync(tempConfig, modulePlan.configContent);
+      fs.writeFileSync(tempConfig, input);
       result = mergeConfig(fullViteConfigPath, tempConfig, configKey);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
