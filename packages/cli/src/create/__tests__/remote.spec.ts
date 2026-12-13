@@ -1,12 +1,28 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { runCommand as runCommandImplementation } from '../../utils/command.ts';
 import { runCommandSilently } from '../../utils/command.ts';
-import { runRemoteTemplateCommand } from '../templates/remote.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import type { checkNpmPackageExists } from '../../utils/package.ts';
+import { runCommandAndDetectProjectDir } from '../command.ts';
+import { executeRemoteTemplate, runRemoteTemplateCommand } from '../templates/remote.ts';
 import type { TemplateInfo } from '../templates/types.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
+
+vi.mock(import('../../utils/package.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  checkNpmPackageExists: vi.fn<typeof checkNpmPackageExists>(async () => true),
+}));
+
+vi.mock(import('../command.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runCommandAndDetectProjectDir: vi.fn<typeof runCommandAndDetectProjectDir>(),
+}));
 
 vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -17,6 +33,84 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
     stderr: Buffer.alloc(0),
   })),
 }));
+
+describe('executeRemoteTemplate', () => {
+  const projectDir = 'apps/web';
+  const workspaceConfig = 'allowBuilds:\n  esbuild: true\n  lightningcss: true\npackages:\n  - .\n';
+  const npmrc = 'ignore-workspace-root-check=true\n';
+  let root: string;
+  let project: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-remote-'));
+    project = path.join(root, projectDir);
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({ pnpm: { onlyBuiltDependencies: ['esbuild', 'lightningcss'] } }),
+    );
+    vi.mocked(runCommandAndDetectProjectDir).mockResolvedValue({ exitCode: 0, projectDir });
+  });
+
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const create = (isMonorepo = true) =>
+    executeRemoteTemplate(
+      makeWorkspaceInfo(root, { isMonorepo }),
+      { command: 'create-example', args: ['web'], envs: {}, type: 'remote' },
+      { silent: true },
+    );
+
+  it('removes standalone pnpm settings from a new workspace member', async () => {
+    const rootConfig = 'packages:\n  - apps/*\n';
+    fs.writeFileSync(path.join(root, 'pnpm-workspace.yaml'), rootConfig);
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    await create();
+
+    expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.npmrc'))).toBe(false);
+    expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
+    expect(fs.readFileSync(path.join(root, 'pnpm-workspace.yaml'), 'utf8')).toBe(rootConfig);
+  });
+
+  it('preserves other package settings when removing the standalone pnpm configuration', async () => {
+    const registry = '@scope:registry=https://registry.example.test/\n';
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc + registry);
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({
+        pnpm: { onlyBuiltDependencies: ['esbuild'], overrides: { react: '19.0.0' } },
+      }),
+    );
+
+    await create();
+
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(registry);
+    expect(readJsonFile(path.join(project, 'package.json')).pnpm).toEqual({
+      overrides: { react: '19.0.0' },
+    });
+  });
+
+  it.each([
+    ['a standalone project', false, workspaceConfig],
+    ['a nested workspace', true, workspaceConfig.replace('  - .', '  - packages/*')],
+  ] as const)('preserves the scaffold settings for %s', async (_, isMonorepo, yaml) => {
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), yaml);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    await create(isMonorepo);
+
+    expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(yaml);
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
+    expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
+      'pnpm.onlyBuiltDependencies',
+      ['esbuild', 'lightningcss'],
+    );
+  });
+});
 
 describe('runRemoteTemplateCommand', () => {
   // `vp dlx` resolves the selected package manager itself, so a Vite+ shim earlier on PATH cannot replace it.

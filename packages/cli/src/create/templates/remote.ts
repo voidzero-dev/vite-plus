@@ -1,8 +1,15 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import colors from 'picocolors';
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import { editJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists } from '../../utils/package.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
@@ -59,6 +66,15 @@ export async function executeRemoteTemplate(
   }
 
   const exitCode = result.exitCode;
+  if (
+    exitCode === 0 &&
+    workspaceInfo.isMonorepo &&
+    workspaceInfo.packageManager === PackageManager.pnpm &&
+    result.projectDir &&
+    result.projectDir !== '.'
+  ) {
+    removeStandalonePnpmConfig(path.join(workspaceInfo.rootDir, result.projectDir));
+  }
   // Provide troubleshooting tips
   if (exitCode === 127) {
     log.info(yellow('\nTroubleshooting:'));
@@ -71,6 +87,57 @@ export async function executeRemoteTemplate(
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
   }
   return result;
+}
+
+function removeStandalonePnpmConfig(projectPath: string) {
+  const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspacePath)) {
+    return;
+  }
+  const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
+  const packages = doc.get('packages', true);
+  const allowBuilds = doc.get('allowBuilds', true);
+  if (
+    doc.errors.length > 0 ||
+    !isMap(doc.contents) ||
+    doc.contents.items.length !== 2 ||
+    !isSeq(packages) ||
+    packages.items.length !== 1 ||
+    packages.get(0) !== '.' ||
+    !isMap(allowBuilds) ||
+    allowBuilds.items.some(({ value }) => !isScalar(value) || value.value !== true)
+  ) {
+    return;
+  }
+
+  editJsonFile(path.join(projectPath, 'package.json'), (pkg) => {
+    if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
+      return undefined;
+    }
+    delete pkg.pnpm.onlyBuiltDependencies;
+    if (Object.keys(pkg.pnpm).length === 0) {
+      delete pkg.pnpm;
+    }
+    return pkg;
+  });
+
+  const npmrcPath = path.join(projectPath, '.npmrc');
+  if (fs.existsSync(npmrcPath)) {
+    const contents = fs.readFileSync(npmrcPath, 'utf8');
+    const remaining = contents.replace(
+      /^(\uFEFF?)ignore-workspace-root-check=true(?:\r?\n|$)/,
+      '$1',
+    );
+    if (remaining !== contents) {
+      if (remaining.trim()) {
+        fs.writeFileSync(npmrcPath, remaining);
+      } else {
+        fs.unlinkSync(npmrcPath);
+      }
+    }
+  }
+
+  fs.unlinkSync(workspacePath);
 }
 
 // Run a remote template command and support detect the created project directory
