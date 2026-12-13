@@ -319,29 +319,22 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
         }
 
         let response = request.send().await?.error_for_status()?;
-
-        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            tracing::debug!("Received 304 Not Modified for {}", vp_shared::RedactedUrl::new(url));
-            return Ok(CachedFetchResponse {
-                body: None,
-                etag: None,
-                max_age: None,
-                not_modified: true,
-            });
-        }
-
-        // Extract headers before consuming the response.
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(std::convert::Into::into);
-
         let max_age = response
             .headers()
             .get("cache-control")
             .and_then(|v| v.to_str().ok())
             .and_then(parse_max_age);
+
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            tracing::debug!("Received 304 Not Modified for {}", vp_shared::RedactedUrl::new(url));
+            return Ok(CachedFetchResponse { body: None, etag: None, max_age, not_modified: true });
+        }
+
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(std::convert::Into::into);
 
         let bytes = response.bytes().await?;
         let body = serde_json::from_slice(&bytes)?;
@@ -846,6 +839,26 @@ mod tests {
         ] {
             assert_eq!(parse_content_range(invalid), None, "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn not_modified_response_preserves_max_age() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json").header("if-none-match", "\"index\"");
+                then.status(304).header("cache-control", "public, max-age=60");
+            })
+            .await;
+
+        let response = fetch_json_with_cache_headers::<serde_json::Value>(
+            &server.url("/index.json"),
+            Some("\"index\""),
+        )
+        .await
+        .unwrap();
+        assert!(response.not_modified);
+        assert_eq!(response.max_age, Some(60));
     }
 
     #[test]
