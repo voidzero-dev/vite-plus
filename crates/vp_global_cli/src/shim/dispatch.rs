@@ -1791,21 +1791,25 @@ mod tests {
         initial_version: &str,
         updated_version: &str,
     ) {
-        let temp = TempDir::new().unwrap();
-        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-        let version_file = cwd.join(".node-version");
-        fs::write(&version_file, initial_spec).unwrap();
-        let mtime = fs::metadata(&version_file).unwrap().modified().unwrap();
-        assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, initial_version);
+        // `vp env use` exports `VP_NODE_VERSION`, and a session version skips the project cache.
+        EnvConfig::with_vars_async([(env_vars::VP_NODE_VERSION, None::<&str>)], |_| async move {
+            let temp = TempDir::new().unwrap();
+            let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+            let version_file = cwd.join(".node-version");
+            fs::write(&version_file, initial_spec).unwrap();
+            let mtime = fs::metadata(&version_file).unwrap().modified().unwrap();
+            assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, initial_version);
 
-        let mut file = fs::File::create(&version_file).unwrap();
-        file.write_all(updated_spec.as_bytes()).unwrap();
-        file.set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
-        drop(file);
+            let mut file = fs::File::create(&version_file).unwrap();
+            file.write_all(updated_spec.as_bytes()).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+            drop(file);
 
-        let cache = ResolveCache::load(&cache::get_cache_path().unwrap());
-        assert_eq!(cache.get(&cwd).unwrap().version, initial_version);
-        assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, updated_version);
+            let cache = ResolveCache::load(&cache::get_cache_path().unwrap());
+            assert_eq!(cache.get(&cwd).unwrap().version, initial_version);
+            assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, updated_version);
+        })
+        .await;
     }
 
     #[tokio::test]
