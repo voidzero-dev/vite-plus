@@ -17,6 +17,7 @@ export interface MigrationReport {
   mergedConfigCount: number;
   mergedStagedConfigCount: number;
   inlinedLintStagedConfigCount: number;
+  preservedLintStagedConfig?: { configPath: string; viteConfigPath: string };
   removedConfigCount: number;
   tsdownImportCount: number;
   wrappedPluginConfigCount: number;

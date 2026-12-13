@@ -57,16 +57,17 @@ packages/cli/
 └── snap-tests-global/        # Global CLI snap tests
 ```
 
-### Global Install Directory (`~/.vite-plus/`)
+### Global Install Directory
+
+The launcher in `<BIN>` follows `<DATA>/current`. See
+[Directory Layout](./directory-layout.md#category-mapping) for both roots.
 
 The global install directory uses a wrapper package pattern. Each version directory
 declares `vite-plus` as an npm dependency instead of extracting its internals directly.
 This decouples the `vp` binary from vite-plus's internal file layout.
 
 ```
-~/.vite-plus/
-├── bin/
-│   └── vp                            # Symlink to current/bin/vp
+<DATA>/
 ├── current -> <version>/             # Symlink to active version
 ├── <version>/
 │   ├── bin/
@@ -85,7 +86,6 @@ This decouples the `vp` binary from vite-plus's internal file layout.
 │       ├── @voidzero-dev/            # Platform package (via optionalDeps)
 │       │   └── vite-plus-<platform>/ # Contains .node NAPI binary
 │       └── [other transitive deps]
-├── env, env.fish, env.ps1            # Shell PATH configuration
 └── packages/                         # Globally installed packages (vp install -g)
 ```
 
@@ -219,16 +219,10 @@ flowchart TD
 
 ### Global scripts_dir Resolution (Rust)
 
-The `vp` binary auto-detects the JS scripts directory from its own location:
-
-```rust
-// Auto-detect from binary location
-// ~/.vite-plus/<version>/bin/vp -> ~/.vite-plus/<version>/node_modules/vite-plus/dist/
-let exe_path = std::env::current_exe()?;
-let bin_dir = exe_path.parent()?;           // ~/.vite-plus/<version>/bin/
-let version_dir = bin_dir.parent()?;        // ~/.vite-plus/<version>/
-let scripts_dir = version_dir.join("node_modules").join("vite-plus").join("dist");
-```
+For a managed global installation, the [JavaScript executor](../crates/vp_global_cli/src/js_executor.rs)
+can derive `<DATA>/<version>/node_modules/vite-plus/dist/` from the running
+binary at `<DATA>/<version>/bin/vp`. This keeps the JavaScript package paired
+with the running binary even if `current` changes during an upgrade.
 
 ### Local vite-plus Resolution (Rust)
 
@@ -285,7 +279,7 @@ if (command === 'create') {
    - Changed `MAIN_PACKAGE_NAME` from `vite-plus-cli` to `vite-plus`
    - Scripts dir resolution: `version_dir/node_modules/vite-plus/dist/`
 
-4. **Restructured global install directory** (`~/.vite-plus/<version>/`):
+4. **Restructured global install directory** (`<DATA>/<version>/`):
    - Wrapper `package.json` declares `vite-plus` as a dependency
    - `vite-plus` installed into `node_modules/` by npm (not extracted from tarball)
    - `.node` NAPI binaries installed via npm optionalDependencies (not manually copied)

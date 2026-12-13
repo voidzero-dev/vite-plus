@@ -51,14 +51,16 @@ Spec semantics that matter for this RFC:
 
 ### Current Vite+ behavior
 
+Directory placeholders follow the [`VpDirs` category mapping](./directory-layout.md#category-mapping).
+
 **Node.js resolution chain** (`crates/vp_global_cli/src/commands/env/config.rs`, `crates/vp_js_runtime/src/runtime.rs`):
 
 1. `VP_NODE_VERSION` env var (session)
-2. `~/.vite-plus/.session-node-version` (session)
+2. `<STATE>/.session-node-version` (session)
 3. `.node-version` (walk up)
 4. `package.json#engines.node` (walk up)
 5. `package.json#devEngines.runtime[name="node"]` (walk up)
-6. User default (`~/.vite-plus/config.json`)
+6. User default (`<CONFIG>/config.json`)
 7. Latest LTS
 
 **Package manager detection chain** (`crates/vp_pm_cli/src/package_manager.rs`; [rfcs/package-manager-detection.md](./package-manager-detection.md) has been updated alongside this RFC and now documents the new chain):
@@ -251,7 +253,7 @@ When **both** `packageManager` and `devEngines.packageManager` exist:
        - The pnpm shim and `vp env exec` look up the project from the `--dir` directory. The child keeps its working directory and its arguments, so pnpm applies a relative `--dir` once.
        - The lockfile is in `lockfileDir` when a source sets it, else at the workspace root. A relative value from the command line or the environment resolves against the directory that pnpm runs the command in, and one from `pnpm-workspace.yaml` against the workspace root. When that directory has no usable lock, a stale lockfile at the workspace root does not select the version.
        - The command line is that of the pnpm shim, the pnpm command that a vp command resolves to (`vp install --no-lockfile` runs `pnpm install --no-lockfile`), or the pnpm command that `vp env exec --node <version>` runs. An explicit `--package-manager` has priority over the lock and reads no command line. Arguments after `--`, and after the script or command name of `pnpm run`, `pnpm exec`, and `pnpm create`, belong to the child and do not count. pnpm also runs a first word that is not one of its commands as a script, so `pnpm build --dir ../dist` is `pnpm run build --dir ../dist` and `--dir` goes to the script. The scan holds the command names and aliases of pnpm 12.28.0 to find such a word, and skips the `recursive` and `pm` prefixes before it. Vite+ reads the command line before the `PATH` setup, so that setup and the dispatch select the same version. Commands without a pnpm command line (`vp env`, the `PATH` setup of `vp run` and `vp exec`) select the version that a plain `pnpm install` runs.
-    2. If an already-downloaded version under `$VP_HOME/package_manager/<name>/` satisfies the range, use the highest satisfying one (offline-friendly, no network).
+    2. If an already-downloaded version under `<DATA>/package_manager/<name>/` satisfies the range, use the highest satisfying one (offline-friendly, no network).
     3. Otherwise resolve the latest satisfying version from the npm registry, fetching the abbreviated metadata document (`Accept: application/vnd.npm.install-v1+json`, KBs instead of the multi-MB full packument) and download it.
   - Once a satisfying version is downloaded, the installed-version step short-circuits every later resolution, so the registry is only consulted while no satisfying version is cached (no separate TTL cache needed). Overrides (`VP_PNPM_VERSION`, session defaults, explicit command specs) keep full precedence and never consult the lockfile.
   - Prereleases are excluded from range resolution, except when the requirement itself contains a prerelease marker (e.g. `^12.0.0-0`) and no stable version satisfies it.

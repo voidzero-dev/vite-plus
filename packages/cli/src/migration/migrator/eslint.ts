@@ -15,7 +15,6 @@ import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { isJsonObject, isObjectValue } from '../../utils/json-value.ts';
-import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -23,13 +22,16 @@ import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { detectConfigs } from '../detector.ts';
+import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  readPackageJsonIfExists,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   rewriteScriptMap,
+  updateInstalledPackageCounts,
   warnMigration,
 } from './shared.ts';
 
@@ -543,43 +545,20 @@ function deriveJsPluginNamespace(packageName: string): string {
   return packageName;
 }
 
-/**
- * Collect every dependency name declared across the root + workspace
- * `package.json` files after the ESLint cleanup has run. Used to verify
- * that JS plugins referenced by the generated `.oxlintrc.json` are
- * actually installable.
- */
-export function collectInstalledPackageNames(
+export function collectInstalledPackageCounts(
   projectPath: string,
   packages?: Array<WorkspacePackage>,
-): Set<string> {
-  const names = new Set<string>();
-  const paths = [projectPath, ...(packages ?? []).map((p) => path.join(projectPath, p.path))];
-  for (const dir of paths) {
-    const pkgJsonPath = path.join(dir, 'package.json');
-    if (!fs.existsSync(pkgJsonPath)) {
-      continue;
-    }
-    let pkg: JsonObject;
-    try {
-      pkg = readJsonFile(pkgJsonPath);
-    } catch {
-      continue;
-    }
-    // Limit to actual install groups. A package's own peerDependencies are
-    // not installed in its node_modules (the consumer must provide them), so
-    // a peer-only package is not actually loadable by Oxlint at lint time and
-    // must not count as available here.
-    for (const field of ['devDependencies', 'dependencies', 'optionalDependencies'] as const) {
-      const deps = pkg[field];
-      if (isJsonObject(deps)) {
-        for (const name of Object.keys(deps)) {
-          names.add(name);
-        }
-      }
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const paths = getWorkspaceProjectPaths({ rootDir: projectPath, packages });
+  const manifests = new Set(paths.map((dir) => path.join(dir, 'package.json')));
+  for (const manifest of manifests) {
+    const pkg = readPackageJsonIfExists(manifest);
+    if (pkg) {
+      updateInstalledPackageCounts(counts, pkg, 1);
     }
   }
-  return names;
+  return counts;
 }
 
 /**
@@ -690,7 +669,7 @@ function filterRulesAgainstNamespaces(
  */
 function partitionJsPlugins(
   entries: NonNullable<OxlintConfig['jsPlugins']>,
-  availablePackages: Set<string>,
+  availablePackages: ReadonlySetLike<string>,
 ) {
   const kept: NonNullable<OxlintConfig['jsPlugins']> = [];
   const dropped: Array<string> = [];
@@ -745,23 +724,25 @@ function warnMissingJsPlugins(plugins: Set<string>, report?: MigrationReport): v
 /** Only remove known missing references: inherited plugins can supply other namespaces at runtime. */
 export function sanitizeInheritedJsPlugins(
   config: OxlintConfig,
-  availablePackages: Set<string>,
+  availablePackages: ReadonlySetLike<string>,
   configDir: string,
   report?: MigrationReport,
 ): void {
-  const availableSpecifiers = new Set(availablePackages);
+  const availableSpecifiers = new Set<string>();
   let resolver: ResolverFactory | undefined;
   for (const layer of [config, ...(config.overrides ?? [])]) {
     for (const entry of layer.jsPlugins ?? []) {
       if (typeof entry !== 'string' || availableSpecifiers.has(entry)) {
         continue;
       }
-      const packageName = entry
-        .split('/')
-        .slice(0, entry.startsWith('@') ? 2 : 1)
-        .join('/');
       if (
-        availablePackages.has(packageName) ||
+        availablePackages.has(entry) ||
+        availablePackages.has(
+          entry
+            .split('/')
+            .slice(0, entry.startsWith('@') ? 2 : 1)
+            .join('/'),
+        ) ||
         /^\.{1,2}[/\\]/.test(entry) ||
         path.win32.isAbsolute(entry)
       ) {
@@ -826,7 +807,7 @@ export function sanitizeInheritedJsPlugins(
  */
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
-  availablePackages: Set<string>,
+  availablePackages: ReadonlySetLike<string>,
   report?: MigrationReport,
 ): void {
   // Track everything we strip so we can warn the user.

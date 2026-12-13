@@ -86,3 +86,13 @@ steps = [
   { argv = ["vp", "--", "vp", "-C", "dev", "run", "review-"], comment = "`dev` does not exist and names a subcommand: no tasks from the invocation directory" },
   { argv = ["vp", "--", "vp", "-C", "missing", "run", "review-"], comment = "`missing` does not exist: no tasks from the invocation directory" },
 ]
+
+[[case]]
+name = "bash_vpr_completion"
+vp = "global"
+skip-platforms = ["windows"]
+requires = ["bash"]
+seed-runtime = false
+steps = [
+  { argv = ["bash", "--noprofile", "--norc", "bash_vpr_completion.sh"], comment = "Check the words and cursor that Bash sends to the task completer" },
+]

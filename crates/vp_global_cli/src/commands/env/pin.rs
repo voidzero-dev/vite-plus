@@ -1115,6 +1115,9 @@ fn remove_dev_engines_package_manager(
         };
     if remove_field {
         dev_engines.remove("packageManager");
+        if dev_engines.is_empty() {
+            obj.shift_remove("devEngines");
+        }
     }
     changed
 }
