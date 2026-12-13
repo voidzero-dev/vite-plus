@@ -1,14 +1,22 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import colors from 'picocolors';
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import { editJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists } from '../../utils/package.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
 import type { TemplateInfo } from './types.ts';
 
 const { gray, yellow } = colors;
+const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltDependencies']);
 
 export async function executeRemoteTemplate(
   workspaceInfo: WorkspaceInfo,
@@ -71,6 +79,91 @@ export async function executeRemoteTemplate(
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
   }
   return result;
+}
+
+export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
+  const projectPath = path.join(rootDir, projectDir);
+  const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
+  const rootWorkspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspacePath) || !fs.existsSync(rootWorkspacePath)) {
+    return;
+  }
+  const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
+  const packages = doc.get('packages', true);
+  if (
+    doc.errors.length > 0 ||
+    !isMap(doc.contents) ||
+    doc.contents.items.length === 0 ||
+    doc.contents.items.some(
+      ({ key }) =>
+        !isScalar(key) || typeof key.value !== 'string' || !standalonePnpmConfigKeys.has(key.value),
+    ) ||
+    (packages !== undefined &&
+      (!isSeq(packages) || packages.items.length !== 1 || packages.get(0) !== '.'))
+  ) {
+    return;
+  }
+
+  const rootDoc = parseDocument(fs.readFileSync(rootWorkspacePath, 'utf8'));
+  const rootPackages = rootDoc.get('packages', true);
+  if (rootDoc.errors.length > 0 || !isSeq(rootPackages)) {
+    return;
+  }
+  const patterns = rootPackages.items.map((item) => (isScalar(item) ? item.value : undefined));
+  if (
+    !patterns.every((pattern) => typeof pattern === 'string') ||
+    !findPackageJsonFilesFromPatterns(patterns, rootDir).some(
+      (file) => path.relative(projectPath, file) === 'package.json',
+    )
+  ) {
+    return;
+  }
+
+  const lockfilePath = path.join(projectPath, 'pnpm-lock.yaml');
+  const rootNpmrcPath = path.join(rootDir, '.npmrc');
+  const removeLockfile =
+    fs.existsSync(lockfilePath) &&
+    !rootDoc.has('include') &&
+    rootDoc.get('sharedWorkspaceLockfile') !== false &&
+    rootDoc.get('shared-workspace-lockfile') !== false &&
+    !(
+      fs.existsSync(rootNpmrcPath) &&
+      /^\uFEFF?[ \t]*shared-workspace-lockfile[ \t]*=[ \t]*(?:false|"false"|'false')[ \t]*(?:[#;].*)?$/m.test(
+        fs.readFileSync(rootNpmrcPath, 'utf8'),
+      )
+    );
+
+  editJsonFile(path.join(projectPath, 'package.json'), (pkg) => {
+    if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
+      return undefined;
+    }
+    delete pkg.pnpm.onlyBuiltDependencies;
+    if (Object.keys(pkg.pnpm).length === 0) {
+      delete pkg.pnpm;
+    }
+    return pkg;
+  });
+
+  const npmrcPath = path.join(projectPath, '.npmrc');
+  if (fs.existsSync(npmrcPath)) {
+    const contents = fs.readFileSync(npmrcPath, 'utf8');
+    const remaining = contents.replaceAll(
+      /^(\uFEFF?)[ \t]*ignore-workspace-root-check[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)/gm,
+      '$1',
+    );
+    if (remaining !== contents) {
+      if (remaining.trim()) {
+        fs.writeFileSync(npmrcPath, remaining);
+      } else {
+        fs.unlinkSync(npmrcPath);
+      }
+    }
+  }
+
+  if (removeLockfile) {
+    fs.rmSync(lockfilePath, { force: true });
+  }
+  fs.unlinkSync(workspacePath);
 }
 
 // Run a remote template command and support detect the created project directory
