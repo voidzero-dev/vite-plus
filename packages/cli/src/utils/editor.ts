@@ -8,7 +8,7 @@ import type { FormattingOptions, JSONPath } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
 import { PackageManager } from '../types/package.ts';
-import type { JsonObject } from './json-value.ts';
+import type { JsonObject, JsonValue } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import {
   appendMissingJsoncArrayItems,
@@ -438,7 +438,7 @@ async function writeEditorConfig({
               `Cannot merge editor config: ${displayPath} incoming value is not JSON`,
             );
           }
-          mergeAndWriteEditorConfig(filePath, incoming, fileName, displayPath, silent);
+          mergeAndWriteEditorConfig(filePath, incoming, editorId, fileName, displayPath, silent);
         } else {
           writeTextEditorConfig(filePath, incoming, displayPath, silent);
         }
@@ -508,6 +508,7 @@ function normalizeEditorSelection(editorId: EditorSelection): Array<EditorId> {
 function mergeAndWriteEditorConfig(
   filePath: string,
   incoming: JsonObject,
+  editorId: EditorId,
   fileName: string,
   displayPath: string,
   silent = false,
@@ -531,6 +532,9 @@ function mergeAndWriteEditorConfig(
     );
   } else {
     newText = mergeSettingsText(originalText, existing, incoming, formattingOptions);
+    if (editorId === 'zed') {
+      newText = removeDuplicateZedFixAll(newText, formattingOptions);
+    }
   }
 
   // Do not rewrite when the merge produced no changes (keeps the operation idempotent).
@@ -575,6 +579,47 @@ function mergeSettingsText(
     }
   };
   insertMissing(existing, incoming, []);
+  return currentText;
+}
+
+/**
+ * Remove fix-all from the Zed `formatter` array where `code_actions_on_format` already
+ * runs it, so Zed does not run it again after oxfmt (v1.10.0 put fix-all in the JavaScript formatter).
+ * Other formatter entries are kept.
+ */
+function removeDuplicateZedFixAll(
+  text: string,
+  formattingOptions: FormattingOptions,
+): string {
+  const asObject = (value: unknown) => (isJsonObject(value) ? value : undefined);
+  const isFixAll = (item: JsonValue) =>
+    isObjectValue(item) && item.code_action === 'source.fixAll.oxc';
+  const languages = asObject(asObject(parseJsonc(text))?.languages);
+
+  let currentText = text;
+  for (const language of ZED_OXLINT_LANGUAGES) {
+    const settings = asObject(languages?.[language]);
+    const formatter = settings?.formatter;
+    // Keep a fix-all-only formatter, since an empty array would disable formatting
+    if (
+      asObject(settings?.code_actions_on_format)?.['source.fixAll.oxc'] !== true ||
+      !Array.isArray(formatter) ||
+      formatter.every(isFixAll)
+    ) {
+      continue;
+    }
+    // Remove from the end so earlier indexes stay valid
+    for (let index = formatter.length - 1; index >= 0; index--) {
+      if (isFixAll(formatter[index])) {
+        currentText = applyJsoncEdit(
+          currentText,
+          ['languages', language, 'formatter', index],
+          undefined,
+          { formattingOptions },
+        );
+      }
+    }
+  }
   return currentText;
 }
 

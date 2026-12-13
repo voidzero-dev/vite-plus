@@ -542,6 +542,70 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], formatter);
   });
 
+  it('removes the duplicate Zed fix-all formatter entry when merging', async () => {
+    const projectRoot = createTempDir();
+
+    const zedDir = path.join(projectRoot, '.zed');
+    fs.mkdirSync(zedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(zedDir, 'settings.json'),
+      `{
+  "languages": {
+    "JavaScript": {
+      // keep this comment
+      "formatter": [
+        { "language_server": { "name": "oxfmt" } },
+        { "code_action": "source.fixAll.oxc" },
+        { "code_action": "source.organizeImports" },
+        { "code_action": "source.fixAll.oxc" }
+      ]
+    },
+    "TypeScript": {
+      "code_actions_on_format": { "source.fixAll.oxc": false },
+      "formatter": [
+        { "language_server": { "name": "oxfmt" } },
+        { "code_action": "source.fixAll.oxc" }
+      ]
+    },
+    "TSX": {
+      "formatter": [{ "code_action": "source.fixAll.oxc" }]
+    }
+  }
+}
+`,
+      'utf8',
+    );
+
+    await writeEditorConfigs({
+      projectRoot,
+      editorId: 'zed',
+      interactive: false,
+      silent: true,
+    });
+
+    const resultText = fs.readFileSync(path.join(zedDir, 'settings.json'), 'utf8');
+    expect(resultText).toContain('// keep this comment');
+
+    const settings = asSettings(parseJsonc(resultText));
+    const fixAll = ['code_actions_on_format', 'source.fixAll.oxc'];
+    expect(settings).toHaveProperty(['languages', 'JavaScript', ...fixAll], true);
+    expect(settings).toHaveProperty(
+      ['languages', 'JavaScript', 'formatter'],
+      [{ language_server: { name: 'oxfmt' } }, { code_action: 'source.organizeImports' }],
+    );
+    // An explicit `false` keeps the formatter entry as the only fix-all
+    expect(settings).toHaveProperty(['languages', 'TypeScript', ...fixAll], false);
+    expect(settings).toHaveProperty(
+      ['languages', 'TypeScript', 'formatter'],
+      [{ language_server: { name: 'oxfmt' } }, { code_action: 'source.fixAll.oxc' }],
+    );
+    // A fix-all-only formatter is kept, since an empty array would disable formatting
+    expect(settings).toHaveProperty(
+      ['languages', 'TSX', 'formatter'],
+      [{ code_action: 'source.fixAll.oxc' }],
+    );
+  });
+
   it('writes multiple editor configs in one call', async () => {
     const projectRoot = createTempDir();
 
