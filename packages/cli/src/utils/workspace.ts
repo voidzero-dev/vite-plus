@@ -35,7 +35,7 @@ export function findPackageJsonFilesFromPatterns(
   }
   return globSync(
     patterns.map((pattern) => `${pattern}/package.json`),
-    { absolute: true, cwd, expandDirectories: false },
+    { absolute: true, cwd, ignore: ['**/node_modules/**'], expandDirectories: false },
   );
 }
 

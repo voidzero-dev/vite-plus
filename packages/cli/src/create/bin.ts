@@ -105,6 +105,7 @@ import {
   executeBundledTemplate,
   executeMonorepoTemplate,
   executeRemoteTemplate,
+  removeStandalonePnpmConfig,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 import {
@@ -1456,6 +1457,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+    if (
+      !isDirectScaffoldTemplate &&
+      workspaceInfo.packageManager === PackageManager.pnpm &&
+      projectDir !== '.'
+    ) {
+      removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
+    }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
