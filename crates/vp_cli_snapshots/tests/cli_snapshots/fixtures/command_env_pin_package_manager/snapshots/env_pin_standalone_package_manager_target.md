@@ -1,6 +1,6 @@
 # env_pin_standalone_package_manager_target
 
-## `vpt write-file package.json '{"name": "standalone"}
+## `vpt write-file package.json '{"name":"standalone","engines":{"node":">=20"},"scripts":{},"dependencies":{}}
 '`
 
 
@@ -22,13 +22,18 @@ note: Package manager will be downloaded on first use.
 ```
 {
   "name": "standalone",
+  "engines": {
+    "node": ">=20"
+  },
   "devEngines": {
     "packageManager": {
       "name": "yarn",
       "version": "<version>",
       "onFail": "download"
     }
-  }
+  },
+  "scripts": {},
+  "dependencies": {}
 }
 ```
 
@@ -44,8 +49,15 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json`
 
+unpinning restores the original key order
+
 ```
 {
-  "name": "standalone"
+  "name": "standalone",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {},
+  "dependencies": {}
 }
 ```
