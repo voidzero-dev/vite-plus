@@ -160,7 +160,7 @@ Vite+ hashes the artifact when it downloads it, then stores the verified install
 
 A complete keyed directory is never replaced, so a verified install stays stable while a command runs it. An install with no pin has no integrity reference, so it stays on the shared `<version>/` directory outside the verified namespace, with no key segment; a pinned request never reuses it.
 
-Vite+ does not read the CLI again on every command. The trust boundary is write access to `$VP_HOME`, which also holds the `vp` binary, the generated shims, and the managed Node.js runtime.
+Vite+ does not read the CLI again on every command. This assumes that only trusted users can write to the [data directory](./directory-layout.md#category-mapping) containing the verified install.
 
 An integrity failure stops the command that needs the package manager, including `vp run` and `vp exec`. Those commands otherwise continue when the managed package manager is missing, for example with no network or an unknown version. A swallowed integrity failure would surface later as "command not found".
 
