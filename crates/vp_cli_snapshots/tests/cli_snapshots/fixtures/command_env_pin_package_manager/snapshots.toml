@@ -135,9 +135,19 @@ name = "env_pin_standalone_package_manager_target"
 vp = "global"
 seed-runtime = false
 steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\": \"standalone\"}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"standalone\",\"engines\":{\"node\":\">=20\"},\"scripts\":{},\"dependencies\":{}}\n"], snapshot = false },
   { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "first write uses this project manifest without a confirmation" },
   { argv = ["vpt", "print-file", "package.json"] },
   { argv = ["vp", "env", "unpin", "pm"] },
-  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "unpinning restores the original key order" },
+]
+
+[[case]]
+name = "env_unpin_last_package_manager_array_entry"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"standalone\",\"devEngines\":{\"packageManager\":[{\"name\":\"yarn\",\"version\":\"4.12.0\"}]},\"private\":true,\"type\":\"module\"}\n"], snapshot = false },
+  { argv = ["vp", "env", "unpin", "yarn"] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "removing the last array entry drops devEngines and keeps the remaining keys in order" },
 ]
