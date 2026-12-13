@@ -254,7 +254,7 @@ pub enum Commands {
         check: bool,
 
         /// Revert to the previously active version
-        #[arg(long)]
+        #[arg(long, conflicts_with = "check")]
         rollback: bool,
 
         /// Force reinstall even if already on the target version
@@ -1505,6 +1505,14 @@ mod tests {
     fn raw_subcommand_is_none_without_a_subcommand() {
         assert_eq!(raw_subcommand(&argv(&["vp"])), None);
         assert_eq!(raw_subcommand(&argv(&["vp", "--version"])), None);
+    }
+
+    #[test]
+    fn upgrade_check_conflicts_with_rollback() {
+        for [first, second] in [["--check", "--rollback"], ["--rollback", "--check"]] {
+            let err = try_parse_args_from(argv(&["vp", "upgrade", first, second])).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
     }
 
     #[test]
