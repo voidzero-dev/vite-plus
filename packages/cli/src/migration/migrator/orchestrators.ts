@@ -77,7 +77,7 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor } from './shared.ts';
+import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
 
 export function rewriteStandaloneProject(
   projectPath: string,
@@ -652,7 +652,11 @@ export function rewriteMonorepoProject(
     const retainedVitestModule =
       workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
       sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
-    // rewrite scripts in package.json
+    // Later Oxlint merges must see the dependencies left by this rewrite.
+    const counts = workspaceContext?.oxlintConfigs?.installedPackageCounts;
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, -1);
+    }
     extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
       skipStagedMigration,
@@ -668,6 +672,9 @@ export function rewriteMonorepoProject(
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, 1);
+    }
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own
     // `installConfig.hoistingLimits`), dedupe the bundled `vitest` family to the
