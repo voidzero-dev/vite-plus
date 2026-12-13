@@ -24,7 +24,6 @@ import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag } from './shared.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
@@ -32,6 +31,7 @@ import {
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   rewriteScriptMap,
+  updateInstalledPackageCounts,
   warnMigration,
 } from './shared.ts';
 
@@ -543,28 +543,6 @@ function deriveJsPluginNamespace(packageName: string): string {
     return scoped[2] ? `${scoped[1]}/${scoped[2]}` : scoped[1];
   }
   return packageName;
-}
-
-/** Count declarations so removing one dependency does not hide a sibling's copy. */
-export function updateInstalledPackageCounts(
-  counts: Map<string, number>,
-  pkg: DependencyBag,
-  delta: 1 | -1,
-): void {
-  // Peer dependencies alone do not make a plugin available to Oxlint.
-  for (const deps of [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies]) {
-    if (!isJsonObject(deps)) {
-      continue;
-    }
-    for (const name of Object.keys(deps)) {
-      const count = (counts.get(name) ?? 0) + delta;
-      if (count > 0) {
-        counts.set(name, count);
-      } else {
-        counts.delete(name);
-      }
-    }
-  }
 }
 
 export function collectInstalledPackageCounts(

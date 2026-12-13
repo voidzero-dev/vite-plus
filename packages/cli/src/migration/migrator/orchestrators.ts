@@ -62,7 +62,6 @@ import {
   sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
-  updateInstalledPackageCounts,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
@@ -78,7 +77,7 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor } from './shared.ts';
+import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
 
 export function rewriteStandaloneProject(
   projectPath: string,
