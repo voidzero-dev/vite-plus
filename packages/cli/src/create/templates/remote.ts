@@ -99,6 +99,11 @@ export async function executeRemoteTemplate(
   return result;
 }
 
+function buildApprovalPackageName(selector: string): string {
+  const version = selector.indexOf('@', 1);
+  return version === -1 ? selector : selector.slice(0, version);
+}
+
 function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
   const projectPath = path.join(rootDir, projectDir);
   const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
@@ -197,11 +202,15 @@ function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
       )
     );
 
+  const rootBuildPackages = new Set(
+    rootAllowBuilds?.items.flatMap(({ key }) =>
+      isScalar(key) && typeof key.value === 'string' ? [buildApprovalPackageName(key.value)] : [],
+    ),
+  );
   let changed = false;
-  for (const [name, approved] of buildApprovals) {
-    const buildPath = ['allowBuilds', name];
-    if (!rootDoc.hasIn(buildPath)) {
-      rootDoc.setIn(buildPath, approved);
+  for (const [selector, approved] of buildApprovals) {
+    if (!rootBuildPackages.has(buildApprovalPackageName(selector))) {
+      rootDoc.setIn(['allowBuilds', selector], approved);
       changed = true;
     }
   }

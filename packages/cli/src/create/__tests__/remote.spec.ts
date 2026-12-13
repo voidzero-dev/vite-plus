@@ -139,6 +139,31 @@ describe('executeRemoteTemplate', () => {
     expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(`${rootWithDenial}  workerd: true\n`);
   });
 
+  it.each([
+    [
+      'a version-specific approval',
+      "'workerd@1.20261201.1': true",
+      'workerd@1.20261208.1: true\n  workerd: true',
+    ],
+    ['a bare denial', 'workerd: false', "'workerd@1.20261208.1': true\n  workerd: true"],
+    [
+      'a version-specific denial for a scoped package',
+      "'@example/native@1.0.0': false",
+      "'@example/native@2.0.0': true\n  '@example/native': true",
+    ],
+  ])('keeps the root policy when it has %s for the package', async (_, rootRule, appRules) => {
+    const rootWithPolicy = `${rootConfig}\nallowBuilds:\n  esbuild: true\n  ${rootRule}\n`;
+    fs.writeFileSync(rootWorkspacePath, rootWithPolicy);
+    fs.writeFileSync(
+      path.join(project, 'pnpm-workspace.yaml'),
+      `allowBuilds:\n  esbuild: true\n  ${appRules}\npackages:\n  - .\n`,
+    );
+
+    await create();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootWithPolicy);
+  });
+
   it('preserves other package settings when removing the standalone pnpm configuration', async () => {
     const registry = '@scope:registry=https://registry.example.test/\n';
     fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
