@@ -21,6 +21,20 @@ Deploy the first version
 Deploy the second version, which records the first as the rollback target
 
 
+## `VP_HOME=${workspace}/home vp upgrade --check --rollback`
+
+Reject conflicting options without switching versions
+
+**Exit code:** 2
+
+```
+error: the argument '--check' cannot be used with '--rollback'
+
+Usage: vp upgrade --check [VERSION]
+
+For more information, try '--help'.
+```
+
 ## `vpt print-file home/.previous-version`
 
 ```
@@ -31,6 +45,12 @@ rollback-a
 
 The rollback target must run in-place setup during the shim refresh
 
+
+## `vpt stat-file home/current/bin/.vp-setup-complete --assert file`
+
+```
+home/current/bin/.vp-setup-complete: file
+```
 
 ## `VP_HOME=${workspace}/home vp upgrade --rollback`
 

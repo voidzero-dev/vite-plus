@@ -101,7 +101,11 @@ fn merge_json_config_content(
 
     // Config values can contain ast-grep metavariables such as `$200` and
     // `$$$CONFIG`. Insert them as text after all the rules have run.
-    let config = strip_schema_property(ts_config);
+    let mut config = strip_schema_property(ts_config);
+    if let Some(end) = value_end_before_line_comments(&config) {
+        placeholder.push(',');
+        config.to_mut().insert(end, ',');
+    }
     let mut config_lines = config.lines();
     let property_start = format!("{config_key}: {}", config_lines.next().unwrap_or_default());
     let mut merged = String::with_capacity(content.len());
@@ -174,7 +178,10 @@ fn upsert_json_config_content(
     config_key: &str,
 ) -> Result<MergeResult, Error> {
     // Strip "$schema" property — it's a JSON Schema annotation not valid in the config type.
-    let ts_config = strip_schema_property(ts_config);
+    let mut ts_config = strip_schema_property(ts_config);
+    if !ts_config.ends_with('\n') && value_end_before_line_comments(&ts_config).is_some() {
+        ts_config.to_mut().push('\n');
+    }
 
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     let root = grep.root();
@@ -263,6 +270,21 @@ fn mark_direct_object_keyed<D: Doc>(
         }
     }
     false
+}
+
+fn value_end_before_line_comments(config: &str) -> Option<usize> {
+    if !config.lines().next_back()?.contains("//") {
+        return None;
+    }
+    const PREFIX: &str = "export default ";
+    let source = format!("{PREFIX}{config}");
+    let grep = SupportLang::TypeScript.ast_grep(&source);
+    let last = grep.root().dfs().last()?;
+    if last.kind() != "comment" || !last.text().starts_with("//") {
+        return None;
+    }
+    let value = grep.root().child(0)?.field("value")?;
+    Some(value.range().end - PREFIX.len())
 }
 
 /// Regex to match `"$schema": "..."` lines (with optional trailing comma).
@@ -2068,6 +2090,39 @@ export default defineConfig(({ mode }) => {
                 result.content,
                 "export default defineConfig({\n  fmt: {\"singleQuote\":true},\n  plugins: []\n});"
             );
+        }
+    }
+
+    #[test]
+    fn slashes_in_strings_and_block_comments_do_not_move_the_comma() {
+        for config in [r#"{"url":"https://example.com"}"#, "{} /* // note */"] {
+            let result = merge_json_config_content("export default {};", config, "fmt").unwrap();
+            assert!(result.content.contains(&format!("fmt: {config},")));
+        }
+    }
+
+    #[test]
+    fn trailing_jsonc_line_comments_do_not_hide_following_properties() {
+        for ending in [" // note", " // note\n", "\n// note\r\n", " // first\n// note"] {
+            let config = format!("{{\"semi\":false}}{ending}");
+            let merged = merge_json_config_content(
+                "export default defineConfig({ plugins: [] });",
+                &config,
+                "fmt",
+            )
+            .unwrap();
+            assert!(merged.content.contains(r#"fmt: {"semi":false},"#));
+            let replaced = upsert_json_config_content(
+                "export default { fmt: {}, plugins: []\n};",
+                &config,
+                "fmt",
+            )
+            .unwrap();
+            for result in [merged, replaced] {
+                assert!(result.content.contains("// note"));
+                crate::analyze_migration_source("vite.config.ts", &result.content).unwrap();
+                assert!(has_config_key(&result.content, "plugins").unwrap(), "{}", result.content);
+            }
         }
     }
 

@@ -64,10 +64,22 @@ steps = [
 ]
 
 [[case]]
-name = "env_pin_package_manager_requires_confirmation"
+name = "env_pin_package_manager_terminal_decline_keeps_pin"
 vp = "global"
 seed-runtime = false
 steps = [
-  { argv = ["vpt", "pipe-stdin", "n\n", "--", "vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "declining the overwrite prompt preserves the existing package-manager pin" },
-  { argv = ["vpt", "print-file", "package.json"], comment = "package.json was not rewritten" },
+  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "declining the overwrite prompt preserves the existing package-manager pin", interactions = [
+    { expect-milestone = "confirm:env-pin:ready" },
+    { write-line = "n" },
+  ] },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "env_pin_package_manager_uses_default_for_piped_reply"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "pipe-stdin", "n", "--", "vp", "env", "pin", "pnpm@10.19.0", "--no-install"], tty = false },
+  ["vpt", "print-file", "package.json"],
 ]
