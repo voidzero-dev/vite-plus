@@ -18,10 +18,7 @@ use vp_shared::output;
 use vt_path::AbsolutePathBuf;
 
 use super::{
-    config::{
-        get_config_path, load_config, resolve_project_version_source, resolve_version_alias,
-        resolve_version_string,
-    },
+    config::{get_config_path, load_config, resolve_project_version_source, resolve_version_alias},
     package_manager,
     spec::{EnvScope, EnvSpecs},
 };
@@ -291,7 +288,7 @@ async fn do_pin(
             }
             let pinned = pin_dev_engines(cwd, version, &resolved_version, was_alias, force).await?;
             if pinned && node_version_exists {
-                report_node_version_precedence(cwd, &resolved_version, &provider).await;
+                report_node_version_precedence(cwd, &resolved_version).await;
             }
             pinned
         }
@@ -518,20 +515,17 @@ async fn pin_dev_engines(
 /// `.node-version` still selects the version.
 #[derive(Debug, PartialEq, Eq)]
 enum NodeVersionPrecedence {
-    /// The `.node-version` version satisfies the new `devEngines.runtime`
+    /// `.node-version` satisfies the new `devEngines.runtime`, or is not an
+    /// exact version that can be checked against it
     Info(String),
-    /// The `.node-version` version does not satisfy `devEngines.runtime`
+    /// `.node-version` is an exact version outside `devEngines.runtime`
     Warn(String),
 }
 
 /// Report which Node.js version Vite+ keeps using after `devEngines.runtime`
 /// was written while `.node-version` exists.
-async fn report_node_version_precedence(
-    cwd: &AbsolutePathBuf,
-    declared: &str,
-    provider: &NodeProvider,
-) {
-    match node_version_precedence(cwd, declared, provider).await {
+async fn report_node_version_precedence(cwd: &AbsolutePathBuf, declared: &str) {
+    match node_version_precedence(cwd, declared).await {
         Some(NodeVersionPrecedence::Info(message)) => output::info(&message),
         Some(NodeVersionPrecedence::Warn(message)) => output::warn(&message),
         None => {}
@@ -542,23 +536,20 @@ async fn report_node_version_precedence(
 /// `declared` devEngines.runtime, or `None` when it does not select it (for
 /// example when it is empty or invalid, so the new devEngines pin wins).
 ///
-/// The version is the one the shared project selection reads from the file,
-/// resolved like `vp env current` resolves it, so partial versions and aliases
-/// such as `20` or `lts/*` are reported and checked as the exact version that
-/// Vite+ runs. If that resolution fails, the version is reported as written
-/// and only an exact version can conflict with the declared range.
+/// The version is the one the shared project selection reads from the file
+/// (first line, trimmed, without a `v` prefix). Like the `vp env doctor`
+/// check, only an exact version can fail to satisfy the declared range;
+/// partial versions and aliases resolve later, so they are not reported as a
+/// conflict here.
 async fn node_version_precedence(
     cwd: &AbsolutePathBuf,
     declared: &str,
-    provider: &NodeProvider,
 ) -> Option<NodeVersionPrecedence> {
     let selected = resolve_project_version_source(cwd, false).await.ok()??;
     if selected.source != VersionSource::NodeVersionFile {
         return None;
     }
-    let node_version = resolve_version_string(&selected.version, provider)
-        .await
-        .unwrap_or_else(|_| selected.version.to_string());
+    let node_version = selected.version;
 
     let conflicts = js_semver::Version::parse(&node_version).is_ok_and(|version| {
         js_semver::Range::parse(declared).is_ok_and(|range| !range.satisfies(&version))
@@ -1863,12 +1854,11 @@ mod tests {
     }
 
     /// Write `.node-version` beside a devEngines.runtime pin of `declared` and
-    /// describe which one Vite+ keeps using, resolving against the mock index.
+    /// describe which one Vite+ keeps using.
     async fn node_version_precedence_for(
         node_version: &str,
         declared: &str,
     ) -> Option<NodeVersionPrecedence> {
-        let vp_home = TempDir::new().unwrap();
         let temp_dir = TempDir::new().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         tokio::fs::write(temp_path.join(NODE_VERSION_FILE), node_version).await.unwrap();
@@ -1878,12 +1868,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut precedence = None;
-        with_mock_node_index([(env_vars::VP_HOME, vp_home.path().as_os_str())], || async {
-            precedence = node_version_precedence(&temp_path, declared, &NodeProvider::new()).await;
-        })
-        .await;
-        precedence
+        node_version_precedence(&temp_path, declared).await
     }
 
     #[tokio::test]
@@ -1917,38 +1902,20 @@ mod tests {
                 "Vite+ will continue to use Node.js 22.13.0 from .node-version.".into()
             ))
         );
-    }
-
-    #[tokio::test]
-    async fn test_node_version_precedence_resolves_partial_versions_and_aliases() {
-        // Partial versions and aliases are reported and checked as the exact
-        // version Vite+ runs, like `vp env current` resolves them
-        let warn = |version: &str, declared: &str| {
-            Some(NodeVersionPrecedence::Warn(format!(
-                "Vite+ will continue to use Node.js {version} from .node-version, which does not \
-                 satisfy devEngines.runtime \"{declared}\". Run 'vp env doctor' for details."
-            )))
-        };
-        let info = |version: &str| {
-            Some(NodeVersionPrecedence::Info(format!(
-                "Vite+ will continue to use Node.js {version} from .node-version."
-            )))
-        };
+        // Partial versions and aliases resolve later, so like `vp env doctor`
+        // they are reported as written, not as a conflict
         assert_eq!(
-            node_version_precedence_for("20\n", "22.20.0").await,
-            warn("20.19.0", "22.20.0")
+            node_version_precedence_for("20\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js 20 from .node-version.".into()
+            ))
         );
-        // The range contains the pin but resolves to a newer release
         assert_eq!(
-            node_version_precedence_for("22\n", "22.20.0").await,
-            warn("22.21.0", "22.20.0")
+            node_version_precedence_for("lts/*\n", "22.13.0").await,
+            Some(NodeVersionPrecedence::Info(
+                "Vite+ will continue to use Node.js lts/* from .node-version.".into()
+            ))
         );
-        assert_eq!(node_version_precedence_for("22\n", "22.21.0").await, info("22.21.0"));
-        assert_eq!(
-            node_version_precedence_for("lts/*\n", "22.21.0").await,
-            warn("24.11.0", "22.21.0")
-        );
-        assert_eq!(node_version_precedence_for("lts/*\n", "24.11.0").await, info("24.11.0"));
     }
 
     #[tokio::test]
