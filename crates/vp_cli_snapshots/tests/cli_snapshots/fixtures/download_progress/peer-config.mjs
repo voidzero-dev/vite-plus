@@ -362,7 +362,13 @@ async function testBypass(lockfile) {
   const retried = createInstallation('node-lookup-retry');
   const alias = { VP_SETUP_NODE_VERSION: 'lts' };
   nodeIndexUnavailable = true;
-  await assert.rejects(runSetup(retried, alias), (error) => error.code === 1);
+  await assert.rejects(
+    runSetup(retried, alias),
+    (error) =>
+      error.code === 1 &&
+      error.stderr.includes(`${registry}/index.json`) &&
+      /\b404\b/.test(error.stderr),
+  );
   nodeIndexUnavailable = false;
   assert.equal(existsSync(join(retried.home, version, 'package.json')), true);
   assert.equal(existsSync(join(retried.home, 'current')), false);
