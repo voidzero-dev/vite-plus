@@ -84,3 +84,26 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the migration cannot tell what loadEnv returns to the config, so it adds varlock/auto-load, with a warning", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_varlock_no_schema"
+vp = "local"
+comment = "Without a schema in the root of the config, Vite+ adds no integration, so the plugin call stays."
+steps = [
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the call and the dependency stay, with a warning for each", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_own_integration"
+vp = "local"
+comment = "A config that sets dotenv.schema to false keeps its own varlockVitePlugin(), and the migration does not ask about it."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  dotenv: { schema: false },\n  plugins: [varlockVitePlugin({ ssrEntryModuleIds: ['src/server.ts'] })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "no varlock migration and no warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config stays as it is", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
+]

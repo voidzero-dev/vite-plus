@@ -37,6 +37,19 @@ export default defineConfig({
 });
 `;
 
+const KEPT_DEPENDENCY =
+  'Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.';
+
+/** The warning for a config whose `root` has no schema. */
+function noSchemaWarning(root: string): string {
+  return `Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only when the root of the config has .env.schema or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`;
+}
+
+/** The warning for a config whose `option` the migration cannot read. */
+function unreadableWarning(option: string): string {
+  return `Kept varlockVitePlugin(...) in vite.config.ts: the migration cannot read \`${option}\` of the config, so it cannot tell if Vite+ adds its varlock integration. Vite+ adds it when the root has .env.schema and \`dotenv.schema\` is not false. If it does, remove the call.`;
+}
+
 /** A config with the plugin call, `imports` after the integration import, and `properties`. */
 function configWithPlugin(properties: string, imports = ''): string {
   return `import { varlockVitePlugin } from '@varlock/vite-integration';
@@ -294,6 +307,17 @@ describe('migrateVarlockToVitePlus', () => {
     return report.warnings;
   }
 
+  /** Write the config, run the migration, and expect only `warnings`: no change to the config or package.json. */
+  function expectUnchanged(source: string, warnings: Array<string>): void {
+    const manifest = read('package.json');
+    write('vite.config.ts', source);
+
+    expect(migrate()).toEqual(warnings);
+
+    expect(read('vite.config.ts')).toBe(source);
+    expect(read('package.json')).toBe(manifest);
+  }
+
   /** Load the config in Node.js, with the packages in `node_modules`, and return its `server.port`. */
   function resolvedPort(): number {
     const output = execFileSync(
@@ -510,6 +534,100 @@ export default { plugins: [varlockVitePlugin()] };
 
       expect(read('vite.config.ts')).not.toContain('varlock');
     }
+  });
+
+  describe('a project where Vite+ does not add its integration', () => {
+    it('keeps the plugin when the root of the config has no schema', () => {
+      fs.rmSync(path.join(dir, '.env.schema'));
+      expectUnchanged(VITE_CONFIG, [noSchemaWarning('the project directory'), KEPT_DEPENDENCY]);
+      expect(detectVarlockProject(dir)).toBe(true);
+
+      // The schema of the project directory does not count for another root.
+      write('.env.schema', 'APP_ENV=development\n');
+      expectUnchanged(VITE_CONFIG.replace('plugins:', "root: 'app',\n  plugins:"), [
+        noSchemaWarning('app'),
+        KEPT_DEPENDENCY,
+      ]);
+    });
+
+    it('removes the plugin when the root of the config has a schema', () => {
+      const report = createMigrationReport();
+      for (const [root, setup] of [
+        ["'app'", () => write('app/.env.schema', 'APP_ENV=development\n')],
+        ['import.meta.dirname', () => {}],
+        ['__dirname', () => {}],
+      ] as const) {
+        fs.rmSync(path.join(dir, 'app'), { recursive: true, force: true });
+        setup();
+        write('vite.config.ts', VITE_CONFIG.replace('plugins:', `root: ${root},\n  plugins:`));
+
+        migrateVarlockToVitePlus(dir, undefined, report);
+
+        expect(read('vite.config.ts')).not.toContain('varlock');
+      }
+      expect(report.warnings).toEqual([]);
+    });
+
+    it('removes the plugin when package.json sets varlock.loadPath', () => {
+      fs.rmSync(path.join(dir, '.env.schema'));
+      packageJson({ varlock: { loadPath: './envs' } });
+
+      expect(migrate()).toEqual([]);
+
+      expect(read('vite.config.ts')).not.toContain('varlock');
+    });
+
+    it('keeps the plugin of a config that sets dotenv.schema to false, without a warning', () => {
+      for (const call of [
+        'varlockVitePlugin()',
+        "varlockVitePlugin({ ssrEntryModuleIds: ['a'] })",
+      ]) {
+        expectUnchanged(
+          VITE_CONFIG.replace('plugins:', 'dotenv: { schema: false },\n  plugins:').replace(
+            'varlockVitePlugin()',
+            call,
+          ),
+          [],
+        );
+        // The project chose its own integration, so `vp migrate` does not ask again.
+        expect(detectVarlockProject(dir)).toBe(false);
+      }
+    });
+
+    it('keeps the plugin when it cannot read root or dotenv', () => {
+      for (const [properties, option] of [
+        ['root: appRoot,', 'root'],
+        ["root: path.join(import.meta.dirname, 'app'),", 'root'],
+        ['dotenv: dotenvOptions,', 'dotenv'],
+        ['dotenv: { schema: useVarlock },', 'dotenv'],
+        ['dotenv: { ...dotenvOptions },', 'dotenv'],
+      ] as const) {
+        expectUnchanged(VITE_CONFIG.replace('plugins:', `${properties}\n  plugins:`), [
+          unreadableWarning(option),
+          KEPT_DEPENDENCY,
+        ]);
+        expect(detectVarlockProject(dir)).toBe(true);
+      }
+      // A spread after the plugins can set both options.
+      expectUnchanged(VITE_CONFIG.replace('  ],\n});', '  ],\n  ...base,\n});'), [
+        unreadableWarning('dotenv'),
+        KEPT_DEPENDENCY,
+      ]);
+    });
+
+    it('reads the options that follow a spread', () => {
+      write(
+        'vite.config.ts',
+        VITE_CONFIG.replace(
+          'plugins:',
+          "...base,\n  root: '.',\n  dotenv: { schema: 'auto' },\n  plugins:",
+        ),
+      );
+
+      expect(migrate()).toEqual([]);
+
+      expect(read('vite.config.ts')).not.toContain('varlock');
+    });
   });
 
   describe('a config that reads env values', () => {
