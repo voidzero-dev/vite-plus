@@ -41,7 +41,7 @@ import {
   setsCurrentEnv,
   setTypesFilePath,
 } from './schema-header.ts';
-import type { InstallField, VarlockPackage } from './varlock.ts';
+import type { AddWorkspace, InstallField, VarlockPackage } from './varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
@@ -99,6 +99,14 @@ function readVarlockDependencyField(packageJsonPath: string): InstallField | und
  * - Listed in `devDependencies` or `optionalDependencies`: moved, with its
  *   range, because `vp add` keeps it there with bun and Yarn.
  */
+/**
+ * The workspace of `cwd`, for the `vp add` command. pnpm and Yarn 1 need `-w`
+ * at the root of a workspace.
+ */
+async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
+  return detectWorkspace(cwd).catch(() => undefined);
+}
+
 async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | undefined> {
   const packageJsonPath = path.join(cwd, 'package.json');
   const hasPackageJson = fs.existsSync(packageJsonPath);
@@ -109,8 +117,7 @@ async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | un
   }
   let vpArgs: Array<string>;
   if (field === undefined) {
-    // pnpm and Yarn 1 need `-w` at the root of a workspace.
-    vpArgs = addVarlockArgs(cwd, await detectWorkspace(cwd).catch(() => undefined));
+    vpArgs = addVarlockArgs(cwd, await addWorkspace(cwd));
     log(`Adding varlock to the project dependencies (\`vp ${vpArgs.join(' ')}\`).`);
   } else {
     if (field !== 'dependencies') {
@@ -437,7 +444,7 @@ async function main(): Promise<number> {
   if (loadPaths !== undefined) {
     const paths = loadPaths.map((entry) => path.relative(cwd, entry) || '.').join(', ');
     errorMsg(
-      `package.json sets \`varlock.loadPath\` to ${paths}, but \`varlock init\` writes ${DOTENV_SCHEMA_FILE} here, where varlock does not look. \`vp dotenv init\` does not support this layout yet: write the schema there yourself and run \`${await addVarlockCommand(cwd)}\`, or remove \`varlock.loadPath\`.`,
+      `package.json sets \`varlock.loadPath\` to ${paths}, but \`varlock init\` writes ${DOTENV_SCHEMA_FILE} here, where varlock does not look. \`vp dotenv init\` does not support this layout yet: write the schema there yourself and run \`${addVarlockCommand(cwd, await addWorkspace(cwd))}\`, or remove \`varlock.loadPath\`.`,
     );
     return 1;
   }
@@ -453,11 +460,13 @@ async function main(): Promise<number> {
   }
   if (varlock === undefined) {
     errorMsg(
-      `varlock is not installed in ${cwd}. Add it to the project with \`${await addVarlockCommand(cwd)}\`.`,
+      `varlock is not installed in ${cwd}. Add it to the project with \`${addVarlockCommand(cwd, await addWorkspace(cwd))}\`.`,
     );
     return 1;
   }
-  const versionWarning = await varlockVersionWarning(varlock.version, cwd);
+  const versionWarning = await varlockVersionWarning(varlock.version, async () =>
+    addVarlockCommand(cwd, await addWorkspace(cwd)),
+  );
   if (versionWarning !== undefined) {
     warnMsg(versionWarning);
   }
