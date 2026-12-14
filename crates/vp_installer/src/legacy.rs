@@ -135,13 +135,8 @@ async fn install_new_version(
 
     let previous_version = install::activate_version(install_dir, version).await?;
 
-    // Cleanup with both new and previous versions protected (matches vp upgrade)
-    let mut protected = vec![version];
-    if let Some(ref prev) = previous_version {
-        protected.push(prev.as_str());
-    }
     if let Err(e) =
-        install::cleanup_old_versions(install_dir, vp_setup::MAX_VERSIONS_KEEP, &protected).await
+        install::cleanup_after_activation(install_dir, version, previous_version.as_deref()).await
     {
         print_warn(&format!("Old version cleanup failed (non-fatal): {e}"));
     }

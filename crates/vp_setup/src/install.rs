@@ -980,6 +980,17 @@ pub async fn discard_failed_version_dir(version_dir: &AbsolutePath, created: boo
     }
 }
 
+/// Protect both sides of the switch even if saving the rollback record failed.
+pub async fn cleanup_after_activation(
+    install_dir: &AbsolutePath,
+    active: &str,
+    previous: Option<&str>,
+) -> Result<(), Error> {
+    let mut protected = vec![active];
+    protected.extend(previous);
+    cleanup_old_versions(install_dir, crate::MAX_VERSIONS_KEEP, &protected).await
+}
+
 /// Clean up old version directories, keeping at most `max_keep` versions.
 ///
 /// Only directories holding the wrapper `package.json` for their own version are
@@ -1400,61 +1411,70 @@ mod tests {
     #[tokio::test]
     async fn failed_link_swap_preserves_rollback_history_for_retry() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let dir = AbsolutePath::new(temp.path()).unwrap();
         std::fs::create_dir(dir.join("0.1.0")).unwrap();
         std::fs::create_dir(dir.join("0.2.0")).unwrap();
-        assert_eq!(activate_version(&dir, "0.1.0").await.unwrap(), None);
-        assert_eq!(read_previous_version(&dir).await.unwrap(), None);
-        activate_version(&dir, "0.2.0").await.unwrap();
+        assert_eq!(activate_version(dir, "0.1.0").await.unwrap(), None);
+        assert_eq!(read_previous_version(dir).await.unwrap(), None);
+        activate_version(dir, "0.2.0").await.unwrap();
 
         std::fs::create_dir(dir.join("current.new")).unwrap();
-        assert!(activate_version(&dir, "0.1.0").await.is_err());
-        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
-        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.1.0"));
+        assert!(activate_version(dir, "0.1.0").await.is_err());
+        assert_eq!(read_current_version(dir).await.as_deref(), Some("0.2.0"));
+        assert_eq!(read_previous_version(dir).await.unwrap().as_deref(), Some("0.1.0"));
 
         std::fs::remove_dir(dir.join("current.new")).unwrap();
-        activate_version(&dir, "0.1.0").await.unwrap();
-        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.1.0"));
-        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.2.0"));
+        activate_version(dir, "0.1.0").await.unwrap();
+        assert_eq!(read_current_version(dir).await.as_deref(), Some("0.1.0"));
+        assert_eq!(read_previous_version(dir).await.unwrap().as_deref(), Some("0.2.0"));
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn failed_history_preparation_leaves_both_versions_unchanged() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().unwrap();
-        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-        std::fs::create_dir(dir.join("0.2.0")).unwrap();
-        std::fs::create_dir(dir.join("0.3.0")).unwrap();
-        std::os::unix::fs::symlink("0.2.0", dir.join("current")).unwrap();
-        std::fs::write(dir.join(PREVIOUS_VERSION_FILE), "0.1.0").unwrap();
-        let permissions = std::fs::metadata(&dir).unwrap().permissions();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if tempfile::NamedTempFile::new_in(&dir).is_ok() {
-            // Root can still create the temporary file.
-            std::fs::set_permissions(&dir, permissions).unwrap();
+        const CHILD_DIR: &str = "TEST_HISTORY_WRITE_LIMIT_DIR";
+        if let Some(path) = env::var_os(CHILD_DIR) {
+            let dir = AbsolutePath::new(Path::new(&path)).unwrap();
+            activate_version(dir, "0.2.0").await.unwrap();
+            let error = activate_version(dir, "0.3.0").await.unwrap_err();
+            assert!(matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge));
             return;
         }
-        let result = activate_version(&dir, "0.3.0").await;
-        std::fs::set_permissions(&dir, permissions).unwrap();
-        assert!(result.is_err());
-        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
-        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.1.0"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePath::new(temp.path()).unwrap();
+        std::fs::create_dir(dir.join("0.2.0")).unwrap();
+        std::fs::create_dir(dir.join("0.3.0")).unwrap();
+        std::fs::write(dir.join(PREVIOUS_VERSION_FILE), "0.1.0").unwrap();
+
+        // Limit regular file writes in the child without blocking the symlink swap.
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"trap '' XFSZ && ulimit -f 0 && exec "$@""#, "sh"])
+            .arg(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "install::tests::failed_history_preparation_leaves_both_versions_unchanged",
+            ])
+            .env(CHILD_DIR, temp.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(read_current_version(dir).await.as_deref(), Some("0.2.0"));
+        assert_eq!(read_previous_version(dir).await.unwrap().as_deref(), Some("0.1.0"));
     }
 
     #[tokio::test]
     async fn failed_history_commit_keeps_the_new_version_active_and_protects_the_old_one() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let dir = AbsolutePath::new(temp.path()).unwrap();
         std::fs::create_dir(dir.join("0.1.0")).unwrap();
         std::fs::create_dir(dir.join("0.2.0")).unwrap();
-        activate_version(&dir, "0.1.0").await.unwrap();
+        activate_version(dir, "0.1.0").await.unwrap();
         std::fs::create_dir(dir.join(PREVIOUS_VERSION_FILE)).unwrap();
 
-        let previous = activate_version(&dir, "0.2.0").await.unwrap();
+        let previous = activate_version(dir, "0.2.0").await.unwrap();
         assert_eq!(previous.as_deref(), Some("0.1.0"));
-        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
+        assert_eq!(read_current_version(dir).await.as_deref(), Some("0.2.0"));
         assert!(dir.join(PREVIOUS_VERSION_FILE).as_path().is_dir());
     }
 

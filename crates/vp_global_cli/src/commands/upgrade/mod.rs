@@ -300,17 +300,16 @@ async fn install_platform_and_main(
     install::clear_self_setup_marker(version_dir).await?;
     let previous_version = install::activate_version(install_dir, install_dir_name).await?;
 
-    // Post-swap operations: non-fatal (the update already succeeded)
     if let Err(e) = install::refresh_shims(install_dir).await {
         output::warn(&format!("Shim refresh failed (non-fatal): {e}"));
     }
 
-    let mut protected = vec![install_dir_name];
-    if let Some(ref prev) = previous_version {
-        protected.push(prev.as_str());
-    }
-    if let Err(e) =
-        install::cleanup_old_versions(install_dir, vp_setup::MAX_VERSIONS_KEEP, &protected).await
+    if let Err(e) = install::cleanup_after_activation(
+        install_dir,
+        install_dir_name,
+        previous_version.as_deref(),
+    )
+    .await
     {
         output::warn(&format!("Old version cleanup failed (non-fatal): {e}"));
     }
@@ -451,7 +450,6 @@ async fn execute_rollback(
 
     install::activate_version(install_dir, &previous).await?;
 
-    // Refresh shims
     install::refresh_shims(install_dir).await?;
 
     if !silent {

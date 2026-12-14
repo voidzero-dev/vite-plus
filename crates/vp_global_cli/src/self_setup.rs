@@ -480,12 +480,8 @@ async fn run(
     // Setup places each tool according to its effective management mode.
     setup::execute_for_binary(binary.as_path(), true, true, false).await?;
     if let Some((name, previous_version)) = activated {
-        let mut protected = vec![name];
-        if let Some(previous) = previous_version.as_deref() {
-            protected.push(previous);
-        }
         if let Err(error) =
-            install::cleanup_old_versions(&dirs.data, vp_setup::MAX_VERSIONS_KEEP, &protected).await
+            install::cleanup_after_activation(&dirs.data, name, previous_version.as_deref()).await
         {
             output::warn(&format!("Old version cleanup failed: {error}"));
         }
