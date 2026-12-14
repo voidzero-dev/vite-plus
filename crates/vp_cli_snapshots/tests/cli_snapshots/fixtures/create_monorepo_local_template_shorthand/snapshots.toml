@@ -20,3 +20,16 @@ steps = [
   { argv = ["vpt", "write-file", "packages/admin/src/routeTree.gen.ts", "/* eslint-disable */ export const route=2"], snapshot = false },
   { argv = ["vp", "check", "vite.config.ts", "packages/web", "packages/admin"], comment = "Formatting and linting skip both generated files." },
 ]
+
+[[case]]
+name = "create_monorepo_tanstack_sibling"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/ui/src/index.ts", "console.log(\"hi\");\n"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "The UI package requires single quotes and forbids console.log.", continue-on-failure = true },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "Creating web keeps both UI diagnostics.", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "Full migration also keeps both UI diagnostics.", continue-on-failure = true },
+]

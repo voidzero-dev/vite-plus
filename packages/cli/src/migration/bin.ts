@@ -1427,13 +1427,20 @@ async function main() {
       didMigrate = true;
     }
 
-    // An app created before route trees were excluded can opt in with --full.
-    if (fullSetup && workspaceInfoOptional.isMonorepo) {
+    function updateRouteTreeIgnores() {
       const { rootDir, packages } = workspaceInfoOptional;
       const dependencies = collectProjectDependencyNames(rootDir, packages);
-      if (ignoreTanStackRouteTrees(rootDir, dependencies, true, report)) {
+      if (ignoreTanStackRouteTrees(workspaceInfoOptional, dependencies, true, report)) {
         didMigrate = true;
       }
+    }
+
+    // Route trees can be the only pending change. A baseUrl repair already
+    // prevents the early return and can create root or package lint settings.
+    const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
+    const updateRouteTrees = fullSetup && workspaceInfoOptional.isMonorepo;
+    if (updateRouteTrees && !hasBaseUrl) {
+      updateRouteTreeIgnores();
     }
 
     // finalizeCore has finished; stop the spinner before the interactive setup
@@ -1528,7 +1535,7 @@ async function main() {
     }
 
     let fixBaseUrl = false;
-    if (fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional)) {
+    if (hasBaseUrl) {
       // Interactive only: stop the "Configuring package manager" spinner so it
       // does not animate beneath the confirm prompt; the next progress update
       // restarts it. Non-interactive shows no prompt, so its output is unchanged.
@@ -1551,6 +1558,9 @@ async function main() {
         injectLintTypeCheckDefaults(projectPath, true, report);
       }
       didMigrate = true;
+    }
+    if (updateRouteTrees && hasBaseUrl) {
+      updateRouteTreeIgnores();
     }
     clearMigrationProgress();
 

@@ -25,7 +25,7 @@ import {
   ensureVitePlusImportRuleDefaults,
   PREFER_VITE_PLUS_IMPORTS_RULE,
 } from '../../oxlint-plugin-config.ts';
-import type { WorkspacePackage } from '../../types/index.ts';
+import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
@@ -33,12 +33,20 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
-import { isString, objectProperty, parseSource, sameStaticValue } from '../ast-utils.ts';
+import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
+import {
+  isString,
+  objectProperty,
+  parseSource,
+  sameStaticValue,
+  staticObject,
+} from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   collectInstalledPackageCounts,
+  hasDirectVitePlusInstallEntry,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
   removeMigratedOxlintConfigs,
@@ -49,6 +57,8 @@ import {
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { SourceEditor } from '../vitest-v5/ast.ts';
+import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
 import {
   packageDeclaresRuntimeDependency,
@@ -204,16 +214,19 @@ function ensureViteConfig(
   configs: ConfigFiles,
   silent = false,
   report?: MigrationReport,
+  useDefineConfig = true,
 ): string {
   if (!configs.viteConfig) {
     configs.viteConfig = 'vite.config.ts';
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     fs.writeFileSync(
       viteConfigPath,
-      `import { defineConfig } from '${VITE_PLUS_NAME}';
+      useDefineConfig
+        ? `import { defineConfig } from '${VITE_PLUS_NAME}';
 
 export default defineConfig({});
-`,
+`
+        : 'export default {};\n',
     );
     if (report) {
       report.createdViteConfigCount++;
@@ -646,12 +659,43 @@ export function injectFmtDefaults(
   );
 }
 
+// Without a root block, each tool discovers its own settings from the package
+// up through its parent directories. Never execute a sibling's config to check.
+function memberToolConfigs(rootDir: string, packages: ReadonlyArray<WorkspacePackage>) {
+  const owners = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const pkg of packages) {
+    let dir = path.join(rootDir, pkg.path);
+    while (owners.size < 2) {
+      const file = findViteConfigUp(dir, rootDir);
+      if (!file || path.dirname(file) === rootDir || seen.has(file)) {
+        break;
+      }
+      seen.add(file);
+      dir = path.dirname(path.dirname(file));
+      let blocks: Array<ObjectExpression> = [];
+      try {
+        blocks = exportedConfigObjects(new SourceEditor(file, fs.readFileSync(file, 'utf8')));
+      } catch {
+        // If the export is unreadable, preserve discovery for both tools.
+      }
+      const unknown = !blocks.length || blocks.some((block) => !staticObject(block, true));
+      for (const key of ['fmt', 'lint']) {
+        if (unknown || blocks.some((block) => objectProperty(block, key))) {
+          owners.set(key, displayRelative(file, rootDir));
+        }
+      }
+    }
+  }
+  return owners;
+}
+
 /**
  * `vp check` reads the root config. Exclude each app's default route tree
  * before its first build and return the changed config for `vp create` to format.
  */
 export function ignoreTanStackRouteTrees(
-  rootDir: string,
+  { rootDir, packages }: Pick<WorkspaceInfo, 'rootDir' | 'packages'>,
   dependencies: ReadonlyMap<string, ReadonlySet<string>>,
   silent = false,
   report?: MigrationReport,
@@ -671,6 +715,7 @@ export function ignoreTanStackRouteTrees(
 
   const configs = detectConfigs(rootDir);
   const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
+  let memberConfigs: Map<string, string> | undefined;
   let changed: string | undefined;
   for (const key of ['fmt', 'lint'] as const) {
     if (viteConfigPath && hasConfigKey(viteConfigPath, key)) {
@@ -684,6 +729,21 @@ export function ignoreTanStackRouteTrees(
       key === 'fmt' ? configs.oxfmtConfig : configs.oxlintConfig || hasBaseUrlInTsconfig(rootDir)
     ) {
       continue;
+    }
+    memberConfigs ??= memberToolConfigs(rootDir, packages);
+    const member = memberConfigs.get(key);
+    if (member) {
+      warnMigration(
+        `A root ${key} block could override settings in ${member}. ` +
+          `For checks from each TanStack app, add ${TANSTACK_ROUTE_TREE} to the app's ${key}.ignorePatterns.`,
+        report,
+      );
+      continue;
+    }
+    if (!configs.viteConfig) {
+      // An isolated workspace root cannot import the app's copy of vite-plus.
+      const pkg = readPackageJsonIfExists(path.join(rootDir, 'package.json')) ?? {};
+      ensureViteConfig(rootDir, configs, silent, report, hasDirectVitePlusInstallEntry(pkg));
     }
     changed =
       injectConfigDefaults(
@@ -969,10 +1029,18 @@ function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): stri
     // configs can omit the list or use an object shorthand.
     const reference = text.slice(patterns.start - 1, patterns.end - 1);
     const key = property?.shorthand ? 'ignorePatterns: ' : '';
-    return `${before}${key}[...(${reference} ?? []), ${list}]${after}`;
+    return `${before}${key}[${list}, ...(${reference} ?? [])]${after}`;
   }
   if (patterns.type !== 'ArrayExpression') {
     return undefined;
+  }
+  // Shared lists can contain negations. Put defaults before the first
+  // dynamic entry so those exceptions still win, even if added later.
+  const dynamic = patterns.elements.find((entry) => entry && !isString(entry));
+  if (dynamic) {
+    // A non-spread expression can start inside parentheses.
+    const offset = dynamic.type === 'SpreadElement' ? dynamic.start - 1 : patterns.start;
+    return `${text.slice(0, offset)}${list}, ${text.slice(offset)}`;
   }
   const end = patterns.end - 2;
   const start = (patterns.elements.at(-1)?.end ?? end + 1) - 1;

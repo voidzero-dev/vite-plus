@@ -7,6 +7,6 @@ writeFileSync(
   `${name}/package.json`,
   JSON.stringify({
     name,
-    dependencies: { [dependency]: 'file:../starter-template' },
+    dependencies: { [dependency]: 'file:../tanstack-template' },
   }),
 );

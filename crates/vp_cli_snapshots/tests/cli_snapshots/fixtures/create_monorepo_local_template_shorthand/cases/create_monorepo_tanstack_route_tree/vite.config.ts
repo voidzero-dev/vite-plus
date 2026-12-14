@@ -3,7 +3,7 @@ const shared = { ignorePatterns: ["vendor/**"] };
 export default {
   create: {
     templates: [
-      { name: "starter", description: "TanStack app", template: "./packages/starter-template" },
+      { name: "starter", description: "TanStack app", template: "./packages/tanstack-template" },
     ],
   },
   fmt: { singleQuote: true },

@@ -52,6 +52,7 @@ const {
   detectVitePlusBootstrapPending,
   ensureVitePlusBootstrap,
   createPackageSourceScanCache,
+  collectProjectDependencyNames,
   collectProviderSourceModes,
   sourceTreeReferencesRetainedVitestModule,
   usesVitestBrowserMode,
@@ -66,6 +67,7 @@ const {
   injectCreateDefaultTemplate,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   ensureSvelteRuneGlobals,
   mergeViteConfigFiles,
   mergeTsdownConfigFile,
@@ -10381,6 +10383,53 @@ describe('TanStack Router in a monorepo', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it.each([
+    ['fmt', 'apps/ui/vite.config.ts', 'export default { fmt: { singleQuote: true } };', 'lint'],
+    ['lint', 'apps/vite.config.mjs', 'const config = { lint: {} }; export default config;', 'fmt'],
+  ])(
+    'preserves a member %s config when adding the other root block',
+    (key, file, content, other) => {
+      workspace.packages.push({ name: 'ui', path: 'apps/ui' });
+      writePkgAt(path.join(root, 'apps/ui'), { name: 'ui' });
+      fs.writeFileSync(path.join(root, file), content);
+      const report = createMigrationReport();
+      const dependencies = collectProjectDependencyNames(path.join(root, 'apps/web'));
+      ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+
+      expect(fs.readFileSync(config, 'utf8')).not.toContain('vite-plus');
+      expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
+        [other]: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+      });
+      expect(report.warnings).toEqual([expect.stringContaining(`${key}.ignorePatterns`)]);
+    },
+  );
+
+  it('keeps package config discovery when a spread can supply the settings', () => {
+    fs.writeFileSync(
+      path.join(root, 'apps/web/vite.config.ts'),
+      "import shared from './shared'; export default { ...shared };",
+    );
+    const report = createMigrationReport();
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    expect(ignoreTanStackRouteTrees(workspace, dependencies, true, report)).toBeUndefined();
+    expect(fs.existsSync(config)).toBe(false);
+    expect(report.warnings).toHaveLength(2);
+  });
+
+  it('adds both exclusions when the app config only sets Vite options', () => {
+    fs.writeFileSync(
+      path.join(root, 'apps/web/vite.config.ts'),
+      "import { defineConfig } from 'vite'; export default defineConfig({ plugins: [] });",
+    );
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    ignoreTanStackRouteTrees(workspace, dependencies, true);
+    const ignorePatterns = ['apps/web/src/routeTree.gen.ts'];
+    expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
+      fmt: { ignorePatterns },
+      lint: { ignorePatterns },
+    });
+  });
+
   it('only ignores generated trees in packages that use the router', () => {
     workspace.packages.push(
       { name: 'admin', path: 'apps/admin' },
@@ -10433,8 +10482,31 @@ export default { fmt: { ignorePatterns }, lint: { ignorePatterns: shared.ignoreP
 
     const { default: result } = await import(pathToFileURL(config).href);
     expect(result).toEqual({
-      fmt: { ignorePatterns: ['vendor/**', 'apps/web/src/routeTree.gen.ts'] },
+      fmt: { ignorePatterns: ['apps/web/src/routeTree.gen.ts', 'vendor/**'] },
       lint: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+    });
+  });
+
+  it('lets shared exceptions override route tree defaults across repeated migrations', async () => {
+    fs.writeFileSync(
+      config,
+      `const shared = { ignorePatterns: ['!apps/web/src/routeTree.gen.ts'] };
+export default {
+  fmt: { ignorePatterns: shared.ignorePatterns },
+  lint: { ignorePatterns: ['vendor/**', ...shared.ignorePatterns, 'dist/**'] },
+};`,
+    );
+
+    rewriteMonorepo(workspace, true, true);
+    const migrated = fs.readFileSync(config, 'utf8');
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).toBe(migrated);
+
+    const { default: result } = await import(pathToFileURL(config).href);
+    const route = 'apps/web/src/routeTree.gen.ts';
+    expect(result).toEqual({
+      fmt: { ignorePatterns: [route, `!${route}`] },
+      lint: { ignorePatterns: ['vendor/**', route, `!${route}`, 'dist/**'] },
     });
   });
 

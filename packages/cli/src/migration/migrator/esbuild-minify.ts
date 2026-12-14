@@ -33,8 +33,8 @@ import {
   isEsbuildMinifySetting,
 } from '../compat/esbuild-minify.ts';
 import type { MigrationReport } from '../report.ts';
-import { isModuleExports, isNode, SourceEditor } from '../vitest-v5/ast.ts';
-import { resolveConfigExpression } from '../vitest-v5/config-object.ts';
+import { isNode, SourceEditor } from '../vitest-v5/ast.ts';
+import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import { readPackageJsonIfExists, warnMigration } from './shared.ts';
 
 /** The range that "Keep esbuild" adds. It must satisfy the optional `esbuild`
@@ -180,28 +180,6 @@ function scanEsbuildSettings(scan: EsbuildMinifierScan, { property, unknown }: P
       scan.esbuildSettings.push(name);
     }
   }
-}
-
-// The config objects that the file exports, read without running config code.
-function exportedConfigObjects(editor: SourceEditor): Array<ObjectExpression> {
-  const objects: Array<ObjectExpression> = [];
-  for (const statement of editor.ast.body) {
-    let exported: Node | undefined;
-    if (statement.type === 'ExportDefaultDeclaration') {
-      exported = statement.declaration;
-    } else if (
-      statement.type === 'ExpressionStatement' &&
-      statement.expression.type === 'AssignmentExpression' &&
-      isModuleExports(editor, statement.expression.left)
-    ) {
-      exported = statement.expression.right;
-    }
-    const object = exported && resolveConfigExpression(editor, unwrapTypeExpression(exported));
-    if (object) {
-      objects.push(object);
-    }
-  }
-  return objects;
 }
 
 function scanEsbuildMinifiers(file: string, source: string): EsbuildMinifierScan | undefined {

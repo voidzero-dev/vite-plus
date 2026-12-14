@@ -28,7 +28,7 @@ const shared = { ignorePatterns: ['vendor/**'] };
 export default {
   create: {
     templates: [
-      { name: 'starter', description: 'TanStack app', template: './packages/starter-template' },
+      { name: 'starter', description: 'TanStack app', template: './packages/tanstack-template' },
     ],
   },
   fmt: {
@@ -37,9 +37,9 @@ export default {
   },
   lint: {
     ignorePatterns: [
-      ...(shared.ignorePatterns ?? []),
       'packages/web/src/routeTree.gen.ts',
       'packages/admin/src/routeTree.gen.ts',
+      ...(shared.ignorePatterns ?? []),
     ],
     rules: { 'unicorn/no-abusive-eslint-disable': 'error' },
   },

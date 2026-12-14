@@ -26,7 +26,12 @@ When a default upgrade skips setup actions that would apply, it prints a hint to
 
 ## TanStack Router
 
-In a monorepo, `vp migrate` adds each TanStack app's default route tree (for example, `apps/web/src/routeTree.gen.ts`) to the root `fmt.ignorePatterns` and `lint.ignorePatterns`. TanStack Router regenerates this file on each build. If the workspace already uses Vite+, run `vp migrate --full` to add the exclusions. For a custom route tree path, add that path to both lists manually.
+TanStack Router regenerates `src/routeTree.gen.ts` on each build. In a monorepo, `vp migrate` adds each app's path (for example, `apps/web/src/routeTree.gen.ts`) to the root `fmt.ignorePatterns` and `lint.ignorePatterns`. If the workspace already uses Vite+, run `vp migrate --full`. For a custom route tree path, add that path to both lists manually.
+
+When the root has no `fmt` or `lint` block, `vp check` can use settings from a package instead. If adding a root block could override those settings, `vp create` and `vp migrate --full` leave that block out and show a warning.
+
+- For checks from the app directory, add `src/routeTree.gen.ts` to the corresponding `ignorePatterns` list in the app's Vite config.
+- For checks from the workspace root, move the package settings into [root overrides](./monorepo.md#root-config-with-overrides). Add the workspace-relative route tree path to the root `ignorePatterns` list.
 
 ## Oxlint JSON Inheritance
 

@@ -13,6 +13,23 @@ steps = [
 ]
 
 [[case]]
+name = "create_tanstack_plain_pnpm_workspace"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL", "CI"]
+comment = "The root config must load when only the TanStack app depends on vite-plus."
+steps = [
+  { argv = ["vp", "pm", "pack", "--out", "../tarballs/cli-1.0.0.tgz"], cwd = "cli", snapshot = false },
+  { argv = ["vp", "create", "@tanstack/start", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "missing"],
+  ["vpt", "stat-file", "apps/web/node_modules/vite-plus/package.json", "--assert", "file"],
+  ["vpt", "print-file", "vite.config.ts"],
+  # Shadow the runner's shared vite-plus link in this case's private parent directory.
+  { argv = ["vpt", "write-file", "../node_modules/vite-plus/package.json", '{"exports":{}}'], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src/other.ts"], cwd = "apps/web" },
+]
+
+[[case]]
 name = "migrate_existing_pnpm_catalog_order"
 vp = "local"
 local-registry = true

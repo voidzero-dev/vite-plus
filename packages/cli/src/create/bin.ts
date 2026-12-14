@@ -1483,6 +1483,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       workspaceInfo.packageManager,
       workspaceInfo.packageManagerVersion,
     );
+    const workspaceContext = {
+      rootDir: workspaceInfo.rootDir,
+      packages: discoverWorkspacePackages(
+        [...workspaceInfo.workspacePatterns, projectDir],
+        workspaceInfo.rootDir,
+      ),
+    };
     rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
@@ -1492,18 +1499,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packageManager,
         workspaceInfo.packageManagerVersion,
       ),
-      workspaceContext: {
-        rootDir: workspaceInfo.rootDir,
-        packages: discoverWorkspacePackages(
-          [...workspaceInfo.workspacePatterns, projectDir],
-          workspaceInfo.rootDir,
-        ),
-      },
+      workspaceContext,
       supportCatalog,
     });
     updatedRootConfig =
       ignoreTanStackRouteTrees(
-        workspaceInfo.rootDir,
+        workspaceContext,
         collectProjectDependencyNames(fullPath),
         compactOutput,
       ) ?? updatedRootConfig;
