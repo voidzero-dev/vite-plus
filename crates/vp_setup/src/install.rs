@@ -172,7 +172,15 @@ pub async fn generate_wrapper_package_json(
         fields.remove("packageManager");
     }
     let content = serde_json::to_string_pretty(&json)? + "\n";
-    tokio::fs::write(version_dir.join("package.json"), content).await?;
+    let target = version_dir.join("package.json");
+    // A partial wrapper would fail the ownership check and block a retry.
+    tokio::task::spawn_blocking(move || {
+        vp_shared::replace_file_durably(&target, content.as_bytes())
+    })
+    .await
+    .map_err(|error| {
+        Error::Setup(format!("Failed to write the wrapper package.json: {error}").into())
+    })??;
     Ok(())
 }
 
@@ -857,8 +865,8 @@ pub async fn lock_install_dir(install_dir: &AbsolutePath) -> Result<std::fs::Fil
 /// target is being installed again. Pass the result to
 /// [`discard_failed_version_dir`] so a failed install keeps that directory.
 /// An existing directory is reused only when it holds the Vite+ wrapper for its
-/// version, or only the `bin` directory that an interrupted install leaves, because
-/// a shared data root can hold another tool's semver-named directory.
+/// version, or only the `bin` files that an interrupted install leaves, because a
+/// shared data root can hold another tool's semver-named directory.
 pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Error> {
     if let Some(parent) = version_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -878,7 +886,7 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
             let owned = has_wrapper_for_version(version_dir.as_path())
                 .await
                 .map_err(|error| unreadable(version_dir.join("package.json").as_path(), error))?
-                || holds_only_bin(version_dir.as_path())
+                || is_interrupted_install(version_dir.as_path())
                     .await
                     .map_err(|error| unreadable(version_dir.as_path(), error))?;
             if owned {
@@ -896,7 +904,11 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
     }
 }
 
-async fn holds_only_bin(dir: &Path) -> std::io::Result<bool> {
+/// Files an install writes to `bin` before the wrapper, besides `.tmp*` temporaries.
+const INTERRUPTED_INSTALL_BIN_FILES: [&str; 5] =
+    ["vp", "vp.exe", "vp-shim.exe", lockfile::INSTALL_LOCKFILE, crate::SELF_SETUP_MARKER];
+
+async fn is_interrupted_install(dir: &Path) -> std::io::Result<bool> {
     let mut entries = tokio::fs::read_dir(dir).await?;
     let mut has_bin = false;
     while let Some(entry) = entries.next_entry().await? {
@@ -905,7 +917,18 @@ async fn holds_only_bin(dir: &Path) -> std::io::Result<bool> {
         }
         has_bin = true;
     }
-    Ok(has_bin)
+    if !has_bin {
+        return Ok(false);
+    }
+    let mut binaries = tokio::fs::read_dir(dir.join("bin")).await?;
+    while let Some(entry) = binaries.next_entry().await? {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !INTERRUPTED_INSTALL_BIN_FILES.contains(&name.as_ref()) && !name.starts_with(".tmp") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Remove a failed install only when [`create_version_dir`] created it.
@@ -1548,7 +1571,8 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         let foreign = data.join("1.1.0");
         std::fs::create_dir_all(&foreign).unwrap();
-        std::fs::write(foreign.join("package.json"), r#"{"name":"other"}"#).unwrap();
+        let foreign_manifest = r#"{"name":"other","dependencies":{"vite-plus":"1.1.0"}}"#;
+        std::fs::write(foreign.join("package.json"), foreign_manifest).unwrap();
         std::fs::write(foreign.join(".npmrc"), "registry=https://example.test\n").unwrap();
         let wrapper_for_other_version = data.join("1.2.0");
         std::fs::create_dir_all(&wrapper_for_other_version).unwrap();
@@ -1556,15 +1580,25 @@ mod tests {
         let bin_beside_other_files = data.join("1.3.0");
         std::fs::create_dir_all(bin_beside_other_files.join("bin")).unwrap();
         std::fs::write(bin_beside_other_files.join("notes.txt"), "other tool").unwrap();
+        // Reusing it would add a wrapper, and cleanup would later delete the other tool's files.
+        let other_files_in_bin = data.join("1.4.0");
+        std::fs::create_dir_all(other_files_in_bin.join("bin")).unwrap();
+        std::fs::write(other_files_in_bin.join("bin").join("other-tool"), "other tool").unwrap();
 
-        for dir in [&empty, &foreign, &wrapper_for_other_version, &bin_beside_other_files] {
+        for dir in [
+            &empty,
+            &foreign,
+            &wrapper_for_other_version,
+            &bin_beside_other_files,
+            &other_files_in_bin,
+        ] {
             let error = create_version_dir(dir).await.unwrap_err().to_string();
             assert!(error.contains("could not verify"), "{dir:?}: {error}");
             assert!(!error.contains("remove"), "{dir:?}: {error}");
         }
         assert_eq!(
             std::fs::read_to_string(foreign.join("package.json")).unwrap(),
-            r#"{"name":"other"}"#
+            foreign_manifest
         );
         assert_eq!(
             std::fs::read_to_string(foreign.join(".npmrc")).unwrap(),
@@ -1578,8 +1612,13 @@ mod tests {
         let interrupted = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
         std::fs::create_dir_all(interrupted.join("bin")).unwrap();
         std::fs::write(interrupted.join("bin").join("vp"), "partial").unwrap();
+        std::fs::write(interrupted.join("bin").join(".tmpA1b2C3"), "partial").unwrap();
+        let extracting = AbsolutePathBuf::new(temp.path().join("1.3.0")).unwrap();
+        std::fs::create_dir_all(extracting.join("bin")).unwrap();
 
-        assert!(!create_version_dir(&interrupted).await.unwrap());
+        for dir in [&interrupted, &extracting] {
+            assert!(!create_version_dir(dir).await.unwrap(), "{dir:?}");
+        }
     }
 
     #[cfg(unix)]
