@@ -380,7 +380,7 @@ async fn run(
         if !skip_deps && (deploy || needs_deps) { runtime::resolve().await? } else { None };
     if needs_deps {
         output::info(&format!("installing vite-plus@{version}..."));
-        install::generate_wrapper_package_json(&version_dir, version).await?;
+        install::generate_wrapper_package_json(&version_dir, install_version).await?;
         if !skip_deps {
             // Setup can discover an incomplete installation after the initial check.
             let tools = match system_tools {
