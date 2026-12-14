@@ -35,6 +35,7 @@ skip-platforms = ["windows"]
 comment = "A failed upgrade into an existing version directory keeps that directory, which can be the rollback target."
 # mock-manifest.json and tarballs/ serve a local 999.0.1 payload with a valid integrity.
 steps = [
+  { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/package.json", '{"name":"vp-global","dependencies":{"vite-plus":"999.0.1"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/keep.txt", "rollback target\n"], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/bin", "not a directory\n"], comment = "Make extraction fail after the download is verified", snapshot = false },
   # `--silent` keeps the platform suffix out of the snapshot.

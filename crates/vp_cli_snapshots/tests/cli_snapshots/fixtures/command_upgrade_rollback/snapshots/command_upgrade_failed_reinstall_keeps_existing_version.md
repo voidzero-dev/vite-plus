@@ -2,6 +2,9 @@
 
 A failed upgrade into an existing version directory keeps that directory, which can be the rollback target.
 
+## `vpt write-file $VP_HOME/999.0.1/package.json '{"name":"vp-global","dependencies":{"vite-plus":"999.0.1"}}'`
+
+
 ## `vpt write-file $VP_HOME/999.0.1/keep.txt 'rollback target
 '`
 
