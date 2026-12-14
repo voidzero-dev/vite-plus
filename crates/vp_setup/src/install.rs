@@ -32,6 +32,8 @@ fn is_safe_tar_path(path: &Path) -> bool {
         && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
+const PLATFORM_BINARY_NAMES: [&str; 3] = ["vp", "vp.exe", "vp-shim.exe"];
+
 /// Extract the platform-specific binary and its installation lockfile.
 ///
 /// From the platform tarball, extracts:
@@ -90,7 +92,7 @@ pub async fn extract_platform_package(
                 has_lockfile = true;
             }
 
-            if file_name == "vp" || file_name == "vp.exe" || file_name == "vp-shim.exe" {
+            if PLATFORM_BINARY_NAMES.contains(&file_name) {
                 // Binary goes to bin/
                 let target = bin_dir_clone.join(file_name);
                 let mut buf = Vec::new();
@@ -894,7 +896,6 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
                 .await
                 .map_err(|error| unreadable(&dir.join("package.json"), error))?
             {
-                // Even a valid wrapper cannot authorize writing through a bin link.
                 let bin = dir.join("bin");
                 !entry_type(&bin)
                     .await
@@ -926,10 +927,6 @@ async fn entry_type(path: &Path) -> std::io::Result<Option<std::fs::FileType>> {
     }
 }
 
-/// Files an install writes to `bin` before the wrapper.
-const INTERRUPTED_INSTALL_BIN_FILES: [&str; 5] =
-    ["vp", "vp.exe", "vp-shim.exe", lockfile::INSTALL_LOCKFILE, crate::SELF_SETUP_MARKER];
-
 async fn is_interrupted_install(dir: &Path) -> std::io::Result<bool> {
     let mut entries = tokio::fs::read_dir(dir).await?;
     let mut has_bin = false;
@@ -945,9 +942,11 @@ async fn is_interrupted_install(dir: &Path) -> std::io::Result<bool> {
     let mut binaries = tokio::fs::read_dir(dir.join("bin")).await?;
     while let Some(entry) = binaries.next_entry().await? {
         let name = entry.file_name();
-        if !INTERRUPTED_INSTALL_BIN_FILES.contains(&name.to_string_lossy().as_ref())
-            || !entry.file_type().await?.is_file()
-        {
+        let name = name.to_string_lossy();
+        let is_install_file = PLATFORM_BINARY_NAMES.contains(&name.as_ref())
+            || name == lockfile::INSTALL_LOCKFILE
+            || name == crate::SELF_SETUP_MARKER;
+        if !is_install_file || !entry.file_type().await?.is_file() {
             return Ok(false);
         }
     }
