@@ -21,6 +21,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile as readJson } from '../../utils/json.ts';
 import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
+import type { MigrationReport } from '../report.ts';
 import { createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
@@ -10359,9 +10360,31 @@ export default defineConfig({
 });
 
 describe('TanStack Router in a monorepo', () => {
+  const webRoute = 'apps/web/src/routeTree.gen.ts';
   let root: string;
   let config: string;
   let workspace: WorkspaceInfo;
+
+  function addApp(name: string, manifest: JsonObject = {}): void {
+    const app = { name, path: `apps/${name}` };
+    workspace.packages.push(app);
+    writePkgAt(path.join(root, app.path), { name, ...manifest });
+  }
+
+  function updateRootConfig(report?: MigrationReport): string | undefined {
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    return ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+  }
+
+  function readToolBlocks(): JsonObject {
+    return fixtureObject(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null'));
+  }
+
+  function expectStableRerun(): void {
+    const migrated = fs.readFileSync(config, 'utf8');
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).toBe(migrated);
+  }
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-monorepo-route-tree-'));
@@ -10370,13 +10393,9 @@ describe('TanStack Router in a monorepo', () => {
       ...makeWorkspaceInfo(root, PackageManager.pnpm),
       isMonorepo: true,
       workspacePatterns: ['apps/*'],
-      packages: [{ name: 'web', path: 'apps/web' }],
     };
-    writePkgAt(root, { name: 'root', private: true, workspaces: ['apps/*'] });
-    writePkgAt(path.join(root, 'apps/web'), {
-      name: 'web',
-      dependencies: { '@tanstack/react-start': '*' },
-    });
+    writePkgAt(root, { name: 'root', private: true, workspaces: workspace.workspacePatterns });
+    addApp('web', { dependencies: { '@tanstack/react-start': '*' } });
   });
 
   afterEach(() => {
@@ -10384,23 +10403,21 @@ describe('TanStack Router in a monorepo', () => {
   });
 
   it.each([
-    ['fmt', 'apps/ui/vite.config.ts', 'export default { fmt: { singleQuote: true } };', 'lint'],
-    ['lint', 'apps/vite.config.mjs', 'const config = { lint: {} }; export default config;', 'fmt'],
+    ['fmt', 'lint', 'apps/ui/vite.config.ts', 'export default { fmt: { singleQuote: true } };'],
+    ['lint', 'fmt', 'apps/vite.config.mjs', 'const config = { lint: {} }; export default config;'],
   ])(
-    'preserves a member %s config when adding the other root block',
-    (key, file, content, other) => {
-      workspace.packages.push({ name: 'ui', path: 'apps/ui' });
-      writePkgAt(path.join(root, 'apps/ui'), { name: 'ui' });
+    'preserves member %s settings and adds only %s to the root',
+    (memberKey, rootKey, file, content) => {
+      addApp('ui');
       fs.writeFileSync(path.join(root, file), content);
       const report = createMigrationReport();
       const dependencies = collectProjectDependencyNames(path.join(root, 'apps/web'));
+
       ignoreTanStackRouteTrees(workspace, dependencies, true, report);
 
       expect(fs.readFileSync(config, 'utf8')).not.toContain('vite-plus');
-      expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
-        [other]: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
-      });
-      expect(report.warnings).toEqual([expect.stringContaining(`${key}.ignorePatterns`)]);
+      expect(readToolBlocks()).toEqual({ [rootKey]: { ignorePatterns: [webRoute] } });
+      expect(report.warnings).toEqual([expect.stringContaining(`${memberKey}.ignorePatterns`)]);
     },
   );
 
@@ -10411,12 +10428,10 @@ describe('TanStack Router in a monorepo', () => {
     fs.writeFileSync(path.join(root, 'apps/ui/vite.config.ts'), 'export default { lint: {} };');
     fs.writeFileSync(path.join(root, 'apps/example/vite.config.ts'), 'export default { fmt: {} };');
     const report = createMigrationReport();
-    const dependencies = collectProjectDependencyNames(root, workspace.packages);
-    ignoreTanStackRouteTrees(workspace, dependencies, true, report);
 
-    expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
-      fmt: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
-    });
+    updateRootConfig(report);
+
+    expect(readToolBlocks()).toEqual({ fmt: { ignorePatterns: [webRoute] } });
     expect(report.warnings).toEqual([expect.stringContaining('apps/ui/vite.config.ts')]);
   });
 
@@ -10427,8 +10442,8 @@ describe('TanStack Router in a monorepo', () => {
   ])('leaves upstream Vite config types intact: %s', (source) => {
     fs.writeFileSync(config, source);
     const report = createMigrationReport();
-    const dependencies = collectProjectDependencyNames(root, workspace.packages);
-    expect(ignoreTanStackRouteTrees(workspace, dependencies, true, report)).toBeUndefined();
+
+    expect(updateRootConfig(report)).toBeUndefined();
     expect(fs.readFileSync(config, 'utf8')).toBe(source);
     expect(report.warnings.join(' ')).toContain('vite-plus');
   });
@@ -10440,13 +10455,13 @@ describe('TanStack Router in a monorepo', () => {
 export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } };`,
     );
     const report = createMigrationReport();
-    const dependencies = collectProjectDependencyNames(root, workspace.packages);
-    ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+
+    updateRootConfig(report);
 
     const { default: result } = await import(pathToFileURL(config).href);
     expect(result).toEqual({
       fmt: { singleQuote: true },
-      lint: { rules: { 'no-console': 'error' }, ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+      lint: { rules: { 'no-console': 'error' }, ignorePatterns: [webRoute] },
     });
     expect(fs.readFileSync(config, 'utf8')).toContain('fmt: {}, ...shared');
     expect(report.warnings).toEqual([expect.stringContaining('fmt.ignorePatterns')]);
@@ -10458,8 +10473,8 @@ export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } 
       "import shared from './shared'; export default { ...shared };",
     );
     const report = createMigrationReport();
-    const dependencies = collectProjectDependencyNames(root, workspace.packages);
-    expect(ignoreTanStackRouteTrees(workspace, dependencies, true, report)).toBeUndefined();
+
+    expect(updateRootConfig(report)).toBeUndefined();
     expect(fs.existsSync(config)).toBe(false);
     expect(report.warnings).toHaveLength(2);
   });
@@ -10469,25 +10484,19 @@ export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } 
       path.join(root, 'apps/web/vite.config.ts'),
       "import { defineConfig } from 'vite'; export default defineConfig({ plugins: [] });",
     );
-    const dependencies = collectProjectDependencyNames(root, workspace.packages);
-    ignoreTanStackRouteTrees(workspace, dependencies, true);
-    const ignorePatterns = ['apps/web/src/routeTree.gen.ts'];
-    expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
-      fmt: { ignorePatterns },
-      lint: { ignorePatterns },
+
+    updateRootConfig();
+
+    expect(readToolBlocks()).toEqual({
+      fmt: { ignorePatterns: [webRoute] },
+      lint: { ignorePatterns: [webRoute] },
     });
   });
 
   it('only ignores generated trees in packages that use the router', () => {
-    workspace.packages.push(
-      { name: 'admin', path: 'apps/admin' },
-      { name: 'other', path: 'apps/other' },
-    );
-    writePkgAt(path.join(root, 'apps/admin'), {
-      name: 'admin',
-      devDependencies: { '@tanstack/router-plugin': '*' },
-    });
-    writePkgAt(path.join(root, 'apps/other'), { name: 'other' });
+    const adminRoute = 'apps/admin/src/routeTree.gen.ts';
+    addApp('admin', { devDependencies: { '@tanstack/router-plugin': '*' } });
+    addApp('other');
     fs.writeFileSync(
       config,
       `export default {
@@ -10498,24 +10507,12 @@ export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } 
 
     rewriteMonorepo(workspace, true, true);
 
-    const parsed: unknown = JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null');
-    expect(parsed).toEqual({
-      fmt: {
-        singleQuote: true,
-        ignorePatterns: [
-          'vendor/**',
-          'apps/web/src/routeTree.gen.ts',
-          'apps/admin/src/routeTree.gen.ts',
-        ],
-      },
-      lint: {
-        ignorePatterns: ['!apps/admin/src/routeTree.gen.ts', 'apps/web/src/routeTree.gen.ts'],
-      },
+    expect(readToolBlocks()).toEqual({
+      fmt: { singleQuote: true, ignorePatterns: ['vendor/**', webRoute, adminRoute] },
+      lint: { ignorePatterns: [`!${adminRoute}`, webRoute] },
     });
     expect(fs.existsSync(path.join(root, 'apps/web/vite.config.ts'))).toBe(false);
-    const migrated = fs.readFileSync(config, 'utf8');
-    rewriteMonorepo(workspace, true, true);
-    expect(fs.readFileSync(config, 'utf8')).toBe(migrated);
+    expectStableRerun();
   });
 
   it('preserves shorthand and optional shared ignore lists', async () => {
@@ -10530,8 +10527,8 @@ export default { fmt: { ignorePatterns }, lint: { ignorePatterns: shared.ignoreP
 
     const { default: result } = await import(pathToFileURL(config).href);
     expect(result).toEqual({
-      fmt: { ignorePatterns: ['apps/web/src/routeTree.gen.ts', 'vendor/**'] },
-      lint: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+      fmt: { ignorePatterns: [webRoute, 'vendor/**'] },
+      lint: { ignorePatterns: [webRoute] },
     });
   });
 
@@ -10546,15 +10543,12 @@ export default {
     );
 
     rewriteMonorepo(workspace, true, true);
-    const migrated = fs.readFileSync(config, 'utf8');
-    rewriteMonorepo(workspace, true, true);
-    expect(fs.readFileSync(config, 'utf8')).toBe(migrated);
+    expectStableRerun();
 
     const { default: result } = await import(pathToFileURL(config).href);
-    const route = 'apps/web/src/routeTree.gen.ts';
     expect(result).toEqual({
-      fmt: { ignorePatterns: [route, `!${route}`] },
-      lint: { ignorePatterns: ['vendor/**', route, `!${route}`, 'dist/**'] },
+      fmt: { ignorePatterns: [webRoute, `!${webRoute}`] },
+      lint: { ignorePatterns: ['vendor/**', webRoute, `!${webRoute}`, 'dist/**'] },
     });
   });
 
@@ -10583,11 +10577,9 @@ export default { fmt: { ...shared }, lint: { ignorePatterns: [], ...shared } };`
 
     mergeViteConfigFiles(root, true);
 
-    const parsed: unknown = JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null');
-    const ignorePatterns = ['apps/web/src/routeTree.gen.ts'];
-    expect(parsed).toMatchObject({
-      fmt: { semi: false, ignorePatterns },
-      lint: { rules: { eqeqeq: 'error' }, ignorePatterns },
+    expect(readToolBlocks()).toMatchObject({
+      fmt: { semi: false, ignorePatterns: [webRoute] },
+      lint: { rules: { eqeqeq: 'error' }, ignorePatterns: [webRoute] },
     });
   });
 

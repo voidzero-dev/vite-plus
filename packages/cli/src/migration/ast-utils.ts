@@ -75,22 +75,20 @@ export interface PropertyLookup {
   unknown: boolean;
 }
 
-// The property that sets `key` last. A spread or a computed key after it, or a
-// getter, can set `key` instead, so the value is unknown. A spread before the
-// property cannot override it.
+// Read from the end because a later property wins over an earlier spread.
 export function lookupProperty(object: ObjectExpression, key: string): PropertyLookup {
-  let result: PropertyLookup = { unknown: false };
-  for (const property of object.properties) {
+  for (let i = object.properties.length - 1; i >= 0; i--) {
+    const property = object.properties[i];
     if (property.type === 'SpreadElement' || property.computed) {
-      result = { unknown: true };
-    } else if (propertyName(property.key) === key) {
-      result =
-        property.kind === 'init' && !property.method
-          ? { property, unknown: false }
-          : { unknown: true };
+      return { unknown: true };
+    }
+    if (propertyName(property.key) === key) {
+      return property.kind === 'init' && !property.method
+        ? { property, unknown: false }
+        : { unknown: true };
     }
   }
-  return result;
+  return { unknown: false };
 }
 
 export function objectProperty(object: ObjectExpression, key: string): ObjectProperty | undefined {

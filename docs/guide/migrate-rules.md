@@ -26,16 +26,13 @@ When a default upgrade skips setup actions that would apply, it prints a hint to
 
 ## TanStack Router
 
-TanStack Router regenerates `src/routeTree.gen.ts` on each build. In a monorepo, `vp migrate` adds each app's path (for example, `apps/web/src/routeTree.gen.ts`) to the root `fmt.ignorePatterns` and `lint.ignorePatterns`. If the workspace already uses Vite+, run `vp migrate --full`. For a custom route tree path, add that path to both lists manually.
+TanStack Router regenerates `src/routeTree.gen.ts` on each build. In a monorepo, `vp create` and `vp migrate` add each app's path (for example, `apps/web/src/routeTree.gen.ts`) to the root `fmt.ignorePatterns` and `lint.ignorePatterns`. For an existing Vite+ workspace, run `vp migrate --full`. Add custom route tree paths to both lists manually.
 
-If the root config uses a spread such as `...shared` that can supply `fmt` or `lint`, the CLI skips that block and shows a warning. Add the workspace-relative path to the corresponding `ignorePatterns` list in the shared config.
+If the CLI cannot safely add a root block, it shows a warning.
 
-The `defineConfig` function from `vite` does not accept Vite+ options. If the root uses this function, `vp create` leaves it in place. To add the exclusions, export a plain object or install `vite-plus` at the root and import `defineConfig` from `vite-plus`.
-
-When the root has no `fmt` or `lint` block, `vp check` can use settings from a package instead. This also applies to private packages without a name. If adding a root block could override those settings, `vp create` and `vp migrate --full` leave that block out and show a warning.
-
-- For checks from the app directory, add `src/routeTree.gen.ts` to the corresponding `ignorePatterns` list in the app's Vite config.
-- For checks from the workspace root, move the package settings into [root overrides](./monorepo.md#root-config-with-overrides). Add the workspace-relative route tree path to the root `ignorePatterns` list.
+- If a spread such as `...shared` can supply the block, add the workspace-relative path to the shared config.
+- If the root imports `defineConfig` from `vite`, `vp create` leaves it intact. To use Vite+ options, export a plain object or install `vite-plus` at the root and import its `defineConfig`.
+- A new root block can override package settings, even in private packages without a name. For checks from the app directory, add `src/routeTree.gen.ts` to the app's `ignorePatterns`. For checks from the root, move package settings to [root overrides](./monorepo.md#root-config-with-overrides) and add the workspace-relative path to the root `ignorePatterns`.
 
 ## Oxlint JSON Inheritance
 

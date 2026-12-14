@@ -174,18 +174,17 @@ export async function migratePrettierToOxfmt(
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     let originalViteConfig: string | undefined;
-    let ignorePatterns: Array<string> = [];
+    let ignorePatterns: Array<string> | undefined;
     if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
-      const defaults = readInjectedDefaults(viteConfigPath, 'fmt');
-      const withoutDefaults = defaults ? removeConfigKey(viteConfigPath, 'fmt') : undefined;
-      if (!defaults || !withoutDefaults?.updated) {
+      ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
+      const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
+      if (!withoutDefaults?.updated) {
         warnMigration(
           `Kept Prettier because ${viteConfig} already has a fmt config. Move the Prettier options into it manually, then remove Prettier.`,
           options?.report,
         );
         return 'skipped';
       }
-      ignorePatterns = defaults.ignorePatterns;
       originalViteConfig = fs.readFileSync(viteConfigPath, 'utf8');
       fs.writeFileSync(viteConfigPath, withoutDefaults.content);
     }
@@ -220,7 +219,7 @@ export async function migratePrettierToOxfmt(
         }
         return result.status;
       }
-      if (viteConfigPath && ignorePatterns.length) {
+      if (viteConfigPath && ignorePatterns?.length) {
         appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns);
       }
       spinner.stop('Prettier config migrated to .oxfmtrc.json');

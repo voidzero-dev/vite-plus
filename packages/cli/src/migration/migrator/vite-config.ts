@@ -219,16 +219,11 @@ function ensureViteConfig(
 ): string {
   if (!configs.viteConfig) {
     configs.viteConfig = 'vite.config.ts';
-    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
-    fs.writeFileSync(
-      viteConfigPath,
-      useDefineConfig
-        ? `import { defineConfig } from '${VITE_PLUS_NAME}';
-
-export default defineConfig({});
-`
-        : 'export default {};\n',
-    );
+    const viteConfigPath = path.join(projectPath, configs.viteConfig);
+    const source = useDefineConfig
+      ? `import { defineConfig } from '${VITE_PLUS_NAME}';\n\nexport default defineConfig({});\n`
+      : 'export default {};\n';
+    fs.writeFileSync(viteConfigPath, source);
     if (report) {
       report.createdViteConfigCount++;
     }
@@ -604,7 +599,8 @@ export function injectLintTypeCheckDefaults(
 ): void {
   // An unresolved JSON inheritance tree needs manual attention. Do not mask it
   // with a new lint block, which would also prevent a later migration retry.
-  if (detectConfigs(projectPath).oxlintConfig) {
+  const configs = detectConfigs(projectPath);
+  if (configs.oxlintConfig) {
     return;
   }
   if (hasBaseUrlInTsconfig(projectPath)) {
@@ -614,18 +610,14 @@ export function injectLintTypeCheckDefaults(
   injectConfigDefaults(
     projectPath,
     'lint',
-    '.vite-plus-lint-init.oxlintrc.json',
-    JSON.stringify(
-      createDefaultVitePlusLintConfig({
-        includeTypeAwareDefaults: true,
-      }),
-    ),
-    silent,
-    report,
+    createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true }),
+    { tempFileName: '.vite-plus-lint-init.oxlintrc.json', configs, silent, report },
   );
 }
 
 const TANSTACK_ROUTE_TREE = 'src/routeTree.gen.ts';
+const TOOL_KEYS = ['fmt', 'lint'] as const;
+type ToolKey = (typeof TOOL_KEYS)[number];
 
 // Only plain paths can be Vite+ defaults. Keep globs and negations user-owned.
 function isRouteTreePath(file: string): boolean {
@@ -648,21 +640,21 @@ export function injectFmtDefaults(
   report?: MigrationReport,
   directDependencies?: ReadonlySet<string>,
 ): void {
-  injectConfigDefaults(
-    projectPath,
-    'fmt',
-    '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify(
-      usesTanStackRouter(directDependencies) ? { ignorePatterns: [TANSTACK_ROUTE_TREE] } : {},
-    ),
+  const defaults = usesTanStackRouter(directDependencies)
+    ? { ignorePatterns: [TANSTACK_ROUTE_TREE] }
+    : {};
+  injectConfigDefaults(projectPath, 'fmt', defaults, {
+    tempFileName: '.vite-plus-fmt-init.oxfmtrc.json',
     silent,
     report,
-  );
+  });
 }
 
 // Inspect the export without running config code. An unresolved export can
 // supply either block, so keep the user's settings in that case.
-function readToolConfig(file: string) {
+function readToolConfig(
+  file: string,
+): { editor: SourceEditor; config: ObjectExpression } | undefined {
   try {
     const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
     const objects = exportedConfigObjects(editor);
@@ -690,12 +682,15 @@ function acceptsToolBlocks(editor: SourceEditor, config: ObjectExpression): bool
 
 // A private workspace package can have a Vite config without a package name.
 // Check the same directories that the tools search when no root block exists.
-function memberToolConfigs(rootDir: string, workspacePatterns: Array<string>) {
-  const owners = new Map<string, string>();
+function memberToolConfigs(
+  rootDir: string,
+  workspacePatterns: Array<string>,
+): Map<ToolKey, string> {
+  const owners = new Map<ToolKey, string>();
   const seen = new Set<string>();
   for (const manifest of findPackageJsonFilesFromPatterns(workspacePatterns, rootDir)) {
     let dir = path.dirname(manifest);
-    while (owners.size < 2) {
+    while (true) {
       const file = findViteConfigUp(dir, rootDir);
       if (!file || path.dirname(file) === rootDir || seen.has(file)) {
         break;
@@ -703,15 +698,35 @@ function memberToolConfigs(rootDir: string, workspacePatterns: Array<string>) {
       seen.add(file);
       dir = path.dirname(path.dirname(file));
       const member = readToolConfig(file);
-      for (const key of ['fmt', 'lint']) {
+      for (const key of TOOL_KEYS) {
         const field = member && lookupProperty(member.config, key);
         if (!field || field.unknown || field.property) {
           owners.set(key, displayRelative(file, rootDir));
         }
       }
+      if (owners.size === TOOL_KEYS.length) {
+        return owners;
+      }
     }
   }
   return owners;
+}
+
+function routeTreePaths(
+  rootDir: string,
+  dependencies: ReadonlyMap<string, ReadonlySet<string>>,
+): Array<string> {
+  const routes: Array<string> = [];
+  for (const [project, names] of dependencies) {
+    if (!usesTanStackRouter(names)) {
+      continue;
+    }
+    const route = displayRelative(path.join(project, TANSTACK_ROUTE_TREE), rootDir);
+    if (isRouteTreePath(route)) {
+      routes.push(route);
+    }
+  }
+  return routes;
 }
 
 /**
@@ -724,15 +739,7 @@ export function ignoreTanStackRouteTrees(
   silent = false,
   report?: MigrationReport,
 ): string | undefined {
-  const routes: Array<string> = [];
-  for (const [project, names] of dependencies) {
-    if (usesTanStackRouter(names)) {
-      const route = displayRelative(path.join(project, TANSTACK_ROUTE_TREE), rootDir);
-      if (isRouteTreePath(route)) {
-        routes.push(route);
-      }
-    }
-  }
+  const routes = routeTreePaths(rootDir, dependencies);
   if (!routes.length) {
     return undefined;
   }
@@ -742,18 +749,18 @@ export function ignoreTanStackRouteTrees(
   const root = viteConfigPath ? readToolConfig(viteConfigPath) : undefined;
   const canAdd = !root || acceptsToolBlocks(root.editor, root.config);
   const manual: Array<string> = [];
-  let memberConfigs: Map<string, string> | undefined;
+  let memberConfigs: Map<ToolKey, string> | undefined;
   let changed: string | undefined;
-  for (const key of ['fmt', 'lint'] as const) {
+  for (const key of TOOL_KEYS) {
     const field = root && lookupProperty(root.config, key);
-    if (viteConfigPath && (!field || field.unknown || (!field.property && !canAdd))) {
-      manual.push(`${key}.ignorePatterns`);
-      continue;
-    }
     if (viteConfigPath && field?.property) {
       if (appendRouteTreeIgnores(viteConfigPath, key, routes)) {
         changed = viteConfigPath;
       }
+      continue;
+    }
+    if (viteConfigPath && (!field || field.unknown || !canAdd)) {
+      manual.push(`${key}.ignorePatterns`);
       continue;
     }
     // Do not shadow a separate config or undo the lint defaults' baseUrl guard.
@@ -778,14 +785,8 @@ export function ignoreTanStackRouteTrees(
       ensureViteConfig(rootDir, configs, silent, report, hasDirectVitePlusInstallEntry(pkg));
     }
     changed =
-      injectConfigDefaults(
-        rootDir,
-        key,
-        `.vite-plus-${key}-${randomUUID()}.json`,
-        JSON.stringify({ ignorePatterns: routes }),
-        silent,
-        report,
-      ) ?? changed;
+      injectConfigDefaults(rootDir, key, { ignorePatterns: routes }, { configs, silent, report }) ??
+      changed;
   }
   if (manual.length) {
     const reason = canAdd
@@ -819,29 +820,33 @@ export function injectCreateDefaultTemplate(
   injectConfigDefaults(
     projectPath,
     'create',
-    '.vite-plus-create-init.json',
-    JSON.stringify({ defaultTemplate: scope }),
-    silent,
-    report,
+    { defaultTemplate: scope },
+    {
+      tempFileName: '.vite-plus-create-init.json',
+      silent,
+      report,
+    },
   );
 }
 
 function injectConfigDefaults(
   projectPath: string,
   configKey: string,
-  tempFileName: string,
-  tempFileContent: string,
-  silent: boolean,
-  report?: MigrationReport,
+  defaults: JsonObject | OxlintConfig,
+  {
+    configs = detectConfigs(projectPath),
+    tempFileName = `.vite-plus-${configKey}-${randomUUID()}.json`,
+    silent,
+    report,
+  }: { configs?: ConfigFiles; tempFileName?: string; silent: boolean; report?: MigrationReport },
 ): string | undefined {
-  const configs = detectConfigs(projectPath);
   if (configs.viteConfig && hasConfigKey(path.join(projectPath, configs.viteConfig), configKey)) {
     return undefined;
   }
 
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
   const tempConfigPath = path.join(projectPath, tempFileName);
-  fs.writeFileSync(tempConfigPath, tempFileContent);
+  fs.writeFileSync(tempConfigPath, JSON.stringify(defaults));
   const fullViteConfigPath = path.join(projectPath, viteConfig);
   let result;
   try {
@@ -882,47 +887,35 @@ function configImportOffset(filename: string, source: string): number {
   return offset;
 }
 
-// The native parser supplies AST nodes tagged with their ESTree type.
-function isAstObjectExpression(node: unknown): node is ObjectExpression {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    'type' in node &&
-    node.type === 'ObjectExpression' &&
-    'properties' in node &&
-    Array.isArray(node.properties)
-  );
+// The native writer identifies the exact property it would replace. A block
+// after a spread is a user override: moving it before the spread could hide it.
+function findInjectedBlock(
+  file: string,
+  source: string,
+  offset: number,
+): ObjectExpression | undefined {
+  const editor = new SourceEditor(file, source);
+  let block: ObjectExpression | undefined;
+  editor.visit({
+    ObjectExpression({ properties }) {
+      for (const property of properties) {
+        if (property.type === 'SpreadElement') {
+          break;
+        }
+        if (property.value.start === offset && property.value.type === 'ObjectExpression') {
+          block = property.value;
+          break;
+        }
+      }
+    },
+  });
+  return block;
 }
 
-function staticValue(source: string) {
-  const statement = parseSource('value.ts', `const value = ${source};`).program.body[0];
-  return statement?.type === 'VariableDeclaration' ? statement.declarations[0]?.init : undefined;
-}
-
-/**
- * Whether the property whose value starts at `offset` follows a spread in its
- * object. Returns `undefined` when no object literal holds such a property.
- */
-function followsSpread(node: unknown, offset: number): boolean | undefined {
-  if (typeof node !== 'object' || node === null) {
-    return undefined;
-  }
-  if (isAstObjectExpression(node)) {
-    const { properties } = node;
-    const index = properties.findIndex(
-      (property) => property.type === 'Property' && property.value.start === offset,
-    );
-    if (index !== -1) {
-      return properties.slice(0, index).some((property) => property.type === 'SpreadElement');
-    }
-  }
-  for (const child of Object.values(node)) {
-    const found = followsSpread(child, offset);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
+function parseConfigObject(source: string): ObjectExpression | undefined {
+  const statement = parseSource('config.ts', source).program.body[0];
+  const value = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  return value?.type === 'ObjectExpression' ? value : undefined;
 }
 
 /**
@@ -941,14 +934,8 @@ export function readInjectedDefaults(
     return undefined;
   }
   try {
-    // Vite+ prepends its blocks, so one that follows a spread was written by
-    // the user to override it. Replacing that block could move it before the
-    // spread, where the spread wins over the converted settings.
-    if (followsSpread(parseSource(viteConfigPath, value.source).program, value.start) !== false) {
-      return undefined;
-    }
-    const existing = staticValue(value.text);
-    if (existing?.type !== 'ObjectExpression') {
+    const existing = findInjectedBlock(viteConfigPath, value.source, value.start);
+    if (!existing) {
       return undefined;
     }
     const patterns = objectProperty(existing, 'ignorePatterns')?.value;
@@ -971,8 +958,8 @@ export function readInjectedDefaults(
       configKey === 'lint' && !onlyIgnores
         ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
         : {};
-    const expected = staticValue(
-      JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults),
+    const expected = parseConfigObject(
+      `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
     );
     return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
   } catch {
@@ -985,9 +972,7 @@ function existingConfigValue(
   viteConfigPath: string,
   configKey: string,
 ): { source: string; start: number; text: string } | undefined {
-  // shortcut: a placeholder upsert marks the range of the existing value, so
-  // this uses the same key lookup as the replacement. Add a binding that
-  // returns the value when another caller needs to read one.
+  // Use the native writer to locate exactly the value it would replace.
   const placeholder = `"${randomUUID()}"`;
   const placeholderPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.json`);
   fs.writeFileSync(placeholderPath, placeholder);
@@ -1018,80 +1003,90 @@ function existingConfigValue(
   };
 }
 
+// Both an exclusion and an explicit exception take precedence over our defaults.
+function matchesRouteTree(route: string, pattern: string): boolean {
+  return minimatch(route, pattern.replace(/^!?\/?/, ''), {
+    dot: true,
+    nonegate: true,
+    matchBase: !pattern.includes('/'),
+  });
+}
+
 function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): string | undefined {
-  const statement = parseSource('config.ts', `(${text}\n)`).program.body[0];
-  const config = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
-  if (config?.type !== 'ObjectExpression') {
+  const source = `(${text}\n)`;
+  const config = parseConfigObject(source);
+  if (!config) {
     return undefined;
   }
   const { property, unknown } = lookupProperty(config, 'ignorePatterns');
   if (unknown) {
     return undefined;
   }
+
   const patterns = property?.value;
-  // Respect existing exclusions and explicit negations, including the
-  // workspace-wide **/routeTree.gen.ts workaround.
   const existing = patterns?.type === 'ArrayExpression' ? patterns.elements.filter(isString) : [];
   const additions = routes.filter(
-    (route) =>
-      !existing.some(({ value }) =>
-        minimatch(route, value.replace(/^!?\/?/, ''), {
-          dot: true,
-          nonegate: true,
-          matchBase: !value.includes('/'),
-        }),
-      ),
+    (route) => !existing.some(({ value }) => matchesRouteTree(route, value)),
   );
   if (!additions.length) {
     return undefined;
   }
   const list = additions.map((route) => JSON.stringify(route)).join(', ');
-  if (!patterns) {
-    return `${text.slice(0, config.start)}"ignorePatterns": [${list}], ${text.slice(config.start)}`;
+
+  // AST offsets include the opening parenthesis used to parse the object.
+  function replace(start: number, end: number, replacement: string): string {
+    return text.slice(0, start - 1) + replacement + text.slice(end - 1);
   }
-  const before = text.slice(0, patterns.start - 1);
-  const after = text.slice(patterns.end - 1);
+
+  if (!patterns) {
+    const offset = config.start + 1;
+    return replace(offset, offset, `"ignorePatterns": [${list}], `);
+  }
   if (patterns.type === 'Literal' && patterns.value === null) {
-    return `${before}[${list}]${after}`;
+    return replace(patterns.start, patterns.end, `[${list}]`);
   }
   if (
     patterns.type === 'Identifier' ||
     patterns.type === 'MemberExpression' ||
     patterns.type === 'ChainExpression'
   ) {
-    // The monorepo template uses cloudflare.ignorePatterns. Other shared
-    // configs can omit the list or use an object shorthand.
-    const reference = text.slice(patterns.start - 1, patterns.end - 1);
-    const key = property?.shorthand ? 'ignorePatterns: ' : '';
-    return `${before}${key}[${list}, ...(${reference} ?? [])]${after}`;
+    // A shared list may be optional or use object shorthand.
+    const reference = source.slice(patterns.start, patterns.end);
+    const key = property.shorthand ? 'ignorePatterns: ' : '';
+    return replace(patterns.start, patterns.end, `${key}[${list}, ...(${reference} ?? [])]`);
   }
   if (patterns.type !== 'ArrayExpression') {
     return undefined;
   }
-  // Shared lists can contain negations. Put defaults before the first
-  // dynamic entry so those exceptions still win, even if added later.
+
+  // Insert before shared entries so their exceptions still win. An expression
+  // other than a spread can start inside parentheses, so prepend in that case.
   const dynamic = patterns.elements.find((entry) => entry && !isString(entry));
   if (dynamic) {
-    // A non-spread expression can start inside parentheses.
-    const offset = dynamic.type === 'SpreadElement' ? dynamic.start - 1 : patterns.start;
-    return `${text.slice(0, offset)}${list}, ${text.slice(offset)}`;
+    const offset = dynamic.type === 'SpreadElement' ? dynamic.start : patterns.start + 1;
+    return replace(offset, offset, `${list}, `);
   }
-  const end = patterns.end - 2;
-  const start = (patterns.elements.at(-1)?.end ?? end + 1) - 1;
-  const tail = text.slice(start, end);
+
+  // Keep trailing comments and avoid adding a second comma.
+  const end = patterns.end - 1;
+  const start = patterns.elements.at(-1)?.end ?? end;
+  const tail = source.slice(start, end);
   const tokens = stripComments(tail.replaceAll(/[\u2028\u2029]/g, '\n'));
   const comma = patterns.elements.length && !tokens.includes(',') ? ',' : '';
-  return `${text.slice(0, start)}${comma}${tail.trimEnd()}\n${list}${text.slice(end)}`;
+  return replace(start, end, `${comma}${tail.trimEnd()}\n${list}`);
 }
 
 export function appendRouteTreeIgnores(
   viteConfigPath: string,
-  configKey: 'fmt' | 'lint',
+  configKey: ToolKey,
   routes: ReadonlyArray<string>,
 ): boolean {
   const existing = existingConfigValue(viteConfigPath, configKey);
-  const updated = existing && withRouteTreeIgnores(existing.text, routes);
-  if (!existing || updated === undefined) {
+  if (!existing) {
+    return false;
+  }
+  const updated = withRouteTreeIgnores(existing.text, routes);
+  if (updated === undefined) {
     return false;
   }
   const { source, start, text } = existing;

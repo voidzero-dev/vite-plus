@@ -1473,35 +1473,32 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await installAndMigrate(workspaceInfo.rootDir);
     }
     updateCreateProgress('Integrating into monorepo');
+    const { rootDir, packageManagerVersion: resolvedVersion } = workspaceInfo;
     const skipStagedMigration = shouldSkipStagedMigrationForHooks(
       fullPath,
       shouldSetupHooks,
-      workspaceInfo.packageManager,
+      packageManager,
     );
-    const supportCatalog = workspaceSupportsCatalog(
-      workspaceInfo.rootDir,
-      workspaceInfo.packageManager,
-      workspaceInfo.packageManagerVersion,
-    );
+    const supportCatalog = workspaceSupportsCatalog(rootDir, packageManager, resolvedVersion);
     const workspacePatterns = [...workspaceInfo.workspacePatterns, projectDir];
-    rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
+    rewriteMonorepoProject(fullPath, packageManager, {
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
       silent: compactOutput,
       catalogDependencyResolver: createCatalogDependencyResolver(
-        workspaceInfo.rootDir,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
+        rootDir,
+        packageManager,
+        resolvedVersion,
       ),
       workspaceContext: {
-        rootDir: workspaceInfo.rootDir,
-        packages: discoverWorkspacePackages(workspacePatterns, workspaceInfo.rootDir),
+        rootDir,
+        packages: discoverWorkspacePackages(workspacePatterns, rootDir),
       },
       supportCatalog,
     });
     updatedRootConfig =
       ignoreTanStackRouteTrees(
-        { rootDir: workspaceInfo.rootDir, workspacePatterns },
+        { rootDir, workspacePatterns },
         collectProjectDependencyNames(fullPath),
         compactOutput,
       ) ?? updatedRootConfig;
@@ -1509,12 +1506,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       widenTsconfigInclude(fullPath);
     }
     if (supportCatalog) {
-      ensureCreateCatalogEntries(
-        workspaceInfo.rootDir,
-        fullPath,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
-      );
+      ensureCreateCatalogEntries(rootDir, fullPath, packageManager, resolvedVersion);
     }
     for (const framework of detectFramework(fullPath)) {
       if (!hasFrameworkShim(fullPath, framework)) {
@@ -1523,19 +1515,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     updateCreateProgress('Installing dependencies');
     installSummary = await runViteInstall(
-      workspaceInfo.rootDir,
+      rootDir,
       options.interactive,
       installArgs,
       installOptions,
     );
-    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary, templateBuildPolicy);
+    await handleIgnoredBuilds(fullPath, rootDir, installSummary, templateBuildPolicy);
     // Generator registration and route tree ignores can also change the root config.
     formatPaths = updatedRootConfig
-      ? [projectDir, path.relative(workspaceInfo.rootDir, updatedRootConfig)]
+      ? [projectDir, path.relative(rootDir, updatedRootConfig)]
       : [projectDir];
-    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, formatPaths);
+    fmtSummary = await formatProject(rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
-    installDir = displayRelative(workspaceInfo.rootDir, cwd);
+    installDir = displayRelative(rootDir, cwd);
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {

@@ -1427,7 +1427,10 @@ async function main() {
       didMigrate = true;
     }
 
-    function updateRouteTreeIgnores() {
+    function updateRouteTreeIgnores(): void {
+      if (!fullSetup || !workspaceInfoOptional.isMonorepo) {
+        return;
+      }
       const { rootDir, packages } = workspaceInfoOptional;
       const dependencies = collectProjectDependencyNames(rootDir, packages);
       if (ignoreTanStackRouteTrees(workspaceInfoOptional, dependencies, true, report)) {
@@ -1438,8 +1441,7 @@ async function main() {
     // Route trees can be the only pending change. A baseUrl repair already
     // prevents the early return and can create root or package lint settings.
     const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
-    const updateRouteTrees = fullSetup && workspaceInfoOptional.isMonorepo;
-    if (updateRouteTrees && !hasBaseUrl) {
+    if (!hasBaseUrl) {
       updateRouteTreeIgnores();
     }
 
@@ -1534,7 +1536,6 @@ async function main() {
       needsInstall = true;
     }
 
-    let fixBaseUrl = false;
     if (hasBaseUrl) {
       // Interactive only: stop the "Configuring package manager" spinner so it
       // does not animate beneath the confirm prompt; the next progress update
@@ -1542,24 +1543,20 @@ async function main() {
       if (options.interactive) {
         clearMigrationProgress();
       }
-      fixBaseUrl = await confirmBaseUrlFix(options.interactive);
-    }
-
-    // Check if tsconfig baseUrl migration is needed
-    const fixedBaseUrlProjectPaths = await fixBaseUrlForWorkspace(
-      workspaceInfoOptional,
-      fixBaseUrl,
-      updateMigrationProgress,
-      report,
-    );
-    if (fixedBaseUrlProjectPaths.length > 0) {
-      updateMigrationProgress('Updating lint defaults');
-      for (const projectPath of fixedBaseUrlProjectPaths) {
-        injectLintTypeCheckDefaults(projectPath, true, report);
+      const fixBaseUrl = await confirmBaseUrlFix(options.interactive);
+      const fixedProjects = await fixBaseUrlForWorkspace(
+        workspaceInfoOptional,
+        fixBaseUrl,
+        updateMigrationProgress,
+        report,
+      );
+      if (fixedProjects.length > 0) {
+        updateMigrationProgress('Updating lint defaults');
+        for (const projectPath of fixedProjects) {
+          injectLintTypeCheckDefaults(projectPath, true, report);
+        }
+        didMigrate = true;
       }
-      didMigrate = true;
-    }
-    if (updateRouteTrees && hasBaseUrl) {
       updateRouteTreeIgnores();
     }
     clearMigrationProgress();

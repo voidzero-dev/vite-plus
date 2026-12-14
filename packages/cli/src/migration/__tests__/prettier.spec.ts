@@ -292,18 +292,24 @@ export default defineConfig({
     },
   );
 
-  const standalone = ['src/routeTree.gen.ts'];
-  const monorepo = ['apps/web/src/routeTree.gen.ts', 'apps/admin/src/routeTree.gen.ts'];
+  const standaloneRoutes = ['src/routeTree.gen.ts'];
   it.each([
-    ['{ semi: false }', standalone, standalone],
-    ['{ semi: false }', monorepo, monorepo],
-    ['{ semi: false, ignorePatterns: ["目录/**"] }', standalone, ['目录/**', ...standalone]],
-    [
-      '{ semi: false, ignorePatterns: ["fixtures/**", "src/routeTree.gen.ts"] }',
-      standalone,
-      ['fixtures/**', ...standalone],
-    ],
-  ] as const)('merges Prettier output %s with %j', async (fmt, routes, expected) => {
+    { fmt: '{ semi: false }', routes: standaloneRoutes },
+    {
+      fmt: '{ semi: false }',
+      routes: ['apps/web/src/routeTree.gen.ts', 'apps/admin/src/routeTree.gen.ts'],
+    },
+    {
+      fmt: '{ semi: false, ignorePatterns: ["目录/**"] }',
+      routes: standaloneRoutes,
+      expected: ['目录/**', ...standaloneRoutes],
+    },
+    {
+      fmt: '{ semi: false, ignorePatterns: ["fixtures/**", "src/routeTree.gen.ts"] }',
+      routes: standaloneRoutes,
+      expected: ['fixtures/**', ...standaloneRoutes],
+    },
+  ])('merges Prettier output $fmt with $routes', async ({ fmt, routes, expected = routes }) => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     fs.writeFileSync(
@@ -314,7 +320,7 @@ export default defineConfig({
       const config = fs.readFileSync(viteConfigPath, 'utf8');
       fs.writeFileSync(
         viteConfigPath,
-        config.replace('export default {', 'export default { fmt: ' + fmt + ','),
+        config.replace('export default {', `export default { fmt: ${fmt},`),
       );
       return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     });
