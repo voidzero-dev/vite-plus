@@ -106,10 +106,12 @@ fn spec_alias_target(spec: &str) -> Option<String> {
 }
 
 /// `latest` follows the package the spec installs, so an explicit `name@6` drops the installed alias.
+/// The tag is explicit: a bare name would not deduplicate with `update_spec`, and
+/// `npm view` resolves both forms to the same `latest` dist-tag version.
 fn latest_query(name: &str, alias_target: Option<&str>) -> String {
     match alias_target {
         Some(target) => format!("{name}@npm:{target}"),
-        None => name.to_string(),
+        None => format!("{name}@latest"),
     }
 }
 
@@ -452,13 +454,13 @@ mod tests {
     #[test]
     fn wanted_and_latest_resolves_both_distinct_specs() {
         let specs = registry_specs(&installed(Some("^1.0.0")), LookupMode::WantedAndLatest);
-        assert_eq!(specs, ["some-pkg@^1.0.0", "some-pkg"]);
+        assert_eq!(specs, ["some-pkg@^1.0.0", "some-pkg@latest"]);
     }
 
     #[test]
-    fn wanted_and_latest_deduplicates_the_bare_spec() {
+    fn wanted_and_latest_deduplicates_the_qualified_latest_spec() {
         let specs = registry_specs(&installed(None), LookupMode::WantedAndLatest);
-        assert_eq!(specs, ["some-pkg"]);
+        assert_eq!(specs, ["some-pkg@latest"]);
     }
 
     #[test]
@@ -476,24 +478,26 @@ mod tests {
         let mut installed = installed(Some("npm:other"));
         installed[0].1 = "some-pkg@latest".into();
         let specs = registry_specs(&installed, LookupMode::WantedAndLatest);
-        assert_eq!(specs, ["some-pkg@latest", "some-pkg"]);
+        // The explicit spec drops the alias, and the `latest` dist-tag lookup
+        // deduplicates against the same qualified spec.
+        assert_eq!(specs, ["some-pkg@latest"]);
     }
 
     #[test]
     fn wanted_and_latest_reports_a_failed_latest_lookup() {
         let versions = HashMap::from([
             ("some-pkg@^1.0.0".into(), Ok("1.2.0".into())),
-            ("some-pkg".into(), Err("latest lookup failed\nnpm log path".into())),
+            ("some-pkg@latest".into(), Err("latest lookup failed\nnpm log path".into())),
         ]);
 
         let failure = resolve_package_versions(
             &versions,
-            "some-pkg",
+            "some-pkg@latest",
             "some-pkg@^1.0.0",
             LookupMode::WantedAndLatest,
         )
         .unwrap_err();
 
-        assert_eq!(failure, ("some-pkg".into(), "latest lookup failed".into()));
+        assert_eq!(failure, ("some-pkg@latest".into(), "latest lookup failed".into()));
     }
 }

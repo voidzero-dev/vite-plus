@@ -1,0 +1,13 @@
+[[case]]
+name = "command_update_global_latest_engines"
+vp = "global"
+comment = "`vp update -g --latest` must install the `latest` dist-tag release even when its `engines` exclude the active Node.js: a bare npm spec would let npm fall back to an older engine-compatible version and silently downgrade the installed package (issue #3876)."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install the pinned release even though its engines exclude this Node.js (npm engine-strict is off by default)", snapshot = false, continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should record 1.0.0", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-gate"], comment = "should update to the latest-tagged 2.0.0, not fall back to the engine-compatible 0.9.0", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not have downgraded the installed version", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
