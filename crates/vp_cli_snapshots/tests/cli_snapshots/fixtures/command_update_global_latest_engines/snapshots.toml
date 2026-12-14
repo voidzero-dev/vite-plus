@@ -1,6 +1,21 @@
-# Every release above 1.0.0 declares `engines.node: ">=99"`, so on any runner
-# npm's own resolution of a range or bare name falls back to 1.0.0 while the
-# registry lookup that decides the update reports a newer version.
+# Every release above 1.0.0 declares `engines.node: ">=99"` and, like Angular
+# CLI, exits with status 3 on an older Node.js. On any runner, npm's own
+# resolution of a range or bare name falls back to 1.0.0, while the registry
+# lookup that decides the update reports a newer version.
+
+[[case]]
+name = "command_update_global_keeps_supported_install"
+vp = "global"
+comment = "A plain `vp update -g` keeps a working installation when the newer release's `engines` exclude the active Node.js."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate"], comment = "should install 1.0.0, the newest release that supports this Node.js" },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should keep 1.0.0 and name the Node.js requirement of 2.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should still run", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
 
 [[case]]
 name = "command_update_global_latest_engines"

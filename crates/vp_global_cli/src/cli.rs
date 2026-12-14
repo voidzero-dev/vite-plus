@@ -818,6 +818,7 @@ async fn managed_install(
             concurrency: concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY),
             update: false,
             pinned_versions: None,
+            keep_unsupported: None,
         },
     )
     .await
@@ -878,6 +879,9 @@ async fn managed_update(
     // spec ties each rewrite to its lookup so failed resolutions never
     // persist a policy the update could not act on.
     let mut spec_rewrites: Vec<(String, Option<String>, String)> = Vec::new();
+    // Packages named with an explicit spec (`pkg@spec`). Like `--latest`,
+    // they request a release; other packages follow their recorded spec.
+    let mut explicit_requests: HashSet<String> = HashSet::new();
     let current_node_version;
 
     let packages = if packages.is_empty() {
@@ -922,6 +926,7 @@ async fn managed_update(
             let (package_name, version_spec) = global::parse_package_spec(package).unwrap();
             if let Some(metadata) = PackageMetadata::load(&package_name).await? {
                 if version_spec.is_some() {
+                    explicit_requests.insert(package_name.clone());
                     // An explicit spec replaces the recorded one even when
                     // the installed version already satisfies it.
                     let new_spec = global::update_version_spec(package);
@@ -987,6 +992,11 @@ async fn managed_update(
     // them, by package name. Installing the spec again would let npm resolve
     // it a second time and pick another version (issue #3876).
     let mut pinned_versions = HashMap::new();
+    // A routine update keeps a package's installation when the new version
+    // does not support the Node.js it would run with. npm prefers such
+    // versions on its own, so an update must not replace a working install
+    // with one that refuses to start.
+    let mut keep_unsupported = HashSet::new();
     to_update.extend(
         report
             .outdated
@@ -995,6 +1005,9 @@ async fn managed_update(
             // updatable; only a newer wanted version is.
             .filter(|package| package.wanted != package.current)
             .map(|package| {
+                if !latest && !explicit_requests.contains(&package.name) {
+                    keep_unsupported.insert(package.name.clone());
+                }
                 pinned_versions.insert(package.name, package.wanted_version);
                 package.spec
             }),
@@ -1053,6 +1066,7 @@ async fn managed_update(
             concurrency,
             update: true,
             pinned_versions: Some(&pinned_versions),
+            keep_unsupported: Some(&keep_unsupported),
         },
     )
     .await
