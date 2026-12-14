@@ -501,12 +501,18 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
         prefixes.some((prefix) => key.startsWith(prefix)),
       );
       const sensitive = candidates.filter((key) => items[key]?.isSensitive);
-      // Vite reads `.env.[mode]` itself, also when varlock does not load it.
-      // A key that only such a file sets is not in the graph, where varlock
-      // puts every key of the files it loads, and not in `process.env`, where
-      // varlock and the shell put their values.
+      // Vite reads `.env.[mode]` itself, also when varlock does not load it,
+      // for example with `APP_ENV=staging` in a production build. varlock and
+      // the shell put their values into `process.env`, which Vite prefers to
+      // its files, so a key that is not there has its value from such a file
+      // only, also when the schema declares it. With
+      // `@disableProcessEnvInjection`, the value stays when varlock resolved
+      // the same one.
       const unloaded = candidates.filter(
-        (key) => items[key] === undefined && !Object.hasOwn(process.env, key),
+        (key) =>
+          !sensitive.includes(key) &&
+          !Object.hasOwn(process.env, key) &&
+          loadedValue(state, key) !== config.env[key],
       );
       removed = [...sensitive, ...unloaded];
       for (const key of removed) {
@@ -521,7 +527,7 @@ export function clientEnvFilterPlugin(state: VarlockLoadState): Plugin {
       }
       if (unloaded.length > 0) {
         config.logger.warn(
-          `Removed values from import.meta.env that come from an env file that varlock does not load, such as .env.${config.mode} without @currentEnv: ${unloaded.join(', ')}. varlock does not validate them. Load the file through @currentEnv, or set the values in a file that varlock loads.`,
+          `Removed values from import.meta.env that come from an env file that varlock does not load, such as .env.${config.mode}: ${unloaded.join(', ')}. varlock does not validate them, and ENV does not have them. Set the values in a file that varlock loads, or select the environment of the file through @currentEnv.`,
           { timestamp },
         );
       }
