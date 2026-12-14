@@ -27,9 +27,9 @@ STRIPE_SECRET_KEY=
 
 `@defaultSensitive=inferFromPrefix('VITE_')` follows the rule of Vite: `VITE_*` variables are public, and all other variables are sensitive. Mark a public variable without the prefix with `@public`, as `API_PORT` shows.
 
-`.env.schema` is committed to git. Your real values stay in `.env.local`, which is git-ignored. When the project root has a `.env.schema` file, `vp dev`, `vp build`, `vp preview`, and `vp test` load the schema, layer your local values on top, and validate the result before any code runs.
+`.env.schema` is committed to git. Your real values stay in `.env.local`, which is git-ignored. When the project root has a `.env.schema` file and `vite.config.ts` exports `defineConfig(...)` from `vite-plus`, `vp dev`, `vp build`, `vp preview`, and `vp test` load the schema, layer your local values on top, and validate the result before any code runs.
 
-The schema format is [@env-spec](https://varlock.dev/env-spec/), and `vp dotenv` is powered by [varlock](https://varlock.dev). `varlock` is a dependency of your project, which `vp dotenv init` adds. Vite+ includes varlock's Vite integration and registers it for you, so `vite.config.ts` needs no plugin.
+The schema format is [@env-spec](https://varlock.dev/env-spec/), and `vp dotenv` is powered by [varlock](https://varlock.dev). `varlock` is a dependency of your project, which `vp dotenv init` adds. Vite+ includes varlock's Vite integration, and `defineConfig` from `vite-plus` registers it for you, so `vite.config.ts` needs no plugin.
 
 ::: tip `vp env` vs `vp dotenv`
 [`vp env`](/guide/env) manages Node.js and package-manager versions. `vp dotenv` manages `.env` files. They are unrelated.
@@ -44,6 +44,16 @@ vp dotenv init
 ```
 
 `init` scans your `.env` files and your code, writes `.env.schema` with decorators inferred for each variable, and adds `!.env.schema` to `.gitignore` when the file would otherwise be ignored. Review the schema. Make sure that each secret is sensitive, and that each variable for client code is public.
+
+`vp dev`, `vp build`, `vp preview`, and `vp test` load the schema through `defineConfig` from `vite-plus`, so the config of the project must export it:
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({});
+```
+
+A schema alone does not make these commands validate. They do not load it in three cases: the config uses `defineConfig` from `vite`, the config exports a plain object, or the project has no config file. In a project that serves or builds a client app, `vp dotenv init` prints a warning for each case. To fix the first, import `defineConfig` from `vite-plus`, which [`vp migrate`](/guide/migrate) does for you. For the other two, export `defineConfig(...)` from `vite-plus` with your config as its argument. [`vp dotenv check`](#vp-dotenv-check) validates the values in all three cases, because it reads the schema without the Vite config.
 
 When `package.json` does not list `varlock` in `dependencies`, `vp dotenv init` first adds it there with `vp add varlock@^1.25.0`, the range that this version of Vite+ supports. At the root of a pnpm or Yarn 1 workspace, the command gets `-w`, because these package managers refuse a root dependency without it. A `varlock` in `devDependencies` moves to `dependencies` with its range, because built server code can import it at run time. `varlock init` then finds it and does not install it again. A project that uses varlock only through the CLI, such as `vp dotenv exec` in development scripts, can move it back to `devDependencies` after `init`, so that production installs leave it out. A later `vp dotenv init` moves it to `dependencies` again. `vp dev`, `vp build`, and the other `vp dotenv` commands use the `varlock` of your project, and print a warning when its version is outside that range.
 
