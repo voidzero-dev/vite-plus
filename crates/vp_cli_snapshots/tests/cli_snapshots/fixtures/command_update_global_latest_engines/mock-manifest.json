@@ -18,6 +18,19 @@
           "integrity": "sha512-Gqep2gOeTHbGjcHtdWpIRA1FE1PwlZVkW/aViGwUHnq7CzLr2ClWZMiv4c4BnsxDpIZkBB0aH5ebx2gmUmvnDg=="
         }
       },
+      "1.0.1": {
+        "name": "vp-test-engine-gate",
+        "version": "1.0.1",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-engine-gate": "cli.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-engine-gate/-/vp-test-engine-gate-1.0.1.tgz",
+          "integrity": "sha512-lh3OsbtjX820izgMXcGlkxad0Bf23ouj96UZ4gYtncRbeigCnmLAHx9u0IiNiSf2j/0wtP+YNB3c+TT30ULXvA=="
+        }
+      },
       "1.1.0": {
         "name": "vp-test-engine-gate",
         "version": "1.1.0",

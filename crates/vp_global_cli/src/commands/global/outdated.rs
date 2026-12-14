@@ -21,6 +21,8 @@ pub struct OutdatedPackage {
     pub name: String,
     /// Versions of npm aliases carry the aliased package name (`other@1.0.0`).
     pub current: String,
+    /// Installed registry version, without the alias label.
+    pub current_version: String,
     /// Newest version within the version spec recorded at install time (or
     /// given on the command line); what an update would install.
     pub wanted: String,
@@ -212,7 +214,8 @@ pub async fn get_outdated_packages(
             }
         };
         // Label alias versions like `npm outdated`, so switching the aliased package is a change too.
-        let current = aliased_version(package.alias_target().as_deref(), package.version.trim());
+        let current_version = package.version.trim().to_string();
+        let current = aliased_version(package.alias_target().as_deref(), &current_version);
         let wanted_version = wanted;
         let wanted = aliased_version(target_alias.as_deref(), &wanted_version);
         let latest = aliased_version(target_alias.as_deref(), &latest);
@@ -223,6 +226,7 @@ pub async fn get_outdated_packages(
         outdated.push(OutdatedPackage {
             name: package.name,
             current,
+            current_version,
             wanted,
             wanted_version,
             latest,

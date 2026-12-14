@@ -818,7 +818,6 @@ async fn managed_install(
             concurrency: concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY),
             update: false,
             pinned_versions: None,
-            keep_unsupported: None,
         },
     )
     .await
@@ -987,31 +986,85 @@ async fn managed_update(
     }
     // Skipped lookups make the update incomplete; keep going but exit
     // nonzero so scripts can tell.
-    let incomplete = !report.failures.is_empty();
+    let mut incomplete = !report.failures.is_empty();
     // Registry packages install the exact version this update resolved for
     // them, by package name. Installing the spec again would let npm resolve
     // it a second time and pick another version (issue #3876).
     let mut pinned_versions = HashMap::new();
-    // A routine update keeps a package's installation when the new version
-    // does not support the Node.js it would run with. npm prefers such
-    // versions on its own, so an update must not replace a working install
-    // with one that refuses to start.
-    let mut keep_unsupported = HashSet::new();
-    to_update.extend(
-        report
-            .outdated
-            .into_iter()
-            // A newer `latest` alone (e.g. a version-pinned package) is not
-            // updatable; only a newer wanted version is.
-            .filter(|package| package.wanted != package.current)
-            .map(|package| {
-                if !latest && !explicit_requests.contains(&package.name) {
-                    keep_unsupported.insert(package.name.clone());
+    let mut routine_updates = Vec::new();
+    for package in report.outdated {
+        // A newer `latest` alone (e.g. a version-pinned package) is not
+        // updatable; only a newer wanted version is.
+        if package.wanted == package.current {
+            continue;
+        }
+        if latest || explicit_requests.contains(&package.name) {
+            pinned_versions.insert(package.name, package.wanted_version);
+            to_update.push(package.spec);
+        } else {
+            routine_updates.push(package);
+        }
+    }
+
+    // A routine update installs the newest release that supports the Node.js
+    // version it runs with, as npm does for a bare name or a range. Without
+    // such a release, the working installation stays.
+    let queries = routine_updates
+        .iter()
+        .map(|package| global::UpdateQuery {
+            spec: &package.spec,
+            current: &package.current_version,
+            wanted: &package.wanted_version,
+        })
+        .collect::<Vec<_>>();
+    let releases = global::update_releases(&queries, concurrency * 3).await?;
+    let mut kept_any = false;
+    for (package, releases) in routine_updates.iter().zip(releases) {
+        let releases = match releases {
+            Ok(releases) => releases,
+            Err(error) => {
+                output::warn(&format!("{error}; skipping"));
+                incomplete = true;
+                continue;
+            }
+        };
+        let unsupported_constraint = releases
+            .iter()
+            .find(|release| release.version == package.wanted_version)
+            .and_then(|release| release.node_engine.as_deref())
+            .filter(|constraint| {
+                !global::node_version_satisfies(&current_node_version, constraint)
+            });
+        let version = match unsupported_constraint {
+            None => package.wanted_version.clone(),
+            Some(constraint) => {
+                let reason = format!(
+                    "Node.js {current_node_version} does not satisfy the engines.node \
+                     constraint '{constraint}' of {}@{}",
+                    package.name, package.wanted_version
+                );
+                match global::newest_supported_release(&releases, &current_node_version) {
+                    Some(release) => {
+                        output::info(&format!(
+                            "Selected {} {}: {reason}",
+                            package.name, release.version
+                        ));
+                        release.version.clone()
+                    }
+                    None => {
+                        output::warn(&format!(
+                            "Kept {} {}: {reason}",
+                            package.name, package.current_version
+                        ));
+                        kept_any = true;
+                        continue;
+                    }
                 }
-                pinned_versions.insert(package.name, package.wanted_version);
-                package.spec
-            }),
-    );
+            }
+        };
+        pinned_versions.insert(package.name.clone(), version);
+        to_update.push(package.spec.clone());
+    }
 
     let outdated_specs = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
     node_mismatches.retain(|package| !outdated_specs.contains(package.spec.as_str()));
@@ -1052,7 +1105,9 @@ async fn managed_update(
     }
 
     if to_update.is_empty() {
-        vp_shared::output::raw("All global packages are up to date.");
+        if !kept_any {
+            vp_shared::output::raw("All global packages are up to date.");
+        }
         return Ok(if incomplete { exit_status(1) } else { ExitStatus::default() });
     }
 
@@ -1066,7 +1121,6 @@ async fn managed_update(
             concurrency,
             update: true,
             pinned_versions: Some(&pinned_versions),
-            keep_unsupported: Some(&keep_unsupported),
         },
     )
     .await

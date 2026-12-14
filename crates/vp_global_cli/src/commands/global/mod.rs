@@ -16,6 +16,21 @@ pub mod install;
 pub mod outdated;
 pub mod packages;
 
+/// A registry release and the Node.js versions its `engines` field accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Release {
+    pub version: String,
+    pub node_engine: Option<String>,
+}
+
+/// An update from the installed version of the package `spec` installs to
+/// the version the spec resolves to.
+pub(crate) struct UpdateQuery<'a> {
+    pub spec: &'a str,
+    pub current: &'a str,
+    pub wanted: &'a str,
+}
+
 /// Legacy managed globals superseded by the default package-manager shims.
 pub(crate) const LEGACY_PACKAGE_MANAGER_PACKAGES: &[&str] = &["yarn", "pnpm", "bun", "corepack"];
 
@@ -52,11 +67,36 @@ impl NpmRegistry {
             &self.npm_path,
             &self.node_bin_dir,
             &registry_query_spec(package_spec),
-            "version",
+            &["version"],
         )
         .await?;
 
         parse_npm_view_version(&output)
+    }
+
+    async fn update_releases(&self, update: &UpdateQuery<'_>) -> Result<Vec<Release>, Error> {
+        let query_spec = registry_query_spec(update.spec);
+        let (registry_name, version_spec) = parse_package_spec(&query_spec)?;
+        // `name` keeps one object per release: npm collapses the output to
+        // bare versions when the first release has no `engines`.
+        let output = npm_view(
+            &self.npm_path,
+            &self.node_bin_dir,
+            &format!("{registry_name}@>{} <={}", update.current, update.wanted),
+            &["name", "version", "engines"],
+        )
+        .await?;
+        let mut releases = parse_npm_view_releases(&output)?;
+        // Keep the releases of a range spec; a dist-tag spec has no range.
+        if let Some(range) =
+            version_spec.as_deref().and_then(|spec| js_semver::Range::parse(spec).ok())
+        {
+            releases.retain(|release| {
+                js_semver::Version::parse(&release.version)
+                    .is_ok_and(|version| range.satisfies(&version))
+            });
+        }
+        Ok(releases)
     }
 }
 
@@ -64,12 +104,14 @@ async fn npm_view(
     npm_path: &AbsolutePathBuf,
     node_bin_dir: &AbsolutePathBuf,
     package_spec: &str,
-    field: &str,
+    fields: &[&str],
 ) -> Result<Vec<u8>, Error> {
     let mut env = ToolPathEnv::from_env();
     env.prepend(node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
     let output = Command::new(npm_path.as_path())
-        .args(["view", "-g", package_spec, field, "--json"])
+        .args(["view", "-g", package_spec])
+        .args(fields)
+        .arg("--json")
         .envs(env.into_envs())
         // The spinner's raw stdin would be restored by Node when npm exits.
         .stdin(Stdio::null())
@@ -84,6 +126,68 @@ async fn npm_view(
     }
 
     Ok(output.stdout)
+}
+
+/// Registry releases each update can choose from: above the installed
+/// version, up to the wanted one. Results keep the order of `updates`.
+pub(crate) async fn update_releases(
+    updates: &[UpdateQuery<'_>],
+    concurrency: usize,
+) -> Result<Vec<Result<Vec<Release>, Error>>, Error> {
+    if updates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let registry = NpmRegistry::resolve().await?;
+    let progress = Progress::counter("Checking Node.js support", updates.len() as u64);
+    let releases = futures::stream::iter(updates)
+        .map(|update| {
+            let (registry, progress) = (&registry, &progress);
+            async move {
+                let releases = registry.update_releases(update).await;
+                if let Some(progress) = progress {
+                    progress.bar().inc(1);
+                }
+                releases
+            }
+        })
+        .buffered(concurrency.max(1))
+        .collect()
+        .await;
+    drop(progress);
+
+    Ok(releases)
+}
+
+/// The newest release whose `engines.node` accepts `node_version`.
+pub(crate) fn newest_supported_release<'a>(
+    releases: &'a [Release],
+    node_version: &str,
+) -> Option<&'a Release> {
+    releases
+        .iter()
+        .filter(|release| {
+            release
+                .node_engine
+                .as_deref()
+                .is_none_or(|constraint| node_version_satisfies(node_version, constraint))
+        })
+        .filter_map(|release| {
+            js_semver::Version::parse(&release.version).ok().map(|version| (version, release))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, release)| release)
+}
+
+/// Whether `node_version` satisfies an `engines.node` constraint. An
+/// unparsable constraint counts as satisfied.
+pub(crate) fn node_version_satisfies(node_version: &str, constraint: &str) -> bool {
+    let (Ok(version), Ok(range)) =
+        (js_semver::Version::parse(node_version), js_semver::Range::parse(constraint))
+    else {
+        return true;
+    };
+    range.satisfies(&version)
 }
 
 pub(crate) async fn latest_package_versions(
@@ -345,9 +449,70 @@ fn parse_npm_view_version(stdout: &[u8]) -> Result<String, Error> {
     }
 }
 
+/// `npm view <range> name version engines --json` prints one object for a
+/// single release and an array for several.
+fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
+    let value = serde_json::from_slice::<serde_json::Value>(stdout)
+        .map_err(|error| Error::Other(format!("Invalid npm view output: {error}").into()))?;
+    let entries = match value {
+        serde_json::Value::Array(entries) => entries,
+        entry => vec![entry],
+    };
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            Some(Release {
+                version: entry["version"].as_str()?.to_string(),
+                node_engine: entry["engines"]["node"].as_str().map(ToString::to_string),
+            })
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_npm_view_releases() {
+        let releases = parse_npm_view_releases(
+            br#"[{"name":"pkg","version":"1.0.1"},{"name":"pkg","version":"2.0.0","engines":{"node":">=99"}},{"name":"pkg","version":"2.1.0","engines":["node >=0.4"]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            releases,
+            [
+                Release { version: "1.0.1".to_string(), node_engine: None },
+                Release { version: "2.0.0".to_string(), node_engine: Some(">=99".to_string()) },
+                Release { version: "2.1.0".to_string(), node_engine: None },
+            ]
+        );
+
+        let release = parse_npm_view_releases(br#"{"name":"pkg","version":"1.0.1"}"#).unwrap();
+        assert_eq!(release, [Release { version: "1.0.1".to_string(), node_engine: None }]);
+    }
+
+    #[test]
+    fn newest_supported_release_skips_unsupported_releases() {
+        let release = |version: &str, node_engine: Option<&str>| Release {
+            version: version.to_string(),
+            node_engine: node_engine.map(ToString::to_string),
+        };
+        let releases = [
+            release("1.2.0", Some(">=20")),
+            release("1.10.0", Some("^22.22.3 || >=24.15.0")),
+            release("1.3.0", None),
+            release("2.0.0", Some(">=99")),
+        ];
+
+        let newest = |node_version| {
+            newest_supported_release(&releases, node_version).map(|release| &release.version[..])
+        };
+        assert_eq!(newest("22.19.0"), Some("1.3.0"));
+        assert_eq!(newest("24.15.0"), Some("1.10.0"));
+        assert_eq!(newest("99.0.0"), Some("2.0.0"));
+        assert_eq!(newest_supported_release(&releases[3..], "22.19.0"), None);
+    }
 
     #[test]
     fn parses_json_string_version() {

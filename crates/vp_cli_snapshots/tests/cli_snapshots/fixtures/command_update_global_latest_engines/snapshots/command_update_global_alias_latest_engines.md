@@ -9,7 +9,7 @@ should install the pinned alias
 
 ## `vp update -g --latest engine-gate-alias`
 
-should update to 2.0.0, not fall back to the engine-compatible 1.0.0
+should update to 2.0.0, not fall back to the engine-compatible 1.0.1
 
 ```
 info: Updating 1 global package with Node.js <version>

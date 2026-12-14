@@ -25,7 +25,7 @@ use crate::{
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, exact_version_spec, is_local_package_spec,
-            parse_package_spec, update_version_spec,
+            node_version_satisfies, parse_package_spec, update_version_spec,
         },
     },
     error::Error,
@@ -135,11 +135,6 @@ pub struct InstallOptions<'a> {
     /// fit the current Node.js, so it can install an older version. The
     /// package still records its spec for later updates.
     pub pinned_versions: Option<&'a HashMap<String, String>>,
-    /// Package names whose installed version stays active when the new
-    /// version's `engines.node` excludes the Node.js version: routine updates
-    /// keep a working installation instead of replacing it with one that may
-    /// refuse to start.
-    pub keep_unsupported: Option<&'a HashSet<String>>,
 }
 
 /// Install global packages in parallel.
@@ -154,7 +149,6 @@ pub async fn install(
         concurrency,
         update,
         pinned_versions,
-        keep_unsupported,
     } = options;
     if package_specs.is_empty() {
         return Ok(());
@@ -333,22 +327,6 @@ pub async fn install(
                 continue;
             }
         };
-
-        // A routine update keeps the installed version when the new one does not support Node.js.
-        if let Some(previous) = previous_metadata.as_ref()
-            && keep_unsupported.is_some_and(|names| names.contains(&package_name))
-            && let Some(constraint) = node_engine.as_deref()
-            && !node_version_satisfies(&node_version, constraint)
-        {
-            let _ = cleanup_failed_install(&install_dir).await;
-            output::warn(&format!(
-                "Kept {package_name} {}: Node.js {node_version} does not satisfy the \
-                 engines.node constraint '{constraint}' of {package_name}@{}",
-                previous.version,
-                installed_version.as_deref().unwrap_or("unknown")
-            ));
-            continue;
-        }
 
         // Drop bin names the package must not own before conflict detection,
         // shim creation, BinConfig ownership, and metadata recording.
@@ -691,17 +669,6 @@ async fn install_one(
 
 fn new_install_id() -> String {
     Uuid::new_v4().to_string()
-}
-
-/// Whether `node_version` satisfies an `engines.node` constraint. An
-/// unparsable constraint gets no warning.
-fn node_version_satisfies(node_version: &str, constraint: &str) -> bool {
-    let (Ok(version), Ok(range)) =
-        (js_semver::Version::parse(node_version), js_semver::Range::parse(constraint))
-    else {
-        return true;
-    };
-    range.satisfies(&version)
 }
 
 async fn restore_package_metadata(package_name: &str, previous_metadata: Option<&PackageMetadata>) {
@@ -1550,7 +1517,6 @@ touch "$npm_config_prefix/prepared"
                 concurrency: 5,
                 update: false,
                 pinned_versions: None,
-                keep_unsupported: None,
             };
             let mut installs = Box::pin(async {
                 tokio::join!(install(&specs, options()), install(&specs, options()))
@@ -1624,7 +1590,6 @@ printf '#!/bin/sh\n' > "$package/cli"
                     concurrency: 1,
                     update: false,
                     pinned_versions: None,
-                    keep_unsupported: None,
                 };
 
                 install(&["pkg-a".to_string()], options(false)).await.unwrap();
