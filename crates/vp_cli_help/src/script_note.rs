@@ -6,10 +6,8 @@
 //! uses points at `vpr`.
 
 use console::style;
-use vp_shared::{env_vars, output};
+use vp_shared::output;
 use vt_path::AbsolutePath;
-
-const NPM_LIFECYCLE_EVENT_ENV_NAME: &str = "npm_lifecycle_event";
 
 /// Point a built-in command at `vpr <command>` when a script of that name
 /// exists.
@@ -35,9 +33,7 @@ pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
 /// Read the nearest package, where `vp run` would look for a task. A command
 /// spawned by a script or task is already on that path and needs no note.
 pub fn package_for_note(cwd: &AbsolutePath) -> Option<(&AbsolutePath, serde_json::Value)> {
-    if std::env::var_os(env_vars::VP_RUN).is_some()
-        || std::env::var_os(NPM_LIFECYCLE_EVENT_ENV_NAME).is_some_and(|event| !event.is_empty())
-    {
+    if vp_shared::is_running_script() {
         return None;
     }
     let package = vt_workspace::find_package_root(cwd).ok()?;

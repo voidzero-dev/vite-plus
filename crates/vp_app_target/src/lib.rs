@@ -287,11 +287,13 @@ pub fn resolve_app_target(command: &str, cwd: &AbsolutePath) -> Result<AppTarget
 
     let graph = vt_workspace::load_package_graph(&workspace_root)?;
     let mut root_row = None;
+    let mut root_dev_script = None;
     let mut rows: Vec<PackageRow> = graph
         .node_weights()
         .filter_map(|info| {
             let absolute = info.absolute_path.to_absolute_path_buf();
             if info.path.as_str().is_empty() {
+                root_dev_script = info.package_json.scripts.get("dev");
                 root_row = Some(PackageRow {
                     name: info.package_json.name.clone(),
                     path: vt_str::Str::from("."),
@@ -355,6 +357,13 @@ pub fn resolve_app_target(command: &str, cwd: &AbsolutePath) -> Result<AppTarget
     output::raw_stderr("");
     let example = &rows[0].path;
     output::raw_stderr(&format!("  Pass a directory:  vp -C {example} {command}"));
+    // No package was selected, so the dev launcher won't print a script note.
+    if command == "dev"
+        && root_dev_script.is_some_and(|script| !matches!(script.trim(), "" | "vp dev"))
+        && !vp_shared::is_running_script()
+    {
+        output::raw_stderr("  Or run the root dev script:  vpr dev");
+    }
     output::raw_stderr(&format!("  Or run every package's {command} script:  vp run -r {command}"));
     Ok(AppTarget::Exit(1))
 }

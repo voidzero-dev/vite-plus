@@ -1,5 +1,14 @@
 use std::process::ExitStatus;
 
+use crate::env_vars;
+
+/// Vite Task sets `VP_RUN` and npm-compatible runners set `npm_lifecycle_event`.
+#[must_use]
+pub fn is_running_script() -> bool {
+    std::env::var_os(env_vars::VP_RUN).is_some()
+        || std::env::var_os("npm_lifecycle_event").is_some_and(|event| !event.is_empty())
+}
+
 /// Convert a process status to the shell-compatible exit code used by CLI callers.
 #[expect(clippy::disallowed_methods, reason = "sole sanctioned `ExitStatus::code` caller")]
 pub fn exit_code_from_status(status: ExitStatus) -> i32 {
