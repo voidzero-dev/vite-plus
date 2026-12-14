@@ -18,7 +18,12 @@ import {
 } from '@voidzero-dev/vite-plus-prompts';
 
 import { addConfigProperty, parseConfig, propertyValues, walk } from '../../dotenv/config-edit.ts';
-import { supportedVarlockRange, varlockRangeWarning } from '../../dotenv/varlock.ts';
+import type { AddWorkspace } from '../../dotenv/varlock.ts';
+import {
+  addVarlockArgs,
+  supportedVarlockRange,
+  varlockRangeWarning,
+} from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
@@ -688,11 +693,14 @@ function addVarlockDependency(packageJsonPath: string): boolean {
  *   integration.
  *
  * `.env.schema` stays unchanged, so the project loads the same values.
+ * `workspace` gives the package manager, for the `vp add` command that a
+ * warning names.
  */
 export function migrateVarlockToVitePlus(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  workspace?: AddWorkspace,
 ) {
   let changed = false;
   let dependencyChanged = false;
@@ -758,7 +766,11 @@ export function migrateVarlockToVitePlus(
     const rangeWarning =
       range === undefined
         ? undefined
-        : varlockRangeWarning(range, displayRelative(packageJsonPath));
+        : varlockRangeWarning(
+            range,
+            displayRelative(packageJsonPath),
+            `vp ${addVarlockArgs(dir, workspace).join(' ')}`,
+          );
     if (rangeWarning !== undefined) {
       addMigrationWarning(report, rangeWarning);
     }

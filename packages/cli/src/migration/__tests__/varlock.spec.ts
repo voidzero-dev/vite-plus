@@ -404,6 +404,27 @@ describe('migrateVarlockToVitePlus', () => {
     ]);
   });
 
+  it('names the add command for the root of a pnpm workspace', () => {
+    packageJson({ dependencies: { varlock: '^1.10.0' }, devDependencies: { vite: '^7.0.0' } });
+    write('apps/web/package.json', '{ "name": "web", "dependencies": { "varlock": "^1.10.0" } }\n');
+    write('apps/web/vite.config.ts', VITE_CONFIG);
+    write('apps/web/.env.schema', 'APP_ENV=development\n');
+    const report = createMigrationReport();
+
+    migrateVarlockToVitePlus(dir, [{ name: 'web', path: 'apps/web' }], report, {
+      rootDir: dir,
+      workspacePatterns: ['apps/*'],
+      packageManager: 'pnpm',
+      packageManagerVersion: '10.34.10',
+    });
+
+    const supported = supportedVarlockRange();
+    expect(report.warnings).toEqual([
+      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add -w varlock@${supported}\`.`,
+      `varlock ^1.10.0 in apps/web/package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add varlock@${supported}\`.`,
+    ]);
+  });
+
   it('adds varlock when the project had it only through the integration', () => {
     packageJson({ dependencies: { react: '^19.0.0' } });
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isRangeSubset, normalizeRange, satisfies } from 'verkit';
 
 import type { DotenvArgs } from '../../binding/index.js';
+import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-value.ts';
 import { pkgRoot } from '../utils/path.ts';
@@ -411,9 +412,68 @@ export function supportedVarlockRange(): string {
   return typeof range === 'string' ? range : '*';
 }
 
-/** The command that adds varlock to a project, for messages. */
-export function addVarlockCommand(): string {
-  return `vp add varlock@${supportedVarlockRange()}`;
+/** The parts of a workspace that decide how `vp add` runs in one of its directories. */
+export type AddWorkspace = Pick<
+  WorkspaceInfoOptional,
+  'rootDir' | 'workspacePatterns' | 'packageManager' | 'packageManagerVersion'
+>;
+
+/** The nearest directory with a `package.json`, from `dir` up, or `dir`. */
+function packageDirectory(dir: string): string {
+  let current = path.resolve(dir);
+  while (!fs.existsSync(path.join(current, 'package.json'))) {
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return path.resolve(dir);
+    }
+    current = parent;
+  }
+  return current;
+}
+
+function realPath(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+/**
+ * The arguments of the `vp` command that adds varlock to the package of
+ * `projectDir`, at the range that this vite-plus supports.
+ *
+ * At the root of a workspace with packages, pnpm and Yarn 1 refuse to add a
+ * dependency without `-w`. npm, bun, and Yarn 2 or later need no flag there,
+ * and Yarn 2 or later reject it. pnpm fails with `-w` outside a workspace,
+ * and a `pnpm-workspace.yaml` that only has settings lists no packages.
+ */
+export function addVarlockArgs(projectDir: string, workspace?: AddWorkspace): Array<string> {
+  const dependency = `varlock@${supportedVarlockRange()}`;
+  const refusesRoot =
+    workspace?.packageManager === 'pnpm' ||
+    (workspace?.packageManager === 'yarn' && workspace.packageManagerVersion.startsWith('1.'));
+  const atWorkspaceRoot =
+    workspace !== undefined &&
+    workspace.workspacePatterns.length > 0 &&
+    realPath(packageDirectory(projectDir)) === realPath(workspace.rootDir);
+  return refusesRoot && atWorkspaceRoot ? ['add', '-w', dependency] : ['add', dependency];
+}
+
+/**
+ * The command that adds varlock to the package of `projectDir`, for messages.
+ * The workspace code loads only here, when a message needs the command: this
+ * module is part of every Vite config load.
+ */
+export async function addVarlockCommand(projectDir: string): Promise<string> {
+  let workspace: AddWorkspace | undefined;
+  try {
+    const { detectWorkspace } = await import('../utils/workspace.ts');
+    workspace = await detectWorkspace(projectDir);
+  } catch {
+    // Without the workspace, the command has no flag.
+  }
+  return `vp ${addVarlockArgs(projectDir, workspace).join(' ')}`;
 }
 
 const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
@@ -466,18 +526,20 @@ export function moveVarlockToDependencies(packageJson: JsonObject, from: Install
 }
 
 /** The error for a project with a schema and no varlock dependency. */
-export function missingVarlockMessage(projectDir: string): string {
-  return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with \`${addVarlockCommand()}\`.`;
+export async function missingVarlockMessage(projectDir: string): Promise<string> {
+  return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with \`${await addVarlockCommand(projectDir)}\`.`;
 }
 
 /**
  * The warning for a `varlock` range in a `package.json` that allows versions
  * outside the range this vite-plus supports, or `undefined`. A range that is
  * not semver, such as `workspace:*` or `catalog:`, is not checked.
+ * `addCommand` is the command that adds varlock to the package of `file`.
  */
 export function varlockRangeWarning(
   range: string,
   file: string,
+  addCommand: string,
   supported: string = supportedVarlockRange(),
 ): string | undefined {
   try {
@@ -487,14 +549,15 @@ export function varlockRangeWarning(
   } catch {
     return undefined;
   }
-  return `varlock ${range} in ${file} allows versions that this version of Vite+ does not support (${supported}). Run \`${addVarlockCommand()}\`.`;
+  return `varlock ${range} in ${file} allows versions that this version of Vite+ does not support (${supported}). Run \`${addCommand}\`.`;
 }
 
-/** A warning when the project's varlock is outside the range that Vite+ supports. */
-export function varlockVersionWarning(
+/** A warning when the varlock of the project in `projectDir` is outside the range that Vite+ supports. */
+export async function varlockVersionWarning(
   installed: string,
+  projectDir: string,
   range: string = supportedVarlockRange(),
-): string | undefined {
+): Promise<string | undefined> {
   try {
     if (range === '*' || installed === 'unknown' || satisfies(installed, range)) {
       return undefined;
@@ -503,7 +566,7 @@ export function varlockVersionWarning(
     // An unparsable version or range: nothing to compare.
     return undefined;
   }
-  return `varlock ${installed} is installed, but this version of Vite+ supports varlock ${range}. Run \`${addVarlockCommand()}\`.`;
+  return `varlock ${installed} is installed, but this version of Vite+ supports varlock ${range}. Run \`${await addVarlockCommand(projectDir)}\`.`;
 }
 
 /** varlock telemetry is opt-out. Vite+ turns it off unless the user set the variable. */
