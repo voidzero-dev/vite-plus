@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { Minimatch } from 'minimatch';
+
 import { displayRelative } from '../utils/path.ts';
 import { appendMissingGitignorePatterns } from './utils.ts';
 
@@ -93,12 +95,10 @@ export interface MergeResult {
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
   const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
-  // Unlike `written`, ignore rules need the individual paths inside copied directories.
-  const created = new Set<string>();
+  const allCreatedPaths = new Map<string, boolean>();
   // Even a new .gitignore can override exclusions from a parent or .git/info/exclude.
   const gitignores: Array<string> = [];
 
-  // Exclusive creation prevents overwriting entries that appear during the merge.
   const copyNewEntry = (displayPath: string) => {
     const sourcePath = path.join(sourceDir, displayPath);
     const targetPath = path.join(targetDir, displayPath);
@@ -113,7 +113,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     } else {
       fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
     }
-    created.add(displayPath);
+    allCreatedPaths.set(displayPath, stats.isDirectory());
   };
 
   const mergeDir = (relativeDir: string) => {
@@ -126,7 +126,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
       if (entry.name === '.gitignore' && entry.isFile() && (!targetStats || targetStats.isFile())) {
         gitignores.push(displayPath);
         if (!targetStats) {
-          created.add(displayPath);
+          allCreatedPaths.set(displayPath, false);
           result.written.push(displayPath);
         }
       } else if (!targetStats) {
@@ -149,9 +149,9 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     const content = fs
       .readFileSync(sourcePath, 'utf8')
       .split('\n')
-      .flatMap((line) => scopeGitignoreLine(line, gitignoreDir, created))
+      .flatMap((line) => scopeGitignoreLine(line, gitignoreDir, allCreatedPaths))
       .join('\n');
-    if (created.has(displayPath)) {
+    if (allCreatedPaths.has(displayPath)) {
       fs.writeFileSync(targetPath, content, { flag: 'wx', mode: fs.statSync(sourcePath).mode });
       continue;
     }
@@ -166,7 +166,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
 function scopeGitignoreLine(
   line: string,
   gitignoreDir: string,
-  created: ReadonlySet<string>,
+  allCreatedPaths: ReadonlyMap<string, boolean>,
 ): string | Array<string> {
   const pattern = line.trim();
   if (!pattern.startsWith('!')) {
@@ -176,41 +176,48 @@ function scopeGitignoreLine(
   if (line.replace(/ *\r?$/, '') !== pattern) {
     return [];
   }
-  const prefix = negatedPathPrefix(pattern);
-  if (!prefix) {
-    return [];
-  }
-  if (!/^![^/]+\/?$/.test(pattern)) {
-    return created.has(gitignoreDir + prefix) ? line : [];
+  // Git matches a bare name at every depth, even with a trailing slash.
+  const glob = pattern.slice(1).replace(/\/$/, '');
+  const matchBase = !glob.includes('/');
+  const relativeGlob = glob.replace(/^\//, '');
+  if (!matchBase) {
+    const prefix = literalPrefixOfNegation(relativeGlob);
+    if (prefix && allCreatedPaths.has(gitignoreDir + prefix)) {
+      return line;
+    }
+    if (prefix === relativeGlob) {
+      return [];
+    }
   }
 
-  // Git matches a bare name at every depth, even with a trailing slash.
+  const matcher = new Minimatch(relativeGlob, {
+    matchBase,
+    dot: true,
+    nobrace: true,
+    nocomment: true,
+    noext: true,
+    nonegate: true,
+    platform: 'linux',
+  });
+  const suffix = line.slice(1 + glob.length);
   const exceptions: Array<string> = [];
-  for (const file of created) {
-    if (!file.startsWith(gitignoreDir) || path.posix.basename(file) !== prefix) {
+  for (const [file, isDirectory] of allCreatedPaths) {
+    if (!file.startsWith(gitignoreDir) || (suffix.startsWith('/') && !isDirectory)) {
       continue;
     }
     const relative = file.slice(gitignoreDir.length);
-    if (/[\r\n]/.test(relative)) {
+    if (/[\r\n]|\s$/.test(relative) || !matcher.match(relative)) {
       continue;
     }
     const literal = relative.replaceAll(/[*?[\\]/g, String.raw`\$&`);
-    exceptions.push(`!/${literal}${line.slice(1 + prefix.length)}`);
+    exceptions.push(`!/${literal}${suffix}`);
   }
   return exceptions.toSorted();
 }
 
-/**
- * The path that a negation pattern names, relative to its `.gitignore`, up to
- * the first segment with a wildcard. A pattern that starts with a wildcard
- * names the directory of the `.gitignore` itself.
- */
-function negatedPathPrefix(pattern: string): string {
+function literalPrefixOfNegation(relativeGlob: string): string {
   const segments: Array<string> = [];
-  for (const segment of pattern
-    .slice(1)
-    .replaceAll(/^\/|\/$/g, '')
-    .split('/')) {
+  for (const segment of relativeGlob.split('/')) {
     if (/[*?[\\]/.test(segment)) {
       break;
     }

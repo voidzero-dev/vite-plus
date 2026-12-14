@@ -938,7 +938,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     );
     // executeMonorepoTemplate records the scope on the workspace that it gets.
     workspaceInfo.monorepoScope = scaffoldWorkspace.monorepoScope;
-    // The copy appends the rules that an existing `.gitignore` does not have.
     if (result.exitCode === 0 && addDefaultIgnoreRules) {
       ensureDefaultGitignoreEntries(staging.projectPath, { keepExisting: true });
     }

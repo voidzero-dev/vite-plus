@@ -269,14 +269,6 @@ export function renameFiles(projectDir: string): void {
 
 const DOTENV_GITIGNORE_LINES = ['# dotenv environment variable files', '.env', '.env.*'] as const;
 
-/**
- * Make sure the scaffolded project's `.gitignore` excludes default generated
- * project artifacts.
- *
- * Called right after `git init` so even bundled `@org` templates (which
- * may ship without a `.gitignore`) don't end up tracking dependencies or
- * local environment files on the user's first commit.
- */
 export function ensureDefaultGitignoreEntries(
   projectDir: string,
   { keepExisting = false } = {},
@@ -294,17 +286,13 @@ export function ensureDefaultGitignoreEntries(
     lines.push('node_modules');
   }
 
+  const existing = gitignoreLines(content);
   const missingDotenvLines: Array<string> = DOTENV_GITIGNORE_LINES.filter(
-    (line) => !hasGitignoreLine(content, line),
+    (line) => !existing.has(line),
   );
   const example =
-    keepExisting && hasGitignoreLine(content, '!/.env.example')
-      ? '!/.env.example'
-      : '!.env.example';
-  if (
-    !hasGitignoreLine(content, example) ||
-    (keepExisting && missingDotenvLines.includes('.env.*'))
-  ) {
+    keepExisting && existing.has('!/.env.example') ? '!/.env.example' : '!.env.example';
+  if (!existing.has(example) || (keepExisting && missingDotenvLines.includes('.env.*'))) {
     missingDotenvLines.push(example);
   }
   if (missingDotenvLines.length > 0) {
@@ -322,8 +310,8 @@ function hasNodeModulesGitignoreLine(content: string): boolean {
   return /^\s*node_modules\/?\s*$/m.test(content);
 }
 
-function hasGitignoreLine(content: string, line: string): boolean {
-  return content.split(/\r?\n/).some((entry) => entry.trim() === line);
+function gitignoreLines(content: string): Set<string> {
+  return new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
 }
 
 function appendGitignoreLines(
@@ -348,7 +336,7 @@ export function appendMissingGitignorePatterns(
   templateContent: string,
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const existing = gitignoreLines(content);
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const missing = new Set<string>();
   let addedExclusion = false;
