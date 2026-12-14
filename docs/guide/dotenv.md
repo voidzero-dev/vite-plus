@@ -179,7 +179,7 @@ export default defineConfig({
 });
 ```
 
-`varlock/auto-load` loads `.env.schema` from the directory where you run `vp`. The varlock integration that Vite+ adds then uses the same result when the schema is in that directory, so the schema loads only one time. Without the import, the config cannot read `ENV`, and the values reach only application code.
+`varlock/auto-load` loads `.env.schema` from the directory where you run `vp`. The varlock integration that Vite+ adds then uses the same result when the schema is in that directory, so the schema loads only one time. Without the import, the config cannot read `ENV`, and the values reach only application code. The same applies to a schema variable that the config, or a module that it imports, reads from `process.env`: it has no value there without the import.
 
 The import has costs. Every command that evaluates `vite.config.ts` loads the schema, also `vp lint`, `vp fmt`, `vp run`, and `vp staged`. If the env config is invalid, `varlock/auto-load` prints the errors and ends the process, so these commands fail too, and `vp dev` cannot show the errors in the browser. The import also patches the console to mask sensitive values, and runs varlock with its own telemetry setting, which Vite+ does not turn off there. Prefer `ENV` to Vite's `loadEnv()`, which reads the `.env` files without the schema: it does not validate the values, convert their types, or follow `@currentEnv`.
 

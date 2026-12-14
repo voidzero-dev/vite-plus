@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +36,18 @@ export default defineConfig({
   ],
 });
 `;
+
+/** A config with the plugin call, `imports` after the integration import, and `properties`. */
+function configWithPlugin(properties: string, imports = ''): string {
+  return `import { varlockVitePlugin } from '@varlock/vite-integration';
+${imports}import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  plugins: [varlockVitePlugin()],
+  ${properties}
+});
+`;
+}
 
 describe('removeVarlockVitePlugin', () => {
   it('removes the plugin call and its import', () => {
@@ -274,6 +287,27 @@ describe('migrateVarlockToVitePlus', () => {
     return fs.readFileSync(path.join(dir, file), 'utf8');
   }
 
+  /** Run the migration and return its warnings. */
+  function migrate(): Array<string> {
+    const report = createMigrationReport();
+    migrateVarlockToVitePlus(dir, undefined, report);
+    return report.warnings;
+  }
+
+  /** Load the config in Node.js, with the packages in `node_modules`, and return its `server.port`. */
+  function resolvedPort(): number {
+    const output = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        "const { default: config } = await import('./vite.config.ts'); console.log(config.server.port);",
+      ],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, VARLOCK_TELEMETRY_DISABLED: '1' } },
+    );
+    return Number(output.trim().split('\n').at(-1));
+  }
+
   function packageJson(extra: JsonObject = {}): void {
     write(
       'package.json',
@@ -476,5 +510,225 @@ export default { plugins: [varlockVitePlugin()] };
 
       expect(read('vite.config.ts')).not.toContain('varlock');
     }
+  });
+
+  describe('a config that reads env values', () => {
+    const AUTO_LOAD = "import 'varlock/auto-load';";
+
+    beforeEach(() => {
+      write('.env.schema', '# @defaultSensitive=false\n# ---\n\n# @type=port\nAPP_PORT=5432\n');
+    });
+
+    // The real packages run the varlock CLI through `node_modules/.bin`, which
+    // needs a command shim on Windows.
+    describe.skipIf(process.platform === 'win32')('with the real varlock packages', () => {
+      beforeEach(() => {
+        const modules = path.join(import.meta.dirname, '../../../node_modules');
+        for (const name of ['varlock', '@varlock/vite-integration']) {
+          const link = path.join(dir, 'node_modules', name);
+          fs.mkdirSync(path.dirname(link), { recursive: true });
+          fs.symlinkSync(fs.realpathSync(path.join(modules, name)), link);
+        }
+        fs.mkdirSync(path.join(dir, 'node_modules/.bin'));
+        fs.symlinkSync('../varlock/bin/cli.js', path.join(dir, 'node_modules/.bin/varlock'));
+        // The value does not depend on Vite, so `defineConfig` returns its input.
+        write(
+          'node_modules/vite-plus/package.json',
+          '{ "name": "vite-plus", "type": "module", "exports": "./index.js" }\n',
+        );
+        write(
+          'node_modules/vite-plus/index.js',
+          'export const defineConfig = (config) => config;\n',
+        );
+      });
+
+      it.each([
+        {
+          name: 'the config reads process.env',
+          properties: 'server: { port: Number(process.env.APP_PORT ?? 3000) },',
+          imports: '',
+          modules: {},
+        },
+        {
+          name: 'a local module reads process.env',
+          properties: 'server: { port },',
+          imports: "import { port } from './ports.ts';\n",
+          modules: { 'ports.ts': 'export const port = Number(process.env.APP_PORT ?? 3000);\n' },
+        },
+        {
+          name: 'a module of a local module reads varlock/env',
+          properties: 'server: { port },',
+          imports: "import { port } from './config/server.ts';\n",
+          modules: {
+            'config/server.ts': "export { port } from './env.ts';\n",
+            'config/env.ts':
+              "import { ENV } from 'varlock/env';\n\nexport const port = Number(ENV.APP_PORT ?? 3000);\n",
+          },
+        },
+      ])('keeps the value when $name', { timeout: 30_000 }, ({ properties, imports, modules }) => {
+        for (const [file, content] of Object.entries(modules)) {
+          write(file, content);
+        }
+        write('vite.config.ts', configWithPlugin(properties, imports));
+        expect(resolvedPort()).toBe(5432);
+
+        expect(migrate()).toEqual([]);
+
+        expect(read('vite.config.ts')).not.toContain('@varlock/vite-integration');
+        expect(resolvedPort()).toBe(5432);
+      });
+    });
+
+    it('puts varlock/auto-load in place of the import for each read of a loaded variable', () => {
+      write('.env.local', 'EXTRA_PORT=4000\n');
+      for (const properties of [
+        'server: { port: Number(process.env.APP_PORT) },',
+        "server: { port: Number(process.env['APP_PORT']) },",
+        'server: { port: Number(process.env?.APP_PORT) },',
+        'server: { port: Number(import.meta.env.APP_PORT) },',
+        // An env file next to the schema sets a variable that varlock loads too.
+        'server: { port: Number(process.env.EXTRA_PORT) },',
+      ]) {
+        write('vite.config.ts', configWithPlugin(properties));
+
+        expect(migrate()).toEqual([]);
+
+        expect(read('vite.config.ts')).toBe(
+          `${AUTO_LOAD}\nimport { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  ${properties}\n});\n`,
+        );
+      }
+    });
+
+    it('resolves local modules as TypeScript does', () => {
+      const imports = "import { port } from './config';\n";
+      write('config/index.ts', "export { port } from './env.js';\n");
+      write('config/env.ts', "export { port } from '../ports';\n");
+      write('ports.mts', 'export const port = Number(process.env.APP_PORT);\n');
+      write('vite.config.ts', configWithPlugin('server: { port },', imports));
+
+      expect(migrate()).toEqual([]);
+
+      expect(read('vite.config.ts')).toContain(`${AUTO_LOAD}\n${imports}`);
+    });
+
+    it('follows a destructured read', () => {
+      write(
+        'vite.config.ts',
+        configWithPlugin('server: { port: Number(APP_PORT) },').replace(
+          'export default',
+          'const { APP_PORT, CI } = process.env;\n\nexport default',
+        ),
+      );
+
+      expect(migrate()).toEqual([]);
+
+      expect(read('vite.config.ts')).toContain(AUTO_LOAD);
+    });
+
+    it('adds no import when the config reads only other variables', () => {
+      write('ports.ts', 'export const port = process.env.CI ? 4000 : 3000;\n');
+      write(
+        'vite.config.ts',
+        configWithPlugin(
+          'server: { port, open: !process.env.CI },',
+          "import { port } from './ports.ts';\n",
+        ).replace('export default', 'const { NODE_ENV } = process.env;\n\nexport default'),
+      );
+
+      expect(migrate()).toEqual([]);
+
+      expect(read('vite.config.ts')).not.toContain('varlock');
+    });
+
+    it('adds the import with a warning when it cannot tell what the config reads', () => {
+      write('names.ts', "export const port = Number(process.env[['APP', 'PORT'].join('_')]);\n");
+      for (const [source, reason] of [
+        [
+          configWithPlugin('server: { port: Number(process.env[name]) },'),
+          'vite.config.ts reads `process.env` with a computed key',
+        ],
+        [
+          configWithPlugin('server: { port },', "import { port } from './names.ts';\n"),
+          'names.ts reads `process.env` with a computed key',
+        ],
+        [
+          configWithPlugin('define: { env: JSON.stringify({ ...process.env }) },'),
+          'vite.config.ts uses the whole `process.env` object',
+        ],
+        [
+          configWithPlugin('server: { port: Number(PORTS.APP_PORT) },').replace(
+            'export default',
+            'const { ...PORTS } = process.env;\n\nexport default',
+          ),
+          'vite.config.ts uses the whole `process.env` object',
+        ],
+        [
+          configWithPlugin(
+            'server: { port: Number(loadEnv("development", ".", "").APP_PORT) },',
+          ).replace(
+            "import { defineConfig } from 'vite-plus'",
+            "import { defineConfig, loadEnv } from 'vite-plus'",
+          ),
+          'vite.config.ts calls `loadEnv`',
+        ],
+      ] as const) {
+        write('vite.config.ts', source);
+
+        expect(migrate()).toEqual([
+          `Added \`import 'varlock/auto-load'\` to vite.config.ts: ${reason}, so the migration cannot tell if the config reads values of .env.schema before Vite+ loads them. The import loads them first, as the import of @varlock/vite-integration did. Remove it if the config reads none.`,
+        ]);
+
+        expect(read('vite.config.ts')).toContain(AUTO_LOAD);
+        expect(read('vite.config.ts')).not.toContain('varlockVitePlugin');
+      }
+    });
+
+    it('warns when the schema imports files that can declare the variable', () => {
+      write(
+        '.env.schema',
+        '# @defaultSensitive=false\n# @import(./.env.shared)\n# ---\n\nAPP_PORT=5432\n',
+      );
+      write('vite.config.ts', configWithPlugin('server: { open: !process.env.CI },'));
+
+      expect(migrate()).toEqual([
+        expect.stringContaining(
+          'vite.config.ts reads `process.env.CI`, and an env file imports other files, which can declare it, so the migration cannot tell',
+        ),
+      ]);
+
+      expect(read('vite.config.ts')).toContain(AUTO_LOAD);
+    });
+
+    it('stops at 100 local modules, with a warning', () => {
+      for (let index = 0; index < 100; index++) {
+        write(`chain/m${index}.ts`, `export * from './m${index + 1}.ts';\n`);
+      }
+      write('chain/m100.ts', 'export const port = Number(process.env.APP_PORT);\n');
+      write(
+        'vite.config.ts',
+        configWithPlugin('server: { port },', "import { port } from './chain/m0.ts';\n"),
+      );
+
+      expect(migrate()).toEqual([
+        expect.stringContaining('vite.config.ts imports more than 100 local modules, so'),
+      ]);
+
+      expect(read('vite.config.ts')).toContain(AUTO_LOAD);
+    });
+
+    it('keeps an import of the integration that has another use', () => {
+      const source = configWithPlugin('server: { port: Number(process.env.APP_PORT) },').replace(
+        '{ varlockVitePlugin }',
+        '{ varlockVitePlugin, other }',
+      );
+      write('vite.config.ts', `${source}\nconsole.log(other);\n`);
+
+      expect(migrate()).toEqual([
+        'Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.',
+      ]);
+
+      // The import that stays loads the values, as before.
+      expect(read('vite.config.ts')).not.toContain('auto-load');
+    });
   });
 });

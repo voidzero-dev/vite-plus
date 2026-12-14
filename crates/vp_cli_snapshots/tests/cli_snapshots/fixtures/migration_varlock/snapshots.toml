@@ -64,3 +64,23 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config reads ENV, so varlock/auto-load takes the place of the integration import", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_varlock_env_read"
+vp = "local"
+comment = "A config that reads a variable of the schema from process.env gets varlock/auto-load, also through a local module."
+steps = [
+  { argv = ["vpt", "write-file", "api.ts", "export const api = process.env.VITE_API_URL;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nimport { api } from './api.ts';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n  server: { proxy: { '/api': api }, open: !process.env.CI },\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "api.ts reads VITE_API_URL, so varlock/auto-load takes the place of the integration import", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_env_read_unknown"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig, loadEnv } from 'vite';\n\nexport default defineConfig(({ mode }) => ({\n  plugins: [varlockVitePlugin()],\n  server: { proxy: { '/api': loadEnv(mode, process.cwd()).VITE_API_URL } },\n}));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the migration cannot tell what loadEnv returns to the config, so it adds varlock/auto-load, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+]
