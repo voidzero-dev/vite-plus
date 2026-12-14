@@ -12,7 +12,7 @@
  * process loads the binding through `script-preload.cjs`.
  */
 import type { Serializable } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
@@ -22,13 +22,13 @@ import spawn from 'cross-spawn';
 import { exitCodeFromClose } from './utils/command.ts';
 import { errorMessage } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
+import { prependLocalBins } from './utils/local-bins.ts';
 import { setBlocking } from './utils/stdio.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 import {
   canExecDirectly,
   detectScript,
   isFile,
-  nodeModulesBinPaths,
   packageInvocation,
   parseVpxArgs,
   ScriptError,
@@ -38,17 +38,6 @@ setUserAgent();
 
 function errorMsg(message: string) {
   console.error(styleText(['red', 'bold'], 'error:'), message);
-}
-
-/** `env` with every existing `node_modules/.bin` from `cwd` up first on PATH, nearest first, like the global CLI. */
-function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
-  const entries = (env[key] ?? '').split(path.delimiter).filter(Boolean);
-  const bins = nodeModulesBinPaths(cwd).filter(
-    (bin) => !entries.includes(bin) && statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
-  );
-  env[key] = [...bins, ...entries].join(path.delimiter);
-  return env;
 }
 
 /** This process's environment for a child, with `prependLocalBins`. */

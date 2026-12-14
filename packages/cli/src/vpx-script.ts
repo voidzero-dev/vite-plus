@@ -7,6 +7,8 @@ import type { Stats } from 'node:fs';
 import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 
+import { nodeModulesBinPaths } from './utils/local-bins.ts';
+
 export const SCRIPT_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
 const TS_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.tsx']);
 
@@ -412,17 +414,6 @@ export function commandName(spec: string): string {
     return slash === -1 ? spec : spec.slice(slash + 1).split('@')[0];
   }
   return spec.split('@')[0];
-}
-
-/** Every `node_modules/.bin` path from `cwd` up to the root, nearest first, whether or not it exists. */
-export function nodeModulesBinPaths(cwd: string): Array<string> {
-  const paths: Array<string> = [];
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    paths.push(path.join(dir, 'node_modules', '.bin'));
-    if (path.dirname(dir) === dir) {
-      return paths;
-    }
-  }
 }
 
 /** The nearest `node_modules/.bin/<name>` from `cwd` up (`.cmd` on Windows), like the global CLI's `find_local_binary`. */
