@@ -1,8 +1,9 @@
 //! Suggest one alternative to bare `vp dev` in the package Vite will use.
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use console::style;
+use cow_utils::CowUtils;
 use serde_json::Value;
 use vp_app_target::root_has_intent_signal;
 use vp_cli_help::{error::format_command_args, script_note};
@@ -30,10 +31,12 @@ fn command_from(command: &str, origin: &Path, dir: &Path) -> Option<Str> {
     }
     let relative = pathdiff::diff_paths(dir, origin);
     let path = relative.as_deref().unwrap_or(dir).to_str()?;
-    #[cfg(windows)]
-    let path = &path.replace('\\', "/");
+    // A backslash is a valid filename character on Unix.
+    let mut path = if cfg!(windows) { path.cow_replace('\\', "/") } else { Cow::Borrowed(path) };
     // Avoid passing a leading dash as an option.
-    let path = if path.starts_with('-') { format!("./{path}") } else { path.into() };
+    if path.starts_with('-') {
+        path.to_mut().insert_str(0, "./");
+    }
     let chdir = format_command_args(Some(&path), &[])?;
     let (program, args) = command.split_once(' ')?;
     Some(format!("{program} {chdir} {args}"))
@@ -112,6 +115,15 @@ mod tests {
             ("", "vpr dev", Some("vpr dev")),
             ("apps/web", "vp exec nuxt dev", Some("vp -C apps/web exec nuxt dev")),
             ("apps/my app", "vpr dev", Some(r#"vpr -C "apps/my app" dev"#)),
+            (
+                r"apps\my app",
+                "vpr dev",
+                Some(if cfg!(windows) {
+                    r#"vpr -C "apps/my app" dev"#
+                } else {
+                    r#"vpr -C "apps\my app" dev"#
+                }),
+            ),
             (
                 "packages/site",
                 "vp exec vitepress dev docs",
