@@ -856,8 +856,9 @@ pub async fn lock_install_dir(install_dir: &AbsolutePath) -> Result<std::fs::Fil
 /// The directory can already exist because a kept version or the rollback
 /// target is being installed again. Pass the result to
 /// [`discard_failed_version_dir`] so a failed install keeps that directory.
-/// An existing directory without the Vite+ wrapper for its version is rejected,
-/// because a shared data root can hold another tool's semver-named directory.
+/// An existing directory is reused only when it holds the Vite+ wrapper for its
+/// version, or only the `bin` directory that an interrupted install leaves, because
+/// a shared data root can hold another tool's semver-named directory.
 pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Error> {
     if let Some(parent) = version_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -865,20 +866,48 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
     match tokio::fs::create_dir(version_dir).await {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if has_wrapper_for_version(version_dir.as_path()).await {
-                Ok(false)
-            } else {
-                Err(Error::Setup(
+            let unreadable = |path: &Path, error: std::io::Error| {
+                Error::Setup(
                     format!(
-                        "{} already exists and is not a Vite+ installation. Move or remove it, then try again.",
-                        version_dir.as_path().display()
+                        "Could not read {} to verify the Vite+ installation: {error}.",
+                        path.display()
                     )
                     .into(),
-                ))
+                )
+            };
+            let owned = has_wrapper_for_version(version_dir.as_path())
+                .await
+                .map_err(|error| unreadable(version_dir.join("package.json").as_path(), error))?
+                || holds_only_bin(version_dir.as_path())
+                    .await
+                    .map_err(|error| unreadable(version_dir.as_path(), error))?;
+            if owned {
+                return Ok(false);
             }
+            Err(Error::Setup(
+                format!(
+                    "Vite+ could not verify {} as its installation. Check its contents and permissions, or choose a dedicated Vite+ data directory.",
+                    version_dir.as_path().display()
+                )
+                .into(),
+            ))
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether `dir` holds only the `bin` directory, which is all an install leaves
+/// before it writes the wrapper.
+async fn holds_only_bin(dir: &Path) -> std::io::Result<bool> {
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut has_bin = false;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_name() != "bin" || !entry.file_type().await?.is_dir() {
+            return Ok(false);
+        }
+        has_bin = true;
+    }
+    Ok(has_bin)
 }
 
 /// Remove a failed install only when [`create_version_dir`] created it.
@@ -918,7 +947,7 @@ pub async fn cleanup_old_versions(
         // semver build metadata (see `forced_reinstall_dir_name`), so they pass
         // this filter and get garbage-collected like any other version dir.
         if js_semver::Version::parse(&name_str).is_ok()
-            && has_wrapper_for_version(&entry.path()).await
+            && has_wrapper_for_version(&entry.path()).await.unwrap_or(false)
         {
             let metadata = entry.metadata().await?;
             // Use creation time (birth time), fallback to modified time
@@ -944,18 +973,22 @@ pub async fn cleanup_old_versions(
 
 /// Whether `dir` holds the wrapper written by [`generate_wrapper_package_json`]
 /// for the version that its directory name names. Every installer has written it.
-async fn has_wrapper_for_version(dir: &Path) -> bool {
+/// A read failure other than a missing file returns the error, because it leaves
+/// ownership unknown.
+async fn has_wrapper_for_version(dir: &Path) -> std::io::Result<bool> {
     let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let Ok(content) = tokio::fs::read(dir.join("package.json")).await else {
-        return false;
+    let content = match tokio::fs::read(dir.join("package.json")).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     };
     let Ok(wrapper) = serde_json::from_slice::<serde_json::Value>(&content) else {
-        return false;
+        return Ok(false);
     };
-    wrapper["name"] == "vp-global"
+    Ok(wrapper["name"] == "vp-global"
         && wrapper["dependencies"]["vite-plus"]
             .as_str()
-            .is_some_and(|version| is_install_dir_for_version(&dir_name, version))
+            .is_some_and(|version| is_install_dir_for_version(&dir_name, version)))
 }
 
 /// Select the version directories that [`cleanup_old_versions`] removes.
@@ -1524,9 +1557,14 @@ mod tests {
         let wrapper_for_other_version = data.join("1.2.0");
         std::fs::create_dir_all(&wrapper_for_other_version).unwrap();
         generate_wrapper_package_json(&wrapper_for_other_version, "1.1.0").await.unwrap();
+        let bin_beside_other_files = data.join("1.3.0");
+        std::fs::create_dir_all(bin_beside_other_files.join("bin")).unwrap();
+        std::fs::write(bin_beside_other_files.join("notes.txt"), "other tool").unwrap();
 
-        for dir in [&empty, &foreign, &wrapper_for_other_version] {
-            assert!(create_version_dir(dir).await.is_err(), "{dir:?} must be rejected");
+        for dir in [&empty, &foreign, &wrapper_for_other_version, &bin_beside_other_files] {
+            let error = create_version_dir(dir).await.unwrap_err().to_string();
+            assert!(error.contains("could not verify"), "{dir:?}: {error}");
+            assert!(!error.contains("remove"), "{dir:?}: {error}");
         }
         assert_eq!(
             std::fs::read_to_string(foreign.join("package.json")).unwrap(),
@@ -1536,6 +1574,40 @@ mod tests {
             std::fs::read_to_string(foreign.join(".npmrc")).unwrap(),
             "registry=https://example.test\n"
         );
+    }
+
+    #[tokio::test]
+    async fn create_version_dir_reuses_an_interrupted_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let interrupted = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
+        std::fs::create_dir_all(interrupted.join("bin")).unwrap();
+        std::fs::write(interrupted.join("bin").join("vp"), "partial").unwrap();
+
+        assert!(!create_version_dir(&interrupted).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_version_dir_reports_an_unreadable_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        generate_wrapper_package_json(&dir, "1.2.0").await.unwrap();
+        let manifest = dir.join("package.json");
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&manifest).is_ok() {
+            // Root reads the file regardless of its mode.
+            return;
+        }
+
+        let error = create_version_dir(&dir).await.unwrap_err().to_string();
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(error.contains(&manifest.as_path().display().to_string()), "{error}");
+        assert!(error.contains("Permission denied"), "{error}");
+        assert!(!error.contains("remove"), "{error}");
+        assert!(std::fs::read_to_string(&manifest).unwrap().contains("vp-global"));
     }
 
     #[tokio::test]

@@ -351,6 +351,7 @@ async fn run(
         version_dir.join("bin").join(VP_BINARY_NAME)
     };
     if deploy {
+        install::create_version_dir(&version_dir).await?;
         tokio::fs::create_dir_all(version_dir.join("bin")).await?;
         install::clear_self_setup_marker(&version_dir).await?;
         if !same_file::is_same_file(source, binary.as_path()).unwrap_or(false) {

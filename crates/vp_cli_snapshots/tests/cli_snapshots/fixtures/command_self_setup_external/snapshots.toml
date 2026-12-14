@@ -116,6 +116,22 @@ steps = [
 ]
 
 [[case]]
+name = "command_self_setup_external_foreign_version_dir"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "Standalone setup refuses to install into another tool's directory that has the version's name."
+env = { VP_SKIP_DEPS_INSTALL = "1", VP_VERSION = "external-test", VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "external", "home/external-test"], snapshot = false },
+  { argv = ["vpt", "write-file", "home/external-test/package.json", '{"name":"other-tool"}'], snapshot = false },
+  { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "external/vp"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
+  { argv = ["./external/vp", "--help"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_NODE_MANAGER", "no"]], continue-on-failure = true },
+  ["vpt", "print-file", "home/external-test/package.json"],
+  ["vpt", "stat-file", "home/external-test/bin", "--assert", "missing"],
+]
+
+[[case]]
 name = "command_self_setup_external_homebrew"
 vp = "global"
 skip-platforms = ["windows"]
