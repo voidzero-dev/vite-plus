@@ -143,14 +143,90 @@ export function typesFilePath(schema: string): string | undefined {
   return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
 }
 
+// The decorators of varlock that write a file on every load. Each one puts
+// the same banner in its output.
+const GENERATOR_DECORATOR =
+  /@(generateTsTypes|generateTypes|generate(?:Python|Rust|Go|Php|Java|Csharp)Env)\(/g;
+const TS_LANGUAGE_ARGUMENT = /(?:^|[\s,])lang\s*=\s*(?:'ts'|"ts"|ts\b)/;
+
+/** A decorator in the header that makes varlock write a file. */
+export interface GeneratedOutput {
+  /** The decorator, such as `@generateTsTypes`. */
+  decorator: string;
+  /** Whether the file has TypeScript types. */
+  types: boolean;
+  /**
+   * The `path` argument, or `undefined` when it is not a plain value, such as
+   * a function call or a reference to a variable, or when it is missing.
+   */
+  path: string | undefined;
+}
+
 /**
- * The name of the types decorator in the header, `@generateTsTypes` or the
- * deprecated `@generateTypes`, if it has one.
+ * The offset of the `)` that closes the argument list that starts at `start`,
+ * after nested calls and quoted values, or `undefined` without one.
  */
-export function typesDecoratorName(schema: string): string | undefined {
+function argumentsEnd(text: string, start: number): number | undefined {
+  let depth = 1;
+  let quote: string | undefined;
+  for (let at = start; at < text.length; at++) {
+    const char = text[at];
+    if (quote !== undefined) {
+      if (char === '\\') {
+        at++;
+      } else if (char === quote) {
+        quote = undefined;
+      }
+    } else if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+    } else if (char === '(') {
+      depth++;
+    } else if (char === ')' && --depth === 0) {
+      return at;
+    }
+  }
+  return undefined;
+}
+
+/** The `path` in the arguments of a decorator, when it is a plain value. */
+function plainPathArgument(args: string): string | undefined {
+  const match = TYPES_PATH_ARGUMENT.exec(args);
+  if (!match) {
+    return undefined;
+  }
+  const [, single, double, bare] = match;
+  // A double-quoted or bare value can expand a variable, and a bare one can
+  // call a function.
+  const value = double ?? bare;
+  return single ?? (value !== undefined && !/[$('"`]/.test(value) ? value : undefined);
+}
+
+/**
+ * The decorators in the header that make varlock write a file, in order:
+ * `@generateTsTypes`, the deprecated `@generateTypes(lang=ts, ...)`, and the
+ * generators of other languages. varlock writes every one of them on each
+ * load, and replaces the file at its `path`.
+ */
+export function generatedOutputs(schema: string): Array<GeneratedOutput> {
   const header = schemaHeader(schema);
-  const match = header === undefined ? undefined : tsTypesDecorator(header)?.exec(header);
-  return match?.[0].slice(0, match[0].indexOf('('));
+  if (header === undefined) {
+    return [];
+  }
+  const outputs: Array<GeneratedOutput> = [];
+  for (const match of header.matchAll(GENERATOR_DECORATOR)) {
+    const start = match.index + match[0].length;
+    const args = header.slice(start, argumentsEnd(header, start) ?? header.length);
+    const isLegacy = match[1] === 'generateTypes';
+    // varlock rejects `@generateTypes` for another language than TypeScript.
+    if (!isLegacy || TS_LANGUAGE_ARGUMENT.test(args)) {
+      outputs.push({
+        decorator: `@${match[1]}`,
+        types: isLegacy || match[1] === 'generateTsTypes',
+        path: plainPathArgument(args),
+      });
+    }
+  }
+  return outputs;
 }
 
 /** `schema` with the `path` of the types decorator in the header set to `file`. */
