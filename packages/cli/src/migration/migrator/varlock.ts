@@ -705,8 +705,11 @@ export function migrateVarlockToVitePlus(
   let changed = false;
   let dependencyChanged = false;
   const { dirs, ownConfigs } = varlockProjects(rootDir, packages);
+  // Two passes: the scan for a use of the integration reads the whole
+  // workspace for the root package, so every config must have its new source
+  // before the first scan. In one pass, a root that declares the dependency
+  // for the config of a package kept it until a second run.
   for (const dir of dirs) {
-    const isRoot = dir === rootDir;
     const packageJsonPath = path.join(dir, 'package.json');
     const packageJson = readPackageJsonIfExists(packageJsonPath);
     const manifest = packageJson && { ...packageJson, name: packageName(packageJsonPath) };
@@ -746,7 +749,12 @@ export function migrateVarlockToVitePlus(
         );
       }
     }
+  }
 
+  for (const dir of dirs) {
+    const isRoot = dir === rootDir;
+    const packageJsonPath = path.join(dir, 'package.json');
+    const packageJson = readPackageJsonIfExists(packageJsonPath);
     const installed = installedPackages(packageJson);
     if (installed.has(VITE_INTEGRATION)) {
       const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));
