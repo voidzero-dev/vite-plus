@@ -25,17 +25,14 @@ use crate::{
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, exact_version_spec, is_local_package_spec,
-            node_version_satisfies, parse_package_spec, update_version_spec,
+            parse_package_spec, unsupported_node_message, update_version_spec, version_satisfies,
         },
     },
     error::Error,
 };
 
 struct Package<'a> {
-    /// Spec the installed package records for later updates.
     spec: &'a str,
-    /// Spec npm installs.
-    install_spec: String,
     install: Option<InstalledPackage>,
 }
 
@@ -129,28 +126,31 @@ pub struct InstallOptions<'a> {
     pub concurrency: usize,
     /// Whether this is a `vp update -g` operation.
     pub update: bool,
-    /// Exact registry versions to install, by package name. Update flows
-    /// install the version their registry lookup resolved: npm's own
-    /// resolution of a range or bare name prefers releases whose `engines`
-    /// fit the current Node.js, so it can install an older version. The
-    /// package still records its spec for later updates.
-    pub pinned_versions: Option<&'a HashMap<String, String>>,
+}
+
+/// A package to install.
+pub struct InstallTarget {
+    /// Spec the installed package records for later updates.
+    pub spec: String,
+    /// Registry version to install. npm's own resolution of a range or bare
+    /// name prefers releases whose `engines` fit the current Node.js, so it
+    /// can pick another version than the caller resolved.
+    pub version: Option<String>,
+}
+
+impl From<String> for InstallTarget {
+    fn from(spec: String) -> Self {
+        Self { spec, version: None }
+    }
 }
 
 /// Install global packages in parallel.
 pub async fn install(
-    package_specs: &[String],
+    targets: &[InstallTarget],
     options: InstallOptions<'_>,
 ) -> Result<(), InstallError> {
-    let InstallOptions {
-        node_version,
-        force,
-        ignore_scripts,
-        concurrency,
-        update,
-        pinned_versions,
-    } = options;
-    if package_specs.is_empty() {
+    let InstallOptions { node_version, force, ignore_scripts, concurrency, update } = options;
+    if targets.is_empty() {
         return Ok(());
     }
 
@@ -159,7 +159,9 @@ pub async fn install(
 
     // 1. Parse package specs and skip legacy globals now provided by Vite+.
     let mut packages = IndexMap::<String, Package>::new();
-    for package_spec in package_specs {
+    // Specs npm installs, by package name.
+    let mut install_specs = IndexMap::<String, String>::new();
+    for InstallTarget { spec: package_spec, version } in targets {
         let package_name = match parse_package_spec(package_spec) {
             Ok((package_name, _)) => package_name,
             Err(error) => return Err((Some(package_spec.clone()), Box::new(error))),
@@ -174,11 +176,12 @@ pub async fn install(
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;
         }
-        let install_spec = match pinned_versions.and_then(|versions| versions.get(&package_name)) {
+        let install_spec = match version {
             Some(version) => exact_version_spec(&package_name, package_spec, version),
             None => package_spec.clone(),
         };
-        packages.insert(package_name, Package { spec: package_spec, install_spec, install: None });
+        install_specs.insert(package_name.clone(), install_spec);
+        packages.insert(package_name, Package { spec: package_spec, install: None });
     }
     if packages.is_empty() {
         return Ok(());
@@ -237,9 +240,7 @@ pub async fn install(
         packages_count as u64,
     );
 
-    // We have to clone it because we will modify `packages` to storage package names
-    let package_names = packages.keys().cloned().collect::<Vec<_>>();
-    let mut package_names = package_names.iter();
+    let mut install_queue = install_specs.iter();
 
     let mut installs = FuturesUnordered::new();
     let mut install_locks = HashMap::<String, File>::new();
@@ -247,18 +248,16 @@ pub async fn install(
     let mut stop_scheduling = false;
     loop {
         while !stop_scheduling && installs.len() < concurrency {
-            let Some(package_name) = package_names.next() else { break };
-            let install_spec = packages.get(package_name).unwrap().install_spec.clone();
-            let (npm_path, node_bin_dir) = (&npm_path, &node_bin_dir);
+            let Some((package_name, install_spec)) = install_queue.next() else { break };
 
-            installs.push(async move {
+            installs.push(async {
                 (
                     package_name.clone(),
                     install_one(
                         package_name,
-                        &install_spec,
-                        npm_path,
-                        node_bin_dir,
+                        install_spec,
+                        &npm_path,
+                        &node_bin_dir,
                         ignore_scripts,
                     )
                     .await,
@@ -290,7 +289,7 @@ pub async fn install(
     drop(progress);
 
     // 5. Finalize installed packages.
-    for (index, (package_name, Package { spec, install, .. })) in packages.into_iter().enumerate() {
+    for (index, (package_name, Package { spec, install })) in packages.into_iter().enumerate() {
         let lock_file = install_locks.remove(&package_name);
         let Some(InstalledPackage {
             installed_version,
@@ -530,13 +529,14 @@ pub async fn install(
         }
         // npm only warns about an unsupported Node.js, and its output stays
         // hidden on success.
-        if let Some(constraint) = node_engine.as_deref()
-            && !node_version_satisfies(&node_version, constraint)
+        if let Some(node_engine) = node_engine.as_deref()
+            && !version_satisfies(&node_version, node_engine)
         {
-            output::warn(&format!(
-                "Node.js {node_version} does not satisfy the engines.node constraint '{constraint}' \
-                 of {package_name}@{}",
-                installed_version.as_deref().unwrap_or("unknown")
+            output::warn(&unsupported_node_message(
+                &node_version,
+                node_engine,
+                &package_name,
+                installed_version.as_deref().unwrap_or("unknown"),
             ));
         }
         if index + 1 < packages_count {
@@ -1509,14 +1509,13 @@ touch "$npm_config_prefix/prepared"
             std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
 
             let lock = bin_lock::acquire().await.unwrap();
-            let specs = vec!["test-package".to_string()];
+            let specs = [InstallTarget::from("test-package".to_string())];
             let options = || InstallOptions {
                 node_version: Some("22.18.0"),
                 force: false,
                 ignore_scripts: true,
                 concurrency: 5,
                 update: false,
-                pinned_versions: None,
             };
             let mut installs = Box::pin(async {
                 tokio::join!(install(&specs, options()), install(&specs, options()))
@@ -1589,14 +1588,13 @@ printf '#!/bin/sh\n' > "$package/cli"
                     ignore_scripts: true,
                     concurrency: 1,
                     update: false,
-                    pinned_versions: None,
                 };
 
-                install(&["pkg-a".to_string()], options(false)).await.unwrap();
+                install(&["pkg-a".to_string().into()], options(false)).await.unwrap();
                 let bin_dir = get_bin_dir().unwrap();
                 std::fs::write(bin_dir.join("foreign").as_path(), b"user file").unwrap();
 
-                assert!(install(&["pkg-b".to_string()], options(true)).await.is_err());
+                assert!(install(&["pkg-b".to_string().into()], options(true)).await.is_err());
                 assert!(PackageMetadata::load("pkg-a").await.unwrap().is_some());
                 assert_eq!(BinConfig::load("shared").await.unwrap().unwrap().package, "pkg-a");
                 assert!(PackageMetadata::load("pkg-b").await.unwrap().is_none());

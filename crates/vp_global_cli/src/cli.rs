@@ -3,11 +3,7 @@
 //! This module defines the CLI structure using clap and routes commands
 //! to their appropriate handlers.
 
-use std::{
-    collections::{HashMap, HashSet},
-    ffi::OsStr,
-    process::ExitStatus,
-};
+use std::{collections::HashSet, ffi::OsStr, process::ExitStatus};
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::ArgValueCompleter;
@@ -22,7 +18,7 @@ use crate::{
     commands::{
         self,
         env::{config::resolve_version, package_metadata::PackageMetadata},
-        global,
+        global::{self, install::InstallTarget},
     },
     error::Error,
     help,
@@ -809,15 +805,15 @@ async fn managed_install(
     ignore_scripts: bool,
     concurrency: Option<usize>,
 ) -> Result<ExitStatus, Error> {
+    let targets = packages.iter().cloned().map(InstallTarget::from).collect::<Vec<_>>();
     if let Err((package_name, error)) = global::install::install(
-        packages,
+        &targets,
         global::install::InstallOptions {
             node_version: node,
             force,
             ignore_scripts,
             concurrency: concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY),
             update: false,
-            pinned_versions: None,
         },
     )
     .await
@@ -868,7 +864,7 @@ async fn managed_update(
     ignore_node_mismatch: bool,
 ) -> Result<ExitStatus, Error> {
     let concurrency = concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY);
-    let mut to_update: Vec<String> = Vec::new();
+    let mut to_update: Vec<InstallTarget> = Vec::new();
     let mut node_mismatches: Vec<NodeMismatchPackage> = Vec::new();
     // Recorded version-spec changes this update implies: `--latest` clears
     // specs, an explicit `pkg@spec` argument replaces the stored one.
@@ -878,9 +874,6 @@ async fn managed_update(
     // spec ties each rewrite to its lookup so failed resolutions never
     // persist a policy the update could not act on.
     let mut spec_rewrites: Vec<(String, Option<String>, String)> = Vec::new();
-    // Packages named with an explicit spec (`pkg@spec`). Like `--latest`,
-    // they request a release; other packages follow their recorded spec.
-    let mut explicit_requests: HashSet<String> = HashSet::new();
     let current_node_version;
 
     let packages = if packages.is_empty() {
@@ -917,7 +910,7 @@ async fn managed_update(
         for package in packages {
             // Always update local packages
             if global::is_local_package_spec(package) {
-                to_update.push(package.clone());
+                to_update.push(package.clone().into());
                 continue;
             }
 
@@ -925,7 +918,6 @@ async fn managed_update(
             let (package_name, version_spec) = global::parse_package_spec(package).unwrap();
             if let Some(metadata) = PackageMetadata::load(&package_name).await? {
                 if version_spec.is_some() {
-                    explicit_requests.insert(package_name.clone());
                     // An explicit spec replaces the recorded one even when
                     // the installed version already satisfies it.
                     let new_spec = global::update_version_spec(package);
@@ -959,7 +951,7 @@ async fn managed_update(
                 }
                 managed_specs.push(package.clone());
             } else {
-                to_update.push(package.clone());
+                to_update.push(package.clone().into());
             }
         }
 
@@ -987,39 +979,31 @@ async fn managed_update(
     // Skipped lookups make the update incomplete; keep going but exit
     // nonzero so scripts can tell.
     let mut incomplete = !report.failures.is_empty();
-    // Registry packages install the exact version this update resolved for
-    // them, by package name. Installing the spec again would let npm resolve
-    // it a second time and pick another version (issue #3876).
-    let mut pinned_versions = HashMap::new();
-    let mut routine_updates = Vec::new();
+    // Updates install the version they select, so npm cannot resolve the
+    // spec a second time to another version (issue #3876).
+    let mut node_limited = Vec::new();
     for package in report.outdated {
         // A newer `latest` alone (e.g. a version-pinned package) is not
         // updatable; only a newer wanted version is.
         if package.wanted == package.current {
             continue;
         }
-        if latest || explicit_requests.contains(&package.name) {
-            pinned_versions.insert(package.name, package.wanted_version);
-            to_update.push(package.spec);
+        // A routine update installs the newest release that supports the
+        // Node.js version, as npm does for a bare name or a range.
+        if package.follows_recorded_spec && !package.wanted_release.supports(&current_node_version)
+        {
+            node_limited.push(package);
         } else {
-            routine_updates.push(package);
+            to_update.push(InstallTarget {
+                spec: package.spec,
+                version: Some(package.wanted_release.version),
+            });
         }
     }
 
-    // A routine update installs the newest release that supports the Node.js
-    // version it runs with, as npm does for a bare name or a range. Without
-    // such a release, the working installation stays.
-    let queries = routine_updates
-        .iter()
-        .map(|package| global::UpdateQuery {
-            spec: &package.spec,
-            current: &package.current_version,
-            wanted: &package.wanted_version,
-        })
-        .collect::<Vec<_>>();
-    let releases = global::update_releases(&queries, concurrency * 3).await?;
+    let releases = global::update_releases(&node_limited, concurrency * 3).await?;
     let mut kept_any = false;
-    for (package, releases) in routine_updates.iter().zip(releases) {
+    for (package, releases) in node_limited.into_iter().zip(releases) {
         let releases = match releases {
             Ok(releases) => releases,
             Err(error) => {
@@ -1028,45 +1012,33 @@ async fn managed_update(
                 continue;
             }
         };
-        let unsupported_constraint = releases
-            .iter()
-            .find(|release| release.version == package.wanted_version)
-            .and_then(|release| release.node_engine.as_deref())
-            .filter(|constraint| {
-                !global::node_version_satisfies(&current_node_version, constraint)
-            });
-        let version = match unsupported_constraint {
-            None => package.wanted_version.clone(),
-            Some(constraint) => {
-                let reason = format!(
-                    "Node.js {current_node_version} does not satisfy the engines.node \
-                     constraint '{constraint}' of {}@{}",
-                    package.name, package.wanted_version
-                );
-                match global::newest_supported_release(&releases, &current_node_version) {
-                    Some(release) => {
-                        output::info(&format!(
-                            "Selected {} {}: {reason}",
-                            package.name, release.version
-                        ));
-                        release.version.clone()
-                    }
-                    None => {
-                        output::warn(&format!(
-                            "Kept {} {}: {reason}",
-                            package.name, package.current_version
-                        ));
-                        kept_any = true;
-                        continue;
-                    }
-                }
+        let reason = global::unsupported_node_message(
+            &current_node_version,
+            package.wanted_release.node_engine.as_deref().unwrap_or_default(),
+            &package.name,
+            &package.wanted_release.version,
+        );
+        match global::newest_supported_release(&releases, &current_node_version) {
+            Some(release) => {
+                output::info(&format!("Selected {} {}: {reason}", package.name, release.version));
+                to_update.push(InstallTarget {
+                    spec: package.spec,
+                    version: Some(release.version.clone()),
+                });
             }
-        };
-        pinned_versions.insert(package.name.clone(), version);
-        to_update.push(package.spec.clone());
+            // Keep the working installation.
+            None => {
+                output::warn(&format!(
+                    "Kept {} {}: {reason}",
+                    package.name, package.current_version
+                ));
+                kept_any = true;
+            }
+        }
     }
 
-    let outdated_specs = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
+    let outdated_specs =
+        to_update.iter().map(|target| target.spec.as_str()).collect::<HashSet<_>>();
     node_mismatches.retain(|package| !outdated_specs.contains(package.spec.as_str()));
     let failed_specs =
         report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
@@ -1080,17 +1052,15 @@ async fn managed_update(
         // A package that is not outdated reinstalls the version already
         // installed. Without a registry answer, npm resolves the spec.
         to_update.extend(node_mismatches.into_iter().map(|package| {
-            if !failed_specs.contains(package.spec.as_str())
-                && js_semver::Version::parse(&package.version).is_ok()
-            {
-                pinned_versions.insert(package.name, package.version);
-            }
-            package.spec
+            let version = (!failed_specs.contains(package.spec.as_str())
+                && js_semver::Version::parse(&package.version).is_ok())
+            .then_some(package.version);
+            InstallTarget { spec: package.spec, version }
         }));
     }
 
     // Installs save the new spec only after they succeed.
-    let to_update_set = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
+    let to_update_set = to_update.iter().map(|target| target.spec.as_str()).collect::<HashSet<_>>();
     for (package_name, new_spec, query_spec) in &spec_rewrites {
         if failed_specs.contains(query_spec.as_str()) || to_update_set.contains(query_spec.as_str())
         {
@@ -1120,7 +1090,6 @@ async fn managed_update(
             ignore_scripts: false,
             concurrency,
             update: true,
-            pinned_versions: Some(&pinned_versions),
         },
     )
     .await
