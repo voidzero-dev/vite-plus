@@ -653,8 +653,13 @@ const commandHelpDocs = {
           },
           {
             label: '--no-ignore',
-            description:
-              'Disable excluding files from `.eslintignore` files, --ignore-path flags and --ignore-pattern flags',
+            description: [
+              'Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:',
+              ' * `vcs` - `.gitignore` files and `.git/info/exclude`',
+              ' * `cli` - `.eslintignore` files, `--ignore-path` and `--ignore-pattern` flags (those flags are ignored even when passed)',
+              ' * `config` - `ignorePatterns` in config files',
+              ' * `all` - all of the above',
+            ],
           },
         ],
       },
@@ -792,11 +797,21 @@ const commandHelpDocs = {
           {
             label: '--ignore-path=PATH',
             description:
-              'Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.',
+              'Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.',
           },
           {
             label: '--with-node-modules',
             description: 'Format code in node_modules directory (skipped by default)',
+          },
+          {
+            label: '--no-ignore',
+            description: [
+              'Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:',
+              ' * `vcs` - `.gitignore` files and `.git/info/exclude`',
+              ' * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)',
+              ' * `config` - `ignorePatterns` in config files',
+              ' * `all` - all of the above',
+            ],
           },
         ],
       },

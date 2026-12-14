@@ -109,6 +109,7 @@ export default defineConfig({
           '.github/**/*',
           'bench/**/*.ts',
           'ecosystem-ci/**/*',
+          'evals/**/*.ts',
           'packages/*/build.ts',
           'packages/tools/**/*.ts',
         ],
@@ -134,6 +135,8 @@ export default defineConfig({
       ...cloudflare.ignorePatterns,
       // PTY snapshot fixtures; also excluded in test/fmt below and tsconfig.json
       'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**',
+      // Agent eval fixtures; also excluded in test/fmt below and tsconfig.json
+      'evals/cases/*/fixture/**',
       'packages/*/binding/**',
     ],
   },
@@ -146,6 +149,8 @@ export default defineConfig({
       '**/node_modules/**',
       // PTY snapshot fixtures; also excluded in lint/fmt here and tsconfig.json
       'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**',
+      // Agent evals and their node:test graders run through `pnpm eval`
+      './evals/**',
     ],
   },
   fmt: {
@@ -153,6 +158,8 @@ export default defineConfig({
       '**/tmp/**',
       // PTY snapshot fixtures; also excluded in lint/test above and tsconfig.json
       'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**',
+      // Agent eval fixtures keep their own Oxfmt style
+      'evals/cases/*/fixture/**',
       'ecosystem-ci/*/**',
       'packages/cli/src/run-config.ts',
       'vite',
