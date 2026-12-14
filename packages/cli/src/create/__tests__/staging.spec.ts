@@ -243,6 +243,36 @@ describe('mergeIntoTarget', () => {
     },
   );
 
+  it.each([true, false])(
+    'matches exceptions with core.ignorecase=%s in the target repository',
+    (ignoreCase) => {
+      write(targetDir, 'old.example.local', 'mine');
+      execFileSync('git', ['init', '-q'], { cwd: targetDir });
+      execFileSync('git', ['config', 'core.ignorecase', String(ignoreCase)], { cwd: targetDir });
+      write(targetDir, '.git/info/exclude', '*.local\n');
+      write(
+        sourceDir,
+        '.gitignore',
+        '*.local\n!*.EXAMPLE.local\n!SAMPLE.local\n!/CONFIG/ROOT.local\n!exact.local\n',
+      );
+      write(sourceDir, 'api.example.local', 'template');
+      write(sourceDir, 'config/sample.local', 'template');
+      write(sourceDir, 'config/root.local', 'template');
+      write(sourceDir, 'exact.local', 'template');
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      const expected = ignoreCase
+        ? ['api.example.local', 'config/root.local', 'config/sample.local', 'exact.local']
+        : ['exact.local'];
+      expect(visibleFiles('*.local')).toEqual(expected);
+      const rules = read(targetDir, '.gitignore');
+      for (const file of expected) {
+        expect(rules).toContain(`!/${file}\n`);
+      }
+    },
+  );
+
   it('only expands directory wildcards to directories and preserves CRLF', () => {
     write(sourceDir, '.gitignore', '*\r\n!*/\r\n');
     write(sourceDir, 'app/file.txt', 'template');

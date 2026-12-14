@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -142,6 +143,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   fs.mkdirSync(targetDir, { recursive: true });
   mergeDir('');
 
+  const ignoreCase = gitignores.length > 0 && gitIgnoresCase(targetDir);
   for (const displayPath of gitignores) {
     const sourcePath = path.join(sourceDir, displayPath);
     const targetPath = path.join(targetDir, displayPath);
@@ -149,7 +151,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     const content = fs
       .readFileSync(sourcePath, 'utf8')
       .split('\n')
-      .flatMap((line) => scopeGitignoreLine(line, gitignoreDir, allCreatedPaths))
+      .flatMap((line) => scopeGitignoreLine(line, gitignoreDir, allCreatedPaths, ignoreCase))
       .join('\n');
     if (allCreatedPaths.has(displayPath)) {
       fs.writeFileSync(targetPath, content, { flag: 'wx', mode: fs.statSync(sourcePath).mode });
@@ -163,10 +165,20 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   return result;
 }
 
+function gitIgnoresCase(targetDir: string): boolean {
+  const result = spawnSync('git', ['config', '--bool', '--get', 'core.ignorecase'], {
+    cwd: targetDir,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return result.status === 0 && result.stdout.trim() === 'true';
+}
+
 function scopeGitignoreLine(
   line: string,
   gitignoreDir: string,
   allCreatedPaths: ReadonlyMap<string, boolean>,
+  ignoreCase: boolean,
 ): string | Array<string> {
   const pattern = line.trim();
   if (!pattern.startsWith('!')) {
@@ -185,13 +197,14 @@ function scopeGitignoreLine(
     if (prefix && allCreatedPaths.has(gitignoreDir + prefix)) {
       return line;
     }
-    if (prefix === relativeGlob) {
+    if (!ignoreCase && prefix === relativeGlob) {
       return [];
     }
   }
 
   const matcher = new Minimatch(relativeGlob, {
     matchBase,
+    nocase: ignoreCase,
     dot: true,
     nobrace: true,
     nocomment: true,
