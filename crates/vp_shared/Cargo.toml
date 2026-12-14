@@ -27,7 +27,7 @@ cow-utils = { workspace = true }
 serde = { workspace = true }
 # use `preserve_order` feature to preserve the order of the fields in `package.json`
 serde_json = { workspace = true, features = ["preserve_order"] }
-supports-color = "3"
+supports-color = "3.0.2"
 temp-env = { workspace = true, optional = true, features = ["async_closure"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
