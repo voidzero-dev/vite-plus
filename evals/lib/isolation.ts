@@ -7,6 +7,12 @@
 // every child process inherits: Bash commands, npm, vp, git, and the built-in
 // file tools all lose access to the hidden roots, the network beyond loopback,
 // and the host's other processes.
+//
+// Seatbelt does not cover sysctl(KERN_PROCARGS2): the sandbox can read the
+// command line and exec-time environment of other processes of this user,
+// including the runner's API key. The key is no use inside the sandbox: the
+// only network is loopback, and the gateway accepts only its per-run token.
+// The runner redacts the key from the results.
 
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
@@ -59,39 +65,41 @@ function subpaths(roots: Array<string>): string {
   return roots.map((root) => `(subpath ${sbplString(root)})`).join(' ');
 }
 
-export function seatbeltProfile(policy: IsolationPolicy, systemTempDir: string): string {
-  const unique = (roots: Array<string>) => [...new Set(roots.map(realpathOrSelf))];
+function unique(roots: Array<string>): Array<string> {
+  return [...new Set(roots.map(realpathOrSelf))];
+}
+
+function notIn(roots: Array<string>): Array<string> {
+  return roots.map((root) => `    (require-not (subpath ${sbplString(root)}))`);
+}
+
+// Closes both the require-all and the deny around it.
+function requireAll(clauses: Array<string>): string {
+  return `  (require-all\n${clauses.join('\n')}))`;
+}
+
+export function seatbeltProfile(policy: IsolationPolicy): string {
   const hidden = unique(policy.hidden);
   const writable = unique(policy.writable);
   const readOnly = unique(policy.readOnly);
   if (hidden.length === 0 || writable.length === 0) {
     throw new Error('The isolation policy needs hidden roots and a writable sandbox root.');
   }
-  // xcrun (behind /usr/bin/git) keeps a cache in the per-user temp directory
-  // from confstr(), not $TMPDIR. Let it write that cache instead of printing an
-  // error on every git command.
-  const xcrunCache = `(prefix ${sbplString(`${realpathOrSelf(systemTempDir)}/xcrun_db`)})`;
-  const notIn = (roots: Array<string>) =>
-    roots.map((root) => `    (require-not (subpath ${sbplString(root)}))`);
   const lines = [
     '(version 1)',
     '(allow default)',
-    // Writes: only the sandbox root, devices such as /dev/null, and the xcrun
-    // cache. Paths outside the hidden roots are not writable either:
-    // /opt/homebrew/bin, /usr/local/bin, and /var/tmp are often writable by
-    // the user, and the host runs programs from some of them.
+    // Writes: only the sandbox root and devices such as /dev/null. Paths
+    // outside the hidden roots are not writable either: /opt/homebrew/bin,
+    // /usr/local/bin, and /var/tmp are often writable by the user, and the
+    // host runs programs from some of them. The xcrun cache in the per-user
+    // temp directory stays read-only too, because host tools trust it; the
+    // sandbox PATH finds git without xcrun (see sandbox.ts).
     '(deny file-write*',
-    '  (require-all',
-    ...notIn(writable),
-    '    (require-not (subpath "/dev"))',
-    `    (require-not ${xcrunCache})))`,
+    requireAll([...notIn(writable), '    (require-not (subpath "/dev"))']),
     // Reads: metadata stays readable so path resolution (realpath, stat)
     // works. File contents and directory listings are denied.
     '(deny file-read-data',
-    '  (require-all',
-    `    (require-any ${subpaths(hidden)})`,
-    ...notIn([...writable, ...readOnly]),
-    `    (require-not ${xcrunCache})))`,
+    requireAll([`    (require-any ${subpaths(hidden)})`, ...notIn([...writable, ...readOnly])]),
     // Network: loopback only, for the API gateway and the local npm registry.
     // Unix sockets only inside the sandbox root (this also blocks DNS).
     '(deny network-outbound)',
@@ -109,8 +117,9 @@ export function seatbeltProfile(policy: IsolationPolicy, systemTempDir: string):
   }
   if (policy.blockMigrator) {
     // `vp migrate` loads vite-plus/dist/migration/; lint, fmt, test, build,
-    // and dev do not. This covers every route: npm scripts, shell scripts,
-    // npx caches, and unpacked tarballs.
+    // and dev do not. This covers npm scripts, shell scripts, npx caches, and
+    // unpacked tarballs that keep that path; a copy of the migrator under
+    // another path is not covered.
     lines.push(String.raw`(deny file-read-data (regex #"/dist/migration/"))`);
   }
   return `${lines.join('\n')}\n`;
@@ -124,7 +133,6 @@ export function seatbeltProfile(policy: IsolationPolicy, systemTempDir: string):
  */
 export function createIsolatedSpawner(options: {
   policy: IsolationPolicy;
-  systemTempDir: string;
   profilePath: string;
   onStderr: (chunk: string) => void;
 }): (spawnOptions: SpawnOptions) => SpawnedProcess {
@@ -133,10 +141,10 @@ export function createIsolatedSpawner(options: {
       (entry) =>
         path.isAbsolute(entry) && existsSync(entry) ? [path.dirname(realpathOrSelf(entry))] : [],
     );
-    const profile = seatbeltProfile(
-      { ...options.policy, readOnly: [...options.policy.readOnly, ...executableDirs] },
-      options.systemTempDir,
-    );
+    const profile = seatbeltProfile({
+      ...options.policy,
+      readOnly: [...options.policy.readOnly, ...executableDirs],
+    });
     writeFileSync(options.profilePath, profile);
     // Not Node's `signal` option: it would stop sandbox-exec alone, and the
     // commands the agent started would keep running.

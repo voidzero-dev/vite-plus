@@ -72,6 +72,11 @@ const DROPPED_HEADERS = new Set([
   'x-api-key',
 ]);
 
+// The Messages API takes request bodies of up to 32 MB. A compressed body may
+// expand to twice that before the gateway refuses it.
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+const MAX_DECODED_BYTES = 64 * 1024 * 1024;
+
 interface LogEntry {
   time: string;
   method: string;
@@ -93,17 +98,18 @@ function forwardedHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
 }
 
 function decodeBody(body: Buffer, encoding: string | undefined): Buffer {
+  const limit = { maxOutputLength: MAX_DECODED_BYTES };
   switch (encoding ?? 'identity') {
     case 'identity':
       return body;
     case 'gzip':
-      return gunzipSync(body);
+      return gunzipSync(body, limit);
     case 'deflate':
-      return inflateSync(body);
+      return inflateSync(body, limit);
     case 'br':
-      return brotliDecompressSync(body);
+      return brotliDecompressSync(body, limit);
     case 'zstd':
-      return zstdDecompressSync(body);
+      return zstdDecompressSync(body, limit);
     default:
       throw new Error(`unsupported content-encoding ${encoding}`);
   }
@@ -148,13 +154,31 @@ export function rejectionReason(text: string, model: string): RequestVerdict {
   return { model: requested };
 }
 
-function readBody(req: IncomingMessage): Promise<Buffer> {
+/** The request body, or undefined once it grows past MAX_BODY_BYTES. */
+function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Array<Buffer> = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let size = 0;
+    const onData = (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        // Discard the rest, so the client can still read the refusal.
+        req.off('data', onData);
+        req.resume();
+        chunks.length = 0;
+        resolve(undefined);
+        return;
+      }
+      chunks.push(chunk);
+    };
+    req.on('data', onData);
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+function isTooLarge(error: unknown): boolean {
+  return error instanceof RangeError && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE';
 }
 
 export async function startGateway(options: GatewayOptions): Promise<Gateway> {
@@ -205,13 +229,24 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
       refuse(404, `${method} ${url.pathname} is not available in this eval`);
       return;
     }
-    const body = await readBody(req);
+    const tooLarge = (what: string, limit: number) =>
+      refuse(413, `the ${what} is larger than ${limit} bytes`);
+    const body =
+      Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES ? undefined : await readBody(req);
+    if (body === undefined) {
+      tooLarge('request body', MAX_BODY_BYTES);
+      return;
+    }
     if (route.body) {
       let text: string;
       try {
         text = decodeBody(body, req.headers['content-encoding']).toString('utf8');
       } catch (error) {
-        refuse(400, error instanceof Error ? error.message : String(error));
+        if (isTooLarge(error)) {
+          tooLarge('decoded request body', MAX_DECODED_BYTES);
+        } else {
+          refuse(400, error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       const verdict = rejectionReason(text, options.model);

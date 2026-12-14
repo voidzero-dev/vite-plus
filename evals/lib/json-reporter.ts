@@ -1,5 +1,6 @@
 // `node --test` reporter that writes one JSON line per top-level test, so the
-// runner can record each check of an EVAL.ts file.
+// runner can record each check of an EVAL.ts file, and a summary line with the
+// number of top-level tests once the file has run to the end.
 
 import { inspect } from 'node:util';
 
@@ -8,6 +9,8 @@ interface TestEvent {
   data?: {
     name?: unknown;
     nesting?: unknown;
+    file?: unknown;
+    counts?: { topLevel?: unknown };
     details?: { duration_ms?: unknown; type?: unknown; error?: unknown };
   };
 }
@@ -25,10 +28,16 @@ function errorMessage(error: unknown): string {
 
 export default async function* jsonReporter(source: AsyncIterable<TestEvent>) {
   for await (const event of source) {
+    const data = event.data ?? {};
+    // Only a file that loaded and ran to the end reports its own summary; a
+    // file that fails to load or crashes reports one failure under its name.
+    if (event.type === 'test:summary' && data.file !== undefined) {
+      yield `${JSON.stringify({ summary: true, tests: data.counts?.topLevel })}\n`;
+      continue;
+    }
     if (event.type !== 'test:pass' && event.type !== 'test:fail') {
       continue;
     }
-    const data = event.data ?? {};
     if (data.nesting !== 0 || data.details?.type === 'suite') {
       continue;
     }

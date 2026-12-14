@@ -16,6 +16,8 @@ export interface CheckResult {
 export interface GradeResult {
   passed: boolean;
   checks: Array<CheckResult>;
+  /** Why the grader could not run. The trial is then invalid, not failed. */
+  infraError?: string;
 }
 
 // One line of the JSON reporter's output (json-reporter.ts).
@@ -71,13 +73,37 @@ export async function grade(options: {
       logFile: options.logFile,
     },
   );
-  const checks = existsSync(options.reportPath)
-    ? readFileSync(options.reportPath, 'utf8')
-        .split('\n')
-        .flatMap((line) => (line ? [toCheckResult(parseJsonObject(line, options.reportPath))] : []))
-    : [];
-  return {
-    passed: result.code === 0 && checks.length > 0 && checks.every((c) => c.status === 'pass'),
-    checks,
-  };
+  const reported = existsSync(options.reportPath);
+  const checks: Array<CheckResult> = [];
+  let tests: number | undefined;
+  for (const line of reported ? readFileSync(options.reportPath, 'utf8').split('\n') : []) {
+    if (!line) {
+      continue;
+    }
+    const entry = parseJsonObject(line, options.reportPath);
+    if (entry.summary === true) {
+      tests = typeof entry.tests === 'number' ? entry.tests : undefined;
+    } else {
+      checks.push(toCheckResult(entry));
+    }
+  }
+  const passed = result.code === 0 && checks.length > 0 && checks.every((c) => c.status === 'pass');
+  // A timeout stays a failure: the grader ran, and the project's commands hung.
+  if (result.timedOut) {
+    return { passed: false, checks };
+  }
+  let infraError: string | undefined;
+  if (result.code === null) {
+    const reason = result.output.trim().split('\n').at(-1) ?? '';
+    infraError = `the grader did not run: ${reason || 'it was killed by a signal'}`;
+  } else if (!reported || checks.length === 0) {
+    infraError = `the grader reported no checks (exit ${result.code})`;
+  } else if (tests === undefined) {
+    infraError = `the grader did not finish ${path.basename(options.evalFile)}: it failed to load or crashed`;
+  } else if (checks.length < tests) {
+    infraError = `the grader reported ${checks.length} of ${tests} checks`;
+  }
+  return infraError === undefined
+    ? { passed, checks }
+    : { passed: false, checks, infraError: `${infraError} (see ${options.logFile})` };
 }

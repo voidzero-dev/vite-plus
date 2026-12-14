@@ -414,7 +414,7 @@ async function runTrial(
   };
   // Profiles live in the results directory, which the sandbox hides.
   const commandProfile = path.join(resultsDir, 'commands.sb');
-  writeFileSync(commandProfile, seatbeltProfile(policy, systemTempDir));
+  writeFileSync(commandProfile, seatbeltProfile(policy));
   const setupLog = path.join(resultsDir, 'setup.log');
   const result: TrialResult = {
     case: evalCase.name,
@@ -490,6 +490,11 @@ async function runTrial(
     });
     result.checks = graded.checks;
     result.passed = graded.passed;
+    if (graded.infraError !== undefined) {
+      // The grader could not run, so the checks say nothing about the model.
+      result.invalid = true;
+      result.error = [result.error, graded.infraError].filter(Boolean).join('\n');
+    }
     return result;
   } catch (error) {
     result.invalid = true;
@@ -559,7 +564,6 @@ async function runAgentTrial(
       timeoutMs: evalCase.config.timeoutMinutes * 60_000,
       blockMigrate: VARIANTS[variant].blockMigrate,
       isolation: policy,
-      systemTempDir,
       profilePath: path.join(resultsDir, 'agent.sb'),
       transcriptPath: path.join(resultsDir, 'transcript.jsonl'),
       stderrPath: path.join(resultsDir, 'agent-stderr.log'),

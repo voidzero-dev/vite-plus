@@ -40,9 +40,15 @@ The agent has full Bash access, so a separate folder is not enough. This reposit
 The sandbox reaches the network only on loopback:
 
 - npm requests go to the local npm registry, which forwards them to the public registry. `npm install -g` installs into the sandbox.
-- API requests go to a gateway in the runner. The agent gets a placeholder key; the gateway adds the real key. It refuses requests for any model other than the one under test, requests with server-side `web_search`, `web_fetch`, or `advisor` tools, requests with `mcp_servers` or `fallbacks`, and other API paths. Each request is logged to `gateway.jsonl`. If the API rejects the key (401 or 403), the trial stops at once and is invalid.
+- API requests go to a gateway in the runner. The agent gets a placeholder key; the gateway adds the real key. It refuses requests for any model other than the one under test, requests with server-side `web_search`, `web_fetch`, or `advisor` tools, requests with `mcp_servers` or `fallbacks`, and other API paths. Each request is logged to `gateway.jsonl`. If the API rejects the key (401 or 403), the trial stops at once and is invalid. Request bodies over 32 MiB, or over 64 MiB after decompression, get HTTP 413.
 
 The agent also gets a clean environment: no global `vp` on `PATH`, no shell profile, no user settings or `CLAUDE.md`, and no MCP servers. Processes it leaves running are killed before grading. The grader runs its commands in the same profile, and its own file reads and writes refuse symlinks that lead out of the project. Other platforms are not supported yet; the runner refuses to start an agent without isolation.
+
+Known limits. None of them showed up in a transcript so far:
+
+- Seatbelt does not stop the agent from reading the command line and start-up environment of your other processes (`sysctl` `KERN_PROCARGS2`), including the runner's API key. The key is no use inside the sandbox, because the gateway accepts only its per-run token, and the runner redacts the key from the results. Do not run the eval on a machine with a proxy on loopback: the agent could reach the internet through it. CI runners have none.
+- The runner finds leftover processes by a working directory or program inside the sandbox. A process that leaves its session (`setsid`), changes to `/`, and runs a system program can outlive the trial, still inside the profile.
+- In `manual`, the migrator block matches the `vite-plus/dist/migration/` path only. An agent that unpacks the vite-plus tarball under another path can still run the migrator.
 
 ## Variants
 

@@ -52,8 +52,16 @@ export async function startLocalRegistry(
   ];
   // The registry also reads ./tarballs, ./mock-manifest.json, and
   // SNAP_LOCAL_VP_PACKAGES_DIR; keep those out with an empty working
-  // directory and environment entry.
-  const { SNAP_LOCAL_VP_PACKAGES_DIR: _ignored, ...env } = process.env;
+  // directory and environment entry. Anthropic credentials stay out too: the
+  // sandbox can read the environment of every process of this user.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name, value]) =>
+        value !== undefined &&
+        name !== 'SNAP_LOCAL_VP_PACKAGES_DIR' &&
+        !name.startsWith('ANTHROPIC_'),
+    ),
+  );
   const child = spawn(process.execPath, args, {
     cwd: workDir,
     env,

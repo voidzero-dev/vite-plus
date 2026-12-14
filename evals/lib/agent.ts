@@ -23,7 +23,6 @@ export interface AgentRunOptions {
   /** The manual variant: deny `vp migrate` and make its code unreadable. */
   blockMigrate: boolean;
   isolation: IsolationPolicy;
-  systemTempDir: string;
   profilePath: string;
   transcriptPath: string;
   stderrPath: string;
@@ -198,7 +197,6 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentRunResult
     },
     spawnClaudeCodeProcess: createIsolatedSpawner({
       policy: { ...options.isolation, blockMigrator: options.blockMigrate },
-      systemTempDir: options.systemTempDir,
       profilePath: options.profilePath,
       onStderr: (chunk) => {
         stderr.write(chunk);

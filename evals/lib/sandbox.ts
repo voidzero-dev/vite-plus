@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
@@ -28,6 +29,29 @@ export interface Sandbox {
 // into the system temp directory, which the agent cannot see.
 const REGISTRY_ENV_KEY = /REGISTRY|WHITELIST|PROXY/i;
 
+let developerTools: Array<string> | undefined;
+
+// /usr/bin/git is a shim that runs xcrun, and xcrun writes a cache to the
+// per-user temp directory. The sandbox may not write there, because host tools
+// trust that cache, so the shim would print an error on every git command.
+// The directory of the real git (resolved here, on the host) goes ahead of
+// /usr/bin instead. It holds the targets of the other developer tool shims in
+// /usr/bin too, such as make and python3.
+function developerToolsDir(): Array<string> {
+  if (developerTools === undefined) {
+    try {
+      const git = execFileSync('/usr/bin/xcrun', ['--find', 'git'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      developerTools = git ? [path.dirname(realpathSync(git))] : [];
+    } catch {
+      developerTools = [];
+    }
+  }
+  return developerTools;
+}
+
 export function createSandbox(fixtureDir: string, registryEnv: SandboxEnv): Sandbox {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'vp-eval-')));
   const project = path.join(root, 'project');
@@ -49,6 +73,7 @@ export function createSandbox(fixtureDir: string, registryEnv: SandboxEnv): Sand
     PATH: [
       path.dirname(process.execPath),
       path.join(npmGlobal, 'bin'),
+      ...developerToolsDir(),
       '/usr/bin',
       '/bin',
       '/usr/sbin',

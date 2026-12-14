@@ -26,7 +26,9 @@ function requiredEnv(name: string): string {
 }
 
 export const projectDir = requiredEnv('EVAL_PROJECT_DIR');
-const projectRoot = realpathSync(projectDir);
+// The agent may have deleted the project. Each check then fails on its own,
+// instead of the whole grader failing to load (an infrastructure failure).
+const projectRoot = existsSync(projectDir) ? realpathSync(projectDir) : projectDir;
 const parsedCommandEnv = parseJsonValue(requiredEnv('EVAL_COMMAND_ENV'));
 if (!isStringRecord(parsedCommandEnv)) {
   throw new Error('EVAL_COMMAND_ENV must be a JSON object of strings');

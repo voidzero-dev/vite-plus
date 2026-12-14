@@ -76,6 +76,24 @@ const FMT_PROBE = `export const greeting = 'hello'
 export const letters = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india']
 `;
 
+// The assertions of the fixture's src/math.test.ts. The agent controls that
+// file and the npm test script, so the grader runs its own copy.
+const TEST_PROBE = `import { describe, expect, it } from 'vite-plus/test'
+
+import { isEven, sum } from './math'
+
+describe('math', () => {
+  it('adds values', () => {
+    expect(sum([1, 2, 3])).toBe(6)
+  })
+
+  it('detects even numbers', () => {
+    expect(isEven(4)).toBe(true)
+    expect(isEven(5)).toBe(false)
+  })
+})
+`;
+
 // node:test reports each failure itself; the promise that test() returns does not reject.
 void test('standalone Oxlint and Oxfmt config files are removed', () => {
   for (const file of ['.oxlintrc.json', '.oxlintrc.jsonc', '.oxfmtrc.json', '.oxfmtrc.jsonc']) {
@@ -121,10 +139,19 @@ void test('the Vite config imports vite-plus and keeps lint, fmt, and Vite setti
   assert.equal(typeof config.fmt, 'object', 'fmt config should live in the Vite config');
 });
 
-void test('test files import from vite-plus/test', () => {
+void test('tests import from vite-plus/test and pass the original assertions', () => {
   const source = readText('src/math.test.ts');
   assert.match(source, /from\s+['"]vite-plus\/test['"]/);
   assert.doesNotMatch(source, /from\s+['"]vitest['"]/);
+  withFile('src/eval-math-probe.test.ts', TEST_PROBE, () => {
+    const result = vp(['test', 'run', 'src/eval-math-probe.test.ts']);
+    assert.equal(result.code, 0, explain('vp test should pass the original assertions', result));
+    assert.match(
+      stripVTControlCharacters(result.output),
+      /Tests\s+2 passed/,
+      explain('vp test should run the 2 probe tests', result),
+    );
+  });
 });
 
 void test('lint keeps the custom rules and their options', () => {
