@@ -3,6 +3,7 @@
 //! This module contains all the CLI-related code.
 //! It handles argument parsing, command dispatching, and orchestration of the task execution.
 
+mod dev_note;
 mod execution;
 mod handler;
 mod help;
@@ -47,7 +48,8 @@ use self::{
 async fn execute_direct_subcommand(
     mut subcommand: SynthesizableSubcommand,
     raw_args: &[String],
-    cwd: &AbsolutePathBuf,
+    raw_subcommand: Option<&str>,
+    cwd: AbsolutePathBuf,
     options: Option<CliOptions>,
     explicit_chdir: bool,
 ) -> Result<Outcome, Error> {
@@ -59,20 +61,35 @@ async fn execute_direct_subcommand(
         vp_shared::restore_leading_arg_separator(raw_args, args);
     }
 
+    // A bare dev command gets a single note after selecting its package.
+    // Other built-ins keep their script note in the invocation directory.
+    let bare_command = subcommand.bare_app_command();
+    let bare_dev = bare_command == Some("dev");
+    if !bare_dev {
+        script_note::print(raw_subcommand, &cwd);
+    }
+
     // A bare app command at a workspace root resolves its target first
     // (defaultPackage, package listing); the command then runs as if invoked
     // in the resolved directory (rfcs/cwd-flag.md). An explicit `-C`,
     // including a directory that the global CLI already selected, skips this.
-    let target = match subcommand.bare_app_command().filter(|_| !explicit_chdir) {
-        Some(command) => vp_app_target::resolve_app_target(command, cwd)?,
+    let target = match bare_command.filter(|_| !explicit_chdir) {
+        Some(command) => vp_app_target::resolve_app_target(command, &cwd)?,
         None => AppTarget::CurrentDir(None),
     };
     let (cwd, workspace_root_hint, retargeted) = match target {
         AppTarget::Exit(code) => return Ok(Outcome::Exit(ExitStatus(code))),
         AppTarget::Dir(dir) => (dir, None, true),
-        AppTarget::CurrentDir(workspace_root) => (cwd.clone(), workspace_root, false),
+        AppTarget::CurrentDir(workspace_root) => (cwd, workspace_root, false),
     };
     let cwd = &cwd;
+    // Older global CLIs pass an empty spelling after handling the note.
+    let note = if bare_dev && raw_subcommand == Some("dev") {
+        let invocation_dir = options.as_ref().and_then(|opts| opts.invocation_dir.as_deref());
+        dev_note::resolve(cwd, invocation_dir)
+    } else {
+        None
+    };
 
     // The resolver hands back the workspace root it already found whenever the
     // command runs in the unchanged cwd (never after a -C/elicitation
@@ -159,7 +176,8 @@ async fn execute_direct_subcommand(
                 )
                 .await?
             } else {
-                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_dev).await;
+                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_dev, note)
+                    .await;
             }
         }
     };
@@ -502,13 +520,16 @@ pub async fn main(
             if let SynthesizableSubcommand::Preview { args } = &mut subcmd {
                 vp_shared::restore_preview_separator(&args_vec, args, raw_subcommand.as_deref());
             }
-            // Only the built-ins can be mistaken for a script. `run`/`cache`
-            // below are the script path itself; `install` and friends
-            // legitimately trigger a project's `install` lifecycle scripts
-            // through the package manager, so redirecting those to `vpr` would
-            // be wrong; and `exec` names a binary rather than a task.
-            script_note::print(raw_subcommand.as_deref(), &cwd);
-            execute_direct_subcommand(subcmd, &args_vec, &cwd, options, explicit_chdir).await
+            // Only built-ins can be mistaken for a package script.
+            execute_direct_subcommand(
+                subcmd,
+                &args_vec,
+                raw_subcommand.as_deref(),
+                cwd,
+                options,
+                explicit_chdir,
+            )
+            .await
         }
         CLIArgs::ViteTask(command) => {
             execute_vite_task_command(command, cwd, options).await.map(Outcome::Exit)
