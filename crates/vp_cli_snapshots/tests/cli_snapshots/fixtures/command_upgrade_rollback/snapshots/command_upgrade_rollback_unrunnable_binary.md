@@ -26,7 +26,7 @@ Deploy the second version, which records the first as the rollback target
 Remove the execute permission from the rollback target
 
 
-## `VP_HOME=${workspace}/home vp upgrade --rollback --silent`
+## `VP_HOME=${workspace}/home vp upgrade --rollback`
 
 **Exit code:** 1
 

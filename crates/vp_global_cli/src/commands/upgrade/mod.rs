@@ -505,17 +505,12 @@ mod tests {
         );
         let unsupported = script("unsupported", &format!("echo {SELF_SETUP_SUPPORT_RESPONSE}"));
         let failing = script("failing", "exit 1");
-        let unrunnable = script("unrunnable", "exit 0");
-        std::fs::set_permissions(&unrunnable, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         // Only the exact value `1` requires support.
         for value in [None, Some("true")] {
             EnvConfig::with_vars_async([(env_vars::VP_ENV_FORBIDDEN, value)], |_| async {
                 ensure_rollback_target_runs(&unsupported, "0.1.0").await.unwrap();
-                // A binary that starts is runnable, whatever its exit code.
                 ensure_rollback_target_runs(&failing, "0.1.0").await.unwrap();
-                let error = ensure_rollback_target_runs(&unrunnable, "0.1.0").await.unwrap_err();
-                assert!(error.to_string().contains("Cannot run the vp binary"), "{error}");
             })
             .await;
         }

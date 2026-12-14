@@ -90,8 +90,7 @@ steps = [
   { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-a"]], comment = "Deploy the first version", snapshot = false },
   { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-b"]], comment = "Deploy the second version, which records the first as the rollback target", snapshot = false },
   { argv = ["vpt", "chmod", "644", "home/rollback-a/bin/vp"], comment = "Remove the execute permission from the rollback target", snapshot = false },
-  # `--silent` keeps the running CLI version out of the snapshot.
-  { argv = ["vp", "upgrade", "--rollback", "--silent"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
+  { argv = ["vp", "upgrade", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
   ["vpt", "print-file", "home/.previous-version"],
   { argv = ["./home/current/bin/vp"], envs = [["VP_SELF_SETUP_SUPPORT_CHECK", "1"]], comment = "The active binary still runs" },
 ]
