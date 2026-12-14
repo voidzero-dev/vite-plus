@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { ObjectExpression } from '@oxc-project/types';
+import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
-import { braceExpand } from 'minimatch';
+import { stripComments } from 'jsonc-parser';
+import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
 import {
@@ -24,7 +25,7 @@ import {
   ensureVitePlusImportRuleDefaults,
   PREFER_VITE_PLUS_IMPORTS_RULE,
 } from '../../oxlint-plugin-config.ts';
-import type { WorkspacePackage } from '../../types/index.ts';
+import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
@@ -32,12 +33,21 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
-import { parseSource, sameStaticValue } from '../ast-utils.ts';
+import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import {
+  isString,
+  lookupProperty,
+  objectProperty,
+  parseSource,
+  sameStaticValue,
+} from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs } from '../detector.ts';
 import {
-  collectInstalledPackageNames,
+  collectInstalledPackageCounts,
+  hasDirectVitePlusInstallEntry,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
   removeMigratedOxlintConfigs,
@@ -48,6 +58,8 @@ import {
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
+import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
 import {
   packageDeclaresRuntimeDependency,
@@ -112,7 +124,11 @@ export function removeLintStagedFromPackageJson(packageJsonPath: string): void {
 
 // Migrate standalone lint-staged config files into staged in vite.config.ts.
 // JSON-parseable files are inlined automatically; non-JSON files get a warning.
-export function rewriteLintStagedConfigFile(projectPath: string, report?: MigrationReport): void {
+export function rewriteLintStagedConfigFile(
+  projectPath: string,
+  report?: MigrationReport,
+  silent = true,
+): void {
   let hasUnsupported = false;
 
   for (const filename of LINT_STAGED_JSON_CONFIG_FILES) {
@@ -128,9 +144,20 @@ export function rewriteLintStagedConfigFile(projectPath: string, report?: Migrat
       hasUnsupported = true;
       continue;
     }
-    // Merge the JSON config into vite.config.ts as "staged" and delete the file.
-    // Skip if staged already exists in vite.config.ts (already migrated by rewritePackageJson).
-    if (!hasStagedConfigInViteConfig(projectPath)) {
+    const { viteConfig } = detectConfigs(projectPath);
+    const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
+    if (!viteConfigPath || !hasConfigKey(viteConfigPath, 'staged')) {
+      let importingConfigPath: string | undefined;
+      if (filename === '.lintstagedrc.json' && viteConfigPath !== undefined) {
+        const source = fs.readFileSync(viteConfigPath, 'utf8');
+        try {
+          if (configImports(viteConfigPath, source, [`./${filename}`]).length > 0) {
+            importingConfigPath = viteConfigPath;
+          }
+        } catch {
+          // CommonJS allows a top-level return that the import scan rejects.
+        }
+      }
       const config = readJsonFile(configPath);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {};
@@ -142,7 +169,13 @@ export function rewriteLintStagedConfigFile(projectPath: string, report?: Migrat
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
-      fs.unlinkSync(configPath);
+      if (!importingConfigPath) {
+        fs.unlinkSync(configPath);
+      } else if (report) {
+        report.preservedLintStagedConfig = { configPath, viteConfigPath: importingConfigPath };
+      } else if (!silent) {
+        promptLog.info(`Preserved ${displayRelative(configPath)} because ${viteConfig} imports it`);
+      }
       if (report) {
         report.inlinedLintStagedConfigCount++;
       }
@@ -182,17 +215,15 @@ function ensureViteConfig(
   configs: ConfigFiles,
   silent = false,
   report?: MigrationReport,
+  useDefineConfig = true,
 ): string {
   if (!configs.viteConfig) {
     configs.viteConfig = 'vite.config.ts';
-    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
-    fs.writeFileSync(
-      viteConfigPath,
-      `import { defineConfig } from '${VITE_PLUS_NAME}';
-
-export default defineConfig({});
-`,
-    );
+    const viteConfigPath = path.join(projectPath, configs.viteConfig);
+    const source = useDefineConfig
+      ? `import { defineConfig } from '${VITE_PLUS_NAME}';\n\nexport default defineConfig({});\n`
+      : 'export default {};\n';
+    fs.writeFileSync(viteConfigPath, source);
     if (report) {
       report.createdViteConfigCount++;
     }
@@ -201,6 +232,35 @@ export default defineConfig({});
     }
   }
   return configs.viteConfig;
+}
+
+function configImports(
+  filename: string,
+  source: string,
+  importPaths: ReadonlyArray<string>,
+): Array<ImportDeclaration> {
+  return parseSource(filename, source).program.body.filter(
+    (statement): statement is ImportDeclaration =>
+      statement.type === 'ImportDeclaration' && importPaths.includes(statement.source.value),
+  );
+}
+
+/** Whether the `configKey` value is the default binding of one of `imports`, so it reads the whole file. */
+function readsWholeImport(
+  viteConfigPath: string,
+  configKey: string,
+  imports: ReadonlyArray<ImportDeclaration>,
+): boolean {
+  const bindings = imports.flatMap((declaration) =>
+    declaration.specifiers.flatMap((specifier) =>
+      specifier.type === 'ImportDefaultSpecifier' ? [specifier.local.name] : [],
+    ),
+  );
+  if (bindings.length === 0) {
+    return false;
+  }
+  const value = existingConfigValue(viteConfigPath, configKey);
+  return value !== undefined && bindings.includes(value.text.trim());
 }
 
 /**
@@ -243,12 +303,10 @@ export function mergeTsdownConfigFile(
       .replace(/\.mts$/, '.mjs')
       .replace(/\.cts$/, '.cjs')
       .replace(/\.ts$/, '.js');
-    const importsTsdownConfig = [tsdownRelativePath, runtimeImportPath].some(
-      (importPath) =>
-        viteConfigContent.includes(`from '${importPath}'`) ||
-        viteConfigContent.includes(`from "${importPath}"`),
-    );
-    if (!importsTsdownConfig) {
+    if (
+      configImports(fullViteConfigPath, viteConfigContent, [tsdownRelativePath, runtimeImportPath])
+        .length === 0
+    ) {
       infoMigration(
         `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
         report,
@@ -339,7 +397,7 @@ export function retryPreservedOxlintConfigs(
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
   let updated = false;
-  for (const [filename, migration] of prepared) {
+  for (const [filename, migration] of prepared.configs) {
     const projectPath = path.dirname(filename);
     const configs = detectConfigs(projectPath);
     const existingViteConfig = configs.viteConfig && path.join(projectPath, configs.viteConfig);
@@ -406,7 +464,7 @@ function mergeOxlintConfigFile(
   }
   let migration: OxlintConfigMigration;
   try {
-    const prepared = preparedOxlintConfigs?.get(fullOxlintPath);
+    const prepared = preparedOxlintConfigs?.configs.get(fullOxlintPath);
     if (prepared instanceof Error) {
       throw prepared;
     }
@@ -459,26 +517,22 @@ function mergeOxlintConfigFile(
   } else {
     warnMigration(BASEURL_TSCONFIG_WARNING, report);
   }
-  // Drop references to plugins / jsPlugins / rules that won't resolve
-  // at lint time (e.g. `@oxlint/migrate` translating `@unocss/eslint-config`
-  // → `eslint-plugin-unocss` even when that package isn't installed).
-  // Resolve workspace package paths against `workspaceRoot` when the
-  // caller is processing a sub-package — otherwise the sanitizer would
-  // mistakenly look for `subPath/<sibling-pkg-path>` and miss the
-  // hoisted deps it's supposed to see.
+  // Only scan for hoisted plugins when a config actually needs sanitizing.
+  const availablePackages =
+    preparedOxlintConfigs?.installedPackageCounts ??
+    collectInstalledPackageCounts(workspaceRoot ?? projectPath, packages);
+  if (preparedOxlintConfigs) {
+    preparedOxlintConfigs.installedPackageCounts = availablePackages;
+  }
   // A pre-existing inheritance tree can declare JS plugins in another layer,
   // including local plugins whose namespace is only known at runtime. The
   // ESLint migration sanitizer cannot validate these rules independently.
   if (!oxlintJson.extends?.length) {
-    sanitizeMigratedOxlintConfig(
-      oxlintJson,
-      collectInstalledPackageNames(workspaceRoot ?? projectPath, packages),
-      report,
-    );
+    sanitizeMigratedOxlintConfig(oxlintJson, availablePackages, report);
   } else {
     sanitizeInheritedJsPlugins(
       sourceConfig,
-      collectInstalledPackageNames(workspaceRoot ?? projectPath, packages),
+      availablePackages,
       path.dirname(file.filename),
       report,
     );
@@ -545,7 +599,8 @@ export function injectLintTypeCheckDefaults(
 ): void {
   // An unresolved JSON inheritance tree needs manual attention. Do not mask it
   // with a new lint block, which would also prevent a later migration retry.
-  if (detectConfigs(projectPath).oxlintConfig) {
+  const configs = detectConfigs(projectPath);
+  if (configs.oxlintConfig) {
     return;
   }
   if (hasBaseUrlInTsconfig(projectPath)) {
@@ -555,14 +610,27 @@ export function injectLintTypeCheckDefaults(
   injectConfigDefaults(
     projectPath,
     'lint',
-    '.vite-plus-lint-init.oxlintrc.json',
-    JSON.stringify(
-      createDefaultVitePlusLintConfig({
-        includeTypeAwareDefaults: true,
-      }),
-    ),
-    silent,
-    report,
+    createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true }),
+    { tempFileName: '.vite-plus-lint-init.oxlintrc.json', configs, silent, report },
+  );
+}
+
+const TANSTACK_ROUTE_TREE = 'src/routeTree.gen.ts';
+const TOOL_KEYS = ['fmt', 'lint'] as const;
+type ToolKey = (typeof TOOL_KEYS)[number];
+
+// Only plain paths can be Vite+ defaults. Keep globs and negations user-owned.
+function isRouteTreePath(file: string): boolean {
+  return (
+    !/^[!#/]|[*?[{]/.test(file) &&
+    !file.startsWith('../') &&
+    (file === TANSTACK_ROUTE_TREE || file.endsWith('/' + TANSTACK_ROUTE_TREE))
+  );
+}
+
+function usesTanStackRouter(dependencies?: ReadonlySet<string>): boolean {
+  return ['@tanstack/react-start', '@tanstack/solid-start', '@tanstack/router-plugin'].some(
+    (name) => dependencies?.has(name),
   );
 }
 
@@ -570,15 +638,166 @@ export function injectFmtDefaults(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  directDependencies?: ReadonlySet<string>,
 ): void {
-  injectConfigDefaults(
-    projectPath,
-    'fmt',
-    '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify({}),
+  const defaults = usesTanStackRouter(directDependencies)
+    ? { ignorePatterns: [TANSTACK_ROUTE_TREE] }
+    : {};
+  injectConfigDefaults(projectPath, 'fmt', defaults, {
+    tempFileName: '.vite-plus-fmt-init.oxfmtrc.json',
     silent,
     report,
-  );
+  });
+}
+
+// Inspect the export without running config code. An unresolved export can
+// supply either block, so keep the user's settings in that case.
+function readToolConfig(
+  file: string,
+): { editor: SourceEditor; config: ObjectExpression } | undefined {
+  try {
+    const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+    const objects = exportedConfigObjects(editor);
+    if (objects.length === 1) {
+      return { editor, config: objects[0] };
+    }
+  } catch {
+    // The config may use syntax the static parser does not support.
+  }
+  return undefined;
+}
+
+// Upstream Vite's defineConfig rejects Vite+ options. Only add new blocks
+// to a plain export or a config whose wrapper accepts those options.
+function acceptsToolBlocks(editor: SourceEditor, config: ObjectExpression): boolean {
+  let parent = editor.parent(config);
+  if (parent?.type === 'ExportDefaultDeclaration' || parent?.type === 'AssignmentExpression') {
+    return true;
+  }
+  while (parent && parent.type !== 'CallExpression') {
+    parent = editor.parent(parent);
+  }
+  return importedName(editor, parent?.callee, new Set([VITE_PLUS_NAME])) === 'defineConfig';
+}
+
+// A private workspace package can have a Vite config without a package name.
+// Check the same directories that the tools search when no root block exists.
+function memberToolConfigs(
+  rootDir: string,
+  workspacePatterns: Array<string>,
+): Map<ToolKey, string> {
+  const owners = new Map<ToolKey, string>();
+  const seen = new Set<string>();
+  for (const manifest of findPackageJsonFilesFromPatterns(workspacePatterns, rootDir)) {
+    let dir = path.dirname(manifest);
+    while (true) {
+      const file = findViteConfigUp(dir, rootDir);
+      if (!file || path.dirname(file) === rootDir || seen.has(file)) {
+        break;
+      }
+      seen.add(file);
+      dir = path.dirname(path.dirname(file));
+      const member = readToolConfig(file);
+      for (const key of TOOL_KEYS) {
+        const field = member && lookupProperty(member.config, key);
+        if (!field || field.unknown || field.property) {
+          owners.set(key, displayRelative(file, rootDir));
+        }
+      }
+      if (owners.size === TOOL_KEYS.length) {
+        return owners;
+      }
+    }
+  }
+  return owners;
+}
+
+function routeTreePaths(
+  rootDir: string,
+  dependencies: ReadonlyMap<string, ReadonlySet<string>>,
+): Array<string> {
+  const routes: Array<string> = [];
+  for (const [project, names] of dependencies) {
+    if (!usesTanStackRouter(names)) {
+      continue;
+    }
+    const route = displayRelative(path.join(project, TANSTACK_ROUTE_TREE), rootDir);
+    if (isRouteTreePath(route)) {
+      routes.push(route);
+    }
+  }
+  return routes;
+}
+
+/**
+ * `vp check` reads the root config. Exclude each app's default route tree
+ * before its first build and return the changed config for `vp create` to format.
+ */
+export function ignoreTanStackRouteTrees(
+  { rootDir, workspacePatterns }: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  dependencies: ReadonlyMap<string, ReadonlySet<string>>,
+  silent = false,
+  report?: MigrationReport,
+): string | undefined {
+  const routes = routeTreePaths(rootDir, dependencies);
+  if (!routes.length) {
+    return undefined;
+  }
+
+  const configs = detectConfigs(rootDir);
+  const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
+  const root = viteConfigPath ? readToolConfig(viteConfigPath) : undefined;
+  const canAdd = !root || acceptsToolBlocks(root.editor, root.config);
+  const manual: Array<string> = [];
+  let memberConfigs: Map<ToolKey, string> | undefined;
+  let changed: string | undefined;
+  for (const key of TOOL_KEYS) {
+    const field = root && lookupProperty(root.config, key);
+    if (viteConfigPath && field?.property) {
+      if (appendRouteTreeIgnores(viteConfigPath, key, routes)) {
+        changed = viteConfigPath;
+      }
+      continue;
+    }
+    if (viteConfigPath && (!field || field.unknown || !canAdd)) {
+      manual.push(`${key}.ignorePatterns`);
+      continue;
+    }
+    // Do not shadow a separate config or undo the lint defaults' baseUrl guard.
+    if (
+      key === 'fmt' ? configs.oxfmtConfig : configs.oxlintConfig || hasBaseUrlInTsconfig(rootDir)
+    ) {
+      continue;
+    }
+    memberConfigs ??= memberToolConfigs(rootDir, workspacePatterns);
+    const member = memberConfigs.get(key);
+    if (member) {
+      warnMigration(
+        `A root ${key} block could override settings in ${member}. ` +
+          `For checks from each TanStack app, add ${TANSTACK_ROUTE_TREE} to the app's ${key}.ignorePatterns.`,
+        report,
+      );
+      continue;
+    }
+    if (!configs.viteConfig) {
+      // An isolated workspace root cannot import the app's copy of vite-plus.
+      const pkg = readPackageJsonIfExists(path.join(rootDir, 'package.json')) ?? {};
+      ensureViteConfig(rootDir, configs, silent, report, hasDirectVitePlusInstallEntry(pkg));
+    }
+    changed =
+      injectConfigDefaults(rootDir, key, { ignorePatterns: routes }, { configs, silent, report }) ??
+      changed;
+  }
+  if (manual.length) {
+    const reason = canAdd
+      ? `Could not determine which settings apply in ${configs.viteConfig}.`
+      : `${configs.viteConfig} may not accept Vite+ options. Use a plain object export or install vite-plus at the root and use its defineConfig.`;
+    warnMigration(
+      `${reason} Add ${routes.join(', ')} to ${manual.join(' and ')} in the config that defines these settings.`,
+      report,
+    );
+  }
+  return changed;
 }
 
 /**
@@ -601,29 +820,33 @@ export function injectCreateDefaultTemplate(
   injectConfigDefaults(
     projectPath,
     'create',
-    '.vite-plus-create-init.json',
-    JSON.stringify({ defaultTemplate: scope }),
-    silent,
-    report,
+    { defaultTemplate: scope },
+    {
+      tempFileName: '.vite-plus-create-init.json',
+      silent,
+      report,
+    },
   );
 }
 
 function injectConfigDefaults(
   projectPath: string,
   configKey: string,
-  tempFileName: string,
-  tempFileContent: string,
-  silent: boolean,
-  report?: MigrationReport,
-): void {
-  const configs = detectConfigs(projectPath);
+  defaults: JsonObject | OxlintConfig,
+  {
+    configs = detectConfigs(projectPath),
+    tempFileName = `.vite-plus-${configKey}-${randomUUID()}.json`,
+    silent,
+    report,
+  }: { configs?: ConfigFiles; tempFileName?: string; silent: boolean; report?: MigrationReport },
+): string | undefined {
   if (configs.viteConfig && hasConfigKey(path.join(projectPath, configs.viteConfig), configKey)) {
-    return;
+    return undefined;
   }
 
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
   const tempConfigPath = path.join(projectPath, tempFileName);
-  fs.writeFileSync(tempConfigPath, tempFileContent);
+  fs.writeFileSync(tempConfigPath, JSON.stringify(defaults));
   const fullViteConfigPath = path.join(projectPath, viteConfig);
   let result;
   try {
@@ -633,7 +856,9 @@ function injectConfigDefaults(
   }
   if (result.updated) {
     fs.writeFileSync(fullViteConfigPath, result.content);
+    return fullViteConfigPath;
   }
+  return undefined;
 }
 
 function configImportOffset(filename: string, source: string): number {
@@ -662,68 +887,92 @@ function configImportOffset(filename: string, source: string): number {
   return offset;
 }
 
-// The native parser supplies AST nodes tagged with their ESTree type.
-function isAstObjectExpression(node: unknown): node is ObjectExpression {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    'type' in node &&
-    node.type === 'ObjectExpression' &&
-    'properties' in node &&
-    Array.isArray(node.properties)
-  );
+// The native writer identifies the exact property it would replace. A block
+// after a spread is a user override: moving it before the spread could hide it.
+function findInjectedBlock(
+  file: string,
+  source: string,
+  offset: number,
+): ObjectExpression | undefined {
+  const editor = new SourceEditor(file, source);
+  let block: ObjectExpression | undefined;
+  editor.visit({
+    ObjectExpression({ properties }) {
+      for (const property of properties) {
+        if (property.type === 'SpreadElement') {
+          break;
+        }
+        if (property.value.start === offset && property.value.type === 'ObjectExpression') {
+          block = property.value;
+          break;
+        }
+      }
+    },
+  });
+  return block;
 }
 
-function staticValue(source: string) {
-  const statement = parseSource('value.ts', `const value = ${source};`).program.body[0];
-  return statement?.type === 'VariableDeclaration' ? statement.declarations[0]?.init : undefined;
+function parseConfigObject(source: string): ObjectExpression | undefined {
+  const statement = parseSource('config.ts', source).program.body[0];
+  const value = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  return value?.type === 'ObjectExpression' ? value : undefined;
 }
 
 /**
- * Whether the property whose value starts at `offset` follows a spread in its
- * object. Returns `undefined` when no object literal holds such a property.
+ * Only Vite+ defaults can be replaced during a later tool migration.
+ * Keep the generated route tree paths so the new settings can inherit them.
  */
-function followsSpread(node: unknown, offset: number): boolean | undefined {
-  if (typeof node !== 'object' || node === null) {
+export function readInjectedDefaults(
+  viteConfigPath: string,
+  configKey: string,
+): { ignorePatterns: Array<string> } | undefined {
+  if (configKey !== 'fmt' && configKey !== 'lint') {
     return undefined;
   }
-  if (isAstObjectExpression(node)) {
-    const { properties } = node;
-    const index = properties.findIndex(
-      (property) => property.type === 'Property' && property.value.start === offset,
+  const value = existingConfigValue(viteConfigPath, configKey);
+  if (!value) {
+    return undefined;
+  }
+  try {
+    const existing = findInjectedBlock(viteConfigPath, value.source, value.start);
+    if (!existing) {
+      return undefined;
+    }
+    const patterns = objectProperty(existing, 'ignorePatterns')?.value;
+    const ignorePatterns: Array<string> = [];
+    if (patterns) {
+      if (patterns.type !== 'ArrayExpression' || !patterns.elements.length) {
+        return undefined;
+      }
+      for (const entry of patterns.elements) {
+        if (!isString(entry) || !isRouteTreePath(entry.value)) {
+          return undefined;
+        }
+        ignorePatterns.push(entry.value);
+      }
+    }
+    // Adding an app can create a block with just the ignores. A fresh
+    // migration also installs the default lint rules and type checks.
+    const onlyIgnores = patterns && existing.properties.length === 1;
+    const defaults =
+      configKey === 'lint' && !onlyIgnores
+        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
+        : {};
+    const expected = parseConfigObject(
+      `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
     );
-    if (index !== -1) {
-      return properties.slice(0, index).some((property) => property.type === 'SpreadElement');
-    }
+    return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
+  } catch {
+    return undefined;
   }
-  for (const child of Object.values(node)) {
-    const found = followsSpread(child, offset);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
-/**
- * Whether the existing `configKey` block holds only the defaults that Vite+
- * writes on its own. A tool config merged later already carries these defaults,
- * so it can replace such a block without losing anything the user wrote.
- */
-export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: string): boolean {
-  // The blocks `injectFmtDefaults` and `injectLintTypeCheckDefaults` write.
-  const injected =
-    configKey === 'fmt'
-      ? {}
-      : configKey === 'lint'
-        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
-        : undefined;
-  if (!injected) {
-    return false;
-  }
-  // shortcut: a placeholder upsert marks the range of the existing value, so
-  // this uses the same key lookup as the replacement. Add a binding that
-  // returns the value when another caller needs to read one.
+/** The source text of the existing `configKey` value and where it starts in the file. */
+function existingConfigValue(
+  viteConfigPath: string,
+  configKey: string,
+): { source: string; start: number; text: string } | undefined {
+  // Use the native writer to locate exactly the value it would replace.
   const placeholder = `"${randomUUID()}"`;
   const placeholderPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.json`);
   fs.writeFileSync(placeholderPath, placeholder);
@@ -745,21 +994,105 @@ export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: strin
     !source.startsWith(before) ||
     !source.endsWith(after)
   ) {
+    return undefined;
+  }
+  return {
+    source,
+    start: before.length,
+    text: source.slice(before.length, source.length - after.length),
+  };
+}
+
+// Both an exclusion and an explicit exception take precedence over our defaults.
+function matchesRouteTree(route: string, pattern: string): boolean {
+  return minimatch(route, pattern.replace(/^!?\/?/, ''), {
+    dot: true,
+    nonegate: true,
+    matchBase: !pattern.includes('/'),
+  });
+}
+
+function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): string | undefined {
+  const source = `(${text}\n)`;
+  const config = parseConfigObject(source);
+  if (!config) {
+    return undefined;
+  }
+  const { property, unknown } = lookupProperty(config, 'ignorePatterns');
+  if (unknown) {
+    return undefined;
+  }
+
+  const patterns = property?.value;
+  const existing = patterns?.type === 'ArrayExpression' ? patterns.elements.filter(isString) : [];
+  const additions = routes.filter(
+    (route) => !existing.some(({ value }) => matchesRouteTree(route, value)),
+  );
+  if (!additions.length) {
+    return undefined;
+  }
+  const list = additions.map((route) => JSON.stringify(route)).join(', ');
+
+  // AST offsets include the opening parenthesis used to parse the object.
+  function replace(start: number, end: number, replacement: string): string {
+    return text.slice(0, start - 1) + replacement + text.slice(end - 1);
+  }
+
+  if (!patterns) {
+    const offset = config.start + 1;
+    return replace(offset, offset, `"ignorePatterns": [${list}], `);
+  }
+  if (patterns.type === 'Literal' && patterns.value === null) {
+    return replace(patterns.start, patterns.end, `[${list}]`);
+  }
+  if (
+    patterns.type === 'Identifier' ||
+    patterns.type === 'MemberExpression' ||
+    patterns.type === 'ChainExpression'
+  ) {
+    // A shared list may be optional or use object shorthand.
+    const reference = source.slice(patterns.start, patterns.end);
+    const key = property.shorthand ? 'ignorePatterns: ' : '';
+    return replace(patterns.start, patterns.end, `${key}[${list}, ...(${reference} ?? [])]`);
+  }
+  if (patterns.type !== 'ArrayExpression') {
+    return undefined;
+  }
+
+  // Insert before shared entries so their exceptions still win. An expression
+  // other than a spread can start inside parentheses, so prepend in that case.
+  const dynamic = patterns.elements.find((entry) => entry && !isString(entry));
+  if (dynamic) {
+    const offset = dynamic.type === 'SpreadElement' ? dynamic.start : patterns.start + 1;
+    return replace(offset, offset, `${list}, `);
+  }
+
+  // Keep trailing comments and avoid adding a second comma.
+  const end = patterns.end - 1;
+  const start = patterns.elements.at(-1)?.end ?? end;
+  const tail = source.slice(start, end);
+  const tokens = stripComments(tail.replaceAll(/[\u2028\u2029]/g, '\n'));
+  const comma = patterns.elements.length && !tokens.includes(',') ? ',' : '';
+  return replace(start, end, `${comma}${tail.trimEnd()}\n${list}`);
+}
+
+export function appendRouteTreeIgnores(
+  viteConfigPath: string,
+  configKey: ToolKey,
+  routes: ReadonlyArray<string>,
+): boolean {
+  const existing = existingConfigValue(viteConfigPath, configKey);
+  if (!existing) {
     return false;
   }
-  try {
-    // Vite+ prepends its blocks, so one that follows a spread was written by
-    // the user to override it. Replacing that block could move it before the
-    // spread, where the spread wins over the converted settings.
-    if (followsSpread(parseSource(viteConfigPath, source).program, before.length) !== false) {
-      return false;
-    }
-    const existing = staticValue(source.slice(before.length, source.length - after.length));
-    const expected = staticValue(JSON.stringify(injected));
-    return !!existing && !!expected && sameStaticValue(existing, expected);
-  } catch {
+  const updated = withRouteTreeIgnores(existing.text, routes);
+  if (updated === undefined) {
     return false;
   }
+  const { source, start, text } = existing;
+  const content = source.slice(0, start) + updated + source.slice(start + text.length);
+  fs.writeFileSync(viteConfigPath, content);
+  return true;
 }
 
 function mergeAndRemoveJsonConfig(
@@ -785,23 +1118,31 @@ function mergeAndRemoveJsonConfig(
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
   // same decision before its conversion, see `migratePrettierToOxfmt`.
-  const replaceDefaults = keyExists && hasOnlyInjectedDefaults(fullViteConfigPath, configKey);
-  if (keyExists && !replaceDefaults) {
+  const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
+  if (keyExists && !defaults) {
+    const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+    const imports = configImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
     // keeps that true for later runs, until the user merges the rules.
     if (
       configKey === 'lint' &&
       (report?.eslintMigrated ||
-        fs
-          .readFileSync(fullViteConfigPath, 'utf8')
-          .split(/\r?\n/)
-          .includes(pendingOxlintMigrationMarker(jsonConfigPath)))
+        viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath))) &&
+      !readsWholeImport(fullViteConfigPath, configKey, imports)
     ) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
+      return false;
+    }
+    if (imports.length > 0) {
+      if (!silent) {
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
+        );
+      }
       return false;
     }
     if (!deferRemoval) {
@@ -816,15 +1157,23 @@ function mergeAndRemoveJsonConfig(
   }
   // Only delete the original JSON after a successful merge. Resolved lint
   // configs contain object extends, which JSON Oxlint configs do not accept.
-  const mergeConfig = replaceDefaults ? upsertJsonConfig : mergeJsonConfig;
+  const mergeConfig = defaults ? upsertJsonConfig : mergeJsonConfig;
+  let input = modulePlan?.configContent;
+  if (defaults?.ignorePatterns.length) {
+    input =
+      withRouteTreeIgnores(
+        input ?? fs.readFileSync(fullJsonConfigPath, 'utf8'),
+        defaults.ignorePatterns,
+      ) ?? input;
+  }
   let result;
-  if (!modulePlan) {
+  if (input === undefined) {
     result = mergeConfig(fullViteConfigPath, fullJsonConfigPath, configKey);
   } else {
-    const tempDir = fs.mkdtempSync(path.join(projectPath, '.vite-plus-lint-'));
+    const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
     try {
       const tempConfig = path.join(tempDir, 'config.json');
-      fs.writeFileSync(tempConfig, modulePlan.configContent);
+      fs.writeFileSync(tempConfig, input);
       result = mergeConfig(fullViteConfigPath, tempConfig, configKey);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -842,19 +1191,8 @@ function mergeAndRemoveJsonConfig(
     return false;
   }
 
-  const originalViteConfig = fs.readFileSync(fullViteConfigPath, 'utf8');
-  const writtenModules: Array<string> = [];
+  let content = result.content;
   try {
-    for (const [filename, module] of modulePlan?.modules ?? []) {
-      const descriptor = fs.openSync(filename, 'wx');
-      writtenModules.push(filename);
-      try {
-        fs.writeFileSync(descriptor, module.content);
-      } finally {
-        fs.closeSync(descriptor);
-      }
-    }
-    let content = result.content;
     if (configKey === 'lint') {
       const pendingMarker = pendingOxlintMigrationMarker(jsonConfigPath);
       content = content
@@ -874,6 +1212,27 @@ function mergeAndRemoveJsonConfig(
         prefix +
         '\n' +
         content.slice(offset);
+    }
+    parseSource(fullViteConfigPath, content);
+  } catch (error) {
+    warnMigration(
+      `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}: ${String(error)}`,
+      report,
+    );
+    return false;
+  }
+
+  const originalViteConfig = fs.readFileSync(fullViteConfigPath, 'utf8');
+  const writtenModules: Array<string> = [];
+  try {
+    for (const [filename, module] of modulePlan?.modules ?? []) {
+      const descriptor = fs.openSync(filename, 'wx');
+      writtenModules.push(filename);
+      try {
+        fs.writeFileSync(descriptor, module.content);
+      } finally {
+        fs.closeSync(descriptor);
+      }
     }
     fs.writeFileSync(fullViteConfigPath, content);
     if (!deferRemoval) {

@@ -37,8 +37,10 @@ name = "migration_ts_node_already_vite_plus"
 vp = "local"
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.checked", "ts-node ./scripts/seed.ts"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "a plain upgrade leaves ts-node migration to --full" },
   { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "--full migrates transpile-only scripts on an existing Vite+ project" },
   ["vpt", "print-file", "package.json"],
   ["vp", "run", "seed"],
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the type-checking command that --full kept does not bring back the --full hint" },
 ]

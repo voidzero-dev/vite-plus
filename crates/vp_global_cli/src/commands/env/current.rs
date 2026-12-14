@@ -6,7 +6,7 @@ use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{self, ShimMode, resolve_version},
-    package_manager,
+    package_manager, read_tool_version,
     spec::EnvScope,
 };
 use crate::{error::Error, help};
@@ -147,15 +147,6 @@ pub async fn execute(
     }
 
     Ok(ExitStatus::default())
-}
-
-async fn read_tool_version(path: &vt_path::AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
 }
 
 async fn resolve_package_manager_info(

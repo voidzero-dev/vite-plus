@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 
-import { runTemplate, runTemplateCLI } from 'bingo';
+import { runTemplate, runTemplateCli } from 'bingo';
 import { z } from 'zod';
 
 import template from '../src/template.ts';
@@ -14,8 +14,7 @@ async function main() {
     process.argv.includes('--help') ||
     process.argv.includes('--version')
   ) {
-    // @ts-expect-error Bingo's CLI accepts this template but its types require a generic options schema.
-    return await runTemplateCLI(template);
+    return await runTemplateCli(template);
   }
 
   // Add CLI entries here when adding options to src/template.ts.

@@ -1,15 +1,16 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { test } from '../resolve-test.ts';
-import { resolve, resolveBundled } from '../utils/constants.ts';
+import { resolveBundled } from '../utils/constants.ts';
 
 describe('resolve-test', () => {
   it('resolves a vitest binary that exists', async () => {
-    const { binPath } = await test();
+    const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
 
     expect(binPath).toBeTruthy();
     expect(
@@ -17,6 +18,18 @@ describe('resolve-test', () => {
       `vitest binPath should point to an existing file, got: ${binPath}`,
     ).toBe(true);
     expect(binPath).toContain('vitest');
+  });
+
+  it.each([
+    { args: ['--filesOnly', 'list'], skipRunPrefix: true },
+    { args: ['--filesOnly', 'list', '--bogus'], skipRunPrefix: false },
+    { args: ['--globals', 'list', '--staticParseConcurrency'], skipRunPrefix: false },
+    { args: ['--pass-with-no-tests', 'run'], skipRunPrefix: false },
+    { args: ['--testNamePattern', 'run'], skipRunPrefix: false },
+    { args: ['--help=true', 'list'], skipRunPrefix: false },
+  ])('decides whether to keep the implicit run for $args', async ({ args, skipRunPrefix }) => {
+    const result = await test(null, { cwd: process.cwd(), args });
+    expect(result.skipVitestRunPrefix).toBe(skipRunPrefix);
   });
 
   // `vp test` MUST run the Vitest bundled with the CLI, not a project-local
@@ -54,7 +67,7 @@ describe('resolve-test', () => {
     });
 
     it('runs the bundled vitest, never the project copy', async () => {
-      const { binPath } = await test();
+      const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
 
       expect(
         binPath.startsWith(projectDir),
@@ -64,10 +77,9 @@ describe('resolve-test', () => {
       expect(existsSync(binPath)).toBe(true);
     });
 
-    it('contrasts with CWD-first resolve(), which would pick the project copy', () => {
-      // The fixture genuinely shadows: the old CWD-first helper finds the fake…
-      expect(resolve('vitest/package.json').startsWith(projectDir)).toBe(true);
-      // …while the bundle-first helper does not.
+    it('prefers the CLI dependency even when the project can resolve its own copy', () => {
+      const projectRequire = createRequire(join(projectDir, 'package.json'));
+      expect(projectRequire.resolve('vitest/package.json').startsWith(projectDir)).toBe(true);
       expect(resolveBundled('vitest/package.json').startsWith(projectDir)).toBe(false);
     });
   });

@@ -75,6 +75,7 @@ export type AgentId = AgentOption['id'];
 type AgentSelection = string | Array<string> | false;
 const AGENT_DEFAULT_ID = 'agents' satisfies AgentId;
 const AGENT_STANDARD_PATH = 'AGENTS.md';
+const AGENT_TEMPLATE_PATH = path.join(pkgRoot, 'AGENTS.template.md');
 export const COPILOT_AGENT_ID = 'copilot' satisfies AgentId;
 export const COPILOT_SETUP_WORKFLOW_PATH = '.github/workflows/copilot-setup-steps.yml';
 const AGENT_INSTRUCTIONS_START_MARKER = '<!--VITE PLUS START-->';
@@ -224,12 +225,11 @@ export function updateExistingAgentInstructions(projectRoot: string): void {
     return;
   }
 
-  const templatePath = path.join(pkgRoot, 'AGENTS.md');
-  if (!fs.existsSync(templatePath)) {
+  if (!fs.existsSync(AGENT_TEMPLATE_PATH)) {
     return;
   }
 
-  const templateContent = rewriteDocumentationLinks(fs.readFileSync(templatePath, 'utf8'));
+  const templateContent = rewriteDocumentationLinks(fs.readFileSync(AGENT_TEMPLATE_PATH, 'utf8'));
 
   for (const targetPath of targetPaths) {
     try {
@@ -375,12 +375,13 @@ export async function detectAgentConflicts({
     return [];
   }
 
-  const sourcePath = path.join(pkgRoot, 'AGENTS.md');
-  if (!fs.existsSync(sourcePath)) {
+  if (!fs.existsSync(AGENT_TEMPLATE_PATH)) {
     return [];
   }
 
-  const incomingContent = rewriteDocumentationLinks(await fsPromises.readFile(sourcePath, 'utf8'));
+  const incomingContent = rewriteDocumentationLinks(
+    await fsPromises.readFile(AGENT_TEMPLATE_PATH, 'utf8'),
+  );
   const shouldLinkToAgents = targetPaths.includes(AGENT_STANDARD_PATH);
 
   const conflicts: Array<AgentConflictInfo> = [];
@@ -435,8 +436,7 @@ export async function writeAgentInstructions({
     return;
   }
 
-  const sourcePath = path.join(pkgRoot, 'AGENTS.md');
-  if (!fs.existsSync(sourcePath)) {
+  if (!fs.existsSync(AGENT_TEMPLATE_PATH)) {
     if (!silent) {
       log.warn('Agent instructions template not found; skipping.');
     }
@@ -444,7 +444,9 @@ export async function writeAgentInstructions({
   }
 
   const seenRealPaths = new Set<string>();
-  const incomingContent = rewriteDocumentationLinks(await fsPromises.readFile(sourcePath, 'utf8'));
+  const incomingContent = rewriteDocumentationLinks(
+    await fsPromises.readFile(AGENT_TEMPLATE_PATH, 'utf8'),
+  );
   const shouldLinkToAgents = paths.includes(AGENT_STANDARD_PATH);
 
   for (const targetPathToWrite of orderAgentTargetPaths(projectRoot, paths)) {

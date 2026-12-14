@@ -1,13 +1,18 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import type { Node, Program } from '@oxc-project/types';
 import type { OxlintConfig } from 'oxlint';
 
+import { findViteConfig } from '../../resolve-vite-config.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
-import type { MigrationReport } from '../report.ts';
-import { addMigrationWarning } from '../report.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import { memberName, parseSource } from '../ast-utils.ts';
+import type { ResolvedEsbuildMinify } from './esbuild-minify.ts';
+import { isEsbuildMinifierState, withSsrBuild } from './esbuild-minify.ts';
 import { LINT_CONFIG_RESULT_PREFIX, ROLLDOWN_COMPAT_RESULT_PREFIX } from './protocol.ts';
 
 export { ROLLDOWN_COMPAT_RESULT_PREFIX };
@@ -46,6 +51,79 @@ async function runConfigWorker(rootDir: string, ...args: Array<string>): Promise
   return stdout;
 }
 
+// `module.exports`, `exports.name`, or a member of either.
+function isCommonJsExport(node: Node): boolean {
+  if (node.type !== 'MemberExpression') {
+    return false;
+  }
+  if (node.object.type === 'Identifier') {
+    return (
+      node.object.name === 'exports' ||
+      (node.object.name === 'module' && memberName(node) === 'exports')
+    );
+  }
+  return isCommonJsExport(node.object);
+}
+
+function isCommonJs(program: Program): boolean {
+  return (
+    !program.body.some(
+      (statement) =>
+        statement.type === 'ImportDeclaration' ||
+        statement.type === 'ExportAllDeclaration' ||
+        statement.type === 'ExportDefaultDeclaration' ||
+        statement.type === 'ExportNamedDeclaration',
+    ) &&
+    program.body.some(
+      (statement) =>
+        statement.type === 'ExpressionStatement' &&
+        statement.expression.type === 'AssignmentExpression' &&
+        isCommonJsExport(statement.expression.left),
+    )
+  );
+}
+
+/**
+ * Choose the config loader from the config source, before the config runs.
+ * The runner loader cannot run CommonJS, and a retry with the bundle loader
+ * would run the config twice in one process. A CommonJS config assigns to
+ * `exports`, so a source without that text needs no parse.
+ */
+function compatLoaderArgs(configFile: string): Array<string> {
+  if (/\.c[jt]s$/.test(configFile)) {
+    return ['bundle'];
+  }
+  try {
+    const source = readFileSync(configFile, 'utf8');
+    return source.includes('exports') && isCommonJs(parseSource(configFile, source).program)
+      ? ['bundle']
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+// `vite build --ssr` or `vp build --ssr`, in one command of a script.
+const SSR_BUILD_SCRIPT = /\b(?:vite|vp)\s+build\b[^&|;]*\s--ssr\b/;
+
+/**
+ * A script that runs a separate SSR build. That build resolves the config
+ * with `build.ssr`, so its SSR environment exists only in that resolution.
+ */
+function hasSsrBuildScript(rootDir: string): boolean {
+  try {
+    const { scripts } = readJsonFile(path.join(rootDir, 'package.json'));
+    return (
+      isObjectValue(scripts) &&
+      Object.values(scripts).some(
+        (script) => typeof script === 'string' && SSR_BUILD_SCRIPT.test(script),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefined {
   const output = stdout.toString();
   const markerIndex = output.lastIndexOf(prefix);
@@ -65,21 +143,66 @@ function parseWorkerResult(stdout: Buffer, prefix: string): JsonObject | undefin
   }
 }
 
+/** The Rolldown compatibility warnings and the esbuild minification of a
+ * resolved config. */
+export interface CompatResult {
+  warnings: Array<string>;
+  esbuild: ResolvedEsbuildMinify;
+}
+
+async function runCompatWorker(
+  rootDir: string,
+  args: ReadonlyArray<string>,
+): Promise<CompatResult | undefined> {
+  const result = parseWorkerResult(
+    await runConfigWorker(rootDir, ...args),
+    ROLLDOWN_COMPAT_RESULT_PREFIX,
+  );
+  const warnings = result?.warnings;
+  if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
+    return undefined;
+  }
+  const esbuild = isObjectValue(result?.esbuild) ? result.esbuild : {};
+  return {
+    warnings,
+    esbuild: {
+      minifiers: Array.isArray(esbuild.minifiers)
+        ? esbuild.minifiers.flatMap((minifier) =>
+            isEsbuildMinifierState(minifier) ? [minifier] : [],
+          )
+        : [],
+      settings: Array.isArray(esbuild.settings)
+        ? esbuild.settings.filter((setting) => typeof setting === 'string')
+        : [],
+    },
+  };
+}
+
+/**
+ * Resolve the config in the worker. Return undefined when the worker cannot
+ * resolve the config. When a script runs a separate SSR build, a second
+ * worker resolves the config as that build does, in its own process as the
+ * build runs, and adds its SSR environment.
+ */
 export async function checkRolldownCompatibility(
   rootDir: string,
-  report: MigrationReport,
-): Promise<void> {
+): Promise<CompatResult | undefined> {
+  const configFile = findViteConfig(rootDir);
+  const loaderArgs = configFile ? compatLoaderArgs(configFile) : [];
+  const ssrBuild = configFile !== undefined && hasSsrBuildScript(rootDir);
   try {
-    const stdout = await runConfigWorker(rootDir);
-    const warnings = parseWorkerResult(stdout, ROLLDOWN_COMPAT_RESULT_PREFIX)?.warnings;
-    if (!Array.isArray(warnings) || !warnings.every((item) => typeof item === 'string')) {
-      return;
-    }
-    for (const warning of warnings) {
-      addMigrationWarning(report, warning);
-    }
+    const [client, ssr] = await Promise.all([
+      runCompatWorker(rootDir, loaderArgs),
+      ssrBuild
+        ? runCompatWorker(rootDir, [...loaderArgs, 'ssr']).catch(() => undefined)
+        : undefined,
+    ]);
+    return client && ssr
+      ? { ...client, esbuild: withSsrBuild(client.esbuild, ssr.esbuild) }
+      : client;
   } catch {
     // Config resolution is best-effort. Skip failures silently.
+    return undefined;
   }
 }
 

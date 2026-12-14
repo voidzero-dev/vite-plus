@@ -1,0 +1,14 @@
+{
+  "name": "model",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "types": "./dist/index.d.mts",
+  "scripts": {
+    "build": "vp pack"
+  },
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "vite-plus": "latest"
+  }
+}

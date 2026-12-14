@@ -21,7 +21,7 @@ core-js recorded under dependenciesMeta.built
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "postinstall": "vp config || true"
   },
   "dependencies": {
     "core-js": "3.39.0"
@@ -70,7 +70,7 @@ no dependenciesMeta, the build was not run
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "postinstall": "vp config || true"
   },
   "dependencies": {
     "core-js": "3.39.0"

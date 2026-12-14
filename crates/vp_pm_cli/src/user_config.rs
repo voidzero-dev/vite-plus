@@ -1,6 +1,6 @@
 //! User configuration written by the global CLI and read by both CLIs.
 
-use std::{collections::BTreeMap, io::Write};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use vt_path::AbsolutePathBuf;
@@ -184,11 +184,7 @@ pub async fn save_config(config: &Config) -> Result<(), Error> {
     tokio::fs::create_dir_all(parent).await?;
 
     let content = serde_json::to_string_pretty(config)?;
-    // Replace the file by rename so an interrupted write never leaves a partial config.
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(content.as_bytes())?;
-    temp.as_file().sync_all()?;
-    temp.persist(&config_path).map_err(|error| error.error)?;
+    vp_shared::replace_file_durably(&config_path, content.as_bytes())?;
     Ok(())
 }
 

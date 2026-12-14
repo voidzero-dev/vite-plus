@@ -7,6 +7,7 @@
 )]
 
 mod ast_grep;
+mod create_template;
 mod eslint;
 mod file_walker;
 mod import_merge;
@@ -21,6 +22,7 @@ mod source_analysis;
 mod task_cache;
 mod vite_config;
 
+pub use create_template::append_create_template;
 pub use file_walker::{GitignoreMatcher, WalkResult, find_ts_files, is_directory_gitignored};
 pub use import_rewriter::{
     BatchRewriteResult, RewriteImportsOptions, find_retained_vitest_packages,

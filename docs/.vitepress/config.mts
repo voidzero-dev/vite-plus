@@ -203,7 +203,10 @@ const guideSidebar = [
   },
   {
     text: 'Reference',
-    items: [{ text: 'Troubleshooting', link: '/guide/troubleshooting' }],
+    items: [
+      { text: 'Troubleshooting', link: '/guide/troubleshooting' },
+      { text: 'TLS and CA Certificates', link: '/guide/tls' },
+    ],
   },
 ];
 

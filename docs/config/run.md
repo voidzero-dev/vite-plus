@@ -2,6 +2,8 @@
 
 You can configure Vite Task under the `run` field in `vite.config.ts`. Check out [`vp run`](/guide/run) to learn more about running scripts and tasks with Vite+.
 
+`vp run` reads the `run` settings you export, including settings returned by an async config function. Vite plugin hooks cannot add or change tasks. If a plugin defines your tasks, move them to `run.tasks`.
+
 <!-- prettier-ignore -->
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -58,6 +60,12 @@ export default defineConfig({
 ```
 
 `cache: true` enables both task and script caching, `cache: false` disables both.
+
+Cached `package.json` scripts use the default cache settings. Scripts cannot set `cache.env` or `cache.untrackedEnv`, so the command inherits only the [default untracked environment variables](#cache-untrackedenv). Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) still track the variables that they report. For example, a cached `vp build` script tracks `VITE_*` and `NODE_ENV`, so it can stay in `package.json`. If the command must inherit other variables directly, move the command from `package.json` to a [task](#run-tasks) with an explicit `command`.
+
+::: warning
+Do not cache `package.json` scripts that have side effects, such as `publish` or `deploy`. On a cache hit, Vite Task skips the command and replays its terminal output. Run these scripts with `vp run --no-cache <script>`, or define them as tasks with [`cache: false`](#cache).
+:::
 
 ::: warning
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
@@ -304,7 +312,7 @@ tasks: {
 
 Do not put a variable in `untrackedEnv` if its value changes the task result. If a cache-reporting tool covers the variable through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking), leave it out of both `env` and `untrackedEnv`.
 
-Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9/crates/vt_graph/src/config/mod.rs#L469) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
+Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt_graph/src/config/mod.rs#L473) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
 
 The defaults do not include platform, container, or credential variables such as `GITHUB_*`, `VERCEL_*`, `NEXT_*`, `DOCKER_*`, or `*_TOKEN`. Add each one that a task reads to `env` if its value changes the task result, or to `untrackedEnv` if it does not.
 

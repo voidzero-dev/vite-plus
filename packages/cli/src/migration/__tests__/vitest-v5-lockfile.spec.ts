@@ -4,14 +4,21 @@ import path from 'node:path';
 
 import { parse as parseJsonc } from 'jsonc-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseDocument } from 'yaml';
+import { parseAllDocuments, parseDocument } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
 import { applyVitestV5Migration, planVitestV5Migration } from '../migrator.ts';
 
 vi.mock('yaml', async (importOriginal) => {
-  const yaml = await importOriginal<{ parseDocument: typeof parseDocument }>();
-  return { ...yaml, parseDocument: vi.fn<typeof yaml.parseDocument>(yaml.parseDocument) };
+  const yaml = await importOriginal<{
+    parseDocument: typeof parseDocument;
+    parseAllDocuments: typeof parseAllDocuments;
+  }>();
+  return {
+    ...yaml,
+    parseDocument: vi.fn<typeof yaml.parseDocument>(yaml.parseDocument),
+    parseAllDocuments: vi.fn<typeof yaml.parseAllDocuments>(yaml.parseAllDocuments),
+  };
 });
 
 vi.mock(import('jsonc-parser'), async (importOriginal) => {
@@ -124,6 +131,82 @@ metadata: &metadata
     expect(fixture.plan().projects[0].sourceVersion).toBe('4.1.11');
   });
 
+  // pnpm 12 can write a boot document with pnpm itself before the project
+  // document. Both use the `.` importer and have their own packages/snapshots.
+  const pnpm12BootDocument = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: { specifier: 12.11.2, version: 12.11.2 }
+packages:
+  pnpm@12.11.2: { resolution: { integrity: sha512-test } }
+snapshots:
+  pnpm@12.11.2: {}
+`;
+  function addPnpm12BootDocument(file: string, boot = pnpm12BootDocument) {
+    fs.writeFileSync(file, `${boot}---\n${fs.readFileSync(file, 'utf8')}`);
+  }
+
+  it.each(['^4 || ^5', 'latest', '*'] as const)(
+    'resolves the pnpm 12 two-document lockfile range %s',
+    (spec) => {
+      const fixture = project('pnpm', spec);
+      addPnpm12BootDocument(fixture.file);
+      const plan = fixture.plan();
+      expect(plan.projects[0].sourceVersion).toBe('4.1.11');
+      expect(plan.projects[0].options.preserveV4).toBe(true);
+      expect(plan.findings).toEqual([]);
+    },
+  );
+
+  it('follows pnpm 12 package snapshots in the project document', () => {
+    const fixture = project('pnpm');
+    fs.writeFileSync(
+      path.join(fixture.root, 'package.json'),
+      JSON.stringify({
+        scripts: { test: 'vp test' },
+        devDependencies: { 'vite-plus': '^0.2.0' },
+      }),
+    );
+    fs.writeFileSync(
+      fixture.file,
+      `lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      vite-plus: { specifier: '^0.2.0', version: 0.2.0 }
+snapshots:
+  vitest@5.0.0: {}
+  vite-plus@0.2.0: { dependencies: { vitest: 4.1.11 } }
+`,
+    );
+    addPnpm12BootDocument(fixture.file);
+    expect(fixture.plan().projects[0].sourceVersion).toBe('4.1.11');
+  });
+
+  it('rejects a stale pnpm 12 importer edge in the project document', () => {
+    const fixture = project('pnpm', '^4 || ^5', '4.1.11', '^4.0.0');
+    addPnpm12BootDocument(fixture.file);
+    expect(fixture.plan().findings).toContainEqual(
+      expect.objectContaining({ code: 'source-version', severity: 'block' }),
+    );
+  });
+
+  it('rejects a pnpm 12 lockfile with a malformed boot document', () => {
+    const fixture = project('pnpm');
+    addPnpm12BootDocument(fixture.file, pnpm12BootDocument.replace('pnpm: {', 'pnpm: ['));
+    expect(fixture.plan().projects[0].sourceVersion).toBeUndefined();
+  });
+
+  it('rejects a pnpm 12 lockfile with a malformed project document', () => {
+    const fixture = project('pnpm');
+    fs.writeFileSync(fixture.file, '{ invalid\n');
+    addPnpm12BootDocument(fixture.file);
+    expect(fixture.plan().projects[0].sourceVersion).toBeUndefined();
+  });
+
   it.each(formats)('rejects stale %s importer/descriptor edges', (format) => {
     const plan = project(format, '^4 || ^5', '4.1.11', '^4.0.0').plan();
     expect(plan.findings).toContainEqual(
@@ -188,7 +271,7 @@ metadata: &metadata
       '5.0.0',
       '4.1.11',
     ]);
-    expect(parseDocument).toHaveBeenCalledTimes(1);
+    expect(parseAllDocuments).toHaveBeenCalledTimes(1);
 
     lock.importers['.'].devDependencies.vitest.version = '5.0.0';
     fs.writeFileSync(fixture.file, JSON.stringify(lock));
@@ -196,18 +279,18 @@ metadata: &metadata
     expect(
       planVitestV5Migration(workspace).projects.map(({ sourceVersion }) => sourceVersion),
     ).toEqual(['5.0.0', '5.0.0', '5.0.0']);
-    expect(parseDocument).toHaveBeenCalledTimes(2);
+    expect(parseAllDocuments).toHaveBeenCalledTimes(2);
 
     fs.writeFileSync(fixture.file, '{ invalid');
     expect(
       planVitestV5Migration(workspace).projects.map(({ sourceVersion }) => sourceVersion),
     ).toEqual([undefined, undefined, undefined]);
-    expect(parseDocument).toHaveBeenCalledTimes(3);
+    expect(parseAllDocuments).toHaveBeenCalledTimes(3);
     fs.writeFileSync(fixture.file, JSON.stringify(lock));
     expect(
       planVitestV5Migration(workspace).projects.map(({ sourceVersion }) => sourceVersion),
     ).toEqual(['5.0.0', '5.0.0', '5.0.0']);
-    expect(parseDocument).toHaveBeenCalledTimes(4);
+    expect(parseAllDocuments).toHaveBeenCalledTimes(4);
   });
 
   it.each(formats)('reads and parses the %s lockfile once per plan', (format) => {
@@ -246,7 +329,7 @@ metadata: &metadata
         ? json.mock.calls.filter(([source]) => source === before)
         : format === 'bun'
           ? vi.mocked(parseJsonc).mock.calls.filter(([source]) => source === before)
-          : vi.mocked(parseDocument).mock.calls;
+          : vi.mocked(format === 'pnpm' ? parseAllDocuments : parseDocument).mock.calls;
     expect(parses).toHaveLength(1);
 
     const after = before.replaceAll('4.1.11', '5.0.0');

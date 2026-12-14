@@ -420,7 +420,7 @@ fn is_static_external<D: Doc>(value: &Node<'_, D>) -> bool {
 
 /// Follow a local const binding without replacing the reference or evaluating
 /// its initializer. Stop at shadowing bindings and unsupported lexical scopes.
-fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
+pub(crate) fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
     let name = reference.text();
     let mentions_name = |pattern: &Node<'_, D>| pattern.dfs().any(|node| node.text() == name);
     for scope in reference.ancestors() {

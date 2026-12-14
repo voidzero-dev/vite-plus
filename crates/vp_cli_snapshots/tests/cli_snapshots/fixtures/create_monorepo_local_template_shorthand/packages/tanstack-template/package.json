@@ -1,0 +1,5 @@
+{
+  "name": "tanstack-template",
+  "private": true,
+  "bin": "./index.mjs"
+}

@@ -16,6 +16,8 @@
 //!    unpinned download filled is not handed to a project that declared the pin.
 //! 6. No archive entry can write outside its install directory, by `..` or
 //!    through a symlink.
+//! 7. A pin that vp cannot check, because of its format or algorithm, is an
+//!    integrity failure, so callers stop instead of falling back to another tool.
 
 // This test builds tarball fixtures and changes the working directory, so it
 // uses std helpers the workspace restricts in production code.
@@ -25,13 +27,14 @@ use std::{ffi::OsStr, future::Future};
 
 use httpmock::prelude::*;
 use sha2::{Digest, Sha512};
+use vp_error::Error;
 use vp_pm_cli::{
     PackageManagerType, bootstrap_pnpm, download_package_manager, ensure_package_manager_bin,
     installed_package_manager_dir, package_manager_install_dir,
 };
 use vp_shared::{EnvConfig, env_vars};
 
-const PINNED_PNPM_VERSION: &str = "10.34.9";
+const PINNED_PNPM_VERSION: &str = "10.34.10";
 /// Content marker for bytes that do not match the pin, so a test can tell which
 /// pnpm an install holds.
 const MARKER: &str = "MISMATCHED_PNPM_CONTENT";
@@ -170,6 +173,38 @@ async fn pinned_integrity_gates_setup_pnpm() {
     matching_pin_cache_is_reused().await;
     shim_path_does_not_reuse_an_unpinned_cache().await;
     archive_entries_cannot_escape_the_install_directory().await;
+    unverifiable_pins_are_integrity_failures().await;
+}
+
+/// A declared pin with an unknown format or algorithm cannot verify the download.
+/// It must stop callers like a mismatch does, and nothing is installed.
+async fn unverifiable_pins_are_integrity_failures() {
+    for unverifiable in ["garbage", "md5.abcdef"] {
+        let server = MockServer::start();
+        mount_pnpm_registry(&server, pnpm_tgz("genuine"));
+
+        let (result, _vp_home) = in_project_env(&server.base_url(), || async {
+            let result = download_package_manager(
+                PackageManagerType::Pnpm,
+                PINNED_PNPM_VERSION,
+                Some(unverifiable),
+            )
+            .await;
+            let installed =
+                installed_package_manager_dir(PackageManagerType::Pnpm, PINNED_PNPM_VERSION);
+            (result.map(|_| ()), installed)
+        })
+        .await;
+
+        let (result, installed) = result;
+        let error = result.expect_err("an unverifiable pin must fail");
+        assert!(
+            matches!(error, Error::InvalidHashFormat(_) | Error::UnsupportedHashAlgorithm(_)),
+            "{unverifiable}: {error:?}"
+        );
+        assert!(error.is_integrity_failure(), "{unverifiable}: {error:?}");
+        assert!(installed.is_none(), "{unverifiable}: nothing must be installed");
+    }
 }
 
 /// A project `.npmrc` names a registry whose bytes do not match the pin. The

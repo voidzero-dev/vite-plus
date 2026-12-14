@@ -1,7 +1,9 @@
 import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { findMonorepoRoot } from '../../binding/index.js';
-import { hasViteConfig, resolveViteConfig } from '../resolve-vite-config.ts';
+import { loadUserConfig } from '../load-user-config.ts';
+import { hasViteConfig } from '../resolve-vite-config.ts';
+import { configNodeEnv } from '../utils/config-node-env.ts';
 import { errorMessage } from '../utils/error.ts';
 import { cancelAndExit } from '../utils/prompts.ts';
 import type { CreateTemplateEntry, OrgManifest, OrgTemplateEntry } from './org-manifest.ts';
@@ -233,10 +235,9 @@ export async function getConfiguredCreate(
   }
   let create: { defaultTemplate?: unknown; templates?: unknown } | undefined;
   try {
-    const config = (await resolveViteConfig(projectRoot)) as {
-      create?: { defaultTemplate?: unknown; templates?: unknown };
-    };
-    create = config.create;
+    process.env.NODE_ENV = configNodeEnv();
+    const loaded = await loadUserConfig({ cwd: projectRoot, fields: ['create'] });
+    create = loaded?.config.create;
   } catch (error) {
     if (options?.throwOnReadError) {
       throw error;

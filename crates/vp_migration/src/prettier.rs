@@ -189,6 +189,12 @@ mod tests {
             rewrite_prettier_script("cross-env NODE_ENV=test CI=true prettier --write --cache ."),
             "cross-env NODE_ENV=test CI=true vp fmt ."
         );
+
+        // prettier passed as an argument to another command under cross-env stays untouched
+        assert_eq!(
+            rewrite_prettier_script("cross-env NODE_ENV=test echo prettier --write"),
+            "cross-env NODE_ENV=test echo prettier --write"
+        );
     }
 
     #[test]

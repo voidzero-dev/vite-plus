@@ -3,8 +3,8 @@
 //! A Yarn launcher hands each command to the release in `yarnPath` unless
 //! `ignorePath` or `YARN_IGNORE_PATH` turns that off. Yarn Classic and Yarn
 //! Berry follow different files and variables, so Vite+ does not repeat those
-//! rules. It only looks for any sign of delegation and asks the launcher with
-//! `yarn --version` when it finds one.
+//! rules. Managed commands ask the launcher for its version when delegation
+//! is possible. The version report uses the same check without running Yarn.
 
 use std::{ffi::OsString, fs};
 
@@ -24,19 +24,20 @@ pub(crate) async fn apply_effective_version(
     cwd: &AbsolutePath,
     manager: &mut PackageManager,
 ) -> Result<(), Error> {
-    if manager.client != PackageManagerType::Yarn || !manager.is_managed() {
-        return Ok(());
-    }
-    let home = &vp_shared::EnvConfig::get().user_home;
-    if may_delegate(cwd, home, std::env::vars_os()) {
+    if manager.client == PackageManagerType::Yarn
+        && manager.is_managed()
+        && project_may_delegate(cwd)
+    {
         manager.version = query_version(cwd, manager).await?;
     }
     Ok(())
 }
 
-/// Whether an rc file or variable can make the launcher delegate. A false match
-/// only costs one `yarn --version`, so this looks for the setting names in the
-/// current, parent, and home directories instead of parsing the files.
+pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+    may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
+}
+
+/// Look for signs of delegation in the environment and rc files without running Yarn.
 fn may_delegate(
     cwd: &AbsolutePath,
     home: &AbsolutePath,

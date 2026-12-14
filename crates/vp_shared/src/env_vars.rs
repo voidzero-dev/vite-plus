@@ -227,8 +227,16 @@ pub const VP_RAW_SUBCOMMAND: &str = "VP_RAW_SUBCOMMAND";
 /// its arguments.
 pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 
+/// One-shot origin for copyable bare `vp dev` suggestions after global delegation.
+pub const VP_DEV_INVOCATION_DIR: &str = "VP_DEV_INVOCATION_DIR";
+
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.
 pub const VP_CLI_BIN: &str = "VP_CLI_BIN";
+
+/// Path to the external `vp` binary that ran the installation it set up, as
+/// `VP_CLI_BIN` names. A `vp run` task that finds this binary on `PATH` runs
+/// the global CLI.
+pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
 
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
@@ -251,16 +259,22 @@ pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 /// (10 minutes). Duration formats like `10m` may be supported later.
 pub const VP_DOWNLOAD_TIMEOUT: &str = "VP_DOWNLOAD_TIMEOUT";
 
-/// Path to a PEM bundle of extra CA certificates to trust for HTTPS.
+/// Path to a PEM bundle of CA certificates to trust for HTTPS.
 ///
 /// Industry-standard env var also set by tools like Socket Firewall Free.
 ///
-/// Note on semantics: vp treats this as **additive** to the system trust
-/// store (matches Node.js's `NODE_EXTRA_CA_CERTS`), not as a replacement.
-/// This differs from OpenSSL/curl/git, which use `SSL_CERT_FILE` as the
-/// *sole* trusted bundle. Users who want strict isolation should also
-/// restrict outbound traffic at the network layer.
+/// The semantics depend on the platform. On macOS and Windows, vp adds the
+/// bundle to the system trust store. On Linux and other non-Apple Unix
+/// targets, the bundle replaces the system store, as in OpenSSL and curl: the
+/// TLS verifier reads only `SSL_CERT_FILE` and [`SSL_CERT_DIR`] when either
+/// is set. See `crate::http` for details.
 pub const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
+
+/// Directories of CA certificates to trust for HTTPS, separated by `:`.
+///
+/// OpenSSL convention. Only Linux and other non-Apple Unix targets read it:
+/// there, together with [`SSL_CERT_FILE`], it replaces the system trust store.
+pub const SSL_CERT_DIR: &str = "SSL_CERT_DIR";
 
 /// Path to a PEM bundle of extra CA certificates to trust for HTTPS.
 ///
@@ -271,8 +285,9 @@ pub const NODE_EXTRA_CA_CERTS: &str = "NODE_EXTRA_CA_CERTS";
 
 /// Disable HTTPS certificate verification in vp's shared HTTP client.
 ///
-/// Diagnostic escape hatch only. Setting this to any value triggers a loud
-/// startup warning. Do not use in production.
+/// Diagnostic escape hatch only. A truthy value (`1`, `true`, `yes`, `on`,
+/// case-insensitive) disables verification and triggers a loud startup
+/// warning. Do not use in production.
 pub const VP_INSECURE_TLS: &str = "VP_INSECURE_TLS";
 
 // ── Testing / Development ───────────────────────────────────────────────

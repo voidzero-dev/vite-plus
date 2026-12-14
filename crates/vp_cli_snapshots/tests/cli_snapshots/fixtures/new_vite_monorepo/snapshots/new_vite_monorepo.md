@@ -390,7 +390,7 @@ check vite-plus-generator package.json
     "dev": "node bin/index.ts"
   },
   "dependencies": {
-    "bingo": "^0.16.0",
+    "bingo": "^0.17.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

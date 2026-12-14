@@ -1,5 +1,4 @@
 import { cancel, confirm, isCancel, log, select } from '@voidzero-dev/vite-plus-prompts';
-import { coerce, isGreaterThanOrEqual } from 'verkit';
 
 import type { DownloadPackageManagerResult } from '../../binding/index.js';
 import {
@@ -9,6 +8,7 @@ import {
 import { PackageManager } from '../types/index.ts';
 import { isPnpmIgnoredBuildsError, parseInstallGatedBuilds } from './approve-builds.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
+import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
@@ -19,32 +19,10 @@ export interface CommandRunSummary {
   status: 'installed' | 'formatted' | 'failed' | 'skipped';
   /**
    * Packages whose build (install/postinstall) scripts the package manager
-   * gated during the install. Only populated when `runViteInstall` is called
-   * with `detectIgnoredBuilds`. See {@link runViteInstall}.
+   * gated during an install run by `runViteInstall` (pnpm, yarn, npm >= 12).
+   * See {@link runViteInstall}.
    */
   pendingBuilds?: Array<string>;
-}
-
-/**
- * pnpm v11 promoted `ERR_PNPM_IGNORED_BUILDS` from a warning to a hard
- * exit-1. Auto-installs run by `vp migrate` / `vp create` happen before the
- * user has a chance to approve build scripts via `pnpm.onlyBuiltDependencies`,
- * so transitive deps like `esbuild` would fail the install. Pass
- * `--ignore-scripts` in that window so the orchestration succeeds; the user's
- * own subsequent `vp install` keeps default pnpm behavior.
- */
-export function shouldIgnoreScriptsForAutoInstall(
-  packageManager: PackageManager | undefined,
-  packageManagerVersion: string | undefined,
-): boolean {
-  if (packageManager !== PackageManager.pnpm) {
-    return false;
-  }
-  const coerced = packageManagerVersion ? coerce(packageManagerVersion) : undefined;
-  if (!coerced) {
-    return false;
-  }
-  return isGreaterThanOrEqual(coerced, '11.0.0');
 }
 
 export function cancelAndExit(message = 'Operation cancelled', exitCode = 0): never {
@@ -136,18 +114,13 @@ export async function runViteInstall(
   options?: {
     silent?: boolean;
     packageManager?: PackageManager;
-    packageManagerVersion?: string;
     /** Keep creation's resolved version when installation runs in the generated project. */
     packageManagerOverride?: string;
     /**
-     * Surface the package manager's gated build scripts instead of suppressing
-     * them. When set, the auto `--ignore-scripts` workaround is skipped (so
-     * pnpm records which packages need approval), a pnpm >= 11
-     * `ERR_PNPM_IGNORED_BUILDS` exit is treated as a successful install (deps
-     * are on disk), and the gated package names (pnpm, yarn, npm >= 12) are
-     * returned in `pendingBuilds`.
+     * Keep the project's lifecycle scripts from setting up Git hooks or agent
+     * files: `vp config` does nothing, and Husky skips its install.
      */
-    detectIgnoredBuilds?: boolean;
+    skipLifecycleSetup?: boolean;
   },
 ): Promise<CommandRunSummary> {
   // Reconcile the project's registry with this build before installing: a
@@ -164,40 +137,32 @@ export async function runViteInstall(
     return { durationMs: 0, status: 'skipped' } satisfies CommandRunSummary;
   }
 
-  const detectIgnoredBuilds = options?.detectIgnoredBuilds === true;
-  const installArgs = [...(extraArgs ?? [])];
-  // `--ignore-scripts` keeps auto-installs from hard-failing on pnpm >= 11, but
-  // it also makes the gated builds unrecoverable (`approve-builds` then reports
-  // nothing pending). When the caller wants to act on those builds, leave the
-  // flag off and instead tolerate the resulting `ERR_PNPM_IGNORED_BUILDS` exit
-  // below.
-  if (
-    !detectIgnoredBuilds &&
-    shouldIgnoreScriptsForAutoInstall(options?.packageManager, options?.packageManagerVersion) &&
-    !installArgs.includes('--ignore-scripts')
-  ) {
-    installArgs.push('--ignore-scripts');
-  }
-
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
   const startTime = Date.now();
   spinner.start(`Installing dependencies...`);
+  const envs: NodeJS.ProcessEnv = { ...process.env };
+  if (options?.packageManagerOverride) {
+    envs.VP_PACKAGE_MANAGER = options.packageManagerOverride;
+  }
+  if (options?.skipLifecycleSetup) {
+    envs[SKIP_LIFECYCLE_CONFIG_ENV] = '1';
+    envs.HUSKY = '0';
+  }
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    ...getVpCommand(['install', ...installArgs]),
+    ...getVpCommand(['install', ...(extraArgs ?? [])]),
     cwd,
-    envs: options?.packageManagerOverride
-      ? { ...process.env, VP_PACKAGE_MANAGER: options.packageManagerOverride }
-      : process.env,
+    envs,
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;
-  const pendingBuilds = detectIgnoredBuilds
-    ? parseInstallGatedBuilds(combinedOutput, options?.packageManager)
-    : undefined;
+  const pendingBuilds = parseInstallGatedBuilds(combinedOutput, options?.packageManager);
   // pnpm >= 11 exits 1 when it gates a build script, but the install itself
-  // completed (deps are on disk). Treat that one case as success so callers can
-  // offer to approve the builds rather than report a broken install.
-  const ignoredBuildsOnly =
-    exitCode !== 0 && detectIgnoredBuilds && isPnpmIgnoredBuildsError(combinedOutput);
+  // completed: deps are on disk and approved builds ran. Treat that one case as
+  // success so callers can offer to approve the builds rather than report a
+  // broken install. Do not pass `--ignore-scripts` to avoid the exit: it also
+  // skips approved builds such as a git dependency's `prepare`, which pnpm never
+  // runs again. The `strict-dep-builds` setting is no replacement either, because
+  // some pnpm releases ignore it on the command line or in the environment.
+  const ignoredBuildsOnly = exitCode !== 0 && isPnpmIgnoredBuildsError(combinedOutput);
   if (exitCode === 0 || ignoredBuildsOnly) {
     spinner.stop(`Dependencies installed`);
     return {

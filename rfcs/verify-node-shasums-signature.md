@@ -157,15 +157,18 @@ pub enum HashVerification {
 }
 
 pub struct ShasumsSignature {
-    pub url: Str,       // SHASUMS256.txt.asc
-    pub required: bool, // hard-required for the official host
+    pub url: Str,          // SHASUMS256.txt.asc
+    pub detached_url: Str, // SHASUMS256.txt.sig, over the plain SHASUMS256.txt
+    pub required: bool,    // hard-required for the official host
 }
 ```
 
 - **Official `nodejs.org`** (default, or a `VP_NODE_DIST_MIRROR` pointed back at
-  `nodejs.org`): `required = true`. A missing or invalid signature is a hard
-  error. `required` is decided by the resolved host, not merely whether the
-  mirror env var is set.
+  `nodejs.org`): `required = true`. If the `.asc` download fails, Vite+ tries
+  the detached signature (see [Detached signature fallback](#detached-signature-fallback)).
+  The install fails when neither signed form downloads, or when a downloaded
+  signature is invalid. `required` is decided by the resolved host, not merely
+  whether the mirror env var is set.
 - **Custom mirror** (`VP_NODE_DIST_MIRROR`, e.g. an internal Artifactory that
   publishes only the archives and `SHASUMS256.txt`): `required = false`. If the
   `.asc` is unavailable, fall back to the plain `SHASUMS256.txt` with a warning.
@@ -176,6 +179,36 @@ pub struct ShasumsSignature {
 The signature fetch/verify stays outside the content-integrity retry loop, like
 the existing SHASUMS fetch/parse: signature failures are permanent, and
 `download_text` already retries the network layer.
+
+### Detached signature fallback
+
+Some corporate proxies block `SHASUMS256.txt.asc` but allow the rest of the
+release directory ([#3702](https://github.com/voidzero-dev/vite-plus/issues/3702)).
+Node.js also publishes `SHASUMS256.txt.sig`, a binary detached signature over
+the exact bytes of `SHASUMS256.txt`, signed by the same releaser key.
+
+For the official host, Vite+ downloads the `.asc` first. Only when that download
+fails does it download `SHASUMS256.txt` and `SHASUMS256.txt.sig` as raw bytes,
+verify the detached signature over those bytes with the same keyring and
+policy (revocation, subkey binding, binary or text signature types only), and
+parse the verified bytes. The fallback follows these rules:
+
+- A downloaded `.asc` that fails verification is a hard error. Vite+ does not
+  try the `.sig` after a verification failure.
+- A downloaded `.sig` that is malformed, invalid, or from an untrusted key is a
+  hard error. Vite+ never falls back to checksum-only verification here.
+- If both forms fail to download, the error names the Node.js version and each
+  failed file with its HTTP status or network error. It suggests proxy rules or
+  a trusted `VP_NODE_DIST_MIRROR`, links the signature verification guide, and
+  notes that `VP_NODE_SKIP_SIGNATURE_VERIFY` disables the authenticity check.
+  Download URLs in the error have their credentials removed.
+- A verification error names the signature as `v<version>/<file>`, for example
+  `v22.13.1/SHASUMS256.txt.asc`, and never as the full URL. A private mirror can
+  carry an access token in its URL path.
+
+Custom mirrors keep the best-effort policy above. They do not try the `.sig`,
+so a mirror without a `.asc` still falls back to the plain `SHASUMS256.txt`
+without extra requests.
 
 ### Escape hatch: skipping signature verification
 
@@ -263,8 +296,14 @@ pure-Rust OpenPGP library can verify RSA-signed releases without it.
 - `crates/vp_js_runtime/src/providers/node.rs`: build the `.asc` URL and set
   `required` from the resolved host.
 - `crates/vp_js_runtime/src/runtime.rs`: fetch/verify the `.asc`, with the
-  best-effort fallback for non-official mirrors.
-- `crates/vp_js_runtime/src/error.rs`: `SignatureVerificationFailed`.
+  best-effort fallback for non-official mirrors and the detached `.sig`
+  fallback for the official host.
+- `crates/vp_js_runtime/src/pgp_verify.rs`: `verify_detached_shasums`, which
+  shares the trust policy of `verify_clearsigned`.
+- `crates/vp_js_runtime/src/download.rs`: `download_bytes`, which keeps the
+  exact bytes of the binary `.sig` and of the signed `SHASUMS256.txt`.
+- `crates/vp_js_runtime/src/error.rs`: `SignatureVerificationFailed` and
+  `SignedShasumsUnavailable`.
 
 ## Testing
 
@@ -278,6 +317,13 @@ Unit tests use vendored real fixtures under
 - Regression fixtures for the cases that previously broke: a release from a
   now-expired key (`v18.14.0`), a release whose key was re-certified afterward
   (`v20.18.0`), and a release signed shortly after its key's expiry (`v16.20.0`).
+- Detached signatures: genuine RSA (`v22.13.1`) and EdDSA (`v24.22.3`) pairs
+  verify; a tampered `SHASUMS256.txt`, a signature for another release, a
+  malformed `.sig`, and an untrusted key are rejected.
+- Fallback flow (mock server): a valid `.asc` makes no other request; a blocked
+  `.asc` uses the `.sig`, and the archive is checked against the verified
+  checksum; an invalid `.asc` never triggers the fallback; when both downloads
+  fail, the error keeps each cause and has no credentials.
 
 A broad spread of real releases (Node 16.x through 24.x) was cross-checked to
 verify through this code exactly when `gpgv` accepts them, and the end-to-end

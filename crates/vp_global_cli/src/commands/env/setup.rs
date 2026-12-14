@@ -227,7 +227,7 @@ pub(crate) async fn execute_for_binary(
 /// Existing main-bin shims must stay there: a parent shell can have cached them.
 /// `VP_ENV_FORBIDDEN=1` is the exception: every package manager becomes
 /// system-first, and a cached main-bin shim fails without running anything.
-async fn initialize_package_manager_shim_modes(
+pub(crate) async fn initialize_package_manager_shim_modes(
     current_exe: &std::path::Path,
     settings: &mut super::config::Config,
 ) -> Result<(), Error> {
@@ -402,6 +402,23 @@ async fn cleanup_legacy_package_manager_installs(bin_dir: &vt_path::AbsolutePath
         remove_or_rename_to_old(&bin_dir.join("corepack.exe")).await;
         cleanup_legacy_windows_shim(bin_dir, "corepack").await;
     }
+}
+
+/// Shell startup can load completions before Homebrew is on PATH. A mode change
+/// must leave any existing entrypoint in a shared bin directory alone.
+#[cfg(unix)]
+pub(crate) async fn ensure_vp_link(
+    binary: &std::path::Path,
+    bin_dir: &vt_path::AbsolutePath,
+) -> Result<(), Error> {
+    let target = resolve_unix_vp_shim_target(binary).await?;
+    tokio::fs::create_dir_all(bin_dir).await?;
+    if let Err(error) = tokio::fs::symlink(target, bin_dir.join("vp")).await
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// Create symlink in bin/ that points to the active vp binary.
@@ -1469,7 +1486,7 @@ fn render_env_content(
 /// - `env.fish` (fish shell) with `vp` wrapper function
 /// - `env.nu` (Nushell) with `vp env use` wrapper function
 /// - `env.ps1` (PowerShell) with PATH setup + alias to the `vp.ps1` wrapper
-async fn create_env_files() -> Result<(), Error> {
+pub(crate) async fn create_env_files() -> Result<(), Error> {
     let config = vp_shared::EnvConfig::get();
     let ps1_wrapper = VP_WRAPPER_PS1.replace(
         "__VP_BIN_WIN__",
@@ -1510,47 +1527,8 @@ fn has_configured_profile(config: &vp_shared::EnvConfig) -> bool {
         }
         let path = resolve_profile_path(profile, &config.user_home);
         let Ok(content) = std::fs::read_to_string(path) else { continue };
-        let env_file = config.dirs.config.join(profile.env_file);
-        let absolute = env_file.to_string();
-        let home_relative =
-            render_home_relative_path(env_file.as_path(), config.user_home.as_path());
-        let escape = match profile.env_file {
-            "env.fish" => escape_fish_double_quoted_string,
-            "env.nu" => escape_nu_double_quoted_string,
-            _ => escape_posix_double_quoted_string,
-        };
-        let escaped_relative = if profile.env_file == "env.nu" {
-            escape(&render_nu_path_ref(&home_relative))
-        } else {
-            escape_home_relative_double_quoted_path(&home_relative, escape)
-        };
-        let mut arguments = vec![
-            format!("\"{}\"", escape(&absolute)),
-            format!("'{absolute}'"),
-            absolute,
-            format!("\"{escaped_relative}\""),
-            format!("\"{}\"", escaped_relative.replacen("$HOME", "${HOME}", 1)),
-            render_nu_path_ref(&escaped_relative),
-        ];
-        if profile.env_file == "env.nu" {
-            arguments.push(format!("'{}'", render_nu_path_ref(&home_relative)));
-        }
-        for line in content.lines() {
-            let line = line.trim_start();
-            let Some(argument) = line.strip_prefix(". ").or_else(|| line.strip_prefix("source "))
-            else {
-                continue;
-            };
-            let argument = argument.trim_start();
-            if arguments.iter().any(|expected| {
-                argument.strip_prefix(expected).is_some_and(|rest| {
-                    rest.is_empty()
-                        || rest.starts_with(char::is_whitespace)
-                        || rest.starts_with(';')
-                })
-            }) {
-                return true;
-            }
+        if profile.sources_env(&content, config.dirs.config.as_path(), config.user_home.as_path()) {
+            return true;
         }
     }
     false
@@ -1781,9 +1759,16 @@ mod tests {
                     ". \"$HOME/.vite-plus/env\"",
                     "source \"${HOME}/.vite-plus/env\" # existing setup",
                     ". ~/.vite-plus/env",
+                    // Quoting that closes around $HOME still sources the env file.
+                    "[ -f \"$HOME\"/.vite-plus/env ] && . \"$HOME\"/.vite-plus/env",
                 ] {
                     std::fs::write(&profile, line).unwrap();
                     assert!(has_configured_profile(&config), "{line}");
+                }
+                // A comment never configures the profile, and Zsh keeps a quoted `~` literal.
+                for line in ["# . \"$HOME\"/.vite-plus/env", "source \"~/.vite-plus/env\""] {
+                    std::fs::write(&profile, line).unwrap();
+                    assert!(!has_configured_profile(&config), "{line}");
                 }
                 std::fs::remove_file(&profile).unwrap();
                 assert!(!has_configured_profile(&config), "Do not cache profile state");

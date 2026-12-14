@@ -15,6 +15,7 @@ VITE+ - The Unified Toolchain for the Web
     vitest               0.1.20 → <version>
     @vitest/coverage-v8  4.1.6  → <version>
 • Package manager settings configured
+• Removed `vitest` from pnpm peerDependencyRules: the managed `vitest` is pinned to the real bundled Vitest version
 ```
 
 ## `vpt print-file package.json`
@@ -57,10 +58,8 @@ overrides:
 peerDependencyRules:
   allowAny:
     - vite
-    - vitest
   allowedVersions:
     vite: '*'
-    vitest: '*'
 ```
 
 ## `vp migrate --no-interactive`
@@ -113,8 +112,6 @@ overrides:
 peerDependencyRules:
   allowAny:
     - vite
-    - vitest
   allowedVersions:
     vite: '*'
-    vitest: '*'
 ```

@@ -18,8 +18,10 @@ steps = [
   { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
   { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-a"]], comment = "Deploy the first version", snapshot = false },
   { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-b"]], comment = "Deploy the second version, which records the first as the rollback target", snapshot = false },
+  { argv = ["vp", "upgrade", "--check", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], comment = "Reject conflicting options without switching versions", continue-on-failure = true },
   ["vpt", "print-file", "home/.previous-version"],
   { argv = ["vpt", "rm", "home/rollback-a/bin/.vp-setup-complete"], comment = "The rollback target must run in-place setup during the shim refresh", snapshot = false },
+  ["vpt", "stat-file", "home/current/bin/.vp-setup-complete", "--assert", "file"],
   # The progress line prints the running CLI version, which changes on every release.
   { argv = ["vp", "upgrade", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], comment = "A deadlock fails this step by timeout", timeout = 60000, snapshot = false },
   ["vpt", "print-file", "home/.previous-version"],
@@ -33,6 +35,7 @@ skip-platforms = ["windows"]
 comment = "A failed upgrade into an existing version directory keeps that directory, which can be the rollback target."
 # mock-manifest.json and tarballs/ serve a local 999.0.1 payload with a valid integrity.
 steps = [
+  { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/package.json", '{"name":"vp-global","dependencies":{"vite-plus":"999.0.1"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/keep.txt", "rollback target\n"], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/999.0.1/bin", "not a directory\n"], comment = "Make extraction fail after the download is verified", snapshot = false },
   # `--silent` keeps the platform suffix out of the snapshot.
@@ -73,4 +76,22 @@ steps = [
   { argv = ["vp", "upgrade", "--rollback", "--silent"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
   ["vpt", "print-file", "home/.previous-version"],
   ["vpt", "stat-file", "home/current/bin/vp", "--assert", "file"],
+]
+
+[[case]]
+name = "command_upgrade_rollback_unrunnable_binary"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A rollback target whose vp binary cannot run fails and leaves `current` and `.previous-version` unchanged."
+env = { VP_SKIP_DEPS_INSTALL = "1", VP_NODE_MANAGER = "no", VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "mkdir", "external"], snapshot = false },
+  { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "external/vp"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-a"]], comment = "Deploy the first version", snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-b"]], comment = "Deploy the second version, which records the first as the rollback target", snapshot = false },
+  { argv = ["vpt", "chmod", "644", "home/rollback-a/bin/vp"], comment = "Remove the execute permission from the rollback target", snapshot = false },
+  { argv = ["vp", "upgrade", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
+  ["vpt", "print-file", "home/.previous-version"],
+  { argv = ["./home/current/bin/vp"], envs = [["VP_SELF_SETUP_SUPPORT_CHECK", "1"]], comment = "The active binary still runs" },
 ]

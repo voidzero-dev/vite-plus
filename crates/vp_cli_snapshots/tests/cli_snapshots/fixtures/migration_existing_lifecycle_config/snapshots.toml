@@ -1,0 +1,35 @@
+# An existing Vite+ project runs `vp config` from `prepare`. The installs inside
+# `vp migrate` run that script, and migrate must keep it from undoing the hook and
+# agent choices of the migration.
+
+[[case]]
+name = "migration_existing_lifecycle_config"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "A plain upgrade defers hook and agent setup to `vp migrate --full`." },
+  { argv = ["vpt", "grep-file", "AGENTS.md", "OUTDATED CONTENT"], comment = "The install's `prepare` script must not rewrite the agent instructions." },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "The install's `prepare` script must not install Git hooks.", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".vite-hooks"] },
+]
+
+[[case]]
+name = "migration_existing_lifecycle_config_opt_out"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["vpt", "grep-file", "AGENTS.md", "OUTDATED CONTENT"], comment = "`--no-agent` keeps the agent instructions unchanged." },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "`--no-hooks` keeps Git hooks uninstalled.", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".vite-hooks"] },
+]

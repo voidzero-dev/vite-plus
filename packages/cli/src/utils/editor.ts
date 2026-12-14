@@ -42,6 +42,9 @@ const VSCODE_EXTENSIONS = {
   recommendations: ['VoidZero.vite-plus-extension-pack'],
 } satisfies JsonObject;
 
+// Languages that oxc-zed attaches the oxlint language server to, limited to the ones listed below.
+const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+
 const ZED_SETTINGS = {
   lsp: {
     oxlint: {
@@ -55,7 +58,7 @@ const ZED_SETTINGS = {
     oxfmt: {
       initialization_options: {
         settings: {
-          'fmt.configPath': './vite.config.ts',
+          'fmt.disableNestedConfig': true,
           run: 'onSave',
         },
       },
@@ -87,8 +90,7 @@ const ZED_SETTINGS = {
         prettier: { allowed: false },
         formatter: [
           { language_server: { name: 'oxfmt' } },
-          // Only the JavaScript entry runs the oxc fix-all code action on save.
-          ...(language === 'JavaScript' ? [{ code_action: 'source.fixAll.oxc' }] : []),
+          ...(ZED_OXLINT_LANGUAGES.has(language) ? [{ code_action: 'source.fixAll.oxc' }] : []),
         ],
       },
     ]),
@@ -331,7 +333,6 @@ export async function writeEditorConfigs({
   interactive,
   conflictDecisions,
   silent = false,
-  extraVsCodeSettings,
   packageManager = PackageManager.pnpm,
 }: {
   projectRoot: string;
@@ -339,7 +340,6 @@ export async function writeEditorConfigs({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent?: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager?: PackageManager;
 }) {
   const editorIds = normalizeEditorSelection(editorId);
@@ -354,7 +354,6 @@ export async function writeEditorConfigs({
       interactive,
       conflictDecisions,
       silent,
-      extraVsCodeSettings,
       packageManager,
     });
   }
@@ -366,7 +365,6 @@ async function writeEditorConfig({
   interactive,
   conflictDecisions,
   silent,
-  extraVsCodeSettings,
   packageManager,
 }: {
   projectRoot: string;
@@ -374,7 +372,6 @@ async function writeEditorConfig({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager: PackageManager;
 }) {
   const editorConfig = EDITORS.find((e) => e.id === editorId);
@@ -386,17 +383,10 @@ async function writeEditorConfig({
   await fsPromises.mkdir(targetDir, { recursive: true });
 
   for (const [fileName, baseIncoming] of Object.entries<EditorConfigValue>(editorConfig.files)) {
-    let incoming = baseIncoming;
-    if (
-      editorId === 'vscode' &&
-      fileName === 'settings.json' &&
-      extraVsCodeSettings &&
-      typeof baseIncoming !== 'string'
-    ) {
-      incoming = { ...extraVsCodeSettings, ...baseIncoming };
-    } else if (editorId === 'jetbrains' && fileName === 'workspace.xml') {
-      incoming = jetbrainsWorkspaceConfig(packageManager);
-    }
+    const incoming =
+      editorId === 'jetbrains' && fileName === 'workspace.xml'
+        ? jetbrainsWorkspaceConfig(packageManager)
+        : baseIncoming;
     const filePath = path.join(targetDir, fileName);
     const jsonFormat = isJsonLikeFile(fileName);
 

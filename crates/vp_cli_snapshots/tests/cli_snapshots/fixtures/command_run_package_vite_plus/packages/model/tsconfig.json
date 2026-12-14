@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "strict": true,
+    "declaration": true,
+    "allowImportingTsExtensions": true,
+    "lib": ["ESNext", "DOM"]
+  },
+  "include": ["src"]
+}

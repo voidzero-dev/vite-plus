@@ -1,0 +1,226 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  createStagingArea,
+  findExistingProjectMarker,
+  hasOnlyIgnorableEntries,
+  mergeIntoTarget,
+  relativeStagingDir,
+} from '../staging.ts';
+
+let rootDir: string;
+
+beforeEach(() => {
+  rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-staging-test-'));
+});
+
+afterEach(() => {
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
+function write(dir: string, name: string, content: string): void {
+  const filePath = path.join(dir, name);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+function read(dir: string, name: string): string {
+  return fs.readFileSync(path.join(dir, name), 'utf8');
+}
+
+describe('hasOnlyIgnorableEntries', () => {
+  it('accepts .git and operating system metadata files', () => {
+    expect(hasOnlyIgnorableEntries([])).toBe(true);
+    expect(hasOnlyIgnorableEntries(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini'])).toBe(true);
+  });
+
+  it('rejects any other entry', () => {
+    expect(hasOnlyIgnorableEntries(['.DS_Store', 'README.md'])).toBe(false);
+    expect(hasOnlyIgnorableEntries(['.gitignore'])).toBe(false);
+  });
+});
+
+describe('findExistingProjectMarker', () => {
+  it('finds a package.json or a lockfile', () => {
+    write(rootDir, 'README.md', 'mine');
+    expect(findExistingProjectMarker(rootDir)).toBeUndefined();
+
+    write(rootDir, 'pnpm-lock.yaml', '');
+    expect(findExistingProjectMarker(rootDir)).toBe('pnpm-lock.yaml');
+
+    write(rootDir, 'package.json', '{}');
+    expect(findExistingProjectMarker(rootDir)).toBe('package.json');
+  });
+
+  it('finds a dangling package.json symlink', () => {
+    fs.symlinkSync(path.join(rootDir, 'missing.json'), path.join(rootDir, 'package.json'));
+
+    expect(findExistingProjectMarker(rootDir)).toBe('package.json');
+  });
+});
+
+describe('createStagingArea', () => {
+  it('keeps the target directory name and removes everything', () => {
+    const staging = createStagingArea(path.join(rootDir, 'my-app'));
+
+    expect(path.basename(staging.projectPath)).toBe('my-app');
+    expect(fs.existsSync(path.dirname(staging.projectPath))).toBe(true);
+    expect(staging.projectPath.startsWith(rootDir)).toBe(false);
+
+    write(staging.projectPath, 'package.json', '{}');
+    staging.remove();
+    staging.remove();
+
+    expect(fs.existsSync(path.dirname(staging.projectPath))).toBe(false);
+  });
+});
+
+describe('relativeStagingDir', () => {
+  it('returns a slash-separated relative path', () => {
+    const projectPath = path.join(rootDir, 'staging', 'my-app');
+
+    expect(relativeStagingDir(path.join(rootDir, 'project'), projectPath)).toBe(
+      '../staging/my-app',
+    );
+  });
+
+  it.skipIf(process.platform !== 'win32')('returns undefined for a path on another drive', () => {
+    expect(
+      relativeStagingDir(String.raw`D:\project`, String.raw`C:\Temp\vp-create-1\my-app`),
+    ).toBeUndefined();
+  });
+});
+
+describe('mergeIntoTarget', () => {
+  let sourceDir: string;
+  let targetDir: string;
+
+  beforeEach(() => {
+    sourceDir = path.join(rootDir, 'source');
+    targetDir = path.join(rootDir, 'target');
+    fs.mkdirSync(sourceDir);
+  });
+
+  it('copies everything into a missing directory', () => {
+    write(sourceDir, 'package.json', '{}');
+    write(sourceDir, 'src/main.ts', 'main');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['package.json', 'src'],
+      skipped: [],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'package.json')).toBe('{}');
+    expect(read(targetDir, 'src/main.ts')).toBe('main');
+  });
+
+  it('keeps existing files and reports them', () => {
+    write(sourceDir, 'README.md', 'template');
+    write(sourceDir, 'package.json', '{}');
+    write(targetDir, 'README.md', 'mine');
+    write(targetDir, 'LICENSE', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['package.json'],
+      skipped: ['README.md'],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'README.md')).toBe('mine');
+    expect(read(targetDir, 'LICENSE')).toBe('mine');
+  });
+
+  it('merges directories that exist on both sides', () => {
+    write(sourceDir, 'src/main.ts', 'template');
+    write(sourceDir, 'src/style.css', 'template');
+    write(sourceDir, 'public/icon.svg', 'template');
+    write(targetDir, 'src/main.ts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['public', 'src/style.css'],
+      skipped: ['src/main.ts'],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'src/main.ts')).toBe('mine');
+    expect(read(targetDir, 'src/style.css')).toBe('template');
+    expect(read(targetDir, 'public/icon.svg')).toBe('template');
+  });
+
+  it('keeps an entry whose type differs from the template entry', () => {
+    write(sourceDir, 'docs/index.md', 'template');
+    write(sourceDir, 'notes.md', 'template');
+    write(targetDir, 'docs', 'mine');
+    write(targetDir, 'notes.md/todo.md', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).skipped).toEqual(['docs', 'notes.md']);
+    expect(read(targetDir, 'docs')).toBe('mine');
+    expect(read(targetDir, 'notes.md/todo.md')).toBe('mine');
+  });
+
+  it('appends missing template patterns to an existing .gitignore', () => {
+    write(sourceDir, '.gitignore', 'node_modules\ndist\n*.log\n');
+    write(targetDir, '.gitignore', '*.log\n');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+      { path: '.gitignore', patterns: ['node_modules', 'dist'] },
+    ]);
+    expect(read(targetDir, '.gitignore')).toBe(
+      '*.log\n\n# Added by vp create\nnode_modules\ndist\n',
+    );
+  });
+
+  it('leaves out negations that would re-include an existing entry', () => {
+    write(
+      sourceDir,
+      '.gitignore',
+      '.vscode/*\n!.vscode/settings.json\n!.vscode/extensions.json\n!.idea/*.xml\n!.env.example\n',
+    );
+    write(sourceDir, '.vscode/extensions.json', 'template');
+    write(sourceDir, '.vscode/settings.json', 'template');
+    write(targetDir, '.gitignore', '.idea/\n');
+    write(targetDir, '.vscode/settings.json', 'mine');
+    write(targetDir, '.idea/workspace.xml', 'mine');
+
+    const result = mergeIntoTarget(sourceDir, targetDir);
+
+    expect(result.written).toEqual(['.vscode/extensions.json']);
+    expect(result.skipped).toEqual(['.vscode/settings.json']);
+    expect(result.gitignorePatterns).toEqual([
+      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json', '!.env.example'] },
+    ]);
+  });
+
+  it('checks negations against the directory of a nested .gitignore', () => {
+    write(sourceDir, 'app/.gitignore', '*.local\n!keep.local\n!new.local\n');
+    write(sourceDir, 'app/new.local', 'template');
+    write(targetDir, 'app/.gitignore', '');
+    write(targetDir, 'app/keep.local', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+      { path: 'app/.gitignore', patterns: ['*.local', '!new.local'] },
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow a symlink in the target', () => {
+    const outsideDir = path.join(rootDir, 'outside');
+    fs.mkdirSync(outsideDir);
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(outsideDir, path.join(targetDir, 'src'));
+    write(sourceDir, 'src/main.ts', 'template');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).skipped).toEqual(['src']);
+    expect(fs.readdirSync(outsideDir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the file mode of copied files', () => {
+    write(sourceDir, 'bin/run.sh', '#!/bin/sh\n');
+    fs.chmodSync(path.join(sourceDir, 'bin/run.sh'), 0o755);
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(fs.statSync(path.join(targetDir, 'bin/run.sh')).mode & 0o777).toBe(0o755);
+  });
+});

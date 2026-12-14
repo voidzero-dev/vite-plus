@@ -6,12 +6,14 @@ import { getVpDirs } from '../../binding/index.js';
 import { errorCode } from '../utils/error.ts';
 import type { JsonValue } from '../utils/json-value.ts';
 import { parseJsonValue } from '../utils/json-value.ts';
-import { fetchNpmResource } from '../utils/npm-config.ts';
+import { fetchNpmResource, redactUrlCredentials } from '../utils/npm-config.ts';
 import type { OrgManifest } from './org-manifest.ts';
 import { parseOrgTarball } from './org-tarball-reader.ts';
 
 function getCacheRoot(): string {
-  return path.join(getVpDirs().cache, 'create-org');
+  // Older CLIs share this cache and expect `<version>/package.json` directly
+  // under `create-org`, so the archive-keyed layout lives in its own directory.
+  return path.join(getVpDirs().cache, 'create-org', 'v2');
 }
 
 /**
@@ -25,29 +27,37 @@ export function sanitizeHostForPath(host: string): string {
 }
 
 /**
- * Cache extracted tarballs under `<host>/<scope>/create/<version>` so two
- * repos resolving the same `<scope>@<version>` through different registries
- * (via `.npmrc` scope mappings) don't share a cache slot. The registry
- * guarantees `manifest.tarballUrl` is a valid URL, so any parse failure
- * here is a real bug worth surfacing.
+ * Cache extracted tarballs under `<host>/<scope>/create/<version>/<archive>`.
+ * The host keeps registries apart, and `<archive>` hashes the archive's
+ * integrity, or the full tarball URL when the registry omits it. Registries on
+ * one host can serve different archives for the same version from different
+ * paths, and a private registry can republish a version, so the host alone
+ * cannot identify the archive. The URL is hashed because it can carry a token.
+ * The registry guarantees `manifest.tarballUrl` is a valid URL, so any parse
+ * failure here is a real bug worth surfacing.
  *
- * Require a strict descendant of `cacheRoot` so sibling staging directories
- * stay inside the cache, even if a caller skips `readOrgManifest` validation.
+ * Require the version directory to be a strict descendant of `cacheRoot` so
+ * sibling staging directories stay inside the cache, even if a caller skips
+ * `readOrgManifest` validation.
  */
 export function resolveExtractionDir(cacheRoot: string, manifest: OrgManifest): string {
   const { host } = new URL(manifest.tarballUrl);
   const resolvedRoot = path.resolve(cacheRoot);
-  const resolvedDir = path.resolve(
+  const versionDir = path.resolve(
     resolvedRoot,
     sanitizeHostForPath(host),
     manifest.scope,
     'create',
     manifest.version,
   );
-  if (!resolvedDir.startsWith(`${resolvedRoot}${path.sep}`)) {
+  if (!versionDir.startsWith(`${resolvedRoot}${path.sep}`)) {
     throw new Error(`org template extraction path escapes the cache root: ${manifest.version}`);
   }
-  return resolvedDir;
+  const archive = createHash('sha256')
+    // Like `verifyIntegrity`, treat an empty integrity as missing.
+    .update(manifest.integrity || manifest.tarballUrl)
+    .digest('hex');
+  return path.join(versionDir, archive);
 }
 
 function parseIntegrity(integrity: string): { algorithm: string; expected: string } | null {
@@ -86,21 +96,22 @@ const MAX_TARBALL_BYTES = 50 * 1024 * 1024;
 
 async function downloadTarball(url: string): Promise<Uint8Array> {
   const response = await fetchNpmResource(url, { timeoutMs: 30_000 });
+  const redactedUrl = redactUrlCredentials(url);
   if (!response.ok) {
-    throw new Error(`failed to download tarball (${response.status}): ${url}`);
+    throw new Error(`failed to download tarball (${response.status}): ${redactedUrl}`);
   }
   // Cheap pre-check when the server reports Content-Length; streaming loop
   // below is authoritative for servers that omit the header.
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_TARBALL_BYTES) {
-    throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${url}`);
+    throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${redactedUrl}`);
   }
   // Stream the body so a 1 GB response is rejected before it's fully
   // buffered. Real-world create-* packages are tens of KB, so the cap is
   // only ever a safety net for malicious or misconfigured publishers.
   const reader = response.body?.getReader();
   if (!reader) {
-    throw new Error(`tarball response has no body: ${url}`);
+    throw new Error(`tarball response has no body: ${redactedUrl}`);
   }
   const chunks: Array<Uint8Array> = [];
   let total = 0;
@@ -112,7 +123,7 @@ async function downloadTarball(url: string): Promise<Uint8Array> {
     total += value.byteLength;
     if (total > MAX_TARBALL_BYTES) {
       await reader.cancel();
-      throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${url}`);
+      throw new Error(`tarball exceeds ${MAX_TARBALL_BYTES} byte size limit: ${redactedUrl}`);
     }
     chunks.push(value);
   }
@@ -151,7 +162,7 @@ export async function readPackageJsonFromTarball(
     try {
       return parseJsonValue(text);
     } catch {
-      throw new Error(`invalid package.json in tarball: ${tarballUrl}`);
+      throw new Error(`invalid package.json in tarball: ${redactUrlCredentials(tarballUrl)}`);
     }
   }
   return null;
@@ -300,8 +311,8 @@ export async function cleanupStaleStagingDirs(destDir: string): Promise<void> {
  * extracted package root (i.e. the directory that contains
  * `package.json`).
  *
- * Idempotent: subsequent calls for the same `<scope, version>` reuse the
- * cached extraction. Concurrent calls race on the final rename; the loser
+ * Idempotent: subsequent calls for the same archive reuse the cached
+ * extraction. Concurrent calls race on the final rename; the loser
  * cleans up and returns the existing directory.
  */
 export async function ensureOrgPackageExtracted(manifest: OrgManifest): Promise<string> {

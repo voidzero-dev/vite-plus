@@ -1,11 +1,5 @@
 # shim_npm_downloads_uncached_package_manager_version
 
-## `vpt write-file .node-version '22.23.4
-'`
-
-Pin the project Node.js version
-
-
 ## `vpt rm -rf $VP_HOME/js_runtime/node/22.23.4`
 
 Ensure pinned Node.js is not cached

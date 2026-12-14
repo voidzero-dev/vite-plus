@@ -38,12 +38,10 @@ pnpm.overrides stay catalog: (not inlined to a version)
     },
     "peerDependencyRules": {
       "allowAny": [
-        "vite",
-        "vitest"
+        "vite"
       ],
       "allowedVersions": {
-        "vite": "*",
-        "vitest": "*"
+        "vite": "*"
       }
     }
   }

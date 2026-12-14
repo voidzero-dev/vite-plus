@@ -61,6 +61,15 @@ pub struct Args {
     pub command: Option<Commands>,
 }
 
+impl Args {
+    pub fn with_preview_separator(mut self, raw: &[String], raw_subcommand: Option<&str>) -> Self {
+        if let Some(Commands::Preview { args }) = &mut self.command {
+            vp_shared::restore_preview_separator(raw, args, raw_subcommand);
+        }
+        self
+    }
+}
+
 /// Available commands
 #[derive(Subcommand, Debug)]
 pub enum Commands {
@@ -245,7 +254,7 @@ pub enum Commands {
         check: bool,
 
         /// Revert to the previously active version
-        #[arg(long)]
+        #[arg(long, conflicts_with = "check")]
         rollback: bool,
 
         /// Force reinstall even if already on the target version
@@ -330,6 +339,10 @@ Examples:
         /// Clear defaults instead of setting them
         #[arg(long)]
         unset: bool,
+
+        /// Set the defaults without downloading them first
+        #[arg(long)]
+        no_install: bool,
     },
 
     /// Enable managed mode for Node.js, package managers, or one package manager
@@ -727,51 +740,42 @@ async fn run_package_manager_command(
         None => {}
     }
 
-    // Report a spec error after the prepend, as before. For an invalid
-    // package.json, the runtime selection there gives the parse position.
-    let spec = commands::env::package_manager::resolve_current_spec(&cwd).await;
-    let system_first = if let Ok(Some(selected)) = &spec
-        && commands::env::config::load_config()
-            .await?
-            .package_manager_shim_mode_for(selected.package_manager_type)
-            == commands::env::config::ShimMode::SystemFirst
-    {
-        Some(selected.package_manager_type)
-    } else {
-        None
-    };
-    // The managed Node.js bin directory also contains npm. Look up the system
-    // package manager before that directory is prepended, so its npm does not
-    // replace the system one.
-    let system_path_before_prepend = system_first
-        .and_then(|kind| crate::shim::dispatch::find_tool_outside_vite_plus(&kind.to_string()));
-    // Read the version after the prepend, so a JS-based manager runs on the selected Node.js.
-    commands::prepend_js_runtime_to_path_env(&cwd).await?;
-    spec?;
-    // Without a system package manager, keep the one that the prepended
-    // directory supplies, such as the npm of the managed Node.js.
-    let result = if let Some(kind) = system_first
-        && let Some(system_path) = system_path_before_prepend
-            .or_else(|| crate::shim::dispatch::find_system_tool(&kind.to_string()))
-        && let Some(manager) =
-            vp_pm_cli::PackageManager::from_system_executable(kind, &system_path, &cwd).await
-    {
-        vp_pm_cli::dispatch_with_resolved_package_manager(&cwd, command, manager).await?
-    } else {
-        let selected = commands::env::package_manager::resolve_current(&cwd).await?;
-        match selected {
-            Some(selected) => {
-                vp_pm_cli::dispatch_with_package_manager(&cwd, command, &selected).await?
-            }
-            None => vp_pm_cli::dispatch_with_metadata(&cwd, command).await?,
-        }
-    };
+    // The flags of the command decide which pnpm version runs it, so the PATH
+    // setup and the dispatch select the package manager for the same command.
+    let pnpm_command_line = command.pnpm_command_line(&cwd);
+    let result = vp_pm_cli::with_pnpm_command_line(
+        pnpm_command_line,
+        dispatch_package_manager_command(&cwd, command),
+    )
+    .await?;
     if result.status.success()
         && let Some(packages) = result.why_hint_packages.as_deref()
     {
         print_toolchain_why_hint(&cwd, packages);
     }
     Ok(result.status)
+}
+
+/// Prepare PATH, then run `command` with the selected package manager.
+async fn dispatch_package_manager_command(
+    cwd: &vt_path::AbsolutePath,
+    command: PackageManagerCommand,
+) -> Result<vp_pm_cli::DispatchResult, Error> {
+    let system_first = commands::prepend_js_runtime_to_path_env(cwd).await?;
+    let result = if let Some(system_first) = system_first
+        && let Some(manager) = system_first.resolve(cwd).await
+    {
+        vp_pm_cli::dispatch_with_resolved_package_manager(cwd, command, manager).await?
+    } else {
+        let selected = commands::env::package_manager::resolve_current(cwd).await?;
+        match selected {
+            Some(selected) => {
+                vp_pm_cli::dispatch_with_package_manager(cwd, command, &selected).await?
+            }
+            None => vp_pm_cli::dispatch_with_metadata(cwd, command).await?,
+        }
+    };
+    Ok(result)
 }
 
 fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
@@ -786,12 +790,11 @@ fn print_toolchain_why_hint(cwd: &vt_path::AbsolutePath, packages: &[String]) {
 }
 
 fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain::Manifest> {
-    let manifest_path =
-        if let Some(bin_js) = crate::js_executor::JsExecutor::resolve_local_vite_plus(cwd) {
-            bin_js.parent()?.join("toolchain.json")
-        } else {
-            crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
-        };
+    let manifest_path = if let Some(bin_js) = vp_shared::resolve_local_vite_plus(cwd) {
+        bin_js.parent()?.join("toolchain.json")
+    } else {
+        crate::js_executor::JsExecutor::new(None).get_scripts_dir().ok()?.join("toolchain.json")
+    };
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 
@@ -1106,35 +1109,25 @@ pub fn raw_subcommand(argv: &[String]) -> Option<&str> {
 
 /// Run the CLI command.
 pub async fn run_command(
-    cwd: AbsolutePathBuf,
-    args: Args,
-    raw_subcommand: Option<&str>,
-    explicit_chdir: bool,
-) -> Result<ExitStatus, Error> {
-    run_command_with_options(cwd, args, RenderOptions::default(), raw_subcommand, explicit_chdir)
-        .await
-}
-
-/// Run the CLI command with rendering options.
-pub async fn run_command_with_options(
     mut cwd: AbsolutePathBuf,
     args: Args,
     render_options: RenderOptions,
     raw_subcommand: Option<&str>,
-    explicit_chdir: bool,
+    mut invocation_dir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
     // Apply the global `-C <dir>` flag before anything reads cwd. main
     // normally consumes a leading `-C` pre-parse; this covers orderings that
     // reach clap (e.g. a second `-C`), with identical semantics: the shared
     // helper changes the process cwd, and delegated children receive PWD from
     // the resolved cwd at spawn time.
-    let explicit_chdir = explicit_chdir || args.chdir.is_some();
     if let Some(dir) = &args.chdir {
-        cwd =
+        let target =
             crate::apply_chdir(&cwd, dir).map_err(|message| Error::UserMessage(message.into()))?;
+        invocation_dir.get_or_insert(cwd);
+        cwd = target;
     }
 
-    // Handle --version flag (Category B: delegates to JS)
+    // Version reporting runs in Rust even before Homebrew installs the JS package.
     if args.version {
         return commands::version::execute(cwd).await;
     }
@@ -1183,12 +1176,12 @@ pub async fn run_command_with_options(
         // Category C: Local CLI Delegation (forwarded to the local vite-plus CLI)
         Commands::Dev { args } => {
             maybe_print_runtime_header("dev", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "dev", &args, raw_subcommand, explicit_chdir).await
+            commands::delegate::execute_app(cwd, "dev", &args, raw_subcommand, invocation_dir).await
         }
 
         Commands::Build { args } => {
             maybe_print_runtime_header("build", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "build", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "build", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1222,7 +1215,7 @@ pub async fn run_command_with_options(
 
         Commands::Pack { args } => {
             maybe_print_runtime_header("pack", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "pack", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "pack", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1238,7 +1231,7 @@ pub async fn run_command_with_options(
 
         Commands::Preview { args } => {
             maybe_print_runtime_header("preview", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "preview", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "preview", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1333,6 +1326,19 @@ pub fn command_for_completion() -> clap::Command {
     let mut cmd = Args::command();
     sanitize_subcommand_aliases_for_completion(&mut cmd);
     cmd
+}
+
+/// Build the completion command for a request whose `-C` directory does not
+/// exist. The task completer would list the tasks of the invocation directory,
+/// where the completed command never runs, so it offers none.
+pub fn command_for_completion_without_tasks() -> clap::Command {
+    command_for_completion().mut_subcommand("run", |run| {
+        run.mut_arg("args", |args| args.add(ArgValueCompleter::new(no_task_completions)))
+    })
+}
+
+fn no_task_completions(_current: &OsStr) -> Vec<clap_complete::CompletionCandidate> {
+    Vec::new()
 }
 
 /// Build a clap Command with custom help formatting matching the JS CLI output.
@@ -1489,6 +1495,14 @@ mod tests {
     fn raw_subcommand_is_none_without_a_subcommand() {
         assert_eq!(raw_subcommand(&argv(&["vp"])), None);
         assert_eq!(raw_subcommand(&argv(&["vp", "--version"])), None);
+    }
+
+    #[test]
+    fn upgrade_check_conflicts_with_rollback() {
+        for [first, second] in [["--check", "--rollback"], ["--rollback", "--check"]] {
+            let err = try_parse_args_from(argv(&["vp", "upgrade", first, second])).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
     }
 
     #[test]

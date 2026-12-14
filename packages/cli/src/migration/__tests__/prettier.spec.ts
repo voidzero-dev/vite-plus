@@ -17,6 +17,7 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   runCommandSilently: vi.fn<typeof runCommandSilently>(),
 }));
 
+import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
 import { migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
@@ -131,20 +132,142 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
-  // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
-  // first `vp migrate` injects `fmt: {}` even when Prettier stays.
+  const printWidthNote =
+    '  - "printWidth" is not set in Prettier config, defaulting to 80 (Oxfmt default: 100)';
+  const staticEvaluationNote =
+    '  - `prettier.config.mjs` was evaluated and migrated as static values, any logic in it is not preserved,';
+  const portHint = '    port it to `oxfmt.config.ts` manually if needed';
+  const changedPortHint = '    port it to `oxfmt.config.ts` if you need dynamic options';
+  const pluginNameNote =
+    '  - plugins: "prettier-plugin-organize-imports" is not supported, skipping...';
+  const pluginModuleNote = '  - plugins: custom plugin module is not supported, skipping...';
+  const multilinePluginPath = [
+    './plugins/"printWidth" is not set',
+    '    - `preset` was evaluated and migrated as static values,',
+    `  ${portHint}`,
+    '    helpers.mjs',
+  ].join('\n');
+  const multilinePluginNote =
+    `  - plugins: "${multilinePluginPath}" is not supported, skipping...`.split('\n');
+  const optionName = 'printWidth" is not set';
+  const optionNote = `  - "${optionName}" is not supported, skipping...`;
+  const staticEvaluationSummary = [
+    `  ${staticEvaluationNote}`,
+    '      port it to the `fmt` block in `vite.config.*` manually if needed',
+  ];
+
   it.each([
-    [0, 'migrated'],
-    [1, 'failed'],
+    {
+      name: 'a plain-object JS config',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { semi: false, singleQuote: true };',
+      notes: [printWidthNote, staticEvaluationNote, portHint],
+      warning: ['Review the migrated Prettier configuration:', ...staticEvaluationSummary],
+    },
+    {
+      name: 'an unsupported plugin in a JSON config',
+      configFile: '.prettierrc.json',
+      config: '{"plugins":["prettier-plugin-organize-imports"]}',
+      notes: [pluginNameNote, printWidthNote],
+      warning: ['Oxfmt did not migrate some Prettier settings:', `  ${pluginNameNote}`],
+    },
+    {
+      name: 'an unsupported plugin object in a JS config',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { plugins: [{ parsers: {} }] };',
+      notes: [pluginModuleNote, printWidthNote, staticEvaluationNote, portHint],
+      warning: [
+        'Oxfmt did not migrate some Prettier settings:',
+        `  ${pluginModuleNote}`,
+        ...staticEvaluationSummary,
+      ],
+    },
+    {
+      name: 'unsupported settings containing text from other notes',
+      configFile: 'prettier.config.mjs',
+      config: `export default ${JSON.stringify({ [optionName]: true, plugins: [multilinePluginPath] })};`,
+      notes: [...multilinePluginNote, optionNote, printWidthNote, staticEvaluationNote, portHint],
+      warning: [
+        'Oxfmt did not migrate some Prettier settings:',
+        ...multilinePluginNote.map((line) => `  ${line}`),
+        `  ${optionNote}`,
+        ...staticEvaluationSummary,
+      ],
+    },
+    {
+      name: 'a JS config when the port hint wording differs',
+      configFile: 'prettier.config.mjs',
+      config: 'export default { semi: false };',
+      notes: [printWidthNote, staticEvaluationNote, changedPortHint],
+      warning: [
+        'Review the migrated Prettier configuration:',
+        `  ${staticEvaluationNote}`,
+        `  ${changedPortHint}`,
+      ],
+    },
+  ])('reports review notes for $name', async ({ configFile, config, notes, warning }) => {
+    fs.writeFileSync(path.join(projectPath, configFile), config);
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.from("Added 'fmt' to 'vite.config.ts'.\n"),
+      stderr: Buffer.from(
+        [
+          '',
+          'Please review:',
+          ...notes,
+          'Shared formatting preset loaded',
+          '  Preset details',
+          '',
+        ].join('\n'),
+      ),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, configFile, undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(report.warnings).toEqual([warning.join('\n')]);
+  });
+
+  it('adds no warning when Oxfmt only notes the printWidth default', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(`\nPlease review:\n${printWidthNote}\n`),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(report.warnings).toEqual([]);
+  });
+
+  // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
+  // first `vp migrate` injects formatter defaults even when Prettier stays.
+  it.each([
+    [0, 'migrated', '{}'],
+    [1, 'failed', '{}'],
+    [0, 'migrated', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
+    [1, 'failed', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
   ] as const)(
-    'clears the injected empty fmt block for the conversion (exit code %s)',
-    async (exitCode, outcome) => {
+    'clears injected fmt defaults for the conversion (exit %s, %s, %s)',
+    async (exitCode, outcome, fmt) => {
       fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
       const viteConfigPath = path.join(projectPath, 'vite.config.ts');
       const viteConfig = `import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
-  fmt: {},
+  fmt: ${fmt},
   lint: { rules: {} },
 });
 `;
@@ -169,8 +292,52 @@ export default defineConfig({
     },
   );
 
+  const standaloneRoutes = ['src/routeTree.gen.ts'];
+  it.each([
+    { fmt: '{ semi: false }', routes: standaloneRoutes },
+    {
+      fmt: '{ semi: false }',
+      routes: ['apps/web/src/routeTree.gen.ts', 'apps/admin/src/routeTree.gen.ts'],
+    },
+    {
+      fmt: '{ semi: false, ignorePatterns: ["目录/**"] }',
+      routes: standaloneRoutes,
+      expected: ['目录/**', ...standaloneRoutes],
+    },
+    {
+      fmt: '{ semi: false, ignorePatterns: ["fixtures/**", "src/routeTree.gen.ts"] }',
+      routes: standaloneRoutes,
+      expected: ['fixtures/**', ...standaloneRoutes],
+    },
+  ])('merges Prettier output $fmt with $routes', async ({ fmt, routes, expected = routes }) => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(
+      viteConfigPath,
+      `export default { fmt: { ignorePatterns: ${JSON.stringify(routes)} }, lint: {} };\n`,
+    );
+    mockRunCommandSilently.mockImplementation(async () => {
+      const config = fs.readFileSync(viteConfigPath, 'utf8');
+      fs.writeFileSync(
+        viteConfigPath,
+        config.replace('export default {', `export default { fmt: ${fmt},`),
+      );
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, { silent: true }),
+    ).resolves.toBe('migrated');
+
+    const config: unknown = JSON.parse(
+      readLiteralConfig(viteConfigPath, ['fmt', 'lint']) ?? 'null',
+    );
+    expect(config).toEqual({ fmt: { semi: false, ignorePatterns: expected }, lint: {} });
+  });
+
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
+    ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
     // Vite+ prepends its empty block. One after a spread overrides the spread,
     // and the converted options would land before it and lose to it.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],

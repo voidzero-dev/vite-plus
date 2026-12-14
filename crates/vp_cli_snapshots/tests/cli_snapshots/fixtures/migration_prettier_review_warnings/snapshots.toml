@@ -1,0 +1,8 @@
+[[case]]
+name = "migration_prettier_review_warnings"
+vp = "global"
+steps = [
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "vite.config.ts"],
+]

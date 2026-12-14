@@ -1,0 +1,21 @@
+[[case]]
+name = "create_yarn1_workspace_dependency"
+vp = "local"
+comment = "Yarn Classic offers only versioned workspace packages as dependencies and explains why a versionless package is missing."
+steps = [
+  { argv = ["vp", "create", "vite:library", "--interactive", "--no-agent", "--no-editor", "--no-hooks"], timeout = 120000, interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:dependency-types:0:0" },
+    { "write-key" = "space" },
+    { "expect-milestone" = "multiselect:dependency-types:0:1" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:workspace-dependencies:0:0" },
+    { "write-key" = "space" },
+    { "expect-milestone" = "multiselect:workspace-dependencies:0:1" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "packages/vite-plus-library/package.json"], comment = "only the versioned workspace package is added, with a spec Yarn Classic links", continue-on-failure = true },
+]

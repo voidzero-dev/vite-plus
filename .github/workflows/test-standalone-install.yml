@@ -848,7 +848,8 @@ jobs:
             -e VP_NODE_DIST_MIRROR \
             alpine:3.21 sh -ec "
               # libstdc++: required by unofficial-builds Node.js musl binary
-              apk add --no-cache bash curl ca-certificates libstdc++
+              # git: required by the prepare script (vp config) of the project that vp create scaffolds
+              apk add --no-cache bash curl ca-certificates libstdc++ git
               export VP_HOME=\"\$HOME/.vite-plus\"
               sh /workspace/.github/scripts/pin-install-node.sh
               cat /workspace/packages/cli/install.sh | VP_LEGACY_INSTALLER_URL=file:///workspace/packages/cli/install-legacy.sh bash
@@ -1527,7 +1528,7 @@ jobs:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 

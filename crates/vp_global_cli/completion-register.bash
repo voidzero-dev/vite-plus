@@ -59,9 +59,55 @@ _clap_complete_vp() {
 }
 
 _clap_complete_vpr() {
-    local COMP_WORDS=("vp" "run" "${COMP_WORDS[@]:1}")
-    local COMP_CWORD=$((COMP_CWORD + 1))
-    local COMP_LINE="vp run ${COMP_LINE#vpr}"
+    local IFS=' ' prefix=(vp) next=1 rest=${COMP_LINE#*"${COMP_WORDS[0]}"}
+    local first=${COMP_WORDS[1]-}
+    # Recognize a quoted selector without using the stripped text as a path.
+    local flag=${first//[\"\'\\\$]/}
+    if [ "${flag:0:2}" = -C ]; then
+        COMPREPLY=()
+        [ "$flag" = "$first" ] || return 0
+
+        # Only a leading -C belongs to the launcher. Keep it before run.
+        if [[ ${rest#*-C} == [[:blank:]]* ]]; then
+            prefix+=(-C)
+            rest=${rest#*-C}
+            next=2
+        fi
+
+        # Bash can split -C=web into three words. Join adjacent fragments
+        # of this argument only, leaving the task for _clap_reassemble_words.
+        local arg=${COMP_WORDS[next]-}
+        rest=${rest#*"$arg"}
+        next=$((next + 1))
+        while (( next < ${#COMP_WORDS[@]} )) && [[ -n $rest && $rest != [[:blank:]]* ]]; do
+            arg+=${COMP_WORDS[next]}
+            rest=${rest#"${COMP_WORDS[next]}"}
+            next=$((next + 1))
+        done
+
+        # Skip shell syntax instead of guessing which project to query.
+        # Bash also expands ~ in name=~/dir and name=other:~/dir,
+        # but keeps it literal in -C=~/dir and ./~/dir.
+        local syntax=$'\'"\\$`*?[{(!<>|;&'
+        local assignment_tilde='^[[:alpha:]_][[:alnum:]_]*[+]?=(.*:)?~'
+        if [[ $arg == -C= || $arg == *["$syntax"]* || $arg == *[[:space:]]* ||
+              $arg == '#'* || $arg == '~'* || $arg =~ $assignment_tilde ]]; then
+            return 0
+        fi
+        prefix+=("$arg")
+    fi
+
+    # Account for both joined fragments and the inserted run. Keep a
+    # cursor inside the directory on that argument.
+    local COMP_CWORD=$COMP_CWORD
+    if (( COMP_CWORD >= next )); then
+        COMP_CWORD=$((COMP_CWORD - next + ${#prefix[@]} + 1))
+        prefix+=(run)
+    elif (( COMP_CWORD >= ${#prefix[@]} )); then
+        COMP_CWORD=$((${#prefix[@]} - 1))
+    fi
+    local COMP_WORDS=("${prefix[@]}" "${COMP_WORDS[@]:next}")
+    local COMP_LINE="${prefix[*]}$rest"
     _clap_complete_vp
 }
 

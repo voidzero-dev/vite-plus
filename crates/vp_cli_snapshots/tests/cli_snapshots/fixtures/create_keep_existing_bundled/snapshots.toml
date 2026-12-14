@@ -1,0 +1,42 @@
+[[case]]
+name = "create_keep_existing_bundled"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["git", "init", "--quiet"], cwd = "repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--git"], cwd = "repo", comment = "a bundled monorepo without .gitignore is scaffolded into an existing repository", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "repo/.gitignore"], comment = "the default ignore rules are added without git init", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "repo/.env", "SECRET=1\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.env.example", "SECRET=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/node_modules/demo/index.js", "export {};\n"], snapshot = false },
+  { argv = ["git", "status", "--porcelain", "--untracked-files=all", "--", ".env", ".env.example", "node_modules/demo"], cwd = "repo", comment = "Git ignores .env and node_modules but not .env.example", continue-on-failure = true },
+  { argv = ["git", "init", "--quiet"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "prettier-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:prettier-workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing"], cwd = "prettier-repo", comment = "a monorepo template with a Prettier package is refused", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--untracked-files=all"], cwd = "prettier-repo", comment = "the refused scaffold leaves the target untouched", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_keep_existing_install"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "install-repo/.gitignore", ".vscode/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "install-repo/.vscode/settings.json", "{ \"editor.fontSize\": 18 }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "install-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "install-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "install-repo", snapshot = false },
+  { argv = ["vpt", "write-file", "install-repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "install-repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["git", "check-ignore", ".vscode/settings.json"], cwd = "install-repo", comment = "the existing VS Code settings are ignored before the scaffold" },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing"], cwd = "install-repo", comment = "the install runs the template's prepare script", continue-on-failure = true },
+  { argv = ["git", "check-ignore", ".vscode/settings.json"], cwd = "install-repo", comment = "the template ignore rules keep the existing VS Code settings ignored", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "install-repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+]

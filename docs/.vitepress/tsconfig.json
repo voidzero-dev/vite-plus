@@ -4,6 +4,7 @@
     "module": "ESNext",
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "moduleResolution": "bundler",
+    "types": ["node"],
     "resolveJsonModule": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,

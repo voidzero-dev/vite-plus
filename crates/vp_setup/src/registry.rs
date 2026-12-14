@@ -4,7 +4,7 @@
 //! with integrity hashes for both the main package and platform-specific package.
 
 use serde::{Deserialize, Deserializer, de};
-use vp_pm_cli::{HttpClient, npm_registry};
+use vp_pm_cli::{HttpClient, is_not_found, npm_registry};
 
 use crate::{error::Error, is_commit_preview_version};
 
@@ -129,16 +129,17 @@ async fn fetch_main_metadata(
     let client = HttpClient::new();
 
     let main_url = format!("{registry}/{MAIN_PACKAGE_NAME}/{version_or_tag}");
-    tracing::debug!("Fetching main package metadata: {}", main_url);
+    let shown_url = vp_shared::RedactedUrl::new(&main_url);
+    tracing::debug!("Fetching main package metadata: {}", shown_url);
 
     let main_meta: PackageVersionMetadata = client.get_json(&main_url).await.map_err(|e| {
-        Error::Setup(format!("Failed to fetch package metadata from {main_url}: {e}").into())
+        Error::Setup(format!("Failed to fetch package metadata from {shown_url}: {e}").into())
     })?;
 
     // The version becomes an install directory name, so it must not be a path.
     if js_semver::Version::parse(&main_meta.version).is_err() {
         return Err(Error::Setup(
-            format!("Invalid version {:?} in package metadata from {main_url}", main_meta.version)
+            format!("Invalid version {:?} in package metadata from {shown_url}", main_meta.version)
                 .into(),
         ));
     }
@@ -155,23 +156,36 @@ pub async fn resolve_platform_package(
     platform_suffix: &str,
     registry_override: Option<&str>,
 ) -> Result<ResolvedVersion, Error> {
+    resolve_platform_package_with(&HttpClient::new(), version, platform_suffix, registry_override)
+        .await
+}
+
+async fn resolve_platform_package_with(
+    client: &HttpClient,
+    version: &str,
+    platform_suffix: &str,
+    registry_override: Option<&str>,
+) -> Result<ResolvedVersion, Error> {
     let default_registry = npm_registry();
     let registry_raw = registry_override.unwrap_or(&default_registry);
     let registry = registry_raw.trim_end_matches('/');
-    let client = HttpClient::new();
 
     let cli_package_name =
         format!("{PLATFORM_PACKAGE_SCOPE}/{CLI_PACKAGE_NAME_PREFIX}-{platform_suffix}");
     let cli_url = format!("{registry}/{cli_package_name}/{version}");
-    tracing::debug!("Fetching CLI package metadata: {}", cli_url);
+    let shown_url = vp_shared::RedactedUrl::new(&cli_url);
+    tracing::debug!("Fetching CLI package metadata: {}", shown_url);
 
     let cli_meta: PackageVersionMetadata = client.get_json(&cli_url).await.map_err(|e| {
+        // A 404 means the registry has no package for this platform and version.
+        // Network, TLS, and server errors say nothing about the platform.
+        let hint = if is_not_found(&e) {
+            format!(". Your platform ({platform_suffix}) may not be supported.")
+        } else {
+            String::new()
+        };
         Error::Setup(
-            format!(
-                "Failed to fetch CLI package metadata from {cli_url}: {e}. \
-                     Your platform ({platform_suffix}) may not be supported."
-            )
-            .into(),
+            format!("Failed to fetch CLI package metadata from {shown_url}: {e}{hint}").into(),
         )
     })?;
 
@@ -543,5 +557,52 @@ mod tests {
         assert!(matches!(error, Error::UnsupportedPlatformPackageProvenance { .. }));
         assert!(error.to_string().contains(TEST_PACKAGE_NAME));
         assert!(error.to_string().contains(TEST_VERSION));
+    }
+
+    /// A registry 404 means the platform package, or this version of it, does
+    /// not exist.
+    #[tokio::test]
+    async fn test_resolve_platform_package_hints_at_the_platform_on_404() {
+        let server = MockServer::start();
+        let metadata_mock = server.mock(|when, then| {
+            when.method(GET).path("/@voidzero-dev/vite-plus-cli-darwin-arm64/1.2.3");
+            then.status(404);
+        });
+
+        let error =
+            resolve_platform_package(TEST_VERSION, "darwin-arm64", Some(&server.base_url()))
+                .await
+                .unwrap_err()
+                .to_string();
+
+        metadata_mock.assert();
+        assert!(error.contains("Your platform (darwin-arm64) may not be supported."), "{error}");
+    }
+
+    /// A registry outage, like a TLS or proxy failure, says nothing about the
+    /// platform.
+    #[tokio::test]
+    async fn test_resolve_platform_package_omits_the_platform_hint_on_other_errors() {
+        let server = MockServer::start();
+        let metadata_mock = server.mock(|when, then| {
+            when.method(GET).path("/@voidzero-dev/vite-plus-cli-darwin-arm64/1.2.3");
+            then.status(500);
+        });
+
+        // The default client retries a 500 three times with a backoff of seconds.
+        let client = HttpClient::with_config(0, 0);
+        let error = resolve_platform_package_with(
+            &client,
+            TEST_VERSION,
+            "darwin-arm64",
+            Some(&server.base_url()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        metadata_mock.assert();
+        assert!(error.contains("Failed to fetch CLI package metadata"), "{error}");
+        assert!(!error.contains("may not be supported"), "{error}");
     }
 }

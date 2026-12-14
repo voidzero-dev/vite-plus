@@ -17,7 +17,7 @@ import { readJsonFile } from '../../utils/json.ts';
 import { extractOverrideTargetName } from '../../utils/package-overrides.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { isAlignableVitestEcosystemPackage } from '../../utils/vitest-ecosystem.ts';
-import type { BootstrapPackageJson } from '../migrator.ts';
+import type { BootstrapPackageJson, PackageSourceScanCache } from '../migrator.ts';
 import {
   bootstrapProjectPaths,
   getCatalogDependencySpec,
@@ -506,15 +506,13 @@ export function projectUsesVitestDirectly(
     peerDependencies?: Record<string, string>;
   },
   // Lazily computed when omitted, after the cheap ecosystem-dep check below
-  // short-circuits, mirroring the precomputedScans pattern. Avoids the
-  // dependency scan when the project already lists a vitest-ecosystem dep.
+  // short-circuits. Avoids the dependency scan when the project already lists
+  // a vitest-ecosystem dep.
   requiredVitestPeer?: boolean,
   preserveNuxtVitestImports = true,
-  // Optional precomputed source-tree scan results. Callers that already computed
-  // these for the same `projectPath` at the same point (no source mutation in
-  // between) thread them here to avoid re-traversing the source tree. When
-  // omitted, the scans run lazily as before, preserving short-circuit behavior.
-  precomputedScans?: { browserMode: boolean; retainedModule: boolean },
+  // The scan that the source checks below share with the other readers of the
+  // same phase.
+  sourceScans?: PackageSourceScanCache,
 ): boolean {
   return (
     projectListsVitestEcosystemDep(pkg) ||
@@ -526,9 +524,9 @@ export function projectUsesVitestDirectly(
     // catalog/override ownership is decided, otherwise the promoted provider's
     // exact Vitest peer is left unsatisfied under strict pnpm/Yarn layouts.
     VITEST_BROWSER_DEP_NAMES.some((name) => pkg.peerDependencies?.[name] !== undefined) ||
-    (precomputedScans?.retainedModule ?? sourceTreeReferencesRetainedVitestModule(projectPath)) ||
+    sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans) ||
     (preserveNuxtVitestImports && hasNuxtTestUtilsDependency(pkg)) ||
-    (precomputedScans?.browserMode ?? usesVitestBrowserMode(projectPath))
+    usesVitestBrowserMode(projectPath, sourceScans)
   );
 }
 
@@ -595,27 +593,30 @@ export interface PnpmPeerDependencyRuleKeys {
 }
 
 // The pnpm peerDependencyRules keys vite-plus manages and removes. The managed
-// keys are the managed override keys, minus `vite` once its core alias
-// satisfies `vite` peer ranges on this pnpm version (see
+// keys are the managed override keys except `vitest`, and except `vite` once
+// its core alias satisfies `vite` peer ranges on this pnpm version (see
 // `vitePeerDependencyRuleRequired`). The stale keys are:
-// - `vitest`, a lingering managed rule, when the workspace does not use Vitest.
+// - `vitest`, a lingering rule from the `@voidzero-dev/vite-plus-test` wrapper.
+//   The managed `vitest` is the real package at the bundled version. Where the
+//   `vitest@*` override exists, pnpm also applies it to `vitest` peer ranges, so
+//   the rule has no effect. Elsewhere it only hides real incompatibilities.
 // - `vite`, when the rule is not required. Then it only hides real
-//   incompatibilities. Migration cannot tell whether an earlier migration or the
-//   user wrote the entry; its only purpose was to accept the `1.x` alias, so
-//   both go.
+//   incompatibilities.
+// Migration cannot tell whether an earlier migration or the user wrote a stale
+// entry. Both rules existed only to accept a wrapper or alias version, so both
+// go.
 export function pnpmPeerDependencyRuleKeys(
-  usesVitest: boolean,
   pnpmVersion: string | undefined,
 ): PnpmPeerDependencyRuleKeys {
   const viteRuleRequired = vitePeerDependencyRuleRequired(
     VITE_PLUS_OVERRIDE_PACKAGES.vite,
     pnpmVersion,
   );
-  const managed = Object.keys(managedOverridePackages(usesVitest)).filter(
-    (key) => viteRuleRequired || key !== 'vite',
+  const managed = Object.keys(VITE_PLUS_OVERRIDE_PACKAGES).filter(
+    (key) => key !== 'vitest' && (viteRuleRequired || key !== 'vite'),
   );
   const stale: Array<string> = [];
-  if (!usesVitest && VITEST_IS_MANAGED_OVERRIDE) {
+  if (VITEST_IS_MANAGED_OVERRIDE) {
     stale.push('vitest');
   }
   if (!viteRuleRequired) {
@@ -624,10 +625,10 @@ export function pnpmPeerDependencyRuleKeys(
   return { managed, stale };
 }
 
-// Whether migration wrote this `allowedVersions` value. It only ever wrote `'*'`
-// for `vite`, so another `vite` range is the user's own constraint and stays.
-export function isManagedAllowedVersion(key: string, value: unknown): boolean {
-  return key !== 'vite' || value === '*';
+// Whether migration wrote this `allowedVersions` value for a stale key. It only
+// ever wrote `'*'`, so another range is the user's own constraint and stays.
+export function isManagedAllowedVersion(value: unknown): boolean {
+  return value === '*';
 }
 
 // Whether pnpm peerDependencyRules hold a stale `allowAny` or `allowedVersions`
@@ -643,7 +644,7 @@ export function peerDependencyRulesHaveStaleEntry(
       rules.allowAny.some((key: unknown) => typeof key === 'string' && staleKeys.includes(key))) ||
     (isPlainRecord(rules?.allowedVersions) &&
       Object.entries(rules.allowedVersions).some(
-        ([key, value]) => staleKeys.includes(key) && isManagedAllowedVersion(key, value),
+        ([key, value]) => staleKeys.includes(key) && isManagedAllowedVersion(value),
       ))
   );
 }
@@ -666,7 +667,7 @@ export function mergeManagedPnpmPeerDependencyRules(
   const allowedVersions = {
     ...Object.fromEntries(
       Object.entries(rules?.allowedVersions ?? {}).filter(
-        ([key, value]) => !(stale.includes(key) && isManagedAllowedVersion(key, value)),
+        ([key, value]) => !(stale.includes(key) && isManagedAllowedVersion(value)),
       ),
     ),
     ...Object.fromEntries(managed.map((key) => [key, '*'])),

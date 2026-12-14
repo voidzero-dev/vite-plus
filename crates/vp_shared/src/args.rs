@@ -10,3 +10,10 @@ pub fn restore_leading_arg_separator(original: &[String], parsed: &mut Vec<Strin
         parsed.insert(0, separator.clone());
     }
 }
+
+/// A single `--` counts as a bare app command after either parser.
+pub fn restore_preview_separator(raw: &[String], args: &mut Vec<String>, command: Option<&str>) {
+    if command != Some("help") && args.iter().any(|arg| arg != "--") {
+        restore_leading_arg_separator(raw, args);
+    }
+}

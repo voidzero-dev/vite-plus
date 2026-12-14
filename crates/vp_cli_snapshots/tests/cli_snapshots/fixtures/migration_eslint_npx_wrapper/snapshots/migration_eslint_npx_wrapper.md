@@ -15,7 +15,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json`
 
-check eslint removed, bare and bunx eslint rewritten, npx/pnpm exec unchanged
+check eslint removed, bare, bunx and cross-env-launched eslint rewritten, npx/pnpm exec and eslint as a cross-env argument unchanged
 
 ```
 {
@@ -27,6 +27,10 @@ check eslint removed, bare and bunx eslint rewritten, npx/pnpm exec unchanged
     "lint:fix": "pnpm exec eslint --fix .",
     "lint:bunx": "bunx vp lint .",
     "lint:bare": "vp lint --fix .",
+    "lint:cross-env": "cross-env NODE_ENV=test vp lint .",
+    "lint:cross-env-bunx": "cross-env NODE_ENV=test bunx --bun vp lint .",
+    "lint:cross-env-npx": "cross-env NODE_ENV=test npx eslint .",
+    "lint:cross-env-arg": "cross-env NODE_ENV=test echo eslint --cache",
     "prepare": "vp config"
   },
   "devDependencies": {

@@ -217,6 +217,13 @@ pub struct MergeJsonConfigResult {
     pub updated: bool,
 }
 
+/// Append a generator to `create.templates` without evaluating other config properties.
+#[napi]
+pub fn append_create_template(source: String, entry_json: String) -> MergeJsonConfigResult {
+    let result = vp_migration::append_create_template(&source, &entry_json);
+    MergeJsonConfigResult { content: result.content, updated: result.updated }
+}
+
 /// Merge JSON configuration file into vite config file
 ///
 /// This function reads the files from disk and merges the JSON config

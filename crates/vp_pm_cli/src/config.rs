@@ -402,6 +402,27 @@ pub fn npm_registry() -> String {
     EnvConfig::get().npm_registry.clone()
 }
 
+/// Keep developer registry overrides and npmrc files out of fixture-based tests.
+#[cfg(test)]
+pub(crate) fn with_isolated_npm_config<R>(f: impl FnOnce() -> R) -> R {
+    use vp_shared::env_vars;
+
+    let directory = tempfile::TempDir::new().unwrap();
+    let empty_config = directory.path().join("empty.npmrc");
+    fs::write(&empty_config, "").unwrap();
+    EnvConfig::with_vars(
+        [
+            (env_vars::NPM_CONFIG_REGISTRY, None),
+            (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+            ("npm_config_userconfig", Some(empty_config.as_os_str())),
+            ("NPM_CONFIG_USERCONFIG", Some(empty_config.as_os_str())),
+            ("npm_config_globalconfig", Some(empty_config.as_os_str())),
+            ("NPM_CONFIG_GLOBALCONFIG", Some(empty_config.as_os_str())),
+        ],
+        |_| f(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -419,24 +440,6 @@ mod tests {
     fn http_client() -> reqwest::Client {
         vp_shared::ensure_tls_provider();
         reqwest::Client::new()
-    }
-
-    // Keep developer registry overrides and npmrc files out of fixture-based tests.
-    fn with_isolated_npm_config<R>(f: impl FnOnce() -> R) -> R {
-        let directory = TempDir::new().unwrap();
-        let empty_config = directory.path().join("empty.npmrc");
-        fs::write(&empty_config, "").unwrap();
-        EnvConfig::with_vars(
-            [
-                (env_vars::NPM_CONFIG_REGISTRY, None),
-                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-                ("npm_config_userconfig", Some(empty_config.as_os_str())),
-                ("NPM_CONFIG_USERCONFIG", Some(empty_config.as_os_str())),
-                ("npm_config_globalconfig", Some(empty_config.as_os_str())),
-                ("NPM_CONFIG_GLOBALCONFIG", Some(empty_config.as_os_str())),
-            ],
-            |_| f(),
-        )
     }
 
     #[test]

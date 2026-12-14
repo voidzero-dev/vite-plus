@@ -106,9 +106,4 @@ overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
   '@vitest/browser@*': <version>
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```

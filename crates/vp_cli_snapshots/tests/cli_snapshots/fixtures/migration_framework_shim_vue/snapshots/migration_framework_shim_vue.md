@@ -14,6 +14,8 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 1 config update applied
 • TypeScript shim added for framework component files
+! Warnings:
+  - pnpm skipped build scripts for esbuild. Run `vp pm approve-builds` to approve or deny them.
 ```
 
 ## `vpt print-file src/env.d.ts`

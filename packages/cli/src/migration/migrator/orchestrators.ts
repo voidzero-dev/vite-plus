@@ -12,12 +12,13 @@ import {
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
   collectCatalogAdditions,
-  collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
+  createPackageSourceScanCache,
   dropDeadOxlintPluginsDependency,
   dropRemovePackageOverrideKeys,
   ensurePackageJsonOverrides,
@@ -29,6 +30,7 @@ import {
   hasOwnWebdriverioDependency,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   managedOverridePackages,
   mergeManagedPnpmOverrides,
   mergeManagedPnpmPeerDependencyRules,
@@ -60,7 +62,7 @@ import {
   setDirectViteEdge,
   sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
-  trackVitePeerDependencyRuleRemoval,
+  trackPeerDependencyRuleRemoval,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
@@ -76,7 +78,7 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor } from './shared.ts';
+import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
 
 export function rewriteStandaloneProject(
   projectPath: string,
@@ -92,7 +94,7 @@ export function rewriteStandaloneProject(
   }
 
   const packageManager = workspaceInfo.packageManager;
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
     packageManager,
     report,
@@ -107,30 +109,26 @@ export function rewriteStandaloneProject(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(projectPath, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
-    projectPath,
-    workspaceInfo.packages,
-  );
-  // Source-tree scan signals are computed once here and reused below (and inside
-  // projectUsesVitestDirectly / collectCatalogAdditions) so the source tree
-  // is traversed once each instead of repeatedly. They do not depend on
-  // package.json contents and no scanned source files are mutated before they
-  // are consumed, so the values match the previous lazy per-call scans exactly.
-  const providerSourceModes = collectProviderSourceModes(projectPath);
-  const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath);
-  const browserMode = usesVitestBrowserMode(projectPath);
+  const originalDependencies = collectProjectDependencyNames(projectPath, workspaceInfo.packages);
+  // This function and its helpers read the source signals through one shared
+  // scan of the source tree. The signals do not depend on package.json, and no
+  // scanned source file changes before the last read.
+  const sourceScans = createPackageSourceScanCache();
+  const providerSourceModes = collectProviderSourceModes(projectPath, sourceScans);
+  const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, undefined, sourceScans);
+  const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
-    sourceTreeReferencesRetainedVitestModule(projectPath);
+    sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
     retainedImportDependencies.browser,
-    new Map([[projectPath, providerSourceModes]]),
+    sourceScans,
   );
   const pnpmMajorVersion = pnpmMajor(workspaceInfo.downloadPackageManager.version);
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
@@ -168,12 +166,11 @@ export function rewriteStandaloneProject(
     pnpm?: PnpmPackageJsonSettings;
   }>(packageJsonPath, (pkg) => {
     shouldAllowBrowserProviderBuilds =
-      hasOwnWebdriverioDependency(pkg) || usesWebdriverioProvider(projectPath);
+      hasOwnWebdriverioDependency(pkg) || usesWebdriverioProvider(projectPath, sourceScans);
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    usesVitest = projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
-      browserMode,
-      retainedModule: retainedVitestModule,
-    });
+    usesVitest =
+      retainedVitestModule ||
+      projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, sourceScans);
     const managed = managedOverridePackages(usesVitest, usesWebdriverio);
     // Strip stale `vite-plus-test` wrapper aliases before injecting new overrides
     // so the deleted wrapper doesn't survive migration in any sink.
@@ -219,7 +216,7 @@ export function rewriteStandaloneProject(
         // overrides into the new pnpm config.
         dropRemovePackageOverrideKeys(pkg.pnpm?.overrides);
         // Common case: drop a lingering managed `vitest` override before
-        // re-merging. `mergeManagedPnpmPeerDependencyRules` drops its peer rule.
+        // re-merging.
         if (!usesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }
@@ -232,7 +229,7 @@ export function rewriteStandaloneProject(
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
           peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
             pkg.pnpm?.peerDependencyRules,
-            pnpmPeerDependencyRuleKeys(usesVitest, workspaceInfo.downloadPackageManager.version),
+            pnpmPeerDependencyRuleKeys(workspaceInfo.downloadPackageManager.version),
           ),
         };
       } else {
@@ -358,17 +355,18 @@ export function rewriteStandaloneProject(
     rewriteLintStagedConfigFile(projectPath, report);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
-  rewriteTsconfigTypes(projectPath, silent, report);
+  rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
-  injectFmtDefaults(projectPath, silent, report);
+  const directDependencies = originalDependencies.get(projectPath);
+  injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });
-  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalOxlintDependencies);
+  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
 }
 
 /**
@@ -382,7 +380,7 @@ export function rewriteMonorepo(
   report?: MigrationReport,
   importRuleConfig?: string,
 ): void {
-  const reportVitePeerDependencyRuleRemoval = trackVitePeerDependencyRuleRemoval(
+  const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
     report,
@@ -396,7 +394,7 @@ export function rewriteMonorepo(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(workspaceInfo.rootDir, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
+  const originalDependencies = collectProjectDependencyNames(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
   );
@@ -404,13 +402,20 @@ export function rewriteMonorepo(
   const usePnpmWorkspaceSettings = pnpmSupportsWorkspaceSettings(
     workspaceInfo.downloadPackageManager.version,
   );
+  // The workspace-wide decisions below share one scan per package. Every read
+  // comes before `rewriteRootWorkspacePackageJson`, the first step that can
+  // change a scanned source file. Each package rewrite scans again, after its
+  // config merge.
+  const sourceScans = createPackageSourceScanCache();
   const workspaceShouldAllowBrowserBuilds = workspaceUsesWebdriverio(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
+    sourceScans,
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
+    sourceScans,
   );
   // The SHARED workspace sinks (catalog / overrides / peer rules) keep `vitest`
   // managed iff ANY package in the workspace uses vitest directly.
@@ -423,6 +428,7 @@ export function rewriteMonorepo(
     workspaceInfo.packages,
     true,
     retainedImportDependencies.vitest,
+    sourceScans,
   );
   const vitestEcosystemPackages = collectVitestEcosystemInstallDependencyNames(
     workspaceInfo.rootDir,
@@ -432,6 +438,7 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
     retainedImportDependencies.browser,
+    sourceScans,
   );
   // Catalog support: pnpm >= 9.5.0, Yarn >= 4.10.0, bun per `bunSupportsCatalog`.
   // An older PM falls back to concrete.
@@ -470,6 +477,7 @@ export function rewriteMonorepo(
     supportCatalog,
     workspaceContext.oxlintConfigs,
     retainedImportDependencies,
+    usesWebdriverio,
   );
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     rewritePnpmWorkspaceYaml(
@@ -533,7 +541,7 @@ export function rewriteMonorepo(
     rewriteLintStagedConfigFile(workspaceInfo.rootDir, report);
   }
   cleanupDeprecatedTsconfigOptions(workspaceInfo.rootDir, silent, report);
-  rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report);
+  rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report, workspaceInfo);
   mergeViteConfigFiles(
     workspaceInfo.rootDir,
     silent,
@@ -545,13 +553,14 @@ export function rewriteMonorepo(
   removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs);
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
+  ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
-    originalOxlintDependencies,
+    originalDependencies,
   );
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
@@ -560,7 +569,7 @@ export function rewriteMonorepo(
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }
-  reportVitePeerDependencyRuleRemoval();
+  reportPeerDependencyRuleRemoval();
 }
 
 interface MonorepoProjectOptions {
@@ -634,31 +643,37 @@ export function rewriteMonorepoProject(
     installConfig?: { hoistingLimits?: string };
   }>(packageJsonPath, (pkg) => {
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
-    // Compute the browser-mode and retained-module source scans once and reuse
-    // them across rewritePackageJson and projectUsesVitestDirectly: the scans do
-    // not depend on package.json and nothing mutates the source tree between
-    // these reads, so this is identical to the previous per-call scans.
-    const browserMode = usesVitestBrowserMode(projectPath);
+    // The reads below share one scan, which starts after the config merge above.
+    // The signals do not depend on package.json, and no scanned source file
+    // changes between the reads.
+    const sourceScans = createPackageSourceScanCache();
+    const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
     const retainedVitestModule =
       workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
-      sourceTreeReferencesRetainedVitestModule(projectPath);
-    // rewrite scripts in package.json
+      sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
+    // Later Oxlint merges must see the dependencies left by this rewrite.
+    const counts = workspaceContext?.oxlintConfigs?.installedPackageCounts;
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, -1);
+    }
     extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
       skipStagedMigration,
       catalogDependencyResolver,
       vitestBrowserMode: browserMode,
-      providerSourceModes: collectProviderSourceModes(projectPath),
-      usesVitestDirectly: projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, {
-        browserMode,
-        retainedModule: retainedVitestModule,
-      }),
+      providerSourceModes: collectProviderSourceModes(projectPath, sourceScans),
+      usesVitestDirectly:
+        retainedVitestModule ||
+        projectUsesVitestDirectly(projectPath, pkg, requiredVitestPeer, true, sourceScans),
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, 1);
+    }
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own
     // `installConfig.hoistingLimits`), dedupe the bundled `vitest` family to the

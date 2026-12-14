@@ -13,7 +13,11 @@ import { ResolverFactory } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { parseSource } from '../ast-utils.ts';
-import type { ScriptRunnerCommandRewrite, ScriptRunnerMigration } from '../migrator.ts';
+import type {
+  ScriptRunnerCommandRewrite,
+  ScriptRunnerDetectionOptions,
+  ScriptRunnerMigration,
+} from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
@@ -199,8 +203,9 @@ export function rewriteTsNodeCommand(command: string, cwd?: string): ScriptRunne
 export function detectTsNodeProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  options?: ScriptRunnerDetectionOptions,
 ): boolean {
-  return detectScriptRunnerProject(TS_NODE_RUNNER, rootDir, packages);
+  return detectScriptRunnerProject(TS_NODE_RUNNER, rootDir, packages, options);
 }
 
 export function migrateTsNodeToVpx(

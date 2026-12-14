@@ -33,7 +33,8 @@ pub enum HashVerification {
     /// Download a SHASUMS file and parse it to find the hash
     /// Used by Node.js (SHASUMS256.txt format)
     ShasumsFile {
-        /// URL to the plain SHASUMS file. Used when `signature` is `None`.
+        /// URL to the plain SHASUMS file. Used when `signature` is `None`, and
+        /// as the signed data of [`ShasumsSignature::detached_url`].
         url: Str,
         /// When set, the clearsigned SHASUMS file is downloaded and its PGP
         /// signature verified against the runtime's release keys before any
@@ -49,11 +50,16 @@ pub enum HashVerification {
 pub struct ShasumsSignature {
     /// URL to the clearsigned SHASUMS file (e.g. `SHASUMS256.txt.asc`).
     pub url: Str,
+    /// URL to the detached signature over the plain SHASUMS file (e.g.
+    /// `SHASUMS256.txt.sig`). Used only when `required` is `true` and the
+    /// clearsigned file fails to download, for example when a proxy blocks it.
+    pub detached_url: Str,
     /// Whether a usable signature is mandatory. `true` for official releases:
-    /// a missing or invalid signature is a hard error. `false` for custom
-    /// mirrors that may publish only the archives and plain `SHASUMS256.txt`:
-    /// a missing `.asc` falls back to the plain SHASUMS, but a present-but-
-    /// invalid signature still fails.
+    /// the install fails when neither signed form downloads, or when a
+    /// downloaded signature is invalid. `false` for custom mirrors that may
+    /// publish only the archives and plain `SHASUMS256.txt`: a missing `.asc`
+    /// falls back to the plain SHASUMS, but a present-but-invalid signature
+    /// still fails.
     pub required: bool,
 }
 

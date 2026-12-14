@@ -1,14 +1,25 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import colors from 'picocolors';
+import { isScalar, isSeq, parseDocument } from 'yaml';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
+import type { TemplateBuildPolicy } from '../../utils/approve-builds.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
-import { checkNpmPackageExists } from '../../utils/package.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import { editJsonFile } from '../../utils/json.ts';
+import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import type { YamlMapping } from '../../utils/yaml.ts';
+import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
 import type { TemplateInfo } from './types.ts';
 
 const { gray, yellow } = colors;
+const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltDependencies']);
 
 export async function executeRemoteTemplate(
   workspaceInfo: WorkspaceInfo,
@@ -20,7 +31,7 @@ export async function executeRemoteTemplate(
     log.step('Generating project…');
   }
 
-  const isGitHubTemplate = templateInfo.command === 'degit';
+  const isDegitTemplate = templateInfo.command === 'degit';
   let result: ExecutionWithProjectDir;
   if (templateInfo.command === 'node') {
     // Template found locally - execute directly
@@ -37,7 +48,7 @@ export async function executeRemoteTemplate(
   } else {
     // TODO: prompt for project name if not provided for degit
     // Template not found - use package manager runner (npx/pnpm dlx/etc.)
-    if (!isGitHubTemplate) {
+    if (!isDegitTemplate) {
       // templateInfo.command is the npm package name (e.g. "create-vite", "@tanstack/cli")
       const packageExists = await checkNpmPackageExists(templateInfo.command);
       if (!packageExists) {
@@ -64,13 +75,130 @@ export async function executeRemoteTemplate(
     log.info(yellow('\nTroubleshooting:'));
     log.info(`  ${gray('•')} Command not found. Make sure Node.js is installed`);
     // log.info(`  ${gray('•')} Check if ${command} is available in PATH`);
-  } else if (isGitHubTemplate && exitCode !== 0) {
+  } else if (isDegitTemplate && exitCode !== 0) {
     log.info(yellow('\nTroubleshooting:'));
-    log.info(`  ${gray('•')} Make sure the GitHub repository exists`);
+    log.info(`  ${gray('•')} Make sure the repository exists`);
     log.info(`  ${gray('•')} Check your internet connection`);
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
   }
   return result;
+}
+
+export function removeStandalonePnpmConfig(
+  rootDir: string,
+  projectDir: string,
+): TemplateBuildPolicy | undefined {
+  const projectPath = path.join(rootDir, projectDir);
+  const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
+  const rootWorkspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspacePath) || !fs.existsSync(rootWorkspacePath)) {
+    return undefined;
+  }
+  let config: YamlMapping | null;
+  try {
+    config = readYamlFile(workspacePath);
+  } catch {
+    return undefined;
+  }
+  const keys = Object.keys(config ?? {});
+  if (!config || keys.length === 0) {
+    return undefined;
+  }
+  const { allowBuilds, onlyBuiltDependencies, packages } = config;
+  const canRemove =
+    keys.every((key) => standalonePnpmConfigKeys.has(key)) &&
+    (!Object.hasOwn(config, 'packages') ||
+      (Array.isArray(packages) && packages.length === 1 && packages[0] === '.'));
+  const rules = isYamlMapping(allowBuilds) ? Object.entries(allowBuilds) : [];
+  const denied = new Set(
+    rules
+      .filter(([, value]) => value === false)
+      .map(([specifier]) => splitPackageSpecifier(specifier).name),
+  );
+  if (!canRemove && denied.size === 0) {
+    return undefined;
+  }
+
+  const rootDoc = parseDocument(fs.readFileSync(rootWorkspacePath, 'utf8'));
+  const rootPackages = rootDoc.get('packages', true);
+  if (rootDoc.errors.length > 0 || !isSeq(rootPackages)) {
+    return undefined;
+  }
+  const patterns = rootPackages.items.map((item) => (isScalar(item) ? item.value : undefined));
+  if (
+    !patterns.every((pattern) => typeof pattern === 'string') ||
+    !findPackageJsonFilesFromPatterns(patterns, rootDir).some(
+      (file) => path.relative(projectPath, file) === 'package.json',
+    )
+  ) {
+    return undefined;
+  }
+
+  // A workspace member can retain its template config and still have builds
+  // pending at the root. Its denials apply even when cleanup keeps the file.
+  if (!canRemove) {
+    return { allowed: new Set(), denied };
+  }
+  let builds: Array<unknown> = Array.isArray(onlyBuiltDependencies)
+    ? Array.from<unknown>(onlyBuiltDependencies)
+    : [];
+  for (const [specifier, value] of rules) {
+    if (value === true) {
+      builds.push(specifier);
+    }
+  }
+
+  const lockfilePath = path.join(projectPath, 'pnpm-lock.yaml');
+  const rootNpmrcPath = path.join(rootDir, '.npmrc');
+  const removeLockfile =
+    fs.existsSync(lockfilePath) &&
+    !rootDoc.has('include') &&
+    rootDoc.get('sharedWorkspaceLockfile') !== false &&
+    rootDoc.get('shared-workspace-lockfile') !== false &&
+    !(
+      fs.existsSync(rootNpmrcPath) &&
+      /^\uFEFF?[ \t]*shared-workspace-lockfile[ \t]*=[ \t]*(?:false|"false"|'false')[ \t]*(?:[#;].*)?$/m.test(
+        fs.readFileSync(rootNpmrcPath, 'utf8'),
+      )
+    );
+
+  editJsonFile(path.join(projectPath, 'package.json'), (pkg) => {
+    if (!isObjectValue(pkg.pnpm) || !Object.hasOwn(pkg.pnpm, 'onlyBuiltDependencies')) {
+      return undefined;
+    }
+    const manifestBuilds = pkg.pnpm.onlyBuiltDependencies;
+    builds = builds.concat(Array.isArray(manifestBuilds) ? manifestBuilds : []);
+    delete pkg.pnpm.onlyBuiltDependencies;
+    if (Object.keys(pkg.pnpm).length === 0) {
+      delete pkg.pnpm;
+    }
+    return pkg;
+  });
+
+  const npmrcPath = path.join(projectPath, '.npmrc');
+  if (fs.existsSync(npmrcPath)) {
+    const contents = fs.readFileSync(npmrcPath, 'utf8');
+    const remaining = contents.replaceAll(
+      /^(\uFEFF?)[ \t]*ignore-workspace-root-check[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)/gm,
+      '$1',
+    );
+    if (remaining !== contents) {
+      if (remaining.trim()) {
+        fs.writeFileSync(npmrcPath, remaining);
+      } else {
+        fs.unlinkSync(npmrcPath);
+      }
+    }
+  }
+
+  if (removeLockfile) {
+    fs.rmSync(lockfilePath, { force: true });
+  }
+  fs.unlinkSync(workspacePath);
+  return {
+    allowed: new Set(builds.filter((name): name is string => typeof name === 'string')),
+    denied,
+  };
 }
 
 // Run a remote template command and support detect the created project directory

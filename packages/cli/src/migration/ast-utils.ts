@@ -2,6 +2,7 @@ import type {
   BooleanLiteral,
   Node,
   ObjectExpression,
+  ObjectMethodProperty,
   ObjectProperty,
   Program,
   RegExpLiteral,
@@ -53,6 +54,41 @@ export function memberName(node: Node | null | undefined): string | undefined {
     return undefined;
   }
   return propertyName(node.property);
+}
+
+/** Strip TypeScript wrappers such as `as`, `satisfies`, and `!` from an expression. */
+export function unwrapTypeExpression(node: Node): Node {
+  while (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSTypeAssertion'
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+export interface PropertyLookup {
+  property?: ObjectProperty | ObjectMethodProperty;
+  /** A spread, a computed key, or a getter can set the key. */
+  unknown: boolean;
+}
+
+// Read from the end because a later property wins over an earlier spread.
+export function lookupProperty(object: ObjectExpression, key: string): PropertyLookup {
+  for (let i = object.properties.length - 1; i >= 0; i--) {
+    const property = object.properties[i];
+    if (property.type === 'SpreadElement' || property.computed) {
+      return { unknown: true };
+    }
+    if (propertyName(property.key) === key) {
+      return property.kind === 'init' && !property.method
+        ? { property, unknown: false }
+        : { unknown: true };
+    }
+  }
+  return { unknown: false };
 }
 
 export function objectProperty(object: ObjectExpression, key: string): ObjectProperty | undefined {

@@ -30,6 +30,7 @@ import {
   install,
   isHooksUserDisabled,
   resolveHooksDir,
+  resolveHooksLocation,
   status,
 } from '../hooks.ts';
 
@@ -92,6 +93,24 @@ function commitPostCheckoutHook(tmp: string, lines: Array<string>): void {
   // On an unborn HEAD, `git checkout -b` does not update the worktree and
   // does not run post-checkout.
   expect(runCommit(tmp, 'init').status).toBe(0);
+}
+
+// `spawnSync` reads PATH on each call, so a PATH of one directory hides the real git.
+function withOnlyPath<T>(prepare: (bin: string) => void, run: () => T): T {
+  const bin = mkdtempSync(join(tmpdir(), 'hooks-git-bin-'));
+  const previousPath = process.env.PATH;
+  try {
+    prepare(bin);
+    process.env.PATH = bin;
+    return run();
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+function withoutGit<T>(run: () => T): T {
+  return withOnlyPath(() => {}, run);
 }
 
 describe('install', () => {
@@ -1466,6 +1485,38 @@ describe('enable / disable / status', () => {
         process.chdir(originalCwd);
         rmSync(tmp, { recursive: true, force: true });
       }
+    },
+  );
+});
+
+describe('git binary that does not start', () => {
+  it('marks a missing git binary so a caller can tell it from other errors', () => {
+    const missing = { message: 'git command not found', isError: true, reason: 'git-not-found' };
+    withoutGit(() => {
+      expect(resolveHooksLocation()).toEqual(missing);
+      expect(install()).toEqual(missing);
+    });
+  });
+
+  it.each([
+    ['enable', enable],
+    ['disable', disable],
+    ['status', status],
+  ] as const)('keeps a missing git binary an error for vp hooks %s', (_name, command) => {
+    withoutGit(() => {
+      expect(command()).toMatchObject({ message: 'git command not found', isError: true });
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not report a missing binary when a signal stops git',
+    () => {
+      const result = withOnlyPath(
+        (bin) => writeFileSync(join(bin, 'git'), '#!/bin/sh\nkill -KILL $$\n', { mode: 0o755 }),
+        () => resolveHooksLocation(),
+      );
+      expect(result).toEqual({ message: 'failed to run git rev-parse (SIGKILL)', isError: true });
+      expect(result).not.toHaveProperty('reason');
     },
   );
 });

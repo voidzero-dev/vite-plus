@@ -1,0 +1,6 @@
+{
+  "name": "npm-workspace",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "packageManager": "npm@10.9.4"
+}

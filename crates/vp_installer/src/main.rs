@@ -22,9 +22,6 @@
 mod cli;
 mod legacy;
 
-#[cfg(windows)]
-mod windows_path;
-
 use std::io::{self, Write};
 
 use console::style;

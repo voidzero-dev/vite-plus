@@ -1,6 +1,8 @@
 #![expect(clippy::disallowed_macros, reason = "standalone test uses std macros")]
 #![expect(clippy::disallowed_types, reason = "standalone test uses std types")]
 
+#[path = "cli_snapshots/fixture.rs"]
+mod fixture;
 #[path = "cli_snapshots/prewarm.rs"]
 mod prewarm;
 
@@ -139,4 +141,59 @@ fn does_not_prepare_pnpm_placeholders_or_resolve_floating_versions() {
         manifest.package_json(&json!({"packageManager": spec}));
     }
     assert!(manifest.urls("bun-linux-x64").is_empty());
+}
+
+#[test]
+fn case_files_override_shared_inputs_for_staging_and_prewarming() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for dir in ["app", "cases/first/app", "cases/second"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("app/shared.js"), "shared").unwrap();
+    std::fs::write(root.join("app/package.json"), r#"{"packageManager":"bun@1.2.3"}"#).unwrap();
+    std::fs::write(root.join("cases/first/app/package.json"), r#"{"packageManager":"bun@2.0.0"}"#)
+        .unwrap();
+    std::fs::write(root.join("cases/second/unrelated.js"), "").unwrap();
+
+    for (name, version) in [("first", "2.0.0"), ("second", "1.2.3"), ("plain", "1.2.3")] {
+        let fixture = fixture::Fixture::new(root.into(), name);
+        let stage = tempfile::tempdir().unwrap();
+        fixture.stage(stage.path()).unwrap();
+        assert!(stage.path().join("app/shared.js").is_file());
+        assert!(!stage.path().join("cases").exists());
+        assert_eq!(stage.path().join("unrelated.js").is_file(), name == "second");
+        let mut manifest = PackageManagerPrewarm::default();
+        let scratch = tempfile::tempdir().unwrap();
+        let prewarm_root = fixture.prewarm_root(scratch.path().join("workspace")).unwrap();
+        manifest.workspace(&prewarm_root, "app").unwrap();
+        let package = std::fs::read_to_string(stage.path().join("app/package.json")).unwrap();
+        assert!(package.contains(version));
+        assert_eq!(
+            manifest.urls("bun-linux-x64"),
+            [format!(
+                "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-{version}.tgz"
+            )]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prewarms_a_case_manifest_linked_to_a_shared_file() {
+    let root = tempfile::tempdir().unwrap();
+    let case_dir = root.path().join("cases/linked");
+    std::fs::create_dir_all(&case_dir).unwrap();
+    std::fs::write(root.path().join("pin.json"), r#"{"packageManager":"bun@2.0.0"}"#).unwrap();
+    std::os::unix::fs::symlink("pin.json", case_dir.join("package.json")).unwrap();
+
+    let fixture = fixture::Fixture::new(root.path().into(), "linked");
+    let scratch = tempfile::tempdir().unwrap();
+    let staged = fixture.prewarm_root(scratch.path().join("workspace")).unwrap();
+    let mut manifest = PackageManagerPrewarm::default();
+    manifest.workspace(&staged, ".").unwrap();
+    assert_eq!(
+        manifest.urls("bun-linux-x64"),
+        ["https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-2.0.0.tgz"]
+    );
 }
