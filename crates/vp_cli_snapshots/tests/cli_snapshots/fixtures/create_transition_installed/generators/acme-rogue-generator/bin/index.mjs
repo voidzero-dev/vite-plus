@@ -23,7 +23,9 @@ if (args.includes('--fail')) {
   fs.mkdirSync('src', { recursive: true });
   fs.writeFileSync('src/partial.ts', 'export {};\n');
   if (args.includes('--stage')) {
-    execFileSync('git', ['add', '--', 'tsconfig.json', 'src/partial.ts']);
+    // Windows runners set core.autocrlf=true, and git add then warns about
+    // line endings on stderr.
+    execFileSync('git', ['add', '--', 'tsconfig.json', 'src/partial.ts'], { stdio: 'ignore' });
   }
   console.error('rogue-generator: could not finish the template');
   process.exit(1);
