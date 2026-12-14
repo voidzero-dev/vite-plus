@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import os, { constants } from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
@@ -77,6 +77,8 @@ const RESERVED_TEMPLATE_ARGS = new Map([
   ],
 ]);
 const GUIDE_URL = 'https://viteplus.dev/guide/create#re-apply-a-generator';
+// The exit code of a child that SIGINT (Ctrl-C) stopped.
+const INTERRUPTED_EXIT_CODE = 128 + constants.signals.SIGINT;
 const GENERATOR_HINT =
   'A generator is a package that depends on bingo and has a bin entry, such as one from vp create vite:generator.';
 
@@ -139,16 +141,37 @@ async function git(gitRoot: string, args: Array<string>, envs: NodeJS.ProcessEnv
   };
 }
 
+interface GitFailureOptions {
+  envs?: NodeJS.ProcessEnv;
+  /**
+   * The tree from before the generator ran. A failure after the run names the
+   * command that puts the previous files back, instead of "No files changed".
+   */
+  before?: string;
+}
+
 /** Run git and return its output, or stop with `message` when git fails. */
 async function gitOrFail(
   gitRoot: string,
   args: Array<string>,
   message: string,
-  envs?: NodeJS.ProcessEnv,
+  { envs, before }: GitFailureOptions = {},
 ) {
   const result = await git(gitRoot, args, envs);
   if (result.exitCode !== 0) {
-    fail(message, [result.stderr]);
+    if (before === undefined) {
+      fail(message, [result.stderr]);
+    }
+    fail(
+      message,
+      [
+        result.stderr,
+        `The generator may have changed files. Put back the changed and deleted files with ${accent(
+          `git restore --source=${before} --worktree -- :/`,
+        )}`,
+      ],
+      'Transition failed',
+    );
   }
   return result.stdout;
 }
@@ -168,8 +191,10 @@ async function gitHead(gitRoot: string) {
   return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
-async function writeTree(gitRoot: string, envs: NodeJS.ProcessEnv) {
-  return (await gitOrFail(gitRoot, ['write-tree'], 'Could not record the files', envs)).trim();
+async function writeTree(gitRoot: string, envs: NodeJS.ProcessEnv, before?: string) {
+  return (
+    await gitOrFail(gitRoot, ['write-tree'], 'Could not record the files', { envs, before })
+  ).trim();
 }
 
 /** A pathspec that matches one path from the root of the repository, without glob characters. */
@@ -265,7 +290,7 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
       ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
       recordFailed,
     );
-    await gitOrFail(gitRoot, ['add', '--all', '--', ':/'], recordFailed, envs);
+    await gitOrFail(gitRoot, ['add', '--all', '--', ':/'], recordFailed, { envs });
     const ignored = dropUnignoredDirectories(gitRoot, ignoredOutput.split('\0').filter(Boolean));
     const isIgnoredBefore = (file: string) =>
       ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
@@ -278,17 +303,18 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
     );
     const newFilesFile = path.join(tempDir, 'new-files');
     const before = await writeTree(gitRoot, envs);
+    const afterRun = { envs, before };
     return {
       before,
       async compare() {
         const compareFailed = 'Could not record the files after the generator ran';
         // Tracked files of the temporary index, which ignore rules do not affect.
-        await gitOrFail(gitRoot, ['add', '--update', '--', ':/'], compareFailed, envs);
+        await gitOrFail(gitRoot, ['add', '--update', '--', ':/'], compareFailed, afterRun);
         const untracked = await gitOrFail(
           gitRoot,
           ['ls-files', '-z', '--others', '--exclude-standard', `--exclude-from=${excludeFile}`],
           compareFailed,
-          envs,
+          afterRun,
         );
         const newFiles = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
         if (newFiles.length > 0) {
@@ -297,10 +323,10 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
             gitRoot,
             ['add', `--pathspec-from-file=${newFilesFile}`, '--pathspec-file-nul'],
             compareFailed,
-            envs,
+            afterRun,
           );
         }
-        const after = await writeTree(gitRoot, envs);
+        const after = await writeTree(gitRoot, envs, before);
         return { after, changes: await treeChanges(gitRoot, before, after) };
       },
       restoreIndex() {
@@ -330,6 +356,7 @@ async function treeChanges(gitRoot: string, before: string, after: string) {
       gitRoot,
       ['diff-tree', '-r', '-z', '--name-status', '--no-renames', before, after],
       'Could not compare the files with the previous files',
+      { before },
     ),
   );
 }
@@ -458,6 +485,7 @@ export async function restoreChanges(
       gitRoot,
       ['restore', `--source=${before}`, '--worktree', '--', ...pathspecs],
       'Could not restore the previous files',
+      { before },
     );
   }
   for (const filePath of existed) {
@@ -1236,6 +1264,8 @@ async function applyGenerator(context: ApplyGeneratorContext) {
         withGitConfig(templateInfo.envs, 'core.hooksPath', hooksDir),
         ...BLOCK_GIT_STATUS_CONFIG,
       ),
+      // Ctrl-C stops the generator, and the restore below still runs.
+      outliveSignals: true,
     }));
   } finally {
     fs.rmSync(hooksDir, { recursive: true, force: true });
@@ -1243,19 +1273,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     snapshot.restoreIndex();
   }
 
-  const headAfter = await gitHead(gitRoot);
-  if (headAfter !== headBefore) {
-    fail(
-      'The generator changed the git HEAD',
-      [
-        headBefore
-          ? `HEAD was ${headBefore} before the run. Run ${accent(`git reset --soft ${headBefore}`)} to undo the commit.`
-          : 'The repository had no commits before the run.',
-      ],
-      'Transition failed',
-    );
-  }
-
+  const headMoved = (await gitHead(gitRoot)) !== headBefore;
   let { after, changes } = await snapshot.compare();
   // List the changes, then keep or restore them. Returns true when they stay.
   const reviewOrRestore = async (initialValue: 'keep' | 'restore') => {
@@ -1269,24 +1287,39 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     }
     return choice === 'keep';
   };
-  if (exitCode !== 0) {
+  if (headMoved) {
+    // A generator can still commit with plumbing commands such as
+    // `git update-ref`. Its files stay restorable like those of a failed run.
+    promptLog.error('The generator changed the git HEAD');
+    promptLog.info(
+      headBefore
+        ? `Run ${accent(`git reset --soft ${headBefore}`)} to move HEAD back to the commit before the run.`
+        : 'The repository had no commits before the run.',
+    );
+  } else if (exitCode === INTERRUPTED_EXIT_CODE) {
+    promptLog.error('The generator was interrupted');
+  } else if (exitCode !== 0) {
     promptLog.error(`The generator exited with code ${exitCode}`);
     promptLog.info(
       `If the generator reports ${accent("Unknown option '--mode'")}, it predates --transition. Update it as described in ${GUIDE_URL}`,
     );
+    // Bingo's CLI stops before it changes a file when it cannot run git status.
+    if (changes.length === 0 && context.targetRepository) {
+      promptLog.info(
+        `If Bingo reports that it clears all files of a repository cloned from ${context.targetRepository}, the template names that repository in about.repository. --transition stopped Bingo before it deleted files. Re-apply such a template through Bingo's runTemplate API, as generators from vp create vite:generator do.`,
+      );
+    }
+  }
+  if (headMoved || exitCode !== 0) {
     if (changes.length === 0) {
-      // Bingo's CLI stops before it changes a file when it cannot run git status.
-      if (context.targetRepository) {
-        promptLog.info(
-          `If Bingo reports that it clears all files of a repository cloned from ${context.targetRepository}, the template names that repository in about.repository. --transition stopped Bingo before it deleted files. Re-apply such a template through Bingo's runTemplate API, as generators from vp create vite:generator do.`,
-        );
-      }
       cancelAndExit('Transition failed', 1);
     }
     // The generator stopped before it finished, so restore unless the user
     // keeps the files to inspect them.
     if (await reviewOrRestore('restore')) {
-      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
+      // After HEAD moved, `git stash` would compare the files with the new
+      // commit, not with the files before the run.
+      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty || headMoved, before, changes)}`);
     }
     cancelAndExit('Transition failed', 1);
   }

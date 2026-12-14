@@ -15,6 +15,20 @@ export interface RunCommandOptions {
   timeoutMs?: number;
 }
 
+/** Options of `runCommand`, which shows the output of the child in the terminal. */
+export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
+  /**
+   * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
+   * child runs, so the caller can clean up after the child exits. The terminal
+   * sends Ctrl-C to the child too; SIGTERM and SIGHUP pass on to the child.
+   */
+  outliveSignals?: boolean;
+}
+
+const FORWARDED_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
+// A SIGINT listener stops Node.js from exiting on Ctrl-C.
+function ignoreInterrupt() {}
+
 export interface ExecutionResult {
   exitCode: number;
 }
@@ -102,17 +116,32 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
-export async function runCommand(options: RunCommandOptions): Promise<ExecutionResult> {
+export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
     stdio: 'inherit',
     cwd: options.cwd,
     env: options.envs,
   });
+  const forward = (signal: NodeJS.Signals) => child.kill(signal);
+  if (options.outliveSignals) {
+    process.on('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.on(signal, forward);
+    }
+  }
+  const stopOutliving = () => {
+    process.off('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.off(signal, forward);
+    }
+  };
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
+      stopOutliving();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
+      stopOutliving();
       reject(err);
     });
   });

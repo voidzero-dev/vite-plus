@@ -59,7 +59,7 @@ Each entry has:
 
 CLI argument > `create.defaultTemplate` > the standard built-in picker.
 
-`vp create --transition` ignores `create.defaultTemplate`, because the default names the template for new projects. Without a template name, it shows a picker over the Bingo generators in `create.templates` and the generators that the root `package.json` depends on.
+`vp create --transition` ignores `create.defaultTemplate`, because the default names the template for new projects. Without a template name, it shows a picker over the Bingo generators in `create.templates` and the generators that the target package or the root `package.json` depends on.
 
 Explicit specifiers always win, so scripts and CI can bypass the configured default:
 

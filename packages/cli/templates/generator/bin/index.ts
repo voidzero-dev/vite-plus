@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { prepareOptions, runTemplate, runTemplateCli } from 'bingo';
-import { intakeDirectory } from 'bingo-fs';
 import { z } from 'zod';
 
 import template from '../src/template.ts';
@@ -23,6 +23,35 @@ const runOptions = {
 } as const;
 
 const cliOptions = { ...templateOptions, ...runOptions, directory: { type: 'string' } } as const;
+
+// The files of an existing project that src/template.ts reads in prepare()
+// or produce(), relative to the project, such as 'src/config.ts'. Add a path
+// here when the template reads another file. A transition reads no other
+// file, so build output such as dist/ stays unread.
+const EXISTING_FILES = ['package.json'];
+
+// The form of the files that Bingo reads from a directory.
+interface ExistingDirectory {
+  [name: string]: ExistingDirectory | [string];
+}
+
+function readExistingFiles(directory: string) {
+  const files: ExistingDirectory = {};
+  for (const file of EXISTING_FILES) {
+    const filePath = path.join(directory, file);
+    if (!fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+      continue;
+    }
+    const names = file.split('/');
+    let parent = files;
+    for (const name of names.slice(0, -1)) {
+      parent[name] ??= {};
+      parent = parent[name] as ExistingDirectory;
+    }
+    parent[names[names.length - 1]] = [fs.readFileSync(filePath, 'utf8')];
+  }
+  return files;
+}
 
 /** The `--mode` argument, or undefined when it is not passed. */
 function readMode(): 'setup' | 'transition' | undefined {
@@ -66,7 +95,7 @@ async function transition() {
       `Directory does not exist: ${directory}. Transition mode updates an existing project.`,
     );
   }
-  const files = await intakeDirectory(directory, { exclude: /node_modules|^\.git$/ });
+  const files = readExistingFiles(directory);
   // Infers options that are not passed from the existing files through
   // `prepare()` in src/template.ts.
   const prepared = await prepareOptions(template, {

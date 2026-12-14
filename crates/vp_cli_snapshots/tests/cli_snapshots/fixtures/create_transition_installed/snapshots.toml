@@ -51,8 +51,34 @@ steps = [
   { argv = ["git", "status", "--short"], continue-on-failure = true },
   { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--", "--stage", "--fail"], comment = "the generator stages its files, then fails: the restore also puts back the index", continue-on-failure = true },
   { argv = ["git", "status", "--short"], continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--", "--move-head"], comment = "the generator moves HEAD: non-interactive mode restores the previous files and names the commit to reset to", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], continue-on-failure = true },
+  { argv = ["git", "rev-list", "--count", "HEAD"], comment = "HEAD stays on the generator's commit", continue-on-failure = true },
   { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--directory", "packages/app", "--", "--outside"], comment = "a warning lists the changes outside the target package", continue-on-failure = true },
   { argv = ["git", "status", "--short"], continue-on-failure = true },
+]
+
+[[case]]
+name = "create_transition_installed_interrupt"
+vp = "local"
+# Ctrl-C reaches the process group through a POSIX terminal.
+skip-platforms = ["windows"]
+comment = """
+Ctrl-C while the generator runs stops the generator, and `vp create` restores
+the previous files.
+"""
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-rogue-generator", "node_modules/@acme/rogue-generator"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--", "--wait-interrupt"], continue-on-failure = true, interactions = [
+    { "expect-milestone" = "ready" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["git", "status", "--short"], comment = "no changes stay after the interrupt", continue-on-failure = true },
 ]
 
 [[case]]

@@ -314,7 +314,7 @@ export default createTemplate({
 - `options` defines the generator's prompts and flags using Zod schemas. Bingo does not prompt for an optional option without a default, such as `packageJson`.
 - `produce()` returns the [files](https://www.create.bingo/build/concepts/creations#files) that the template owns, plus optional [scripts](https://www.create.bingo/build/concepts/creations#scripts) to run after generation and [suggestions](https://www.create.bingo/build/concepts/creations#suggestions) to print for the user. Every run writes these files.
 - [`setup()`](https://www.create.bingo/build/apis/create-template#setup) returns the starting files of a new project, such as source files. Only new projects get these files.
-- [`prepare()`](https://www.create.bingo/build/apis/create-template#prepare) infers option values from an existing project for `--transition`. Here it reads `package.json`, so `produce()` keeps the project's own fields and sets only `type`. Use the same pattern for any file that both the template and the project change.
+- [`prepare()`](https://www.create.bingo/build/apis/create-template#prepare) infers option values from an existing project for `--transition`. Here it reads `package.json`, so `produce()` keeps the project's own fields and sets only `type`. Use the same pattern for any file that both the template and the project change. `bin/index.ts` reads only the files in `EXISTING_FILES` for `prepare()`, so add each file that `prepare()` reads to that list.
 
 See the [Bingo documentation](https://www.create.bingo/) for the full template API.
 
@@ -359,7 +359,7 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 3. Lists the changed files, and warns about changed files outside the target package. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
 4. Installs dependencies when a `package.json` changed. Gated build scripts of the target's direct dependencies get the same prompt and guidance as in a [new project](#dependency-build-scripts), and `--approve-builds` approves them. When the install fails, `vp create` keeps the changes and exits with 1.
 
-When the generator exits with an error, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it.
+When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
 
 The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes before the run, also when the generator changes `.gitignore`. `vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
 
@@ -378,9 +378,8 @@ Update a generator before you re-apply it:
 
 1. Scaffold a new generator with `vp create vite:generator`, then copy its `bin/index.ts` into the old generator.
 2. Copy the options that you added to `parseArgs` in the old `bin/index.ts` into `templateOptions` in the new one.
-3. In the generator package, run `vp add bingo-fs@^0.9.0`. The new `bin/index.ts` imports it.
-4. Move the files that a project changes after creation, such as source files, from `produce()` to `setup()`.
-5. Add a `prepare()` that infers the options from the existing files.
+3. Move the files that a project changes after creation, such as source files, from `produce()` to `setup()`.
+4. Add a `prepare()` that infers the options from the existing files. Add each file that it reads to `EXISTING_FILES` in `bin/index.ts`.
 
 A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript, for example with `vp pack bin/index.ts`. `vp create` stops with an error when an installed generator has a TypeScript `bin`, and leaves such generators out of the picker.
 

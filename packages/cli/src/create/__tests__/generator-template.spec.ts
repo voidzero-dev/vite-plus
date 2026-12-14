@@ -106,6 +106,32 @@ describe('generator template', () => {
     }
   }, 65_000);
 
+  // chmod has no effect on Windows, and root reads any file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reads only the files that the template uses in transition mode',
+    () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-generator-transition-'));
+      const unreadable = path.join(directory, 'dist/bundle.js');
+      try {
+        fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'app' }));
+        // Build output that the template never reads, such as dist/ at the
+        // root of a large repository.
+        fs.mkdirSync(path.join(directory, 'dist'));
+        fs.writeFileSync(unreadable, 'export {};\n');
+        fs.chmodSync(unreadable, 0o000);
+
+        const result = runTransition(directory, '0');
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(fs.existsSync(path.join(directory, 'tsconfig.json'))).toBe(true);
+      } finally {
+        fs.chmodSync(unreadable, 0o644);
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    35_000,
+  );
+
   it('names options it cannot infer in transition mode', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-generator-transition-'));
     try {

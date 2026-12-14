@@ -507,9 +507,10 @@ fn masks_lint_staged_backup_hashes() {
 }
 
 #[test]
-fn masks_the_git_tree_in_restore_commands_only() {
+fn masks_git_ids_in_restore_and_reset_commands_only() {
     let input = concat!(
         "→ Undo: git restore --source=0123456789abcdef0123456789abcdef01234567 --worktree -- :/\n",
+        "Run git reset --soft 89abcdef0123456789abcdef0123456789abcdef to move HEAD back.\n",
         "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
     )
     .to_owned();
@@ -517,6 +518,7 @@ fn masks_the_git_tree_in_restore_commands_only() {
         redact_output(input, &[], true),
         concat!(
             "→ Undo: git restore --source=<tree> --worktree -- :/\n",
+            "Run git reset --soft <commit> to move HEAD back.\n",
             "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
         )
     );

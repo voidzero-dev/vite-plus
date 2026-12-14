@@ -339,6 +339,36 @@ Transition failed
 ```
 ```
 
+## `vp create @acme/rogue-generator --transition --no-interactive -- --move-head`
+
+the generator moves HEAD: non-interactive mode restores the previous files and names the commit to reset to
+
+**Exit code:** 1
+
+```
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --move-head --skip-requests --mode transition
+■ The generator changed the git HEAD
+● Run git reset --soft <commit> to move HEAD back to the commit before the run.
+◇ 1 file changed
+  A moved.txt
+◇ Restored the previous files in .
+Transition failed
+```
+
+## `git status --short`
+
+```
+```
+
+## `git rev-list --count HEAD`
+
+HEAD stays on the generator's commit
+
+```
+4
+```
+
 ## `vp create @acme/rogue-generator --transition --no-interactive --directory packages/app -- --outside`
 
 a warning lists the changes outside the target package

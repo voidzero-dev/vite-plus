@@ -114,10 +114,6 @@ export async function detectWorkspace(rootDir: string): Promise<WorkspaceInfoOpt
   return result;
 }
 
-// Check if a package should run as a Bingo template (https://www.create.bingo/).
-// This is an execution hint only: a Bingo template runs through its bin entry
-// with `--skip-requests` appended. Whether a package is offered as a template
-// is governed by `create.templates` in vite.config.ts, not by this check.
 /**
  * Whether the workspace lists member packages. pnpm writes settings such as
  * `allowBuilds` to pnpm-workspace.yaml in a single-package project too, and
@@ -134,6 +130,10 @@ export function hasMemberPackages(
   );
 }
 
+// Check if a package should run as a Bingo template (https://www.create.bingo/).
+// This is an execution hint only: a Bingo template runs through its bin entry
+// with `--skip-requests` appended. Whether a package is offered as a template
+// is governed by `create.templates` in vite.config.ts, not by this check.
 export function isBingoTemplate(pkg: { dependencies?: Record<string, string> }): boolean {
   return !!pkg.dependencies?.bingo;
 }

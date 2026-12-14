@@ -38,6 +38,7 @@ vp create <generator-name> --transition --directory packages/my-package
 
 `vp create` runs this generator with `--mode transition` in the target directory.
 The starter infers options with `prepare()` in `src/template.ts` and writes the files that `produce()` returns.
+`bin/index.ts` reads only the files in `EXISTING_FILES` from the target, so add each file that `prepare()` reads to that list.
 `produce()` keeps the existing `package.json` fields and sets only the fields that the template owns.
 Files that only `setup()` returns, such as `src/index.ts`, stay unchanged.
 Pass options that `prepare()` cannot infer after `--`.

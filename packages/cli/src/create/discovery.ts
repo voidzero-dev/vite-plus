@@ -108,7 +108,6 @@ export function resolveLocalBinPath(
   );
 }
 
-// Discover and identify a template
 /** The value of a `--mode` option in the arguments for a template. */
 function forwardedMode(templateArgs: Array<string>): string | undefined {
   let mode: string | undefined;
@@ -123,6 +122,7 @@ function forwardedMode(templateArgs: Array<string>): string | undefined {
   return mode;
 }
 
+// Discover and identify a template
 export function discoverTemplate(
   templateName: string,
   templateArgs: Array<string>,

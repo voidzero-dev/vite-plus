@@ -16,6 +16,11 @@ static UUID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // its undo command. The tree id changes with every file in the case.
 static GIT_RESTORE_SOURCE_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(--source=)[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap());
+// After a generator moves HEAD, it prints the commit to reset to. The commit
+// id changes with the commit time of the case.
+static GIT_RESET_SOFT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(git reset --soft )[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap()
+});
 // One optional space covers units printed apart from the number, as in
 // Vite's dev banner (`ready in 123 ms`).
 static DURATION_RE: LazyLock<regex::Regex> =
@@ -623,6 +628,7 @@ pub fn redact_output(
 
     // Redact the git tree id in `git restore --source=<id>` to "<tree>".
     output = GIT_RESTORE_SOURCE_RE.replace_all(&output, "${1}<tree>").into_owned();
+    output = GIT_RESET_SOFT_RE.replace_all(&output, "${1}<commit>").into_owned();
 
     // Redact durations like "0ns", "123ms" or "1.23s" to "<duration>".
     // Runs before version redaction so "1.23s" never half-matches as a version.
