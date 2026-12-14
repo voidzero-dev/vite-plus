@@ -58,7 +58,7 @@ jobs:
           fi
 
       - name: Use the updated Node.js pin
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -94,7 +94,7 @@ jobs:
         # After a timeout, keep the partial fixes for a draft PR; the report-timeouts
         # job opens an issue. The next step stops the job after any other failure.
         continue-on-error: true
-        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
           BASH_MAX_TIMEOUT_MS: '1800000'
@@ -373,7 +373,7 @@ jobs:
         # Keep the job within its own time limit so the PR is still created.
         timeout-minutes: 30
         continue-on-error: true
-        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
         with:
@@ -500,7 +500,7 @@ jobs:
             echo 'UPGRADE_DEPS_BODY_EOF'
           } >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           client-id: ${{ secrets.APP_ID }}
@@ -525,7 +525,7 @@ jobs:
 
       - name: Create/Update PR
         id: create-pr
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           base: main
           branch: deps/upstream-update

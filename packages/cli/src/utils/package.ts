@@ -7,6 +7,14 @@ import type { JsonObject } from './json-value.ts';
 import { readJsonFile } from './json.ts';
 import { fetchNpmResource, getNpmRegistry } from './npm-config.ts';
 
+/** Split `@scope/name@1.0.0` or `name@file:a.tgz` into the name and the rest. */
+export function splitPackageSpecifier(specifier: string): { name: string; version: string } {
+  const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
+  return at > 0
+    ? { name: specifier.slice(0, at), version: specifier.slice(at + 1) }
+    : { name: specifier, version: '' };
+}
+
 export function getScopeFromPackageName(packageName: string): string {
   if (packageName.startsWith('@')) {
     return packageName.split('/')[0];

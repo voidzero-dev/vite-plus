@@ -42,6 +42,7 @@ import {
   writeAgentInstructions,
   writeCopilotSetupWorkflow,
 } from '../utils/agent.ts';
+import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import {
   approveBuilds,
   detectGatedBuilds,
@@ -827,10 +828,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   };
 
   // After a successful install, surface gated build scripts (native builds like
-  // better-sqlite3 the template added as a direct dependency) that the package
-  // manager blocked, and let the user approve them. `projectPath` is the created package
-  // whose direct deps decide what is worth prompting for; `installCwd` is where
-  // the package manager (and `node_modules`) lives.
+  // better-sqlite3 the template added as a direct dependency, or builds a
+  // third-party template approved in its discarded standalone pnpm config) that
+  // the package manager blocked, and let the user approve them. `projectPath` is
+  // the created package whose direct deps decide what is worth prompting for;
+  // `installCwd` is where the package manager (and `node_modules`) lives.
   // Gated builds reported by the ESLint/Prettier migration pre-install. yarn
   // only emits YN0004 on the first install, so the later main install won't
   // re-report them; carry them forward so detection still sees them.
@@ -840,6 +842,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     projectPath: string,
     installCwd: string,
     summary: CommandRunSummary | undefined,
+    templateBuildPolicy?: TemplateBuildPolicy,
   ) => {
     if (summary?.status !== 'installed') {
       return;
@@ -856,6 +859,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       projectPath,
       pendingBuilds,
       workspaceInfo.packageManager,
+      templateBuildPolicy,
     );
     if (targets.length === 0) {
       return;
@@ -1457,12 +1461,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+    let templateBuildPolicy: TemplateBuildPolicy | undefined;
     if (
       !isDirectScaffoldTemplate &&
       workspaceInfo.packageManager === PackageManager.pnpm &&
       projectDir !== '.'
     ) {
-      removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
+      templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
@@ -1519,7 +1524,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installArgs,
       installOptions,
     );
-    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
+    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary, templateBuildPolicy);
     // Also format the root config when generator registration rewrote it (the
     // merge writes a JSON-style block), so no separate format step is needed.
     formatPaths = registeredConfigPath
