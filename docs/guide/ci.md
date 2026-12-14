@@ -4,7 +4,7 @@ You can use `voidzero-dev/setup-vp` to use Vite+ in CI environments.
 
 ## Overview
 
-[`voidzero-dev/setup-vp`](https://github.com/voidzero-dev/setup-vp) provides integrations for GitHub Actions, GitLab CI/CD, and Azure Pipelines. All three install Vite+, can select the project's Node.js version, and can install project dependencies. The GitHub Action and Azure Pipelines template can also cache package-manager data automatically. GitLab CI/CD uses the job's native cache configuration and requires Node.js to start the setup runtime.
+[`voidzero-dev/setup-vp`](https://github.com/voidzero-dev/setup-vp) provides integrations for GitHub Actions, GitLab CI/CD, Azure Pipelines, and CircleCI. All four install Vite+, can select the project's Node.js version, and can install project dependencies. The GitHub Action, Azure Pipelines template, and CircleCI orb can also cache package-manager data automatically. GitLab CI/CD uses the job's native cache configuration. GitLab CI/CD and CircleCI require Node.js to start the setup runtime.
 
 ## setup-vp Versioning
 
@@ -20,7 +20,7 @@ The Vite+ installer uses the Node.js version pinned in the repository's [`.node-
 
 Without a selection, with Node.js management disabled, or when the selected version is incompatible, installation uses the embedded default. Older installers keep their existing behavior. Automatic project discovery does not create a session override, so later commands retain normal directory-based version selection.
 
-The integration handles these installer variables automatically. Configure `node-version` or `node-version-file` in GitHub Actions and GitLab CI/CD, or `nodeVersion` or `nodeVersionFile` in Azure Pipelines. See the [`setup-vp` documentation](https://github.com/voidzero-dev/setup-vp#inputs) for the complete input reference.
+The integration handles these installer variables automatically. Configure `node-version` or `node-version-file` in GitHub Actions, GitLab CI/CD, and CircleCI, or `nodeVersion` or `nodeVersionFile` in Azure Pipelines. See the [`setup-vp` documentation](https://github.com/voidzero-dev/setup-vp#inputs) for the complete input reference.
 
 ## GitHub Actions
 
@@ -106,6 +106,43 @@ The Azure Pipelines template supports Microsoft-hosted Linux, macOS, and Windows
 
 For advanced configuration and the complete parameter reference, see the [`setup-vp` Azure Pipelines documentation](https://github.com/voidzero-dev/setup-vp#azure-pipelines).
 
+## CircleCI
+
+Use the `setup-vp` [URL orb](https://circleci.com/docs/orbs/use/managing-url-orbs-allow-lists/) in your CircleCI configuration. Ask an organization admin to allow the URL orb prefix `https://raw.githubusercontent.com/voidzero-dev/setup-vp/`, then set the orb URL and `setup-ref` to the same release tag or commit SHA:
+
+```yaml [.circleci/config.yml]
+version: 2.1
+
+orbs:
+  setup-vp: https://raw.githubusercontent.com/voidzero-dev/setup-vp/<setup-vp-version>/circleci/setup-vp.yml
+
+jobs:
+  test:
+    docker:
+      - image: cimg/node:24.11
+    steps:
+      - checkout
+      - setup-vp/setup:
+          setup-ref: <setup-vp-version>
+          node-version: '24'
+          cache: true
+      - run: vp check
+      - run: vp test
+      - run: vp build
+
+workflows:
+  test:
+    jobs: [test]
+```
+
+The CircleCI orb differs from the GitHub Action in a few ways:
+
+- The orb requires Node.js to start the setup runtime. Use a Node.js image, as shown above, or otherwise provide Node.js in the job. Use `node-version` or `node-version-file` to select a managed project runtime with `vp env use`.
+- With `cache: true`, `restore_cache` and `save_cache` cache package-manager data.
+- Use a Linux or macOS executor on CircleCI Cloud with Bash and either `curl` or `wget`.
+
+For advanced configuration and the complete parameter reference, see the [`setup-vp` CircleCI documentation](https://github.com/voidzero-dev/setup-vp#circleci).
+
 ## Automatic Version Updates
 
 Dependabot and Renovate can update exact versions in GitHub Actions workflows.
@@ -131,7 +168,7 @@ When you use a commit SHA, add the exact release tag in a comment. Renovate uses
 - uses: voidzero-dev/setup-vp@<commit-sha> # <setup-vp-version>
 ```
 
-These settings apply only to GitHub Actions workflows. For GitLab CI/CD and Azure Pipelines, update both version values together.
+These settings apply only to GitHub Actions workflows. For GitLab CI/CD, Azure Pipelines, and CircleCI, update both version values together.
 
 ## Simplifying Existing Workflows
 
