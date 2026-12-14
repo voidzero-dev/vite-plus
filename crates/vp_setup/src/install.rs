@@ -856,13 +856,27 @@ pub async fn lock_install_dir(install_dir: &AbsolutePath) -> Result<std::fs::Fil
 /// The directory can already exist because a kept version or the rollback
 /// target is being installed again. Pass the result to
 /// [`discard_failed_version_dir`] so a failed install keeps that directory.
+/// An existing directory without the Vite+ wrapper for its version is rejected,
+/// because a shared data root can hold another tool's semver-named directory.
 pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Error> {
     if let Some(parent) = version_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     match tokio::fs::create_dir(version_dir).await {
         Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if has_wrapper_for_version(version_dir.as_path()).await {
+                Ok(false)
+            } else {
+                Err(Error::Setup(
+                    format!(
+                        "{} already exists and is not a Vite+ installation. Move or remove it, then try again.",
+                        version_dir.as_path().display()
+                    )
+                    .into(),
+                ))
+            }
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -904,7 +918,7 @@ pub async fn cleanup_old_versions(
         // semver build metadata (see `forced_reinstall_dir_name`), so they pass
         // this filter and get garbage-collected like any other version dir.
         if js_semver::Version::parse(&name_str).is_ok()
-            && has_wrapper_for_version(&entry.path(), &name_str).await
+            && has_wrapper_for_version(&entry.path()).await
         {
             let metadata = entry.metadata().await?;
             // Use creation time (birth time), fallback to modified time
@@ -929,8 +943,9 @@ pub async fn cleanup_old_versions(
 }
 
 /// Whether `dir` holds the wrapper written by [`generate_wrapper_package_json`]
-/// for the version that `dir_name` names. Every installer has written it.
-async fn has_wrapper_for_version(dir: &Path, dir_name: &str) -> bool {
+/// for the version that its directory name names. Every installer has written it.
+async fn has_wrapper_for_version(dir: &Path) -> bool {
+    let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
     let Ok(content) = tokio::fs::read(dir.join("package.json")).await else {
         return false;
     };
@@ -940,7 +955,7 @@ async fn has_wrapper_for_version(dir: &Path, dir_name: &str) -> bool {
     wrapper["name"] == "vp-global"
         && wrapper["dependencies"]["vite-plus"]
             .as_str()
-            .is_some_and(|version| is_install_dir_for_version(dir_name, version))
+            .is_some_and(|version| is_install_dir_for_version(&dir_name, version))
 }
 
 /// Select the version directories that [`cleanup_old_versions`] removes.
@@ -1488,10 +1503,39 @@ mod tests {
         let existing = data.join("1.1.0");
         std::fs::create_dir_all(existing.join("bin")).unwrap();
         std::fs::write(existing.join("bin").join("vp"), "kept").unwrap();
+        generate_wrapper_package_json(&existing, "1.1.0").await.unwrap();
         let created = create_version_dir(&existing).await.unwrap();
         assert!(!created);
         discard_failed_version_dir(&existing, created).await;
         assert_eq!(std::fs::read_to_string(existing.join("bin").join("vp")).unwrap(), "kept");
+    }
+
+    #[tokio::test]
+    async fn create_version_dir_rejects_another_tools_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = AbsolutePathBuf::new(temp.path().join("data")).unwrap();
+
+        let empty = data.join("1.0.0");
+        std::fs::create_dir_all(&empty).unwrap();
+        let foreign = data.join("1.1.0");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("package.json"), r#"{"name":"other"}"#).unwrap();
+        std::fs::write(foreign.join(".npmrc"), "registry=https://example.test\n").unwrap();
+        let wrapper_for_other_version = data.join("1.2.0");
+        std::fs::create_dir_all(&wrapper_for_other_version).unwrap();
+        generate_wrapper_package_json(&wrapper_for_other_version, "1.1.0").await.unwrap();
+
+        for dir in [&empty, &foreign, &wrapper_for_other_version] {
+            assert!(create_version_dir(dir).await.is_err(), "{dir:?} must be rejected");
+        }
+        assert_eq!(
+            std::fs::read_to_string(foreign.join("package.json")).unwrap(),
+            r#"{"name":"other"}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(foreign.join(".npmrc")).unwrap(),
+            "registry=https://example.test\n"
+        );
     }
 
     #[tokio::test]
