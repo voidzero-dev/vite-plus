@@ -13,6 +13,7 @@ import {
   dotenvProjectPlugins,
   isDotenvEntry,
   keepExternalFunction,
+  requireLoadedFilesPlugin,
   scanFailureMessage,
   clientEnvFilterPlugin,
   unloadedModeFilesPlugin,
@@ -156,6 +157,7 @@ describe('dotenv Vite plugins', () => {
       'varlock-lifecycle',
       'varlock-main',
       'vite-plus:dotenv-client-env',
+      'vite-plus:dotenv-require-loaded-files',
       'vite-plus:dotenv-mode-files',
       'vite-plus:dotenv-validation',
       'vite-plus:dotenv-scan-build-output',
@@ -327,6 +329,122 @@ describe('dotenv Vite plugins', () => {
     expect(() => resolveWith(plugin, { root: app })).toThrow(
       `\`dotenv.schema\` is true, and ${app} has a schema, but it was not loaded`,
     );
+  });
+
+  it('checks the loaded files only when the merged config keeps dotenv.schema: true', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), '');
+    const plugins = await loadPlugins({ root, dotenv: { schema: true } });
+    const check = 'vite-plus:dotenv-require-loaded-files';
+    expect(applied(plugins, { root, dotenv: { schema: true } }, buildEnv())).toContain(check);
+    expect(applied(plugins, { root }, buildEnv())).not.toContain(check);
+    expect(applied(plugins, { root, dotenv: { schema: 'auto' } }, buildEnv())).not.toContain(check);
+    // An independent project that requires a schema checks the files of the root too.
+    const app = path.join(root, 'packages/app');
+    const [entry] = dotenvProjectPlugins({ root: app, dotenv: { schema: true } });
+    const follower = flattenPlugins(await Promise.resolve(entry));
+    expect(applied(follower, { root: app, dotenv: { schema: true } }, buildEnv())).toEqual([
+      'varlock-lifecycle',
+      'varlock-main',
+      'vite-plus:dotenv-client-env',
+      check,
+    ]);
+  });
+
+  describe('a project that requires a schema', () => {
+    let app: string;
+
+    beforeEach(() => {
+      app = path.join(root, 'packages/app');
+      fs.mkdirSync(app, { recursive: true });
+    });
+
+    it('loads its own schema', async () => {
+      fs.writeFileSync(path.join(app, '.env.schema'), '');
+      const [entry] = dotenvProjectPlugins({ root: app, dotenv: { schema: true } });
+      const plugins = flattenPlugins(await Promise.resolve(entry));
+      const config = { root: app, dotenv: { schema: true } } satisfies UserConfig;
+      expect(applied(plugins, config, buildEnv())).toContain('vite-plus:dotenv-validation');
+      expect(pluginNames(plugins)).not.toContain('vite-plus:dotenv-require-schema');
+    });
+
+    it('uses the schema that the root config loaded', async () => {
+      fs.writeFileSync(path.join(root, '.env.schema'), '');
+      const plugins = flattenPlugins(
+        await Promise.all(dotenvProjectPlugins({ root: app, dotenv: { schema: true } }, root)),
+      );
+      expect(pluginNames(plugins)).toContain('varlock-main');
+      expect(pluginNames(plugins)).not.toContain('vite-plus:dotenv-require-schema');
+    });
+
+    it('fails when it has no schema and no config loaded one', () => {
+      const plugins = flattenPlugins(dotenvProjectPlugins({ root: app, dotenv: { schema: true } }));
+      expect(pluginNames(plugins)).toEqual(['vite-plus:dotenv-require-schema']);
+      expect(isDotenvEntry(plugins[0])).toBe(true);
+      const config = { root: app, dotenv: { schema: true } } satisfies UserConfig;
+      expect(applied(plugins, config, buildEnv())).toEqual(['vite-plus:dotenv-require-schema']);
+      expect(applied(plugins, { root: app, dotenv: { schema: false } }, buildEnv())).toEqual([]);
+      expect(() => resolveWith(plugins[0], { root: app })).toThrow(
+        `\`dotenv.schema\` is true in a test project, but ${app} has no .env.schema and its package.json sets no \`varlock.loadPath\`, and no other config loaded a schema that the project can use. Run \`vp dotenv init\` in ${app} or in the workspace root.`,
+      );
+    });
+
+    it('names a schema in the directory of a project config that sets no root', () => {
+      fs.writeFileSync(path.join(app, '.env.schema'), '');
+      // Without `root`, the project config looks in the working directory.
+      vi.spyOn(process, 'cwd').mockReturnValue(root);
+      const [plugin] = flattenPlugins(dotenvProjectPlugins({ dotenv: { schema: true } }));
+      expect(() => resolveWith(plugin, { root: app })).toThrow(
+        `\`dotenv.schema\` is true in a test project, and ${app} has a schema, but it was not loaded. A project config looks for .env.schema in its own \`root\`, or else in the working directory (${root}). Set \`root: import.meta.dirname\` in the config of the project.`,
+      );
+    });
+
+    it('stays without plugins when the schema is optional', () => {
+      expect(dotenvProjectPlugins({ root: app })).toEqual([]);
+      expect(dotenvProjectPlugins({ root: app, dotenv: { schema: 'auto' } })).toEqual([]);
+    });
+  });
+});
+
+describe('requireLoadedFilesPlugin', () => {
+  const schemaRoot = path.join(os.tmpdir(), 'vp-dotenv-load-path');
+  const envs = path.join(schemaRoot, 'envs');
+
+  function resolveLoaded(state: { varlockLastError?: string; varlockLoadedEnv?: unknown }): void {
+    const plugin = requireLoadedFilesPlugin(state as never, schemaRoot);
+    resolveWith(plugin, { root: schemaRoot });
+  }
+
+  it('fails when varlock loaded no file, as with a `varlock.loadPath` to an empty directory', () => {
+    const container = { type: 'container', label: `directory - ${envs}`, enabled: true };
+    expect(() =>
+      resolveLoaded({ varlockLoadedEnv: { basePath: envs, sources: [container], config: {} } }),
+    ).toThrow(
+      `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${envs}, so no value has validation. Point \`varlock.loadPath\` in package.json at the directory of the schema.`,
+    );
+    // A file that a decorator disables is not loaded.
+    const disabled = { type: 'file', label: '.env.schema', enabled: false, path: '.env.schema' };
+    expect(() =>
+      resolveLoaded({ varlockLoadedEnv: { basePath: envs, sources: [disabled], config: {} } }),
+    ).toThrow('varlock loaded no .env.schema or env file');
+    expect(() => resolveLoaded({ varlockLoadedEnv: { config: {} } })).toThrow(
+      `varlock loaded no .env.schema or env file from ${schemaRoot}`,
+    );
+  });
+
+  it('passes when varlock loaded a file', () => {
+    const schema = { type: 'file', label: '.env.schema', enabled: true, path: '.env.schema' };
+    expect(() =>
+      resolveLoaded({ varlockLoadedEnv: { basePath: envs, sources: [schema], config: {} } }),
+    ).not.toThrow();
+    // An env file without a schema still gives varlock values to check.
+    const env = { type: 'file', label: '.env', enabled: true, path: '.env' };
+    expect(() =>
+      resolveLoaded({ varlockLoadedEnv: { basePath: envs, sources: [env], config: {} } }),
+    ).not.toThrow();
+  });
+
+  it('leaves a failed load to the validation guard', () => {
+    expect(() => resolveLoaded({ varlockLastError: 'boom' })).not.toThrow();
   });
 });
 

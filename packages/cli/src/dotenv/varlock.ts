@@ -284,7 +284,10 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
  * graph, a `varlock.loadPath` directory for example, and come out relative
  * to `cwd`.
  */
-export function loadedFiles(graph: JsonObject, cwd: string): Array<string> {
+export function loadedFiles(
+  graph: { sources?: unknown; basePath?: unknown },
+  cwd: string,
+): Array<string> {
   const sources = graph.sources;
   if (!Array.isArray(sources)) {
     return [];
