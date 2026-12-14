@@ -6,6 +6,7 @@ import { parseAllDocuments } from 'yaml';
 import { PackageManager } from '../types/index.ts';
 import { approveBuildsCommand, detectGatedBuilds } from '../utils/approve-builds.ts';
 import { isJsonObject, readJsonFile } from '../utils/json.ts';
+import { splitPackageSpecifier } from '../utils/package.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { warnMsg } from '../utils/terminal.ts';
 import { isYamlMapping, readYamlFile } from '../utils/yaml.ts';
@@ -106,14 +107,6 @@ function readFileIfExists<T>(file: string, read: (file: string) => T): T | undef
   }
 }
 
-/** Split `@scope/name@1.0.0` or `name@file:a.tgz` into the name and the rest. */
-function splitSpecifier(specifier: string): { name: string; version: string } {
-  const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
-  return at > 0
-    ? { name: specifier.slice(0, at), version: specifier.slice(at + 1) }
-    : { name: specifier, version: '' };
-}
-
 function addLocked(locked: LockedPackages, name: string, version: unknown) {
   const versions = locked.get(name) ?? new Set();
   if (typeof version === 'string' && version) {
@@ -144,7 +137,7 @@ function readLockedPackages(
       const lock: unknown = document.toJS();
       const packages = isYamlMapping(lock) ? lock.packages : undefined;
       for (const key of isYamlMapping(packages) ? Object.keys(packages) : []) {
-        const { name, version } = splitSpecifier(key);
+        const { name, version } = splitPackageSpecifier(key);
         addLocked(locked, name, version);
       }
     }
@@ -183,7 +176,7 @@ function readLockedPackages(
     // Each entry resolves to a locator such as `esbuild@npm:0.25.0`.
     for (const entry of Object.values(lock)) {
       if (isYamlMapping(entry) && typeof entry.resolution === 'string') {
-        const { name, version } = splitSpecifier(entry.resolution);
+        const { name, version } = splitPackageSpecifier(entry.resolution);
         addLocked(locked, name, version);
       }
     }
@@ -200,7 +193,7 @@ function readLockedPackages(
 function readPnpmBuildApprovals(rootDir: string): BuildApprovals {
   const approvals: BuildApprovals = new Map();
   const approve = (specifier: string) => {
-    const { name, version } = splitSpecifier(specifier);
+    const { name, version } = splitPackageSpecifier(specifier);
     const versions = version
       .split('||')
       .map((part) => part.trim())

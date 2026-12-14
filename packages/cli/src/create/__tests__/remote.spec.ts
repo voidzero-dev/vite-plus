@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PackageManager } from '../../types/index.ts';
+import { resolveApproveBuildTargets } from '../../utils/approve-builds.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { updateWorkspaceConfig } from '../../utils/workspace.ts';
@@ -83,35 +85,85 @@ describe('removeStandalonePnpmConfig', () => {
   });
 
   it.each([
-    [
-      'C3',
-      '# Approve native builds\nallowBuilds:\n  esbuild: true\n  workerd: true\n  sharp: false\n',
-      ['esbuild', 'lightningcss', 'workerd'],
-    ],
-    [
-      'Hono',
-      'onlyBuiltDependencies:\n  - esbuild\n  - workerd\n',
-      ['esbuild', 'lightningcss', 'workerd'],
-    ],
-    ['a manifest-level approval list', 'packages: [.]\n', ['esbuild', 'lightningcss']],
-    [
-      'a scaffold that explicitly disallows a listed build',
-      'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { esbuild: false }\n',
-      ['lightningcss', 'workerd'],
-    ],
+    {
+      policy: 'allowBuilds',
+      yaml: 'allowBuilds: { esbuild: true, workerd: true, sharp: false }\n',
+      expected: ['esbuild', 'workerd'],
+    },
+    {
+      policy: 'onlyBuiltDependencies in YAML',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\n',
+      expected: ['esbuild', 'workerd'],
+    },
+    {
+      policy: 'onlyBuiltDependencies in the manifest',
+      yaml: 'packages: [.]\n',
+      manifest: { pnpm: { onlyBuiltDependencies: ['esbuild', 'lightningcss'] } },
+      expected: ['esbuild', 'lightningcss'],
+    },
+    {
+      policy: 'a bare denial',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { esbuild: false }\n',
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a version-qualified denial',
+      yaml: `onlyBuiltDependencies: [esbuild, sharp, workerd]
+allowBuilds:
+  'esbuild@0.28.2': false
+  'sharp@git+ssh://git@example.test/sharp.git': false
+`,
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a YAML alias for a denial of a direct dependency',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { sharp: &deny false, esbuild: *deny }\n',
+      manifest: { dependencies: { esbuild: '0.28.2' } },
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a YAML alias for an approval',
+      yaml: "allowBuilds: { workerd: &allow true, esbuild: *allow, 'lightningcss@1.0.0': true }\n",
+      expected: ['esbuild', 'workerd'],
+    },
   ])(
-    'returns the discarded build declarations for %s and keeps the root YAML',
-    (_, scaffoldConfig, builds) => {
+    'limits pending build targets with $policy and keeps the root YAML',
+    ({ yaml, manifest, expected }) => {
       const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
-      fs.writeFileSync(appWorkspace, scaffoldConfig);
+      const appManifest = path.join(project, 'package.json');
+      fs.writeFileSync(appWorkspace, yaml);
+      fs.writeFileSync(appManifest, JSON.stringify(manifest ?? {}));
 
-      expect(clean()).toEqual(new Set(builds));
+      expect(
+        resolveApproveBuildTargets(
+          project,
+          ['esbuild', 'lightningcss', 'sharp', 'workerd'],
+          PackageManager.pnpm,
+          clean(),
+        ),
+      ).toEqual(expected);
 
       expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
       expect(fs.existsSync(appWorkspace)).toBe(false);
-      expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
+      expect(readJsonFile(appManifest)).not.toHaveProperty('pnpm');
     },
   );
+
+  it('honors a direct build denial in retained template YAML', () => {
+    const yaml = 'catalog: { vite: 8.4.2 }\nallowBuilds: { esbuild: false, workerd: true }\n';
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(appWorkspace, yaml);
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({ dependencies: { esbuild: '0.28.2' } }),
+    );
+
+    expect(
+      resolveApproveBuildTargets(project, ['esbuild', 'workerd'], PackageManager.pnpm, clean()),
+    ).toEqual([]);
+    expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(yaml);
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
+  });
 
   it('preserves other package settings and installed dependencies', () => {
     const registry = '@scope:registry=https://registry.example.test/\n';

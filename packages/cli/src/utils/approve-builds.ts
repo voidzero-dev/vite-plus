@@ -306,12 +306,15 @@ const GATED_BUILD_PACKAGE_MANAGERS: ReadonlySet<PackageManager> = new Set([
   PackageManager.npm,
 ]);
 
+export interface TemplateBuildPolicy {
+  allowed: ReadonlySet<string>;
+  denied: ReadonlySet<string>;
+}
+
 /**
  * Narrow a package manager's gated builds down to the ones worth surfacing
- * during `vp create`: packages the generated project depends on directly.
- * Transitive gated builds (e.g. `esbuild` pulled in by Vite) are noise the user
- * did not choose, so they are dropped, unless the template declared them in its
- * own pnpm config (`templateBuilds`, e.g. `workerd` in Cloudflare templates).
+ * during `vp create`: direct dependencies and builds approved in a template's
+ * discarded standalone pnpm config. Template denials take precedence over both.
  * Returns `[]` for package managers that do not gate build scripts (npm < 12,
  * yarn classic), since there is nothing to approve.
  */
@@ -319,7 +322,7 @@ export function resolveApproveBuildTargets(
   projectDir: string,
   pendingBuilds: Array<string> | undefined,
   packageManager: PackageManager | undefined,
-  templateBuilds?: ReadonlySet<string>,
+  templateBuildPolicy?: TemplateBuildPolicy,
 ): Array<string> {
   if (
     !packageManager ||
@@ -335,10 +338,11 @@ export function resolveApproveBuildTargets(
   } catch {
     return [];
   }
-  const direct = collectDirectDependencyNames(pkg);
-  templateBuilds?.forEach((name) => direct.add(name));
+  const candidates = collectDirectDependencyNames(pkg);
+  templateBuildPolicy?.allowed.forEach((name) => candidates.add(name));
+  templateBuildPolicy?.denied.forEach((name) => candidates.delete(name));
   const deduped = [...new Set(pendingBuilds)];
-  return filterToDirectDependencies(deduped, direct);
+  return filterToDirectDependencies(deduped, candidates);
 }
 
 /**
@@ -578,11 +582,10 @@ export interface ApproveBuildsOptions {
  * - interactive: a default-off multiselect so each package is approved
  *   individually (pnpm gates them for security, so nothing is opt-in by
  *   default).
- * - non-interactive: print guidance pointing at `vp pm approve-builds`.
+ * - non-interactive: print the package manager's manual approval instructions.
  *
- * Returns `false` only when an approved build actually ran and failed (so a
- * non-interactive `--approve-builds` caller can surface a non-zero exit);
- * approving nothing or printing guidance returns `true`.
+ * Returns `false` when a build fails or a non-interactive `--approve-builds`
+ * request needs pnpm's manual picker.
  */
 export async function approveBuilds(options: ApproveBuildsOptions): Promise<boolean> {
   const {
@@ -631,13 +634,12 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
     packageManager === PackageManager.pnpm &&
     !pnpmSupportsPositionalApprove(packageManagerVersion)
   ) {
-    // pnpm < 11 can't approve individual packages: its only non-interactive
-    // option is `--all`, which would also build the transitive scripts we
-    // deliberately leave at pnpm's defaults. So we don't auto-approve here;
-    // point the user at `vp pm approve-builds` (pnpm's interactive picker). For
-    // a non-interactive `--approve-builds` we couldn't honor the request, so
-    // report failure (non-zero exit) instead of a silent no-op.
-    printApproveBuildsGuidance(selected, packageManager);
+    // Older pnpm releases have no positional approval command.
+    log.warn(`Build scripts were not run for: ${accent(selected.join(', '))}.`);
+    log.info(
+      `These dependencies may not work until built. Run ${accent('pnpm approve-builds')} from ` +
+        'the workspace root and select the builds to approve.',
+    );
     return !(autoApprove && !interactive);
   }
   return runBuildAndReport(

@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { log } from '@voidzero-dev/vite-plus-prompts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
 import {
   addYarnBuiltDependenciesMeta,
+  approveBuilds,
   collectDirectDependencyNames,
   filterToDirectDependencies,
   isPnpmIgnoredBuildsError,
@@ -20,6 +22,7 @@ import {
   stripPackageVersion,
 } from '../approve-builds.ts';
 import type { JsonObject } from '../json-value.ts';
+import { accent } from '../terminal.ts';
 
 describe('isPnpmIgnoredBuildsError', () => {
   it('detects the pnpm >= 11 hard-error token', () => {
@@ -367,7 +370,7 @@ describe('resolveApproveBuildTargets', () => {
         dir,
         ['better-sqlite3', 'workerd', 'esbuild', 'workerd'],
         PackageManager.pnpm,
-        new Set(['workerd', 'lightningcss']),
+        { allowed: new Set(['workerd', 'lightningcss']), denied: new Set() },
       ),
     ).toEqual(['better-sqlite3', 'workerd']);
   });
@@ -380,6 +383,32 @@ describe('resolveApproveBuildTargets', () => {
 
   it('returns [] when the project package.json is missing', () => {
     expect(resolveApproveBuildTargets(dir, ['better-sqlite3'], PackageManager.pnpm)).toEqual([]);
+  });
+});
+
+describe('approveBuilds', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('points a pnpm 10 --approve-builds run to the workspace picker', async () => {
+    const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await expect(
+      approveBuilds({
+        cwd: '/workspace',
+        projectDir: '/workspace/apps/web',
+        packageManager: PackageManager.pnpm,
+        packageManagerVersion: '10.34.10',
+        targets: ['workerd'],
+        interactive: false,
+        autoApprove: true,
+      }),
+    ).resolves.toBe(false);
+
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      `These dependencies may not work until built. Run ${accent('pnpm approve-builds')} from ` +
+        'the workspace root and select the builds to approve.',
+    );
   });
 });
 

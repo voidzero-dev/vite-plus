@@ -3,14 +3,17 @@ import path from 'node:path';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import colors from 'picocolors';
-import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { isScalar, isSeq, parseDocument } from 'yaml';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
+import type { TemplateBuildPolicy } from '../../utils/approve-builds.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile } from '../../utils/json.ts';
-import { checkNpmPackageExists } from '../../utils/package.ts';
+import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import type { YamlMapping } from '../../utils/yaml.ts';
+import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
 import type { TemplateInfo } from './types.ts';
@@ -81,26 +84,38 @@ export async function executeRemoteTemplate(
   return result;
 }
 
-export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) {
+export function removeStandalonePnpmConfig(
+  rootDir: string,
+  projectDir: string,
+): TemplateBuildPolicy | undefined {
   const projectPath = path.join(rootDir, projectDir);
   const workspacePath = path.join(projectPath, 'pnpm-workspace.yaml');
   const rootWorkspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
   if (!fs.existsSync(workspacePath) || !fs.existsSync(rootWorkspacePath)) {
     return undefined;
   }
-  const doc = parseDocument(fs.readFileSync(workspacePath, 'utf8'));
-  const packages = doc.get('packages', true);
-  if (
-    doc.errors.length > 0 ||
-    !isMap(doc.contents) ||
-    doc.contents.items.length === 0 ||
-    doc.contents.items.some(
-      ({ key }) =>
-        !isScalar(key) || typeof key.value !== 'string' || !standalonePnpmConfigKeys.has(key.value),
-    ) ||
-    (packages !== undefined &&
-      (!isSeq(packages) || packages.items.length !== 1 || packages.get(0) !== '.'))
-  ) {
+  let config: YamlMapping | null;
+  try {
+    config = readYamlFile(workspacePath);
+  } catch {
+    return undefined;
+  }
+  const keys = Object.keys(config ?? {});
+  if (!config || keys.length === 0) {
+    return undefined;
+  }
+  const { allowBuilds, onlyBuiltDependencies, packages } = config;
+  const canRemove =
+    keys.every((key) => standalonePnpmConfigKeys.has(key)) &&
+    (!Object.hasOwn(config, 'packages') ||
+      (Array.isArray(packages) && packages.length === 1 && packages[0] === '.'));
+  const rules = isYamlMapping(allowBuilds) ? Object.entries(allowBuilds) : [];
+  const denied = new Set(
+    rules
+      .filter(([, value]) => value === false)
+      .map(([specifier]) => splitPackageSpecifier(specifier).name),
+  );
+  if (!canRemove && denied.size === 0) {
     return undefined;
   }
 
@@ -119,15 +134,17 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
     return undefined;
   }
 
-  const buildRules = doc.get('allowBuilds', true);
-  const allowBuilds = isMap(buildRules) ? buildRules : undefined;
-  const onlyBuiltDependencies = doc.get('onlyBuiltDependencies', true);
-  let builds: Array<unknown> = isSeq(onlyBuiltDependencies)
-    ? onlyBuiltDependencies.items.filter(isScalar).map((item) => item.value)
+  // A workspace member can retain its template config and still have builds
+  // pending at the root. Its denials apply even when cleanup keeps the file.
+  if (!canRemove) {
+    return { allowed: new Set(), denied };
+  }
+  let builds: Array<unknown> = Array.isArray(onlyBuiltDependencies)
+    ? Array.from<unknown>(onlyBuiltDependencies)
     : [];
-  for (const { key, value } of allowBuilds?.items ?? []) {
-    if (isScalar(key) && isScalar(value) && value.value === true) {
-      builds.push(key.value);
+  for (const [specifier, value] of rules) {
+    if (value === true) {
+      builds.push(specifier);
     }
   }
 
@@ -178,10 +195,10 @@ export function removeStandalonePnpmConfig(rootDir: string, projectDir: string) 
     fs.rmSync(lockfilePath, { force: true });
   }
   fs.unlinkSync(workspacePath);
-  const names = builds.filter(
-    (name): name is string => typeof name === 'string' && allowBuilds?.get(name) !== false,
-  );
-  return new Set(names);
+  return {
+    allowed: new Set(builds.filter((name): name is string => typeof name === 'string')),
+    denied,
+  };
 }
 
 // Run a remote template command and support detect the created project directory
