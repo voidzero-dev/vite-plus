@@ -2548,16 +2548,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn npm_default_uses_target_cwd_for_path_resolution() {
-        use std::os::unix::fs::PermissionsExt;
-
         let project = create_temp_dir();
         let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
         assert_ne!(cwd, vt_path::current_dir().unwrap());
         let bin_dir = cwd.join("bin");
         fs::create_dir(&bin_dir).unwrap();
-        let npm = bin_dir.join("npm");
-        fs::write(&npm, "#!/bin/sh\nprintf '9.8.7\\n'\n").unwrap();
-        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+        // The fake npm prints 9.8.7.
+        crate::test_scripts::link_fixture("fake-npm.sh", bin_dir.join("npm"));
 
         EnvConfig::with_vars_async([("PATH", "./bin")], |_| async {
             let version =
@@ -4163,8 +4160,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_package_manager_field_installs_runnable_shims() {
-        use std::process::Command;
-
         use httpmock::prelude::*;
 
         let server = MockServer::start();
@@ -4221,12 +4216,16 @@ mod tests {
                         "{spec}: missing {file}"
                     );
                 }
-                let launcher = if cfg!(windows) { format!("{shim}.cmd") } else { shim.to_owned() };
+                #[cfg(windows)]
+                let mut command =
+                    std::process::Command::new(bin_prefix.join(format!("{shim}.cmd")).as_path());
+                // The install above wrote this shim, so `sh` reads it: an `execve` of the
+                // fresh file can fail with ETXTBSY (see `test_scripts`).
+                #[cfg(unix)]
+                let mut command = crate::test_scripts::sh_command(bin_prefix.join(shim));
                 // The launcher runs `node` from PATH, which can be a Vite+ shim.
-                let output = EnvConfig::with_path_tools(|| {
-                    Command::new(bin_prefix.join(launcher).as_path()).arg("--version").output()
-                })
-                .unwrap();
+                let output =
+                    EnvConfig::with_path_tools(|| command.arg("--version").output()).unwrap();
                 assert!(output.status.success(), "{spec}: {shim} failed: {output:?}");
                 assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), version);
             }
@@ -6840,15 +6839,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn system_version_probe_runs_in_the_requested_project() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like Corepack, the fake yarn reports its version only in a project that pins it.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let yarn = root.join("bin/yarn");
         std::fs::create_dir_all(yarn.parent().unwrap()).unwrap();
-        std::fs::write(&yarn, "#!/bin/sh\n[ -f yarn-project ] && echo 4.9.0\n").unwrap();
-        std::fs::set_permissions(&yarn, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-corepack-yarn.sh", &yarn);
         let project = root.join("project");
         std::fs::create_dir(&project).unwrap();
         std::fs::write(project.join("yarn-project"), "").unwrap();
@@ -6865,14 +6861,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn system_version_probe_ignores_node_preloads() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like a `NODE_OPTIONS=--require` preload, the fake pnpm prints before its version.
         let dir = tempfile::tempdir().unwrap();
         let pnpm = dir.path().join("pnpm");
-        std::fs::write(&pnpm, "#!/bin/sh\n[ -n \"$NODE_OPTIONS\" ] && echo preload\necho 10.0.0\n")
-            .unwrap();
-        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-pnpm-with-preload.sh", &pnpm);
         let pnpm = vt_path::AbsolutePathBuf::new(pnpm).unwrap();
         let cwd = vt_path::AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
 

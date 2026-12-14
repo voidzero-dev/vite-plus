@@ -184,8 +184,6 @@ mod tests {
     /// In system-first mode, a system pnpm that fails to run is replaced by a download.
     #[tokio::test(flavor = "current_thread")]
     async fn system_first_downloads_when_the_system_one_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.json"),
@@ -197,12 +195,10 @@ mod tests {
         // Keep the server so the pool cannot hand it to a parallel test.
         let server = httpmock::MockServer::start_async().await;
         let registry = server.base_url();
-        let managed = |script: &'static str| {
-            let bin = home.path().join(if script.contains("exit") { "broken" } else { "working" });
+        let managed = |fixture: &'static str| {
+            let bin = home.path().join(fixture.trim_end_matches(".sh"));
             std::fs::create_dir_all(&bin).unwrap();
-            let pnpm = bin.join("pnpm");
-            std::fs::write(&pnpm, script).unwrap();
-            std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::link_fixture(fixture, bin.join("pnpm"));
             let vars = [
                 (env_vars::VP_HOME, Some(home.path().as_os_str().to_owned())),
                 ("PATH", Some(bin.into_os_string())),
@@ -213,9 +209,9 @@ mod tests {
             })
         };
 
-        let working = managed("#!/bin/sh\necho 10.18.0\n").await;
+        let working = managed("fake-pnpm.sh").await;
         assert!(matches!(working, Ok(None)), "the working system pnpm is used: {working:?}");
-        let broken = managed("#!/bin/sh\nexit 1\n").await;
+        let broken = managed("failing-pnpm.sh").await;
         assert!(broken.is_err(), "the broken system pnpm is replaced by a download: {broken:?}");
     }
 
