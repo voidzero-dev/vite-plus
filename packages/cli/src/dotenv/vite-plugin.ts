@@ -94,9 +94,9 @@ let varlockIntegration: Promise<VarlockIntegration> | undefined;
 async function importVarlockIntegration(schemaRoot: string): Promise<VarlockIntegration> {
   const varlock = findVarlockPackage(schemaRoot);
   if (varlock === undefined) {
-    throw new Error(await missingVarlockMessage(schemaRoot));
+    throw new Error(missingVarlockMessage(schemaRoot));
   }
-  const versionWarning = await varlockVersionWarning(varlock.version, schemaRoot);
+  const versionWarning = await varlockVersionWarning(varlock.version);
   if (versionWarning !== undefined) {
     // oxlint-disable-next-line no-console -- no Vite logger exists before the config resolves.
     console.warn(versionWarning);
@@ -256,7 +256,7 @@ function scanBuildOutputPlugin(schemaRoot: string): Plugin {
     writeBundle: {
       order: 'post',
       sequential: true,
-      async handler(outputOptions) {
+      handler(outputOptions) {
         const outDir =
           outputOptions.dir ?? (outputOptions.file ? path.dirname(outputOptions.file) : undefined);
         if (!outDir) {
@@ -265,7 +265,7 @@ function scanBuildOutputPlugin(schemaRoot: string): Plugin {
         const target = path.relative(schemaRoot, outDir) || '.';
         const varlock = findVarlockPackage(schemaRoot);
         if (varlock === undefined) {
-          this.error(await missingVarlockMessage(schemaRoot));
+          this.error(missingVarlockMessage(schemaRoot));
         }
         // Build output is usually git-ignored, which `varlock scan` skips by default.
         const result = spawnSync(

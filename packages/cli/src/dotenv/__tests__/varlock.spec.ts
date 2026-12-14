@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
 import type { JsonObject } from '../../utils/json-value.ts';
@@ -10,6 +10,7 @@ import type { AddWorkspace } from '../varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
+  addVarlockHint,
   buildVarlockInvocation,
   findPackageRoot,
   findVarlockPackage,
@@ -462,39 +463,47 @@ describe('the command that adds varlock', () => {
     expect(addVarlockArgs(dir)).toEqual(plain);
   });
 
-  it('detects the workspace of the project for the messages', async () => {
-    write(
-      'package.json',
-      '{ "name": "root", "private": true, "packageManager": "pnpm@10.34.10" }\n',
-    );
-    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
-    write('apps/web/package.json', '{ "name": "web", "private": true }\n');
+  it('gives the exact command to code that detected the workspace', async () => {
+    write('package.json', '{}\n');
+    write('apps/web/package.json', '{}\n');
+    const pnpm = workspace('pnpm', '10.34.10');
     const web = path.join(dir, 'apps/web');
 
-    expect(await addVarlockCommand(dir)).toBe(`vp add -w ${dependency}`);
-    expect(await addVarlockCommand(web)).toBe(`vp add ${dependency}`);
-    expect(await missingVarlockMessage(dir)).toBe(
-      `${dir} has .env.schema, but varlock is not installed. Add it to the project with \`vp add -w ${dependency}\`.`,
-    );
-    expect(await varlockVersionWarning('1.24.0', dir, '^1.25.0')).toBe(
+    expect(addVarlockCommand(dir, pnpm)).toBe(`vp add -w ${dependency}`);
+    expect(addVarlockCommand(web, pnpm)).toBe(`vp add ${dependency}`);
+    expect(addVarlockCommand(dir)).toBe(`vp add ${dependency}`);
+    const exact = vi.fn<() => Promise<string>>(() => Promise.resolve(addVarlockCommand(dir, pnpm)));
+    expect(await varlockVersionWarning('1.24.0', exact, '^1.25.0')).toBe(
       `varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run \`vp add -w ${dependency}\`.`,
     );
-    expect(await varlockVersionWarning('1.24.0', web, '^1.25.0')).toContain(
-      `Run \`vp add ${dependency}\`.`,
+    // The detection runs only for a warning.
+    exact.mockClear();
+    expect(await varlockVersionWarning('1.25.0', exact, '^1.25.0')).toBeUndefined();
+    expect(exact).not.toHaveBeenCalled();
+  });
+
+  it('names the case that needs -w in the messages of the Vite plugins', async () => {
+    // The plugins cannot detect the workspace: its code needs the NAPI binding.
+    const hint = `\`vp add ${dependency}\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
+    expect(addVarlockHint()).toBe(hint);
+    expect(missingVarlockMessage(dir)).toBe(
+      `${dir} has .env.schema, but varlock is not installed. Add it to the project with ${hint}.`,
+    );
+    expect(await varlockVersionWarning('1.24.0', undefined, '^1.25.0')).toBe(
+      `varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run ${hint}.`,
     );
   });
 });
 
 describe('varlockVersionWarning', () => {
   it('warns only outside the supported range', async () => {
-    const dir = os.tmpdir();
-    expect(await varlockVersionWarning('1.25.0', dir, '^1.25.0')).toBeUndefined();
-    expect(await varlockVersionWarning('1.30.2', dir, '^1.25.0')).toBeUndefined();
-    expect(await varlockVersionWarning('unknown', dir, '^1.25.0')).toBeUndefined();
-    expect(await varlockVersionWarning('1.24.0', dir, '^1.25.0')).toMatch(
+    expect(await varlockVersionWarning('1.25.0', undefined, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('1.30.2', undefined, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('unknown', undefined, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('1.24.0', undefined, '^1.25.0')).toMatch(
       /^varlock 1\.24\.0 is installed, but this version of Vite\+ supports varlock \^1\.25\.0\./,
     );
-    expect(await varlockVersionWarning('2.0.0', dir, '^1.25.0')).toContain('varlock 2.0.0');
+    expect(await varlockVersionWarning('2.0.0', undefined, '^1.25.0')).toContain('varlock 2.0.0');
   });
 });
 

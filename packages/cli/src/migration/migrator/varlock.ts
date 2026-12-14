@@ -20,7 +20,7 @@ import {
 import { addConfigProperty, parseConfig, propertyValues, walk } from '../../dotenv/config-edit.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
 import {
-  addVarlockArgs,
+  addVarlockCommand,
   supportedVarlockRange,
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
@@ -769,7 +769,7 @@ export function migrateVarlockToVitePlus(
         : varlockRangeWarning(
             range,
             displayRelative(packageJsonPath),
-            `vp ${addVarlockArgs(dir, workspace).join(' ')}`,
+            addVarlockCommand(dir, workspace),
           );
     if (rangeWarning !== undefined) {
       addMigrationWarning(report, rangeWarning);
