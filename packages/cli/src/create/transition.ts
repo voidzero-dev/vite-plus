@@ -7,6 +7,7 @@ import { styleText } from 'node:util';
 import { isCancel, log as promptLog, select } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride } from '../../binding/index.js';
+import { chunkPathsByArgLength } from '../migration/format.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
@@ -19,15 +20,11 @@ import { runCommand, runCommandSilently } from '../utils/command.ts';
 import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { readJsonFile } from '../utils/json.ts';
+import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
-import {
-  cancelAndExit,
-  downloadPackageManager,
-  runViteFmt,
-  runViteInstall,
-} from '../utils/prompts.ts';
-import { accent, formatDuration, log, muted } from '../utils/terminal.ts';
-import { detectWorkspace, isBingoTemplate } from '../utils/workspace.ts';
+import { cancelAndExit, runViteFmt, runViteInstall } from '../utils/prompts.ts';
+import { accent, log, muted } from '../utils/terminal.ts';
+import { detectWorkspace, hasMemberPackages, isBingoTemplate } from '../utils/workspace.ts';
 import {
   discoverTemplate,
   expandCreateShorthand,
@@ -37,8 +34,9 @@ import {
 import type { CreateTemplateEntry } from './org-manifest.ts';
 import { CreateConfigSchemaError, isRelativePath, parseOrgScopedSpec } from './org-manifest.ts';
 import { getConfiguredCreate } from './org-resolve.ts';
+import { logInstallResult } from './summary.ts';
 import { TemplateType } from './templates/types.ts';
-import { detectLauncherPackageManager } from './utils.ts';
+import { detectLauncherPackageManager, withDownloadedPackageManager } from './utils.ts';
 
 export interface TransitionOptions {
   templateName?: string;
@@ -67,9 +65,17 @@ export interface TreeChange {
 
 // Arguments that `vp create --transition` sets for the generator itself, and
 // Bingo's `--remote`, which amends HEAD and pushes it.
-const RESERVED_TEMPLATE_ARGS = ['--mode', '--directory', '--remote'];
-// Keep each command line under the Windows length limit.
-const PATHS_PER_COMMAND = 100;
+const RESERVED_TEMPLATE_ARGS = new Map([
+  ['--mode', 'vp create passes --mode transition to the generator.'],
+  [
+    '--directory',
+    `Choose the project before --: ${accent('vp create <template> --transition --directory <dir>')}`,
+  ],
+  [
+    '--remote',
+    "Bingo's --remote amends HEAD and pushes it. --transition does not let a generator commit or push.",
+  ],
+]);
 const GUIDE_URL = 'https://viteplus.dev/guide/create#re-apply-a-generator';
 const GENERATOR_HINT =
   'A generator is a package that depends on bingo and has a bin entry, such as one from vp create vite:generator.';
@@ -82,13 +88,9 @@ function fail(message: string, details: Array<string> = [], closing = 'No files 
   cancelAndExit(closing, 1);
 }
 
-function toPosixPath(value: string) {
-  return value.split(path.sep).join('/');
-}
-
 function isInside(parent: string, child: string) {
   const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export function parseGitStatus(output: string): Array<GitStatusEntry> {
@@ -137,12 +139,28 @@ async function git(gitRoot: string, args: Array<string>, envs: NodeJS.ProcessEnv
   };
 }
 
-async function gitStatus(gitRoot: string) {
-  const result = await git(gitRoot, ['status', '--porcelain', '-z', '--untracked-files=all']);
+/** Run git and return its output, or stop with `message` when git fails. */
+async function gitOrFail(
+  gitRoot: string,
+  args: Array<string>,
+  message: string,
+  envs?: NodeJS.ProcessEnv,
+) {
+  const result = await git(gitRoot, args, envs);
   if (result.exitCode !== 0) {
-    fail('Could not read the git status', [result.stderr]);
+    fail(message, [result.stderr]);
   }
-  return parseGitStatus(result.stdout);
+  return result.stdout;
+}
+
+async function gitStatus(gitRoot: string) {
+  return parseGitStatus(
+    await gitOrFail(
+      gitRoot,
+      ['status', '--porcelain', '-z', '--untracked-files=all'],
+      'Could not read the git status',
+    ),
+  );
 }
 
 async function gitHead(gitRoot: string) {
@@ -151,11 +169,12 @@ async function gitHead(gitRoot: string) {
 }
 
 async function writeTree(gitRoot: string, envs: NodeJS.ProcessEnv) {
-  const tree = await git(gitRoot, ['write-tree'], envs);
-  if (tree.exitCode !== 0) {
-    fail('Could not record the files', [tree.stderr]);
-  }
-  return tree.stdout.trim();
+  return (await gitOrFail(gitRoot, ['write-tree'], 'Could not record the files', envs)).trim();
+}
+
+/** A pathspec that matches one path from the root of the repository, without glob characters. */
+function literalPathspec(file: string) {
+  return `:(top,literal)${file}`;
 }
 
 /** A .gitignore pattern that matches one path from the root of the repository. */
@@ -168,6 +187,11 @@ export interface RunSnapshot {
   before: string;
   /** Record the work tree again and compare it with `before`. */
   compare(): Promise<{ after: string; changes: Array<TreeChange> }>;
+  /**
+   * Put the real index back as it was before the run, so that a file that
+   * the generator stages with `git add` does not stay staged.
+   */
+  restoreIndex(): void;
   /** Remove the temporary index. */
   dispose(): void;
 }
@@ -215,7 +239,10 @@ function dropUnignoredDirectories(gitRoot: string, entries: Array<string>) {
  * restore does not delete it.
  */
 export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
-  const indexPath = await git(gitRoot, ['rev-parse', '--git-path', 'index']);
+  const indexResult = await git(gitRoot, ['rev-parse', '--git-path', 'index']);
+  const realIndex =
+    indexResult.exitCode === 0 ? path.resolve(gitRoot, indexResult.stdout.trim()) : undefined;
+  const savedIndex = realIndex && fs.existsSync(realIndex) ? fs.readFileSync(realIndex) : undefined;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-transition-index-'));
   // `cancelAndExit` calls process.exit, which skips `finally` blocks.
   const cleanup = () => fs.rmSync(tempDir, { recursive: true, force: true });
@@ -226,31 +253,20 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
   };
   const envs = { ...process.env, GIT_INDEX_FILE: path.join(tempDir, 'index') };
   try {
-    const realIndex = path.resolve(gitRoot, indexPath.stdout.trim());
-    if (indexPath.exitCode === 0 && fs.existsSync(realIndex)) {
-      fs.copyFileSync(realIndex, envs.GIT_INDEX_FILE);
+    if (savedIndex) {
+      fs.writeFileSync(envs.GIT_INDEX_FILE, savedIndex);
     }
     // `--directory` lists a fully ignored directory once, such as
     // `node_modules/`, with a trailing slash. It also lists an untracked
     // directory that holds only ignored files, and the files in it.
-    const ignoredResult = await git(gitRoot, [
-      'ls-files',
-      '-z',
-      '--others',
-      '--ignored',
-      '--exclude-standard',
-      '--directory',
-    ]);
-    const added = await git(gitRoot, ['add', '--all', '--', ':/'], envs);
-    if (ignoredResult.exitCode !== 0 || added.exitCode !== 0) {
-      fail('Could not record the files before the transition', [
-        ignoredResult.stderr || added.stderr,
-      ]);
-    }
-    const ignored = dropUnignoredDirectories(
+    const recordFailed = 'Could not record the files before the transition';
+    const ignoredOutput = await gitOrFail(
       gitRoot,
-      ignoredResult.stdout.split('\0').filter(Boolean),
+      ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
+      recordFailed,
     );
+    await gitOrFail(gitRoot, ['add', '--all', '--', ':/'], recordFailed, envs);
+    const ignored = dropUnignoredDirectories(gitRoot, ignoredOutput.split('\0').filter(Boolean));
     const isIgnoredBefore = (file: string) =>
       ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
     // Patterns from --exclude-from take precedence over .gitignore files, and
@@ -265,44 +281,40 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
     return {
       before,
       async compare() {
+        const compareFailed = 'Could not record the files after the generator ran';
         // Tracked files of the temporary index, which ignore rules do not affect.
-        const updated = await git(gitRoot, ['add', '--update', '--', ':/'], envs);
-        const untracked =
-          updated.exitCode === 0
-            ? await git(
-                gitRoot,
-                [
-                  'ls-files',
-                  '-z',
-                  '--others',
-                  '--exclude-standard',
-                  `--exclude-from=${excludeFile}`,
-                ],
-                envs,
-              )
-            : updated;
-        if (untracked.exitCode !== 0) {
-          fail('Could not record the files after the generator ran', [untracked.stderr]);
-        }
-        const newFiles = untracked.stdout
-          .split('\0')
-          .filter((file) => file && !isIgnoredBefore(file));
+        await gitOrFail(gitRoot, ['add', '--update', '--', ':/'], compareFailed, envs);
+        const untracked = await gitOrFail(
+          gitRoot,
+          ['ls-files', '-z', '--others', '--exclude-standard', `--exclude-from=${excludeFile}`],
+          compareFailed,
+          envs,
+        );
+        const newFiles = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
         if (newFiles.length > 0) {
-          fs.writeFileSync(
-            newFilesFile,
-            newFiles.map((file) => `:(top,literal)${file}`).join('\0'),
-          );
-          const addedNew = await git(
+          fs.writeFileSync(newFilesFile, newFiles.map(literalPathspec).join('\0'));
+          await gitOrFail(
             gitRoot,
             ['add', `--pathspec-from-file=${newFilesFile}`, '--pathspec-file-nul'],
+            compareFailed,
             envs,
           );
-          if (addedNew.exitCode !== 0) {
-            fail('Could not record the files after the generator ran', [addedNew.stderr]);
-          }
         }
         const after = await writeTree(gitRoot, envs);
         return { after, changes: await treeChanges(gitRoot, before, after) };
+      },
+      restoreIndex() {
+        if (!realIndex) {
+          return;
+        }
+        const current = fs.existsSync(realIndex) ? fs.readFileSync(realIndex) : undefined;
+        if (savedIndex === undefined) {
+          fs.rmSync(realIndex, { force: true });
+        } else if (!current?.equals(savedIndex)) {
+          const tempPath = `${realIndex}.vp-create-transition`;
+          fs.writeFileSync(tempPath, savedIndex);
+          fs.renameSync(tempPath, realIndex);
+        }
       },
       dispose,
     };
@@ -312,44 +324,14 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
   }
 }
 
-/**
- * Save the real index before the generator runs. The returned function puts
- * it back, so that a file that the generator stages with `git add` does not
- * stay staged.
- */
-export async function saveRealIndex(gitRoot: string): Promise<() => void> {
-  const result = await git(gitRoot, ['rev-parse', '--git-path', 'index']);
-  if (result.exitCode !== 0) {
-    return () => {};
-  }
-  const indexPath = path.resolve(gitRoot, result.stdout.trim());
-  const saved = fs.existsSync(indexPath) ? fs.readFileSync(indexPath) : undefined;
-  return () => {
-    const current = fs.existsSync(indexPath) ? fs.readFileSync(indexPath) : undefined;
-    if (saved === undefined) {
-      fs.rmSync(indexPath, { force: true });
-    } else if (!current?.equals(saved)) {
-      const tempPath = `${indexPath}.vp-create-transition`;
-      fs.writeFileSync(tempPath, saved);
-      fs.renameSync(tempPath, indexPath);
-    }
-  };
-}
-
-export async function treeChanges(gitRoot: string, before: string, after: string) {
-  const result = await git(gitRoot, [
-    'diff-tree',
-    '-r',
-    '-z',
-    '--name-status',
-    '--no-renames',
-    before,
-    after,
-  ]);
-  if (result.exitCode !== 0) {
-    fail('Could not compare the files with the previous files', [result.stderr]);
-  }
-  return parseTreeChanges(result.stdout);
+async function treeChanges(gitRoot: string, before: string, after: string) {
+  return parseTreeChanges(
+    await gitOrFail(
+      gitRoot,
+      ['diff-tree', '-r', '-z', '--name-status', '--no-renames', before, after],
+      'Could not compare the files with the previous files',
+    ),
+  );
 }
 
 /**
@@ -391,14 +373,6 @@ export function withGitConfig(
     [`GIT_CONFIG_KEY_${count}`]: key,
     [`GIT_CONFIG_VALUE_${count}`]: value,
   };
-}
-
-function chunk<T>(values: Array<T>, size: number) {
-  const chunks: Array<Array<T>> = [];
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-  return chunks;
 }
 
 type LineEnding = 'lf' | 'crlf';
@@ -474,17 +448,12 @@ export async function restoreChanges(
     }
   }
   const existed = changes.flatMap((change) => (change.status === 'A' ? [] : [change.path]));
-  for (const paths of chunk(existed, PATHS_PER_COMMAND)) {
-    const result = await git(gitRoot, [
-      'restore',
-      `--source=${before}`,
-      '--worktree',
-      '--',
-      ...paths,
-    ]);
-    if (result.exitCode !== 0) {
-      fail('Could not restore the previous files', [result.stderr]);
-    }
+  for (const pathspecs of chunkPathsByArgLength(existed.map(literalPathspec))) {
+    await gitOrFail(
+      gitRoot,
+      ['restore', `--source=${before}`, '--worktree', '--', ...pathspecs],
+      'Could not restore the previous files',
+    );
   }
   for (const filePath of existed) {
     const ending = lineEndings.get(filePath);
@@ -634,6 +603,11 @@ function unsupportedTemplate(name: string): never {
   ]);
 }
 
+function isBingoPackageDir(dir: string) {
+  const pkg = readPackageManifest(dir);
+  return pkg !== undefined && isBingoTemplate(pkg);
+}
+
 /** The directory of a local package that depends on `bingo`, for a `create.templates` specifier. */
 function localBingoGeneratorDir(workspace: WorkspaceInfoOptional, specifier: string) {
   let dir: string | undefined;
@@ -643,16 +617,7 @@ function localBingoGeneratorDir(workspace: WorkspaceInfoOptional, specifier: str
     const workspacePackage = workspace.packages.find((pkg) => pkg.name === specifier);
     dir = workspacePackage ? path.join(workspace.rootDir, workspacePackage.path) : undefined;
   }
-  const packageJsonPath = dir ? path.join(dir, 'package.json') : undefined;
-  if (!packageJsonPath || !fs.existsSync(packageJsonPath)) {
-    return undefined;
-  }
-  try {
-    const pkg = readJsonFile(packageJsonPath) as { dependencies?: Record<string, string> };
-    return isBingoTemplate(pkg) ? dir : undefined;
-  } catch {
-    return undefined;
-  }
+  return dir !== undefined && isBingoPackageDir(dir) ? dir : undefined;
 }
 
 interface PackageManifest {
@@ -867,45 +832,21 @@ export async function checkTargetRepository(
 }
 
 // Use the project's package manager to run the generator and install.
-async function resolveWorkspaceInfo(
-  workspace: WorkspaceInfoOptional,
-  options: TransitionOptions,
-): Promise<WorkspaceInfo> {
+function resolveWorkspaceInfo(workspace: WorkspaceInfoOptional, options: TransitionOptions) {
   const override = getPackageManagerOverride();
-  const packageManagerName =
+  const packageManager =
     (isPackageManager(override?.name) ? override.name : undefined) ??
     workspace.packageManager ??
     detectLauncherPackageManager() ??
     PackageManager.pnpm;
-  const download = await downloadPackageManager(
-    packageManagerName,
+  const version =
     override?.version ??
-      (packageManagerName === workspace.packageManager
-        ? workspace.packageManagerVersion
-        : 'latest'),
-    options.interactive,
-    !options.verbose,
-    workspace.rootDir,
-    override?.expectedHash ?? undefined,
-    workspace.packageManager === undefined,
-  );
-  if (!isPackageManager(download.name)) {
-    throw new Error(`Unsupported package manager: ${download.name}`);
-  }
-  let packageManagerOverride: string | undefined;
-  if (override) {
-    packageManagerOverride = `${download.name}@${download.version}`;
-    if (override.expectedHash) {
-      packageManagerOverride += `+${override.expectedHash}`;
-    }
-  }
-  return {
-    ...workspace,
-    packageManager: download.name,
-    packageManagerVersion: download.version,
-    downloadPackageManager: download,
-    packageManagerOverride,
-  };
+    (packageManager === workspace.packageManager ? workspace.packageManagerVersion : 'latest');
+  return withDownloadedPackageManager(workspace, packageManager, version, override, {
+    interactive: options.interactive,
+    silent: !options.verbose,
+    fallbackToNpm: workspace.packageManager === undefined,
+  });
 }
 
 function findPackageRoot(startDir: string, stopDir: string) {
@@ -924,7 +865,7 @@ function findPackageRoot(startDir: string, stopDir: string) {
 }
 
 function relativeLabel(rootDir: string, dir: string) {
-  return toPosixPath(path.relative(rootDir, dir)) || '.';
+  return displayRelative(dir, rootDir) || '.';
 }
 
 /**
@@ -948,19 +889,25 @@ async function resolveGenerator(
     }
     fail(`Could not read create.templates from vite.config.ts (${errorMessage(error)})`);
   }
-  const registered = templates.filter(
-    (entry) => localBingoGeneratorDir(workspace, entry.template) !== undefined,
-  );
-  // Skip installed packages that a create.templates entry already names or points to.
-  const registeredDirs = new Set(
-    registered.map((entry) => localBingoGeneratorDir(workspace, entry.template)),
-  );
-  const installed = installedGenerators(workspace.rootDir, targetDir).filter(
-    (pkg) => !templates.some((entry) => entry.name === pkg.name) && !registeredDirs.has(pkg.dir),
-  );
+  const registeredDirs = new Map<CreateTemplateEntry, string>();
+  for (const entry of templates) {
+    const dir = localBingoGeneratorDir(workspace, entry.template);
+    if (dir !== undefined) {
+      registeredDirs.set(entry, dir);
+    }
+  }
+  const registered = [...registeredDirs.keys()];
+  // Skip installed packages that a create.templates entry already names or
+  // points to. Only the picker and the error messages list them.
+  const dirs = new Set<string | undefined>(registeredDirs.values());
+  const installedChoices = () =>
+    installedGenerators(workspace.rootDir, targetDir).filter(
+      (pkg) => !templates.some((entry) => entry.name === pkg.name) && !dirs.has(pkg.dir),
+    );
 
   let name = options.templateName;
   if (!name) {
+    const installed = installedChoices();
     const choices = [
       ...registered.map((entry) => ({
         value: entry.name,
@@ -998,11 +945,10 @@ async function resolveGenerator(
         `--transition runs generators inside ${workspace.rootDir}.`,
       ]);
     }
-    const specifier = `./${relativeLabel(workspace.rootDir, dir)}`;
-    if (!localBingoGeneratorDir(workspace, specifier)) {
+    if (!isBingoPackageDir(dir)) {
       fail(`${name} is not a Bingo generator`, [GENERATOR_HINT]);
     }
-    return { name, specifier, dir };
+    return { name, specifier: `./${relativeLabel(workspace.rootDir, dir)}`, dir };
   }
 
   const entry = templates.find((template) => template.name === name);
@@ -1052,7 +998,7 @@ async function resolveGenerator(
     return resolved;
   }
   return fail(`Found no generator named ${name}`, [
-    generatorNames(registered, installed),
+    generatorNames(registered, installedChoices()),
     PACKAGE_NAME_PATTERN.test(name)
       ? `To run a generator from npm, install it first: ${accent(`vp add -D ${name}`)}`
       : `Register it in vite.config.ts, for example: ${accent(
@@ -1069,9 +1015,7 @@ async function resolveTarget(
   cwd: string,
 ): Promise<string> {
   const rootDir = workspace.rootDir;
-  // pnpm writes settings such as allowBuilds to pnpm-workspace.yaml in a
-  // single-package project too. Only a file that lists packages makes a monorepo.
-  const hasMembers = workspace.isMonorepo && workspace.workspacePatterns.length > 0;
+  const hasMembers = hasMemberPackages(workspace);
   if (options.directory) {
     // Resolve like `cd`: the directory names an existing project, not a new package name.
     const targetDir = path.resolve(cwd, options.directory);
@@ -1123,7 +1067,7 @@ async function resolveTarget(
     options: [
       ...workspace.packages.map((pkg) => ({
         value: path.join(rootDir, pkg.path),
-        label: toPosixPath(pkg.path),
+        label: pkg.path,
         hint: pkg.name,
       })),
       { value: rootDir, label: '.', hint: 'the workspace root package' },
@@ -1138,23 +1082,10 @@ async function resolveTarget(
 /** Re-apply a Bingo generator to an existing project: `vp create <template> --transition`. */
 export async function runTransition(options: TransitionOptions): Promise<void> {
   for (const arg of options.templateArgs) {
-    const name = RESERVED_TEMPLATE_ARGS.find(
-      (option) => arg === option || arg.startsWith(`${option}=`),
-    );
-    if (name === '--mode') {
-      fail('--mode is reserved after -- with --transition', [
-        'vp create passes --mode transition to the generator.',
-      ]);
-    }
-    if (name === '--directory') {
-      fail('--directory is reserved after -- with --transition', [
-        `Choose the project before --: ${accent('vp create <template> --transition --directory <dir>')}`,
-      ]);
-    }
-    if (name === '--remote') {
-      fail('--remote is reserved after -- with --transition', [
-        "Bingo's --remote amends HEAD and pushes it. --transition does not let a generator commit or push.",
-      ]);
+    const name = arg.split('=', 1)[0];
+    const detail = RESERVED_TEMPLATE_ARGS.get(name);
+    if (detail) {
+      fail(`${name} is reserved after -- with --transition`, [detail]);
     }
   }
 
@@ -1243,21 +1174,20 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   promptLog.step(`Re-applying ${name}${source} to ${accent(targetLabel)}`);
   promptLog.info(`Running: ${muted(`${templateInfo.command} ${templateInfo.args.join(' ')}`)}`);
   // `git restore` can change line endings, so record them for a restore.
-  const lineEndings = await readLineEndings(gitRoot);
-  const restoreIndex = await saveRealIndex(gitRoot);
-  const snapshot = await snapshotRun(gitRoot);
+  const [lineEndings, snapshot] = await Promise.all([
+    readLineEndings(gitRoot),
+    snapshotRun(gitRoot),
+  ]);
   try {
     await applyGenerator({
       options,
       gitRoot,
-      rootDir,
       targetDir,
       targetLabel,
       targetRepository,
       name,
       dirty: dirty.length > 0,
       lineEndings,
-      restoreIndex,
       snapshot,
       templateInfo,
       workspaceInfo,
@@ -1270,7 +1200,6 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
 interface ApplyGeneratorContext {
   options: TransitionOptions;
   gitRoot: string;
-  rootDir: string;
   targetDir: string;
   targetLabel: string;
   targetRepository: string | undefined;
@@ -1279,7 +1208,6 @@ interface ApplyGeneratorContext {
   /** True when the work tree had uncommitted changes before the run. */
   dirty: boolean;
   lineEndings: Map<string, LineEnding>;
-  restoreIndex: () => void;
   snapshot: RunSnapshot;
   templateInfo: ReturnType<typeof discoverTemplate>;
   workspaceInfo: WorkspaceInfo;
@@ -1287,8 +1215,9 @@ interface ApplyGeneratorContext {
 
 /** Run the generator, then review, restore, or keep its changes. */
 async function applyGenerator(context: ApplyGeneratorContext) {
-  const { options, gitRoot, rootDir, targetDir, targetLabel, name, dirty, lineEndings } = context;
+  const { options, gitRoot, targetDir, targetLabel, name, dirty, lineEndings } = context;
   const { snapshot, templateInfo, workspaceInfo } = context;
+  const { rootDir } = workspaceInfo;
   const before = snapshot.before;
   const headBefore = await gitHead(gitRoot);
   const hooksDir = createPushBlockingHooksDir();
@@ -1306,7 +1235,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   } finally {
     fs.rmSync(hooksDir, { recursive: true, force: true });
     // Files that the generator staged stay in the work tree, not in the index.
-    context.restoreIndex();
+    snapshot.restoreIndex();
   }
 
   const headAfter = await gitHead(gitRoot);
@@ -1323,6 +1252,18 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   }
 
   let { after, changes } = await snapshot.compare();
+  // List the changes, then keep or restore them. Returns true when they stay.
+  const reviewOrRestore = async (initialValue: 'keep' | 'restore') => {
+    reportChanges(gitRoot, targetDir, targetLabel, changes);
+    const choice = options.interactive
+      ? await reviewChanges(gitRoot, before, after, changes, lineEndings, initialValue)
+      : initialValue;
+    if (choice === 'restore') {
+      await restoreChanges(gitRoot, before, changes, lineEndings);
+      log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
+    }
+    return choice === 'keep';
+  };
   if (exitCode !== 0) {
     promptLog.error(`The generator exited with code ${exitCode}`);
     promptLog.info(
@@ -1339,14 +1280,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     }
     // The generator stopped before it finished, so restore unless the user
     // keeps the files to inspect them.
-    reportChanges(gitRoot, targetDir, targetLabel, changes);
-    const choice = options.interactive
-      ? await reviewChanges(gitRoot, before, after, changes, lineEndings, 'restore')
-      : 'restore';
-    if (choice === 'restore') {
-      await restoreChanges(gitRoot, before, changes, lineEndings);
-      log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
-    } else {
+    if (await reviewOrRestore('restore')) {
       log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
     }
     cancelAndExit('Transition failed', 1);
@@ -1357,11 +1291,11 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   const formatPaths = changes.flatMap((change) => {
     const filePath = path.join(gitRoot, change.path);
     return change.status !== 'D' && isInside(rootDir, filePath) && fs.existsSync(filePath)
-      ? [toPosixPath(path.relative(rootDir, filePath))]
+      ? [displayRelative(filePath, rootDir)]
       : [];
   });
   if (formatPaths.length > 0) {
-    for (const paths of chunk(formatPaths, PATHS_PER_COMMAND)) {
+    for (const paths of chunkPathsByArgLength(formatPaths)) {
       await runViteFmt(
         rootDir,
         options.interactive,
@@ -1382,14 +1316,8 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     return;
   }
 
-  reportChanges(gitRoot, targetDir, targetLabel, changes);
-  if (options.interactive) {
-    const choice = await reviewChanges(gitRoot, before, after, changes, lineEndings, 'keep');
-    if (choice === 'restore') {
-      await restoreChanges(gitRoot, before, changes, lineEndings);
-      log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
-      return;
-    }
+  if (!(await reviewOrRestore('keep'))) {
+    return;
   }
 
   let installSummary: CommandRunSummary | undefined;
@@ -1408,16 +1336,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   }
 
   log(`${styleText('magenta', '◇')} Re-applied ${name} to ${accent(targetLabel)}`);
-  if (installSummary?.status === 'installed') {
-    log(
-      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(installSummary.durationMs)}`,
-    );
-  } else if (installSummary?.status === 'failed') {
-    // The changed package.json files stay, so a CI step after this one must
-    // not run on top of a failed install.
-    log(`${styleText('red', '✗')} Dependencies were not installed`);
-    process.exitCode = 1;
-  }
+  logInstallResult(installSummary);
   log(`${styleText('blue', '→')} Review: ${accent('git status --short && git diff')}`);
   log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
 }

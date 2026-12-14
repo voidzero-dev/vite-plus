@@ -37,7 +37,7 @@ const FORMAT_FAILURE_MESSAGE =
 // command line at 32,767 characters (shared with the node path and CLI entry).
 const MAX_FORMAT_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
 
-function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
+export function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
   const chunks: Array<Array<string>> = [];
   let current: Array<string> = [];
   let currentBytes = 0;

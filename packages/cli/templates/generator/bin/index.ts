@@ -22,18 +22,16 @@ const runOptions = {
   'skip-scripts': { type: 'boolean' },
 } as const;
 
-type Mode = 'setup' | 'transition';
+const cliOptions = { ...templateOptions, ...runOptions, directory: { type: 'string' } } as const;
 
-function readMode(): Mode {
+/** The `--mode` argument, or undefined when it is not passed. */
+function readMode(): 'setup' | 'transition' | undefined {
   const { values } = parseArgs({
     options: { mode: runOptions.mode },
     strict: false,
     allowPositionals: true,
   });
-  if (values.mode === undefined) {
-    return 'setup';
-  }
-  if (values.mode === 'setup' || values.mode === 'transition') {
+  if (values.mode === undefined || values.mode === 'setup' || values.mode === 'transition') {
     return values.mode;
   }
   throw new Error(`Invalid --mode "${String(values.mode)}". Use setup or transition.`);
@@ -54,9 +52,7 @@ function parseTemplateOptions(values: unknown) {
 // `vp create <generator> --transition`. It runs Bingo's programmatic API
 // instead of its CLI, which can delete files, amend HEAD, and push.
 async function transition() {
-  const { values } = parseArgs({
-    options: { ...templateOptions, ...runOptions, directory: { type: 'string' } },
-  });
+  const { values } = parseArgs({ options: cliOptions });
   const {
     directory = '.',
     offline,
@@ -99,15 +95,13 @@ async function main() {
   if (process.env.VP_CREATE_INTERACTIVE !== '0' || isHelp) {
     // Bingo's CLI selects transition mode in a directory that contains `.git`
     // unless the mode is set.
-    if (!process.argv.some((arg) => arg === '--mode' || arg.startsWith('--mode='))) {
+    if (mode === undefined) {
       process.argv.push('--mode', 'setup');
     }
     return await runTemplateCli(template);
   }
 
-  const { values } = parseArgs({
-    options: { ...templateOptions, ...runOptions, directory: { type: 'string' } },
-  });
+  const { values } = parseArgs({ options: cliOptions });
   if (!values.directory?.trim()) {
     throw new Error('Missing --directory. Pass generator options after -- in vp create.');
   }

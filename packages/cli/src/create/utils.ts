@@ -4,7 +4,10 @@ import path from 'node:path';
 import validateNpmPackageName from 'validate-npm-package-name';
 import { parseDocument } from 'yaml';
 
+import type { PackageManagerOverride } from '../../binding/index.js';
+import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
+import { isPackageManager } from '../types/package.ts';
 import {
   bunSupportsMergedDefaultCatalogs,
   getBunCatalogConfig,
@@ -19,6 +22,7 @@ import {
   VITE_PLUS_VERSION,
 } from '../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../utils/json.ts';
+import { downloadPackageManager } from '../utils/prompts.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../utils/vitest-ecosystem.ts';
 import type { NpmWorkspaces } from '../utils/workspace.ts';
 import { getRandomProjectName } from './random-name.ts';
@@ -452,4 +456,44 @@ export function deriveDefaultPackageName(
   return validateNpmPackageName(candidate).validForNewPackages
     ? candidate
     : getRandomProjectName({ scope, fallbackName });
+}
+
+/**
+ * Download the package manager that `vp create` runs, and return the
+ * workspace with it. Under a `VP_PACKAGE_MANAGER` override, the result names
+ * the downloaded version and the expected hash for the project.
+ */
+export async function withDownloadedPackageManager(
+  workspace: WorkspaceInfoOptional,
+  packageManager: PackageManager,
+  version: string,
+  override: PackageManagerOverride | null,
+  options: { interactive: boolean; silent: boolean; fallbackToNpm: boolean },
+): Promise<WorkspaceInfo> {
+  const download = await downloadPackageManager(
+    packageManager,
+    version,
+    options.interactive,
+    options.silent,
+    workspace.rootDir,
+    override?.expectedHash ?? undefined,
+    options.fallbackToNpm,
+  );
+  if (!isPackageManager(download.name)) {
+    throw new Error(`Unsupported package manager: ${download.name}`);
+  }
+  let packageManagerOverride: string | undefined;
+  if (override) {
+    packageManagerOverride = `${download.name}@${download.version}`;
+    if (override.expectedHash) {
+      packageManagerOverride += `+${override.expectedHash}`;
+    }
+  }
+  return {
+    ...workspace,
+    packageManager: download.name,
+    packageManagerVersion: download.version,
+    downloadPackageManager: download,
+    packageManagerOverride,
+  };
 }

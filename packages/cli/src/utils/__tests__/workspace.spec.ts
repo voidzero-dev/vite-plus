@@ -9,6 +9,7 @@ import { DependencyType, PackageManager } from '../../types/index.ts';
 import {
   discoverWorkspacePackages,
   findPackageJsonFilesFromPatterns,
+  hasMemberPackages,
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
   workspaceDependencySpec,
@@ -150,6 +151,23 @@ describe('updateWorkspaceConfig pattern derivation', () => {
       packages: ['apps/*', 'packages/*'],
       catalog: { react: '^19.0.0' },
     });
+  });
+});
+
+describe('hasMemberPackages', () => {
+  it.each<{ patterns: Array<string>; expected: boolean }>([
+    { patterns: ['packages/*'], expected: true },
+    { patterns: ['.', 'apps/*'], expected: true },
+    // A pnpm-workspace.yaml that holds only settings, such as allowBuilds.
+    { patterns: [], expected: false },
+    { patterns: ['.'], expected: false },
+    { patterns: ['!**/test/**'], expected: false },
+  ])('returns $expected for $patterns', ({ patterns, expected }) => {
+    expect(hasMemberPackages({ isMonorepo: true, workspacePatterns: patterns })).toBe(expected);
+  });
+
+  it('returns false outside a monorepo', () => {
+    expect(hasMemberPackages({ isMonorepo: false, workspacePatterns: ['packages/*'] })).toBe(false);
   });
 });
 

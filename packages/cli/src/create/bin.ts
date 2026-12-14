@@ -57,7 +57,6 @@ import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
   defaultInteractive,
-  downloadPackageManager,
   promptGitHooks,
   resolveGitInit,
   runViteFmt,
@@ -113,6 +112,7 @@ import {
   formatLocalVpCommand,
   formatTargetDir,
   shouldConfigureEditorsForCreate,
+  withDownloadedPackageManager,
 } from './utils.ts';
 
 const listTemplatesMessage = renderCliDoc({
@@ -667,33 +667,18 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const shouldSilencePackageManagerInstallLog =
     compactOutput || (isMonorepo && workspaceInfoOptional.packageManager !== undefined);
   // ensure the package manager is installed by vite-plus
-  const downloadResult = await downloadPackageManager(
+  const workspaceInfo = await withDownloadedPackageManager(
+    workspaceInfoOptional,
     selectedPackageManager,
     packageManagerVersion,
-    options.interactive,
-    shouldSilencePackageManagerInstallLog,
-    workspaceInfoOptional.rootDir,
-    packageManagerOverride?.expectedHash ?? undefined,
-    fallbackToNpm,
+    packageManagerOverride,
+    {
+      interactive: options.interactive,
+      silent: shouldSilencePackageManagerInstallLog,
+      fallbackToNpm,
+    },
   );
-  const packageManager = downloadResult.name;
-  if (!isPackageManager(packageManager)) {
-    throw new Error(`Unsupported package manager: ${packageManager}`);
-  }
-  let resolvedPackageManagerOverride: string | undefined;
-  if (packageManagerOverride) {
-    resolvedPackageManagerOverride = `${packageManager}@${downloadResult.version}`;
-    if (packageManagerOverride.expectedHash) {
-      resolvedPackageManagerOverride += `+${packageManagerOverride.expectedHash}`;
-    }
-  }
-  const workspaceInfo: WorkspaceInfo = {
-    ...workspaceInfoOptional,
-    packageManager,
-    packageManagerVersion: downloadResult.version,
-    downloadPackageManager: downloadResult,
-    packageManagerOverride: resolvedPackageManagerOverride,
-  };
+  const { packageManager, packageManagerOverride: resolvedPackageManagerOverride } = workspaceInfo;
   const installOptions = {
     silent: compactOutput,
     packageManager,

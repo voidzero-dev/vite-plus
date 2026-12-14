@@ -16,7 +16,6 @@ import {
   repositoryId,
   resolveInstalledGenerator,
   restoreChanges,
-  saveRealIndex,
   snapshotRun,
   withGitConfig,
 } from '../transition.ts';
@@ -585,7 +584,6 @@ describe('tree snapshots', () => {
       gitIn(dir, ['add', 'tsconfig.json']);
       fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "unstaged": true }\n');
 
-      const restoreIndex = await saveRealIndex(dir);
       const snapshot = await snapshotRun(dir);
       try {
         // The generator rewrites and stages a file, and stages a new file.
@@ -594,7 +592,7 @@ describe('tree snapshots', () => {
         gitIn(dir, ['add', 'tsconfig.json', 'generated.txt']);
         const { changes } = await snapshot.compare();
         await restoreChanges(dir, snapshot.before, changes);
-        restoreIndex();
+        snapshot.restoreIndex();
       } finally {
         snapshot.dispose();
       }
