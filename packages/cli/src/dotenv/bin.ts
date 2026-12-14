@@ -39,7 +39,6 @@ import {
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
-  typesDecoratorName,
 } from './schema-header.ts';
 import type { InstallField, VarlockPackage } from './varlock.ts';
 import {
@@ -215,8 +214,11 @@ function adoptNewSchema(cwd: string, schema: string, clientApp: boolean): string
   }
   const types = typesFileState(cwd, adopted);
   if (types.status === 'user-file') {
-    adopted = setTypesFilePath(adopted, types.ownFile);
-    log(`Kept your ${types.typesFile}: varlock writes the ENV types to ${types.ownFile}.`);
+    // `varlock init` writes one types decorator.
+    for (const { file, ownFile } of types.conflicts) {
+      adopted = setTypesFilePath(adopted, ownFile);
+      log(`Kept your ${file}: varlock writes the ENV types to ${ownFile}.`);
+    }
   }
   return adopted;
 }
@@ -332,20 +334,32 @@ async function runInit(
       env: options.envs,
       stdio: 'ignore',
     });
-    const typesFile = path.resolve(cwd, types.typesFile);
-    if (codegen.status === 0 && fs.existsSync(typesFile) && !isUserFile(typesFile)) {
-      setUpTypesFile(cwd, types.typesFile);
-    } else {
+    const missing: Array<string> = [];
+    for (const file of types.typesFiles) {
+      const typesFile = path.resolve(cwd, file);
+      if (codegen.status === 0 && fs.existsSync(typesFile) && !isUserFile(typesFile)) {
+        setUpTypesFile(cwd, file);
+      } else {
+        missing.push(file);
+      }
+    }
+    if (missing.length > 0) {
       warnMsg(
-        `varlock could not write ${types.typesFile}. Run \`vp exec varlock codegen\` to see why, then run \`vp dotenv init\` again.`,
+        `varlock could not write ${missing.join(' and ')}. Run \`vp exec varlock codegen\` to see why, then run \`vp dotenv init\` again.`,
       );
     }
   } else if (types.status === 'user-file') {
     // `adoptNewSchema` moves the types of a new schema to a free file, so
-    // this schema existed before.
-    const decorator = typesDecoratorName(schema) ?? '@generateTsTypes';
+    // this schema existed before. `varlock codegen` writes the output of
+    // each decorator, so it does not run with one file of the user in the way.
+    for (const { decorator, file, ownFile, types: isTypes } of types.conflicts) {
+      warnMsg(
+        `${file} is your own file, but ${DOTENV_SCHEMA_FILE} writes ${isTypes ? 'the ENV types' : 'generated code'} to it, so any command that loads the schema, such as \`vp dev\`, \`vp build\`, or \`vp dotenv check\`, replaces it. Change the \`path\` of that \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE} to ${ownFile}, then run \`vp dotenv init\` again.`,
+      );
+    }
+  } else if (types.status === 'unreadable-path') {
     warnMsg(
-      `${types.typesFile} is your own file, but ${DOTENV_SCHEMA_FILE} writes the ENV types to it, so any command that loads the schema, such as \`vp dev\`, \`vp build\`, or \`vp dotenv check\`, replaces it. Set \`path=${types.ownFile}\` in \`${decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, then run \`vp dotenv init\` again.`,
+      `\`vp dotenv init\` cannot read the \`path\` of \`${types.decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, because it is not a plain value, so it cannot tell which file varlock writes. It did not run \`varlock codegen\`, which could replace a file of yours, and did not set up the types file. Any command that loads the schema, such as \`vp dev\` or \`vp dotenv check\`, writes the file. Use a plain \`path\`, then run \`vp dotenv init\` again.`,
     );
   } else if (!isNew) {
     const typesFile = isUserFile(path.join(cwd, 'env.d.ts'))
@@ -360,8 +374,9 @@ async function runInit(
     warnMsg(notice);
   }
   // With a file of the user in the way, `vp dotenv check` would replace it,
-  // so the warning above names the next step.
-  if (types.status !== 'user-file') {
+  // so the warning above names the next step. It does so too for a path that
+  // `init` cannot read.
+  if (types.status !== 'user-file' && types.status !== 'unreadable-path') {
     log(
       !isNew
         ? 'Run `vp dotenv check` to validate the values.'

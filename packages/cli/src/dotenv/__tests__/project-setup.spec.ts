@@ -76,23 +76,97 @@ describe('types file name', () => {
     write('env.varlock.d.ts', 'export {};\n');
     expect(availableTypesFile(dir, 'env.d.ts')).toBe('env.varlock2.d.ts');
     expect(availableTypesFile(dir, 'src/env.d.ts')).toBe('src/env.varlock.d.ts');
+    expect(availableTypesFile(dir, 'env.py')).toBe('env.varlock.py');
+    // A name that another decorator writes is not free.
+    expect(availableTypesFile(dir, 'env.d.ts', ['env.varlock2.d.ts'])).toBe('env.varlock3.d.ts');
   });
 
   it('tells where the types of a schema go', () => {
     expect(typesFileState(dir, 'PORT=3000\n')).toEqual({ status: 'none' });
     expect(typesFileState(dir, typesSchema('env.d.ts'))).toEqual({
       status: 'generated',
-      typesFile: 'env.d.ts',
+      typesFiles: ['env.d.ts'],
     });
     write('env.d.ts', '/// <reference types="vite/client" />\n');
     expect(typesFileState(dir, typesSchema('env.d.ts'))).toEqual({
       status: 'user-file',
-      typesFile: 'env.d.ts',
-      ownFile: 'env.varlock.d.ts',
+      conflicts: [
+        {
+          decorator: '@generateTsTypes',
+          file: 'env.d.ts',
+          ownFile: 'env.varlock.d.ts',
+          types: true,
+        },
+      ],
     });
     expect(typesFileState(dir, typesSchema('env.varlock.d.ts'))).toEqual({
       status: 'generated',
-      typesFile: 'env.varlock.d.ts',
+      typesFiles: ['env.varlock.d.ts'],
+    });
+  });
+
+  it('checks the output of each decorator, not only the first', () => {
+    const schema =
+      '# @generateTsTypes(path=types/env.d.ts)\n# @generateTsTypes(path=env.d.ts)\n# ---\n\nPORT=3000\n';
+    expect(typesFileState(dir, schema)).toEqual({
+      status: 'generated',
+      typesFiles: ['types/env.d.ts', 'env.d.ts'],
+    });
+    write('env.d.ts', '/// <reference types="vite/client" />\n');
+    expect(typesFileState(dir, schema)).toEqual({
+      status: 'user-file',
+      conflicts: [
+        {
+          decorator: '@generateTsTypes',
+          file: 'env.d.ts',
+          ownFile: 'env.varlock.d.ts',
+          types: true,
+        },
+      ],
+    });
+  });
+
+  it('checks the deprecated decorator and the generators of other languages', () => {
+    const schema =
+      '# @generateTypes(lang=ts, path=legacy.d.ts)\n# @generatePythonEnv(path=env.py)\n# @generateTsTypes(path=env.varlock.py)\n# ---\n\nPORT=3000\n';
+    write('legacy.d.ts', 'export {};\n');
+    write('env.py', 'PORT = 3000\n');
+    expect(typesFileState(dir, schema)).toEqual({
+      status: 'user-file',
+      conflicts: [
+        {
+          decorator: '@generateTypes',
+          file: 'legacy.d.ts',
+          ownFile: 'legacy.varlock.d.ts',
+          types: true,
+        },
+        // `env.varlock.py` is the output of the third decorator.
+        {
+          decorator: '@generatePythonEnv',
+          file: 'env.py',
+          ownFile: 'env.varlock2.py',
+          types: false,
+        },
+      ],
+    });
+    // Only TypeScript types need the project setup.
+    expect(
+      typesFileState(dir, '# @generatePythonEnv(path=out/env.py)\n# ---\nPORT=3000\n'),
+    ).toEqual({
+      status: 'none',
+    });
+  });
+
+  it('cannot tell which file a path that is not plain names', () => {
+    const schema = "# @generateTsTypes(path=concat('env', '.d.ts'))\n# ---\n\nPORT=3000\n";
+    expect(typesFileState(dir, schema)).toEqual({
+      status: 'unreadable-path',
+      decorator: '@generateTsTypes',
+    });
+    // A file of the user that a readable path names comes first.
+    write('env.py', 'PORT = 3000\n');
+    expect(typesFileState(dir, `# @generatePythonEnv(path=env.py)\n${schema}`)).toMatchObject({
+      status: 'user-file',
     });
   });
 });
