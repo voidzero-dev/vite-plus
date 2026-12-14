@@ -27,6 +27,15 @@ jobs:
       github.repository == 'voidzero-dev/vite-plus' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # Every pull request deploys to viteplus-staging, and void.app accepts one
+    # deployment per project at a time. Run this job for one pull request at a
+    # time. `queue: max` keeps all waiting jobs; the default queue keeps only
+    # the newest and cancels the jobs of the other pull requests. The
+    # workflow-level group still cancels superseded runs of the same PR.
+    concurrency:
+      group: deploy-docs-staging
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: write
