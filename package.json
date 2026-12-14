@@ -21,6 +21,7 @@
     "docs:dev": "pnpm -C docs dev",
     "docs:build": "pnpm -C docs build",
     "docs:update-trusted-stack-stats": "pnpm -C docs update-trusted-stack-stats",
+    "eval": "node evals/run.ts",
     "prepare": "vp config"
   },
   "devDependencies": {

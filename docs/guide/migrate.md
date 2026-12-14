@@ -12,6 +12,27 @@ This command is the starting point for consolidating separate Vite, Vitest, Oxli
 
 Use it when you want to take an existing project and move it onto the Vite+ defaults instead of wiring each tool by hand.
 
+## Manual Migration Checklist
+
+Run `vp migrate` before you add `vite-plus` to `package.json`. On a project that already depends on `vite-plus`, `vp migrate` only [upgrades](./migrate-rules.md#upgrade-vs-full-setup) and does not move Oxlint or Oxfmt configuration into `vite.config.ts`.
+
+If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrate-rules.md) describes each step in full.
+
+1. **Dependencies:** Add `vite-plus` to `devDependencies`. Remove the `oxlint`, `oxfmt`, and `tsdown` entries from `devDependencies`, because Vite+ bundles them, and replace their imports, configuration, and scripts as the items below describe. Remove `vitest` unless the package [directly requires it](./migrate-rules.md#when-vitest-is-directly-required).
+2. **Imports:** In `vite.config.ts`, import `defineConfig` from `vite-plus`. Change `vitest` imports to `vite-plus/test`, `vitest/*` imports to the matching `vite-plus/test*` export, and `tsdown` imports to `vite-plus/pack`. Keep `declare module 'vitest'` augmentations unchanged.
+3. **Configuration:** Move every rule, option, and ignore pattern from `.oxlintrc.json` and `.oxfmtrc.json` into the `lint` and `fmt` blocks of `vite.config.ts`, and the options from `tsdown.config.*` into the `pack` block (see [tsdown](#tsdown)). Then delete those files. Vite+ does not read `.oxlintrc.json` or `.oxfmtrc.json`.
+4. **Import check:** Enable the Vite+ lint rule so that `vp lint` reports any `vitest` import that remains:
+
+   ```ts
+   lint: {
+     jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
+     rules: { 'vite-plus/prefer-vite-plus-imports': 'error' },
+   },
+   ```
+
+5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `oxlint` to `vp lint`, `oxfmt` to `vp fmt`, and `tsdown` to `vp pack`. Keep the arguments.
+6. **Validation:** Run `vp install`, `vp check`, and `vp test`, then `vp build` for applications or `vp pack` for libraries.
+
 ## Usage
 
 ```bash
