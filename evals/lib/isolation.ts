@@ -5,7 +5,8 @@
 // (which show the exact `vp migrate` output), or other files on the machine.
 // The Claude Code process therefore starts inside a macOS Seatbelt profile that
 // every child process inherits: Bash commands, npm, vp, git, and the built-in
-// file tools all lose access to the hidden roots.
+// file tools all lose access to the hidden roots, the network beyond loopback,
+// and the host's other processes.
 
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
@@ -13,13 +14,22 @@ import path from 'node:path';
 
 import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 
+import { killProcessGroup, trackProcessGroup } from './process.ts';
+
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
 export interface IsolationPolicy {
-  /** Roots whose contents and listings the agent cannot read or write. */
-  hidden: string[];
-  /** Subtrees of a hidden root that the agent still needs. */
-  allowed: string[];
+  /** Roots whose contents and listings the sandbox cannot read. */
+  hidden: Array<string>;
+  /** The trial's own files: the only writable paths, and readable even inside a hidden root. */
+  writable: Array<string>;
+  /**
+   * Programs the host runs again after the agent (Node.js, Claude Code):
+   * readable inside a hidden root, and never writable, wherever they live.
+   */
+  readOnly: Array<string>;
+  /** Deny reading the bundled `vp migrate` code. Only the manual agent gets this. */
+  blockMigrator?: boolean;
 }
 
 export function assertIsolationSupported(): void {
@@ -45,31 +55,72 @@ function sbplString(value: string): string {
   return JSON.stringify(value);
 }
 
+function subpaths(roots: Array<string>): string {
+  return roots.map((root) => `(subpath ${sbplString(root)})`).join(' ');
+}
+
 export function seatbeltProfile(policy: IsolationPolicy, systemTempDir: string): string {
-  const hidden = [...new Set(policy.hidden.map(realpathOrSelf))];
-  const allowed = [...new Set(policy.allowed.map(realpathOrSelf))];
+  const unique = (roots: Array<string>) => [...new Set(roots.map(realpathOrSelf))];
+  const hidden = unique(policy.hidden);
+  const writable = unique(policy.writable);
+  const readOnly = unique(policy.readOnly);
+  if (hidden.length === 0 || writable.length === 0) {
+    throw new Error('The isolation policy needs hidden roots and a writable sandbox root.');
+  }
   // xcrun (behind /usr/bin/git) keeps a cache in the per-user temp directory
   // from confstr(), not $TMPDIR. Let it write that cache instead of printing an
   // error on every git command.
-  const xcrunCache = `${realpathOrSelf(systemTempDir)}/xcrun_db`;
-  return [
+  const xcrunCache = `(prefix ${sbplString(`${realpathOrSelf(systemTempDir)}/xcrun_db`)})`;
+  const notIn = (roots: Array<string>) =>
+    roots.map((root) => `    (require-not (subpath ${sbplString(root)}))`);
+  const lines = [
     '(version 1)',
     '(allow default)',
-    // Metadata stays readable so path resolution (realpath, stat) works.
-    // File contents, directory listings, and writes are denied.
-    '(deny file-read-data file-write*',
+    // Writes: only the sandbox root, devices such as /dev/null, and the xcrun
+    // cache. Paths outside the hidden roots are not writable either:
+    // /opt/homebrew/bin, /usr/local/bin, and /var/tmp are often writable by
+    // the user, and the host runs programs from some of them.
+    '(deny file-write*',
     '  (require-all',
-    `    (require-any ${hidden.map((root) => `(subpath ${sbplString(root)})`).join(' ')})`,
-    ...allowed.map((root) => `    (require-not (subpath ${sbplString(root)}))`),
-    `    (require-not (prefix ${sbplString(xcrunCache)}))))`,
-    '',
-  ].join('\n');
+    ...notIn(writable),
+    '    (require-not (subpath "/dev"))',
+    `    (require-not ${xcrunCache})))`,
+    // Reads: metadata stays readable so path resolution (realpath, stat)
+    // works. File contents and directory listings are denied.
+    '(deny file-read-data',
+    '  (require-all',
+    `    (require-any ${subpaths(hidden)})`,
+    ...notIn([...writable, ...readOnly]),
+    `    (require-not ${xcrunCache})))`,
+    // Network: loopback only, for the API gateway and the local npm registry.
+    // Unix sockets only inside the sandbox root (this also blocks DNS).
+    '(deny network-outbound)',
+    '(allow network-outbound (remote ip "localhost:*"))',
+    `(allow network-outbound (remote unix-socket ${subpaths(writable)}))`,
+    // No way around the profile: LaunchServices and Apple events start
+    // programs outside the sandbox, and signals reach the host's processes.
+    '(deny lsopen)',
+    '(deny appleevent-send)',
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
+  ];
+  if (readOnly.length > 0) {
+    lines.push(`(deny file-write* ${subpaths(readOnly)})`);
+  }
+  if (policy.blockMigrator) {
+    // `vp migrate` loads vite-plus/dist/migration/; lint, fmt, test, build,
+    // and dev do not. This covers every route: npm scripts, shell scripts,
+    // npx caches, and unpacked tarballs.
+    lines.push(String.raw`(deny file-read-data (regex #"/dist/migration/"))`);
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 /**
  * Build a `spawnClaudeCodeProcess` function that starts Claude Code inside the
- * Seatbelt profile. The directory of the Claude Code executable is added to the
- * allowed paths, because it can live inside the repository's node_modules.
+ * Seatbelt profile, in its own process group. The directory of the Claude Code
+ * executable is added to the read-only paths, because it can live inside the
+ * repository's node_modules.
  */
 export function createIsolatedSpawner(options: {
   policy: IsolationPolicy;
@@ -78,27 +129,42 @@ export function createIsolatedSpawner(options: {
   onStderr: (chunk: string) => void;
 }): (spawnOptions: SpawnOptions) => SpawnedProcess {
   return (spawnOptions) => {
-    const executableDirs = [spawnOptions.command, ...spawnOptions.args.slice(0, 1)]
-      .filter((entry) => path.isAbsolute(entry) && existsSync(entry))
-      .map((entry) => path.dirname(realpathOrSelf(entry)));
+    const executableDirs = [spawnOptions.command, ...spawnOptions.args.slice(0, 1)].flatMap(
+      (entry) =>
+        path.isAbsolute(entry) && existsSync(entry) ? [path.dirname(realpathOrSelf(entry))] : [],
+    );
     const profile = seatbeltProfile(
-      {
-        hidden: options.policy.hidden,
-        allowed: [...options.policy.allowed, ...executableDirs],
-      },
+      { ...options.policy, readOnly: [...options.policy.readOnly, ...executableDirs] },
       options.systemTempDir,
     );
     writeFileSync(options.profilePath, profile);
+    // Not Node's `signal` option: it would stop sandbox-exec alone, and the
+    // commands the agent started would keep running.
     const child = spawn(
       SANDBOX_EXEC,
       ['-f', options.profilePath, spawnOptions.command, ...spawnOptions.args],
       {
         cwd: spawnOptions.cwd,
         env: spawnOptions.env,
-        signal: spawnOptions.signal,
+        detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
+    trackProcessGroup(child);
+    const { pid } = child;
+    const abort = () => {
+      if (pid === undefined) {
+        return;
+      }
+      killProcessGroup(pid, 'SIGTERM');
+      setTimeout(killProcessGroup, 2000, pid, 'SIGKILL').unref();
+    };
+    if (spawnOptions.signal.aborted) {
+      abort();
+    } else {
+      spawnOptions.signal.addEventListener('abort', abort, { once: true });
+      child.once('exit', () => spawnOptions.signal.removeEventListener('abort', abort));
+    }
     child.stderr.on('data', (chunk: Buffer) => options.onStderr(chunk.toString()));
     return child;
   };

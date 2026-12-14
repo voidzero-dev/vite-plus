@@ -1,6 +1,8 @@
 // `node --test` reporter that writes one JSON line per top-level test, so the
 // runner can record each check of an EVAL.ts file.
 
+import { inspect } from 'node:util';
+
 interface TestEvent {
   type: string;
   data?: {
@@ -15,7 +17,10 @@ function errorMessage(error: unknown): string {
     // node:test wraps the thrown error; the assertion is in `cause`.
     return error.cause instanceof Error ? error.cause.message : error.message;
   }
-  return String(error ?? '');
+  if (typeof error === 'string') {
+    return error;
+  }
+  return error === undefined || error === null ? '' : inspect(error);
 }
 
 export default async function* jsonReporter(source: AsyncIterable<TestEvent>) {

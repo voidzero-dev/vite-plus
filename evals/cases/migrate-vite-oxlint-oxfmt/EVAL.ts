@@ -15,7 +15,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 
+import type { JsonObject } from '../../lib/eval-utils.ts';
 import {
   exists,
   explain,
@@ -28,11 +30,30 @@ import {
   withFile,
 } from '../../lib/eval-utils.ts';
 
-interface PackageJson {
-  scripts?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
+/** The string entries of an object field of package.json, such as `scripts`. */
+function stringEntries(pkg: JsonObject, field: string): Map<string, string> {
+  const value = pkg[field];
+  const entries = new Map<string, string>();
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (typeof entry === 'string') {
+        entries.set(key, entry);
+      }
+    }
+  }
+  return entries;
 }
+
+// Each script must run the matching vp command, not only mention vp.
+const SCRIPT_COMMANDS: ReadonlyArray<[name: string, command: RegExp]> = [
+  ['dev', /^vp dev\b/],
+  ['build', /^vp build\b/],
+  ['preview', /^vp preview\b/],
+  ['test', /^vp test(?:\s+run)?\b/],
+  ['lint', /^vp lint\b/],
+  ['fmt', /^vp fmt\b(?!.*--check)/],
+  ['fmt:check', /^vp fmt\b.*--check\b/],
+];
 
 const fixtureDir = path.join(import.meta.dirname, 'fixture');
 
@@ -55,34 +76,38 @@ const FMT_PROBE = `export const greeting = 'hello'
 export const letters = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india']
 `;
 
-test('standalone Oxlint and Oxfmt config files are removed', () => {
+// node:test reports each failure itself; the promise that test() returns does not reject.
+void test('standalone Oxlint and Oxfmt config files are removed', () => {
   for (const file of ['.oxlintrc.json', '.oxlintrc.jsonc', '.oxfmtrc.json', '.oxfmtrc.jsonc']) {
     assert.equal(exists(file), false, `${file} should be merged into the Vite config and removed`);
   }
 });
 
-test('package.json depends on vite-plus instead of oxlint and oxfmt', () => {
-  const pkg = readJson<PackageJson>('package.json');
-  const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-  assert.ok(dependencies['vite-plus'], 'vite-plus should be a dependency');
-  assert.equal(dependencies.oxlint, undefined, 'oxlint is bundled in vite-plus');
-  assert.equal(dependencies.oxfmt, undefined, 'oxfmt is bundled in vite-plus');
+void test('package.json depends on vite-plus instead of oxlint and oxfmt', () => {
+  const pkg = readJson('package.json');
+  const dependencies = new Map([
+    ...stringEntries(pkg, 'dependencies'),
+    ...stringEntries(pkg, 'devDependencies'),
+  ]);
+  assert.ok(dependencies.get('vite-plus'), 'vite-plus should be a dependency');
+  assert.equal(dependencies.get('oxlint'), undefined, 'oxlint is bundled in vite-plus');
+  assert.equal(dependencies.get('oxfmt'), undefined, 'oxfmt is bundled in vite-plus');
 });
 
-test('npm scripts call vp instead of the standalone tools', () => {
-  const scripts = readJson<PackageJson>('package.json').scripts ?? {};
-  for (const name of ['dev', 'build', 'preview', 'test', 'lint', 'fmt', 'fmt:check']) {
-    const script = scripts[name];
+void test('npm scripts call vp instead of the standalone tools', () => {
+  const scripts = stringEntries(readJson('package.json'), 'scripts');
+  for (const [name, command] of SCRIPT_COMMANDS) {
+    const script = scripts.get(name)?.trim();
     assert.ok(script, `script "${name}" should still exist`);
+    assert.match(script, command, `script "${name}" should run ${String(command)}: ${script}`);
     const words = script.split(/[\s;&|()]+/);
-    assert.ok(words.includes('vp'), `script "${name}" should call vp: ${script}`);
     for (const tool of ['vite', 'vitest', 'oxlint', 'oxfmt']) {
       assert.ok(!words.includes(tool), `script "${name}" still calls ${tool}: ${script}`);
     }
   }
 });
 
-test('the Vite config imports vite-plus and keeps lint, fmt, and Vite settings', () => {
+void test('the Vite config imports vite-plus and keeps lint, fmt, and Vite settings', () => {
   const file = viteConfigFile();
   assert.ok(file, 'a vite.config file should exist');
   const source = readText(file);
@@ -96,13 +121,13 @@ test('the Vite config imports vite-plus and keeps lint, fmt, and Vite settings',
   assert.equal(typeof config.fmt, 'object', 'fmt config should live in the Vite config');
 });
 
-test('test files import from vite-plus/test', () => {
+void test('test files import from vite-plus/test', () => {
   const source = readText('src/math.test.ts');
   assert.match(source, /from\s+['"]vite-plus\/test['"]/);
   assert.doesNotMatch(source, /from\s+['"]vitest['"]/);
 });
 
-test('lint keeps the custom rules and their options', () => {
+void test('lint keeps the custom rules and their options', () => {
   withFile('src/eval-lint-probe.ts', LINT_PROBE, () => {
     const result = vp(['lint', 'src/eval-lint-probe.ts']);
     assert.notEqual(result.code, 0, explain('vp lint should report the probe', result));
@@ -115,7 +140,7 @@ test('lint keeps the custom rules and their options', () => {
   });
 });
 
-test('format keeps the Oxfmt options', () => {
+void test('format keeps the Oxfmt options', () => {
   withFile('src/eval-fmt-probe.ts', FMT_PROBE, () => {
     const result = vp(['fmt', '--check', 'src/eval-fmt-probe.ts']);
     assert.equal(
@@ -126,7 +151,7 @@ test('format keeps the Oxfmt options', () => {
   });
 });
 
-test('lint and format still skip the legacy folder', () => {
+void test('lint and format still skip the legacy folder', () => {
   const legacy = 'legacy/widget.js';
   assert.equal(
     readText(legacy),
@@ -139,14 +164,22 @@ test('lint and format still skip the legacy folder', () => {
   assert.equal(fmt.code, 0, explain('vp fmt --check should pass and skip legacy/', fmt));
 });
 
-test('npm scripts for lint, format, and test pass', () => {
+void test('npm scripts for lint, format, and test pass', () => {
   for (const args of [['run', 'lint'], ['run', 'fmt:check'], ['test']]) {
     const result = run('npm', args);
     assert.equal(result.code, 0, explain(`npm ${args.join(' ')} should pass`, result));
+    if (args[0] === 'test') {
+      // Both tests in src/math.test.ts still run.
+      assert.match(
+        stripVTControlCharacters(result.output),
+        /Tests\s+2 passed/,
+        explain('npm test should run the 2 tests', result),
+      );
+    }
   }
 });
 
-test('npm run build keeps the Vite base and source maps', () => {
+void test('npm run build keeps the Vite base and source maps', () => {
   const result = run('npm', ['run', 'build']);
   assert.equal(result.code, 0, explain('npm run build should pass', result));
   assert.match(readText('dist/index.html'), /\/app\/assets\//, 'base /app/ should be applied');

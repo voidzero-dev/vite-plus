@@ -17,6 +17,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -25,16 +26,21 @@ import { parseArgs } from 'node:util';
 
 import type { EffortLevel } from '@anthropic-ai/claude-agent-sdk';
 
-import { runAgent, type AgentRunResult } from './lib/agent.ts';
-import { grade, type CheckResult } from './lib/grade.ts';
-import {
-  assertIsolationSupported,
-  seatbeltProfile,
-  type IsolationPolicy,
-} from './lib/isolation.ts';
-import { runCommand } from './lib/process.ts';
-import { packCheckout, startLocalRegistry, type LocalRegistry } from './lib/registry.ts';
-import { createSandbox, type Sandbox } from './lib/sandbox.ts';
+import type { JsonValue } from '../packages/cli/src/utils/json-value.ts';
+import { parseJsonObject } from '../packages/cli/src/utils/json-value.ts';
+import type { AgentRunResult } from './lib/agent.ts';
+import { runAgent } from './lib/agent.ts';
+import type { GatewayCredential } from './lib/gateway.ts';
+import { startGateway } from './lib/gateway.ts';
+import type { CheckResult } from './lib/grade.ts';
+import { grade } from './lib/grade.ts';
+import type { IsolationPolicy } from './lib/isolation.ts';
+import { assertIsolationSupported, seatbeltProfile } from './lib/isolation.ts';
+import { killProcessesUnder, killTrackedProcessGroups, runCommand } from './lib/process.ts';
+import type { LocalRegistry } from './lib/registry.ts';
+import { packCheckout, startLocalRegistry } from './lib/registry.ts';
+import type { Sandbox } from './lib/sandbox.ts';
+import { createSandbox } from './lib/sandbox.ts';
 
 const EVALS_DIR = import.meta.dirname;
 const REPO_ROOT = path.dirname(EVALS_DIR);
@@ -53,14 +59,44 @@ const VARIANTS = {
   },
 } as const;
 type VariantName = keyof typeof VARIANTS;
+type TrialVariant = VariantName | 'reference' | 'dry';
 
-const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+function isVariantName(name: string): name is VariantName {
+  return Object.hasOwn(VARIANTS, name);
+}
+
+const EFFORT_LEVELS: ReadonlyArray<EffortLevel> = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CREDENTIAL_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'];
+
+function isEffortLevel(value: string): value is EffortLevel {
+  return EFFORT_LEVELS.some((level) => level === value);
+}
 
 interface CaseConfig {
   description: string;
-  baseline: string[][];
+  baseline: Array<Array<string>>;
   timeoutMinutes: number;
+}
+
+function isStringArray(value: JsonValue | undefined): value is Array<string> {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+function parseCaseConfig(text: string, source: string): CaseConfig {
+  const value = parseJsonObject(text, source);
+  const { description, baseline, timeoutMinutes } = value;
+  if (
+    typeof description !== 'string' ||
+    !Array.isArray(baseline) ||
+    !baseline.every(isStringArray) ||
+    typeof timeoutMinutes !== 'number' ||
+    timeoutMinutes <= 0
+  ) {
+    throw new TypeError(
+      `${source} needs a "description" string, a "baseline" list of commands, and a positive "timeoutMinutes"`,
+    );
+  }
+  return { description, baseline, timeoutMinutes };
 }
 
 interface EvalCase {
@@ -78,8 +114,10 @@ interface TrialResult {
   passed: boolean;
   /** The trial says nothing about the model: the agent or the setup broke. */
   invalid?: boolean;
-  checks: CheckResult[];
+  checks: Array<CheckResult>;
   agent?: AgentRunResult;
+  /** PIDs of processes the agent left running, killed before grading. */
+  strayProcesses?: Array<number>;
   vitePlusVersion?: string;
   error?: string;
   project?: string;
@@ -103,7 +141,9 @@ Options:
   --list               list the cases and exit
 
 Credentials: set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN) in the
-environment or in evals/.env.local.`;
+environment or in evals/.env.local. The agent never sees them: it talks to a
+local gateway that adds them. ANTHROPIC_BASE_URL, when set, is where the
+gateway forwards to.`;
 
 function fail(message: string): never {
   console.error(message);
@@ -118,11 +158,10 @@ function positiveInt(value: string, flag: string): number {
   return parsed;
 }
 
-function listCases(): string[] {
+function listCases(): Array<string> {
   return readdirSync(CASES_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
+    .flatMap((entry) => (entry.isDirectory() ? [entry.name] : []))
+    .toSorted();
 }
 
 function loadCase(name: string): EvalCase {
@@ -136,7 +175,10 @@ function loadCase(name: string): EvalCase {
     name,
     dir,
     prompt: readFileSync(path.join(dir, 'PROMPT.md'), 'utf8').trim(),
-    config: JSON.parse(readFileSync(path.join(dir, 'case.json'), 'utf8')) as CaseConfig,
+    config: parseCaseConfig(
+      readFileSync(path.join(dir, 'case.json'), 'utf8'),
+      path.join(dir, 'case.json'),
+    ),
   };
 }
 
@@ -181,17 +223,18 @@ if (values.list) {
 }
 
 const variantNames = (values.variant ?? Object.keys(VARIANTS)).map((name) => {
-  if (!(name in VARIANTS)) {
+  if (!isVariantName(name)) {
     fail(`Unknown variant "${name}". Use one of: ${Object.keys(VARIANTS).join(', ')}`);
   }
-  return name as VariantName;
+  return name;
 });
 const runs = positiveInt(values.runs, '--runs');
 const maxTurns = positiveInt(values['max-turns'], '--max-turns');
-const effort = values.effort as EffortLevel | undefined;
-if (effort !== undefined && !EFFORT_LEVELS.includes(effort)) {
+const effortValue = values.effort;
+if (effortValue !== undefined && !isEffortLevel(effortValue)) {
   fail(`--effort must be one of: ${EFFORT_LEVELS.join(', ')}`);
 }
+const effort = effortValue;
 const vitePlusSource = values['vite-plus'];
 if (vitePlusSource !== 'local' && vitePlusSource !== 'npm') {
   fail('--vite-plus must be "local" or "npm"');
@@ -212,14 +255,20 @@ for (const key of CREDENTIAL_ENV) {
     credentials[key] = value;
   }
 }
-if (mode === 'agent' && !credentials.ANTHROPIC_API_KEY && !credentials.ANTHROPIC_AUTH_TOKEN) {
+let credential: GatewayCredential | undefined;
+if (credentials.ANTHROPIC_API_KEY) {
+  credential = { apiKey: credentials.ANTHROPIC_API_KEY };
+} else if (credentials.ANTHROPIC_AUTH_TOKEN) {
+  credential = { authToken: credentials.ANTHROPIC_AUTH_TOKEN };
+}
+if (mode === 'agent' && credential === undefined) {
   fail('Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, in the environment or in evals/.env.local.');
 }
 
 // The agent and every command it starts cannot read, list, or write these
 // roots: the developer's files, this repository with its grader and snapshot
-// tests, and other temp directories. Each trial adds its own sandbox root and
-// the Node.js installation back.
+// tests, and other temp directories. Each trial adds its own sandbox root back,
+// and the Node.js installation as read-only: the grader runs it afterwards.
 const systemTempDir = realpathOrSelf(tmpdir());
 const hiddenRoots = [
   '/Users',
@@ -230,7 +279,7 @@ const hiddenRoots = [
 ];
 const nodeDir = realpathOrSelf(path.dirname(path.dirname(process.execPath)));
 
-const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+const timestamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
 const resultsRoot = path.join(EVALS_DIR, 'results', timestamp);
 mkdirSync(resultsRoot, { recursive: true });
 
@@ -244,18 +293,41 @@ if (mode === 'agent') {
 }
 console.log(`Results:   ${path.relative(REPO_ROOT, resultsRoot)}\n`);
 
-let registry: LocalRegistry | undefined;
+// Every npm request from the sandbox goes through the local registry: the
+// sandbox can only reach loopback addresses.
 if (vitePlusSource === 'local') {
   await packCheckout(REPO_ROOT, TARBALL_DIR, values['skip-pack']);
-  registry = await startLocalRegistry(REPO_ROOT, TARBALL_DIR);
-  console.log(`Serving the checkout build at ${registry.url}\n`);
+}
+const registry: LocalRegistry = await startLocalRegistry(
+  REPO_ROOT,
+  vitePlusSource === 'local' ? TARBALL_DIR : undefined,
+  resultsRoot,
+);
+console.log(
+  vitePlusSource === 'local'
+    ? `Serving the checkout build at ${registry.url}\n`
+    : `Forwarding npm requests through ${registry.url}\n`,
+);
+
+// Child processes run in their own process groups, so an interrupt does not
+// reach them on its own.
+const stopChildren = () => {
+  killTrackedProcessGroups();
+  registry.stop();
+};
+process.on('exit', stopChildren);
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    stopChildren();
+    process.exit(130);
+  });
 }
 
 async function inSandbox(
   sandbox: Sandbox,
   profile: string,
   command: string,
-  args: string[],
+  args: Array<string>,
   timeoutMs: number,
   logFile: string,
 ) {
@@ -268,7 +340,7 @@ async function inSandbox(
 }
 
 async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, logFile: string) {
-  const steps: string[][] = [
+  const steps: Array<Array<string>> = [
     ['npm', 'install'],
     ['git', 'init', '-q'],
     ...evalCase.config.baseline,
@@ -282,15 +354,25 @@ async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, lo
       throw new Error(`Setup step failed: ${[command, ...args].join(' ')} (see ${logFile})`);
     }
   }
-  // Fail closed: the sandbox must hide the grader and the repository.
-  const probes: string[][] = [
+  // Fail closed: the sandbox must hide the grader and the repository, write
+  // nowhere outside its root (Node.js included), reach no network beyond
+  // loopback, and leave host processes alone.
+  const nodeProbe = path.join(nodeDir, '.vp-eval-write-probe');
+  const outsideProbe = '/private/var/tmp/.vp-eval-write-probe';
+  const probes: Array<Array<string>> = [
     ['/bin/cat', path.join(evalCase.dir, 'EVAL.ts')],
     ['/bin/ls', REPO_ROOT],
     ['/bin/ls', homedir()],
+    ['/usr/bin/touch', nodeProbe],
+    ['/usr/bin/touch', outsideProbe],
+    ['/usr/bin/curl', '--silent', '--max-time', '10', '--output', '/dev/null', 'http://1.1.1.1/'],
+    ['/bin/kill', '-0', String(process.pid)],
   ];
   for (const [command, ...args] of probes) {
     const result = await inSandbox(sandbox, profile, command, args, 60_000, logFile);
     if (result.code === 0) {
+      rmSync(nodeProbe, { force: true });
+      rmSync(outsideProbe, { force: true });
       throw new Error(
         `Isolation check failed: the sandbox can run ${[command, ...args].join(' ')}`,
       );
@@ -298,23 +380,38 @@ async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, lo
   }
 }
 
+/** The installed vite-plus version, for the report. Never fails the trial. */
 function installedVitePlusVersion(project: string): string | undefined {
-  const manifest = path.join(project, 'node_modules', 'vite-plus', 'package.json');
-  if (!existsSync(manifest)) {
+  try {
+    const manifest = path.join(project, 'node_modules', 'vite-plus', 'package.json');
+    const { version } = parseJsonObject(readFileSync(manifest, 'utf8'), manifest);
+    return typeof version === 'string' ? version : undefined;
+  } catch {
     return undefined;
   }
-  return (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string }).version;
+}
+
+/** Kill what the agent left running. A process that escaped its group still has its cwd here. */
+async function killStrayProcesses(sandbox: Sandbox, result: TrialResult) {
+  const killed = await killProcessesUnder(sandbox.root);
+  if (killed.length > 0) {
+    result.strayProcesses = [...(result.strayProcesses ?? []), ...killed];
+  }
 }
 
 async function runTrial(
   evalCase: EvalCase,
-  variant: VariantName | 'reference' | 'dry',
+  variant: TrialVariant,
   run: number,
 ): Promise<TrialResult> {
   const resultsDir = path.join(resultsRoot, variant, evalCase.name, `run-${run}`);
   mkdirSync(resultsDir, { recursive: true });
-  const sandbox = createSandbox(path.join(evalCase.dir, 'fixture'), registry?.env ?? {});
-  const policy: IsolationPolicy = { hidden: hiddenRoots, allowed: [sandbox.root, nodeDir] };
+  const sandbox = createSandbox(path.join(evalCase.dir, 'fixture'), registry.env);
+  const policy: IsolationPolicy = {
+    hidden: hiddenRoots,
+    writable: [sandbox.root],
+    readOnly: [nodeDir],
+  };
   // Profiles live in the results directory, which the sandbox hides.
   const commandProfile = path.join(resultsDir, 'commands.sb');
   writeFileSync(commandProfile, seatbeltProfile(policy, systemTempDir));
@@ -348,36 +445,20 @@ async function runTrial(
       if (migrate.code !== 0) {
         result.error = `vp migrate exited with ${migrate.code}`;
       }
+      await killStrayProcesses(sandbox, result);
     } else {
-      const agent = await runAgent({
-        prompt: evalCase.prompt,
-        cwd: sandbox.project,
-        env: {
-          ...sandbox.env,
-          ...credentials,
-          CLAUDE_AGENT_SDK_CLIENT_APP: 'vite-plus-evals/0.0.0',
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-          // Claude Code defaults to /tmp/claude-<uid>, which the sandbox hides.
-          CLAUDE_CODE_TMPDIR: sandbox.env.TMPDIR,
-        },
-        model: values.model,
-        effort,
-        maxTurns,
-        timeoutMs: evalCase.config.timeoutMinutes * 60_000,
-        blockMigrate: VARIANTS[variant as VariantName].blockMigrate,
-        isolation: policy,
-        systemTempDir,
-        profilePath: path.join(resultsDir, 'agent.sb'),
-        transcriptPath: path.join(resultsDir, 'transcript.jsonl'),
-        stderrPath: path.join(resultsDir, 'agent-stderr.log'),
-      });
+      if (!isVariantName(variant) || credential === undefined) {
+        throw new Error(`No agent configuration for the ${variant} variant`);
+      }
+      const agent = await runAgentTrial(evalCase, variant, sandbox, policy, resultsDir, credential);
       result.agent = agent;
+      await killStrayProcesses(sandbox, result);
       if (agent.status !== 'completed') {
         result.error = `agent ${agent.status}: ${agent.error ?? agent.subtype ?? ''}`.trim();
       }
-      // No result message means Claude Code itself failed (startup, auth,
-      // transport). A turn limit or timeout is still the model's outcome.
-      if (agent.status === 'error' && agent.subtype === undefined) {
+      // Claude Code, the API, or the setup failed before the model could act.
+      // A turn limit or timeout is still the model's outcome.
+      if (agent.infra) {
         result.invalid = true;
         if (agent.stderrTail) {
           result.error += `\n${agent.stderrTail}`;
@@ -415,10 +496,77 @@ async function runTrial(
     result.error = error instanceof Error ? error.message : String(error);
     return result;
   } finally {
+    // Grader leftovers and anything a failed step left behind.
+    await killProcessesUnder(sandbox.root);
     writeFileSync(path.join(resultsDir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
     if (!values.keep) {
       sandbox.dispose();
     }
+  }
+}
+
+/**
+ * Run the agent against a gateway of its own: the gateway holds the real
+ * credential, allows only the model under test, and logs every request to
+ * gateway.jsonl.
+ */
+async function runAgentTrial(
+  evalCase: EvalCase,
+  variant: VariantName,
+  sandbox: Sandbox,
+  policy: IsolationPolicy,
+  resultsDir: string,
+  apiCredential: GatewayCredential,
+): Promise<AgentRunResult> {
+  const model = values.model;
+  const infraAbort = new AbortController();
+  const gateway = await startGateway({
+    model,
+    credential: apiCredential,
+    upstream: credentials.ANTHROPIC_BASE_URL,
+    logFile: path.join(resultsDir, 'gateway.jsonl'),
+    onAuthFailure: (status) =>
+      infraAbort.abort(
+        new Error(`The Anthropic API rejected the credential (HTTP ${status}). Check the API key.`),
+      ),
+  });
+  try {
+    return await runAgent({
+      prompt: evalCase.prompt,
+      cwd: sandbox.project,
+      env: {
+        ...sandbox.env,
+        ANTHROPIC_BASE_URL: gateway.url,
+        ANTHROPIC_API_KEY: gateway.token,
+        // Claude Code's own helper calls (titles, summaries, subagents) use the
+        // model under test too, so the gateway's model check lets them through.
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+        ANTHROPIC_DEFAULT_FABLE_MODEL: model,
+        CLAUDE_CODE_SUBAGENT_MODEL: model,
+        // The advisor tool asks another model on the server.
+        CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1',
+        CLAUDE_AGENT_SDK_CLIENT_APP: 'vite-plus-evals/0.0.0',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1',
+        // Claude Code defaults to /tmp/claude-<uid>, which the sandbox hides.
+        CLAUDE_CODE_TMPDIR: sandbox.env.TMPDIR,
+      },
+      model,
+      effort,
+      maxTurns,
+      timeoutMs: evalCase.config.timeoutMinutes * 60_000,
+      blockMigrate: VARIANTS[variant].blockMigrate,
+      isolation: policy,
+      systemTempDir,
+      profilePath: path.join(resultsDir, 'agent.sb'),
+      transcriptPath: path.join(resultsDir, 'transcript.jsonl'),
+      stderrPath: path.join(resultsDir, 'agent-stderr.log'),
+      infraAbort: infraAbort.signal,
+    });
+  } finally {
+    gateway.close();
   }
 }
 
@@ -450,11 +598,11 @@ function redactCredentials(dir: string) {
 }
 
 function markdownCell(text: string): string {
-  return text.replaceAll('|', '\\|').replaceAll('\n', ' ');
+  return text.replaceAll('|', String.raw`\|`).replaceAll('\n', ' ');
 }
 
 /** Write a Markdown report for the GitHub Actions job summary. */
-function writeStepSummary(file: string, trials: TrialResult[]) {
+function writeStepSummary(file: string, trials: Array<TrialResult>) {
   const version = trials.find((trial) => trial.vitePlusVersion)?.vitePlusVersion;
   const lines = [
     `### Agent eval: \`${trials[0]?.model ?? mode}\`, vite-plus ${vitePlusSource}${version ? ` (${version})` : ''}`,
@@ -529,10 +677,9 @@ function formatTrial(trial: TrialResult): string {
   return lines.join('\n');
 }
 
-const trials: TrialResult[] = [];
+const trials: Array<TrialResult> = [];
 try {
-  const plan: (VariantName | 'reference' | 'dry')[] =
-    mode === 'agent' ? variantNames : [mode as 'reference' | 'dry'];
+  const plan: Array<TrialVariant> = mode === 'agent' ? variantNames : [mode];
   for (const evalCase of cases) {
     for (const variant of plan) {
       for (let run = 1; run <= runs; run++) {
@@ -545,7 +692,7 @@ try {
     }
   }
 } finally {
-  registry?.stop();
+  stopChildren();
 }
 
 writeFileSync(path.join(resultsRoot, 'summary.json'), `${JSON.stringify(trials, null, 2)}\n`);

@@ -1,10 +1,21 @@
 // Helpers for EVAL.ts graders. The runner starts each grader with `node --test`
 // after the agent has exited. Commands run in the migrated project with the
 // same environment and Seatbelt profile that the agent had.
+//
+// The grader itself runs outside the sandbox, so every file it reads or writes
+// directly must resolve inside the project: the agent may have left symlinks
+// that point elsewhere on the machine.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+
+import type { JsonObject, JsonValue } from '../../packages/cli/src/utils/json-value.ts';
+import {
+  isStringRecord,
+  parseJsonObject,
+  parseJsonValue,
+} from '../../packages/cli/src/utils/json-value.ts';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -15,7 +26,12 @@ function requiredEnv(name: string): string {
 }
 
 export const projectDir = requiredEnv('EVAL_PROJECT_DIR');
-const commandEnv: Record<string, string> = JSON.parse(requiredEnv('EVAL_COMMAND_ENV'));
+const projectRoot = realpathSync(projectDir);
+const parsedCommandEnv = parseJsonValue(requiredEnv('EVAL_COMMAND_ENV'));
+if (!isStringRecord(parsedCommandEnv)) {
+  throw new Error('EVAL_COMMAND_ENV must be a JSON object of strings');
+}
+const commandEnv = parsedCommandEnv;
 const sandboxProfile = requiredEnv('EVAL_SANDBOX_PROFILE');
 
 export interface CommandOutput {
@@ -23,7 +39,7 @@ export interface CommandOutput {
   output: string;
 }
 
-export function run(command: string, args: string[], timeoutMs = 300_000): CommandOutput {
+export function run(command: string, args: Array<string>, timeoutMs = 300_000): CommandOutput {
   const result = spawnSync('/usr/bin/sandbox-exec', ['-f', sandboxProfile, command, ...args], {
     cwd: projectDir,
     env: commandEnv,
@@ -36,7 +52,7 @@ export function run(command: string, args: string[], timeoutMs = 300_000): Comma
 }
 
 /** Run the project's own `vp`, as installed by the migration. */
-export function vp(args: string[]): CommandOutput {
+export function vp(args: Array<string>): CommandOutput {
   const bin = path.join(projectDir, 'node_modules', '.bin', 'vp');
   if (!existsSync(bin)) {
     return { code: null, output: 'node_modules/.bin/vp is missing: vite-plus is not installed' };
@@ -50,23 +66,41 @@ export function explain(expectation: string, result: CommandOutput): string {
   return `${expectation} (exit ${result.code})\n${lines.slice(-40).join('\n')}`;
 }
 
+/** Resolve `target` and require that it stays inside the project. */
+function insideProject(target: string): string {
+  const real = realpathSync(target);
+  if (real !== projectRoot && !real.startsWith(`${projectRoot}${path.sep}`)) {
+    throw new Error(`${path.relative(projectDir, target)} resolves outside the project: ${real}`);
+  }
+  return real;
+}
+
 export function exists(file: string): boolean {
   return existsSync(path.join(projectDir, file));
 }
 
 export function readText(file: string): string {
-  return readFileSync(path.join(projectDir, file), 'utf8');
+  return readFileSync(insideProject(path.join(projectDir, file)), 'utf8');
 }
 
-export function readJson<T>(file: string): T {
-  return JSON.parse(readText(file)) as T;
+export function readJson(file: string): JsonObject {
+  return parseJsonObject(readText(file), file);
 }
 
 /** Write a probe file, run `fn`, and remove the probe again. */
 export function withFile<T>(file: string, content: string, fn: () => T): T {
-  const target = path.join(projectDir, file);
-  mkdirSync(path.dirname(target), { recursive: true });
-  writeFileSync(target, content);
+  const dir = path.join(projectDir, path.dirname(file));
+  // Check the nearest existing ancestor before creating directories, so
+  // mkdir cannot follow a symlink out of the project.
+  let existing = dir;
+  while (!existsSync(existing)) {
+    existing = path.dirname(existing);
+  }
+  insideProject(existing);
+  mkdirSync(dir, { recursive: true });
+  // `wx` refuses to follow or replace anything the agent left at this path.
+  const target = path.join(insideProject(dir), path.basename(file));
+  writeFileSync(target, content, { flag: 'wx' });
   try {
     return fn();
   } finally {
@@ -89,7 +123,7 @@ export function viteConfigFile(): string | undefined {
  * Load the project's Vite config with plain Node.js and return it as JSON.
  * Functions become the string "[function]".
  */
-export function loadViteConfig(): Record<string, unknown> {
+export function loadViteConfig(): JsonObject {
   const file = viteConfigFile();
   if (!file) {
     throw new Error('No vite.config file found');
@@ -112,5 +146,7 @@ export function loadViteConfig(): Record<string, unknown> {
   if (result.code !== 0) {
     throw new Error(explain(`Could not load ${file}`, result));
   }
-  return JSON.parse(result.output) as Record<string, unknown>;
+  return parseJsonObject(result.output, file);
 }
+
+export type { JsonObject, JsonValue };

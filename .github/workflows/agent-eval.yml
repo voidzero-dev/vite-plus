@@ -3,7 +3,8 @@ name: Agent eval
 # Runs the agent evals in evals/ (see evals/README.md): a model migrates small
 # projects to Vite+ in an isolated sandbox, and a grader checks the result.
 # Each trial calls the Anthropic API, so this workflow runs only on request
-# and for pull requests that change the evals.
+# and for pull requests that change the evals. Any failed trial fails the job:
+# these evals are simple enough that every trial should pass.
 
 permissions:
   contents: read
@@ -55,7 +56,9 @@ jobs:
     runs-on: namespace-profile-mac-default
     timeout-minutes: 120
     env:
-      VITE_PLUS_SOURCE: ${{ inputs.vite-plus || 'npm' }}
+      # Pull requests evaluate this ref's vite-plus build, so changes to the
+      # migrator, lint rules, or bundled docs are measured before a release.
+      VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone

@@ -2,6 +2,11 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
+import {
+  isObjectValue,
+  isStringRecord,
+  parseJsonValue,
+} from '../../packages/cli/src/utils/json-value.ts';
 import { packLocalVitePlusPackages } from '../../packages/tools/src/pack-local-vite-plus.ts';
 
 export interface LocalRegistry {
@@ -29,15 +34,29 @@ export async function packCheckout(repoRoot: string, destination: string, reuse:
 }
 
 /**
- * Serve the packed packages through the repository's local npm registry. Other
- * packages are proxied from the public registry.
+ * Start the repository's local npm registry. It serves the packed packages in
+ * `packagesDir`, when given, and forwards every other request (metadata,
+ * tarballs, search) to the public registry. The sandbox reaches the network
+ * only through it.
  */
 export async function startLocalRegistry(
   repoRoot: string,
-  packagesDir: string,
+  packagesDir: string | undefined,
+  workDir: string,
 ): Promise<LocalRegistry> {
   const script = path.join(repoRoot, 'packages', 'tools', 'src', 'local-npm-registry.ts');
-  const child = spawn(process.execPath, [script, '--serve', '--packages-dir', packagesDir], {
+  const args = [
+    script,
+    '--serve',
+    ...(packagesDir === undefined ? [] : ['--packages-dir', packagesDir]),
+  ];
+  // The registry also reads ./tarballs, ./mock-manifest.json, and
+  // SNAP_LOCAL_VP_PACKAGES_DIR; keep those out with an empty working
+  // directory and environment entry.
+  const { SNAP_LOCAL_VP_PACKAGES_DIR: _ignored, ...env } = process.env;
+  const child = spawn(process.execPath, args, {
+    cwd: workDir,
+    env,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const handshake = await new Promise<string>((resolve, reject) => {
@@ -53,27 +72,18 @@ export async function startLocalRegistry(
     child.on('exit', (code) => reject(new Error(`local npm registry exited early (${code})`)));
   });
   child.stdout.resume();
-  const parsed: unknown = JSON.parse(handshake);
+  const parsed = parseJsonValue(handshake);
+  const registryEnv = isObjectValue(parsed) ? parsed.env : undefined;
   if (
-    typeof parsed !== 'object' ||
-    parsed === null ||
-    !('registry' in parsed) ||
-    !('env' in parsed) ||
+    !isObjectValue(parsed) ||
     typeof parsed.registry !== 'string' ||
-    typeof parsed.env !== 'object' ||
-    parsed.env === null
+    !isStringRecord(registryEnv)
   ) {
     throw new Error(`Invalid local npm registry handshake: ${handshake}`);
   }
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed.env)) {
-    if (typeof value === 'string') {
-      env[key] = value;
-    }
-  }
   return {
     url: parsed.registry,
-    env,
+    env: registryEnv,
     stop: () => {
       child.kill('SIGTERM');
     },

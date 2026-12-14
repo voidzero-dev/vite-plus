@@ -109,6 +109,7 @@ export default defineConfig({
           '.github/**/*',
           'bench/**/*.ts',
           'ecosystem-ci/**/*',
+          'evals/**/*.ts',
           'packages/*/build.ts',
           'packages/tools/**/*.ts',
         ],

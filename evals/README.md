@@ -11,42 +11,53 @@ The design follows the [Next.js agent evals](https://github.com/vercel/next.js/t
 ```
 pnpm eval
   │
-  ├─ vite-plus: pack the checkout build ─▶ local npm registry   (--vite-plus local)
-  │             or the public registry                          (--vite-plus npm)
+  ├─ local npm registry on 127.0.0.1 ─▶ serves the packed checkout build   (--vite-plus local)
+  │                                    forwards everything else to npm    (both modes)
   │
   └─ for each case × variant × run:
        1. copy fixture/ to a temp sandbox, npm install, git commit, run the baseline commands
-       2. check that the sandbox cannot read the grader or this repository
-       3. Claude Agent SDK query()   model: claude-haiku-5-5, no WebSearch or WebFetch
-       4. node --test cases/<case>/EVAL.ts   (after the agent has exited)
-       5. results/<time>/<variant>/<case>/run-<n>/
+       2. check the sandbox: no grader, no repository, no network, read-only Node.js
+       3. start an API gateway on 127.0.0.1 ─▶ api.anthropic.com
+       4. Claude Agent SDK query()   model: claude-haiku-5-5, no WebSearch or WebFetch
+       5. kill what the agent left running
+       6. node --test cases/<case>/EVAL.ts   (after the agent has exited)
+       7. results/<time>/<variant>/<case>/run-<n>/
 ```
 
 ## Isolation
 
 The agent has full Bash access, so a separate folder is not enough. This repository contains the grader and the CLI snapshot tests, which show the exact `vp migrate` output. On macOS, the runner starts Claude Code inside a Seatbelt profile (`sandbox-exec`). Every command the agent starts inherits the profile.
 
-| The agent can read and write           | The agent cannot read, list, or write      |
-| -------------------------------------- | ------------------------------------------ |
-| the sandbox project                    | `/Users`, including your home folder       |
-| its own `$HOME`, `$TMPDIR`, `$VP_HOME` | this repository: `EVAL.ts`, snapshot tests |
-| the Node.js that runs the eval         | the system temp folder and `/private/tmp`  |
-| system tools such as git               |                                            |
+| The agent can                                              | The agent cannot                                             |
+| ---------------------------------------------------------- | ------------------------------------------------------------ |
+| read and write the sandbox project                         | read, list, or write `/Users`, including your home folder    |
+| read and write its own `$HOME`, `$TMPDIR`, `$VP_HOME`      | read, list, or write this repository: `EVAL.ts`, snapshots   |
+| read the Node.js that runs the eval                        | read, list, or write the system temp folder, `/private/tmp`  |
+| use npm: `npm view`, `npm search`, `npm install`, `npx`    | write anywhere outside the sandbox, such as `/opt/homebrew`  |
+| reach loopback, where the npm registry and API gateway run | reach any other address, or resolve host names               |
+| start and stop its own processes                           | signal other processes, or open apps and send Apple events   |
 
-The agent also gets a clean environment: no global `vp` on `PATH`, no shell profile, no user settings or `CLAUDE.md`, and no MCP servers. The grader runs its commands in the same profile. Other platforms are not supported yet; the runner refuses to start an agent without isolation.
+The sandbox reaches the network only on loopback:
+
+- npm requests go to the local npm registry, which forwards them to the public registry. `npm install -g` installs into the sandbox.
+- API requests go to a gateway in the runner. The agent gets a placeholder key; the gateway adds the real key. It refuses requests for any model other than the one under test, requests with server-side `web_search`, `web_fetch`, or `advisor` tools, requests with `mcp_servers` or `fallbacks`, and other API paths. Each request is logged to `gateway.jsonl`. If the API rejects the key (401 or 403), the trial stops at once and is invalid.
+
+The agent also gets a clean environment: no global `vp` on `PATH`, no shell profile, no user settings or `CLAUDE.md`, and no MCP servers. Processes it leaves running are killed before grading. The grader runs its commands in the same profile, and its own file reads and writes refuse symlinks that lead out of the project. Other platforms are not supported yet; the runner refuses to start an agent without isolation.
 
 ## Variants
 
-| Variant  | What the agent may do                                                              |
-| -------- | ---------------------------------------------------------------------------------- |
-| `tool`   | Run any local command, including `vp migrate`                                      |
-| `manual` | `vp migrate` is blocked by a hook, so the agent must edit the configuration itself |
+| Variant  | What the agent may do                                                    |
+| -------- | ------------------------------------------------------------------------ |
+| `tool`   | Run any local command, including `vp migrate`                            |
+| `manual` | `vp migrate` is blocked, so the agent must edit the configuration itself |
 
-Both variants use the same prompt and grader. Each result records the `vp migrate` commands that the agent ran or tried.
+In `manual`, a hook denies Bash commands that mention `vp migrate`, and the sandbox profile makes `vite-plus/dist/migration/` unreadable. That second rule also stops indirect runs, such as an npm script or a shell script that calls `vp migrate`; the agent then gets an error that says `vp migrate` is not available. `vp lint`, `fmt`, `test`, `build`, and `dev` do not load that folder.
+
+Both variants use the same prompt and grader. Each result records the `vp migrate` commands that the agent ran or tried, and what blocked them.
 
 ## Running
 
-1. Put an API key in `evals/.env.local` as `ANTHROPIC_API_KEY=...`, or export it. Variables in the environment win over the file.
+1. Put an API key in `evals/.env.local` as `ANTHROPIC_API_KEY=...`, or export it. Variables in the environment win over the file. `ANTHROPIC_BASE_URL`, when set, is where the gateway forwards to.
 2. For `--vite-plus local` (the default), run `pnpm build` first. The runner packs `packages/cli` and `packages/core`; it does not build them.
 3. Run the eval:
 
@@ -59,7 +70,7 @@ pnpm eval --reference                              # grade `vp migrate` itself, 
 pnpm eval --dry                                    # set up each case and run its baseline only
 ```
 
-Add `--keep` to keep each sandbox project for inspection. A trial is invalid when the agent or the setup breaks before the model can act; invalid trials are not graded.
+Add `--keep` to keep each sandbox project for inspection. A trial is invalid when the setup, Claude Code, or the API breaks before the model can act (for example, an API error or a rejected key); invalid trials are not graded.
 
 ## Running in GitHub Actions
 
@@ -91,6 +102,7 @@ Each trial writes `results/<time>/<variant>/<case>/run-<n>/`:
 | `transcript.jsonl` | every Agent SDK message                                     |
 | `diff.patch`       | the agent's changes, without `package-lock.json`            |
 | `checks.jsonl`     | one line for each grader check                              |
+| `gateway.jsonl`    | one line for each API request: path, model, status, refusal |
 | `*.log`, `*.sb`    | setup, grader, and agent logs, and the Seatbelt profiles    |
 
 `results/`, `.tarballs/`, and `.env.local` are ignored by git.

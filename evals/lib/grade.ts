@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import type { JsonObject } from '../../packages/cli/src/utils/json-value.ts';
+import { parseJsonObject } from '../../packages/cli/src/utils/json-value.ts';
 import { runCommand } from './process.ts';
 
 export interface CheckResult {
@@ -13,7 +15,23 @@ export interface CheckResult {
 
 export interface GradeResult {
   passed: boolean;
-  checks: CheckResult[];
+  checks: Array<CheckResult>;
+}
+
+// One line of the JSON reporter's output (json-reporter.ts).
+function toCheckResult(line: JsonObject): CheckResult {
+  const { name, status, durationMs, error } = line;
+  if (typeof name !== 'string' || (status !== 'pass' && status !== 'fail')) {
+    throw new TypeError(`Unexpected check result: ${JSON.stringify(line)}`);
+  }
+  const check: CheckResult = { name, status };
+  if (typeof durationMs === 'number') {
+    check.durationMs = durationMs;
+  }
+  if (typeof error === 'string') {
+    check.error = error;
+  }
+  return check;
 }
 
 /**
@@ -53,11 +71,10 @@ export async function grade(options: {
       logFile: options.logFile,
     },
   );
-  const checks: CheckResult[] = existsSync(options.reportPath)
+  const checks = existsSync(options.reportPath)
     ? readFileSync(options.reportPath, 'utf8')
         .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as CheckResult)
+        .flatMap((line) => (line ? [toCheckResult(parseJsonObject(line, options.reportPath))] : []))
     : [];
   return {
     passed: result.code === 0 && checks.length > 0 && checks.every((c) => c.status === 'pass'),
