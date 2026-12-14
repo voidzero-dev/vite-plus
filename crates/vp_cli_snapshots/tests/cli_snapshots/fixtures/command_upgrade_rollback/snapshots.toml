@@ -76,3 +76,21 @@ steps = [
   ["vpt", "print-file", "home/.previous-version"],
   ["vpt", "stat-file", "home/current/bin/vp", "--assert", "file"],
 ]
+
+[[case]]
+name = "command_upgrade_rollback_unrunnable_binary"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A rollback target whose vp binary cannot run fails and leaves `current` and `.previous-version` unchanged."
+env = { VP_SKIP_DEPS_INSTALL = "1", VP_NODE_MANAGER = "no", VP_SELF_SETUP_NO_MODIFY_PATH = "1" }
+steps = [
+  { argv = ["vpt", "mkdir", "external"], snapshot = false },
+  { argv = ["vpt", "cp", "$VP_HOME/bin/vp", "external/vp"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "external/vp"], snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-a"]], comment = "Deploy the first version", snapshot = false },
+  { argv = ["./external/vp"], tty = false, envs = [["VP_HOME", "${workspace}/home"], ["VP_VERSION", "rollback-b"]], comment = "Deploy the second version, which records the first as the rollback target", snapshot = false },
+  { argv = ["vpt", "chmod", "644", "home/rollback-a/bin/vp"], comment = "Remove the execute permission from the rollback target", snapshot = false },
+  { argv = ["vp", "upgrade", "--rollback"], envs = [["VP_HOME", "${workspace}/home"]], continue-on-failure = true },
+  ["vpt", "print-file", "home/.previous-version"],
+  { argv = ["./home/current/bin/vp"], envs = [["VP_SELF_SETUP_SUPPORT_CHECK", "1"]], comment = "The active binary still runs" },
+]
