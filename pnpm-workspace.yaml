@@ -21,7 +21,7 @@ catalog:
   '@oxc-project/runtime': =0.161.0
   '@oxc-project/types': =0.161.0
   # Kept at the oxlint version by .github/scripts/upgrade-deps.ts
-  '@oxlint/plugins': =1.97.0
+  '@oxlint/plugins': =1.98.0
   '@rolldown/pluginutils': ^1.0.0
   '@tsdown/css': =0.23.9
   '@tsdown/exe': =0.23.9
@@ -55,8 +55,8 @@ catalog:
   minimatch: ^11.0.0
   nanotar: ^0.3.0
   oxc-parser: =0.162.0
-  oxfmt: =0.82.0
-  oxlint: =1.97.0
+  oxfmt: =0.83.0
+  oxlint: =1.98.0
   pathe: ^2.0.3
   picocolors: ^1.1.1
   picomatch: ^4.0.2
