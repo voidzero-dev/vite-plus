@@ -17,6 +17,7 @@ import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
+import { prependLocalBins } from '../utils/local-bins.ts';
 import { defaultInteractive } from '../utils/prompts.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
@@ -490,11 +491,15 @@ async function main(): Promise<number> {
     { ...args, interactive: args.interactive && defaultInteractive() },
     originalSchema !== undefined,
   );
+  const envs = withVarlockDefaults(process.env);
   const options = {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
     cwd,
-    envs: withVarlockDefaults(process.env),
+    // `varlock run` finds the command on PATH. A plain terminal has no
+    // `node_modules/.bin` there, so add the directories of the project and of
+    // its workspace, as `vp exec` does.
+    envs: args.command === 'exec' ? prependLocalBins({ ...envs }, cwd) : envs,
     forwardSignals: true,
   };
 
