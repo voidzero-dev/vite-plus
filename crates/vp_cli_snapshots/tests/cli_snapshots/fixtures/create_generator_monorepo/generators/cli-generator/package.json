@@ -1,0 +1,10 @@
+{
+  "name": "cli-generator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": "./bin/index.mjs",
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

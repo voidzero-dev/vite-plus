@@ -9,6 +9,11 @@ import { getPackageManagerOverride } from '../../binding/index.js';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
+import {
+  approveBuilds,
+  detectGatedBuilds,
+  resolveApproveBuildTargets,
+} from '../utils/approve-builds.ts';
 import { runCommand, runCommandSilently } from '../utils/command.ts';
 import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
@@ -40,6 +45,7 @@ export interface TransitionOptions {
   directory?: string;
   interactive: boolean;
   allowDirty: boolean;
+  approveBuilds: boolean;
   verbose: boolean;
 }
 
@@ -143,30 +149,155 @@ async function gitHead(gitRoot: string) {
   return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
+async function writeTree(gitRoot: string, envs: NodeJS.ProcessEnv) {
+  const tree = await git(gitRoot, ['write-tree'], envs);
+  if (tree.exitCode !== 0) {
+    fail('Could not record the files', [tree.stderr]);
+  }
+  return tree.stdout.trim();
+}
+
+/** A .gitignore pattern that matches one path from the root of the repository. */
+function exactIgnorePattern(entry: string) {
+  return `/${entry.replaceAll(/[\\*?[\]!# ]/g, String.raw`\$&`)}`;
+}
+
+export interface RunSnapshot {
+  /** The tree of the work tree before the run. */
+  before: string;
+  /** Record the work tree again and compare it with `before`. */
+  compare(): Promise<{ after: string; changes: Array<TreeChange> }>;
+  /** Remove the temporary index. */
+  dispose(): void;
+}
+
 /**
- * Write the work tree as a git tree object, including uncommitted edits and
- * the untracked files that .gitignore does not exclude. A temporary copy of
- * the index keeps the real index unchanged and lets git reuse its file stats.
+ * Record the work tree as a git tree object before a generator runs, with
+ * the uncommitted edits and the untracked files that .gitignore does not
+ * exclude. A temporary copy of the index keeps the real index unchanged.
+ *
+ * Both snapshots use that one index, so a file that the first snapshot holds
+ * stays in the comparison when the generator adds it to .gitignore. The later
+ * snapshots also leave out each path that git ignored before the run: when the
+ * generator removes an ignore rule, such a file does not show as added, and a
+ * restore does not delete it.
  */
-export async function snapshotTree(gitRoot: string): Promise<string> {
+export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
   const indexPath = await git(gitRoot, ['rev-parse', '--git-path', 'index']);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-transition-index-'));
-  const tempIndex = path.join(tempDir, 'index');
+  // `cancelAndExit` calls process.exit, which skips `finally` blocks.
+  const cleanup = () => fs.rmSync(tempDir, { recursive: true, force: true });
+  process.once('exit', cleanup);
+  const dispose = () => {
+    process.off('exit', cleanup);
+    cleanup();
+  };
+  const envs = { ...process.env, GIT_INDEX_FILE: path.join(tempDir, 'index') };
   try {
     const realIndex = path.resolve(gitRoot, indexPath.stdout.trim());
     if (indexPath.exitCode === 0 && fs.existsSync(realIndex)) {
-      fs.copyFileSync(realIndex, tempIndex);
+      fs.copyFileSync(realIndex, envs.GIT_INDEX_FILE);
     }
-    const envs = { ...process.env, GIT_INDEX_FILE: tempIndex };
+    // `--directory` lists a fully ignored directory once, such as
+    // `node_modules/`, with a trailing slash.
+    const ignoredResult = await git(gitRoot, [
+      'ls-files',
+      '-z',
+      '--others',
+      '--ignored',
+      '--exclude-standard',
+      '--directory',
+    ]);
     const added = await git(gitRoot, ['add', '--all', '--', ':/'], envs);
-    const tree = added.exitCode === 0 ? await git(gitRoot, ['write-tree'], envs) : added;
-    if (tree.exitCode !== 0) {
-      fail('Could not record the files before the transition', [tree.stderr]);
+    if (ignoredResult.exitCode !== 0 || added.exitCode !== 0) {
+      fail('Could not record the files before the transition', [
+        ignoredResult.stderr || added.stderr,
+      ]);
     }
-    return tree.stdout.trim();
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    const ignored = ignoredResult.stdout.split('\0').filter(Boolean);
+    const isIgnoredBefore = (file: string) =>
+      ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
+    // Patterns from --exclude-from take precedence over .gitignore files, and
+    // git does not read the files in an excluded directory.
+    const excludeFile = path.join(tempDir, 'exclude');
+    fs.writeFileSync(
+      excludeFile,
+      ignored.map((entry) => `${exactIgnorePattern(entry)}\n`).join(''),
+    );
+    const newFilesFile = path.join(tempDir, 'new-files');
+    const before = await writeTree(gitRoot, envs);
+    return {
+      before,
+      async compare() {
+        // Tracked files of the temporary index, which ignore rules do not affect.
+        const updated = await git(gitRoot, ['add', '--update', '--', ':/'], envs);
+        const untracked =
+          updated.exitCode === 0
+            ? await git(
+                gitRoot,
+                [
+                  'ls-files',
+                  '-z',
+                  '--others',
+                  '--exclude-standard',
+                  `--exclude-from=${excludeFile}`,
+                ],
+                envs,
+              )
+            : updated;
+        if (untracked.exitCode !== 0) {
+          fail('Could not record the files after the generator ran', [untracked.stderr]);
+        }
+        const newFiles = untracked.stdout
+          .split('\0')
+          .filter((file) => file && !isIgnoredBefore(file));
+        if (newFiles.length > 0) {
+          fs.writeFileSync(
+            newFilesFile,
+            newFiles.map((file) => `:(top,literal)${file}`).join('\0'),
+          );
+          const addedNew = await git(
+            gitRoot,
+            ['add', `--pathspec-from-file=${newFilesFile}`, '--pathspec-file-nul'],
+            envs,
+          );
+          if (addedNew.exitCode !== 0) {
+            fail('Could not record the files after the generator ran', [addedNew.stderr]);
+          }
+        }
+        const after = await writeTree(gitRoot, envs);
+        return { after, changes: await treeChanges(gitRoot, before, after) };
+      },
+      dispose,
+    };
+  } catch (error) {
+    dispose();
+    throw error;
   }
+}
+
+/**
+ * Save the real index before the generator runs. The returned function puts
+ * it back, so that a file that the generator stages with `git add` does not
+ * stay staged.
+ */
+export async function saveRealIndex(gitRoot: string): Promise<() => void> {
+  const result = await git(gitRoot, ['rev-parse', '--git-path', 'index']);
+  if (result.exitCode !== 0) {
+    return () => {};
+  }
+  const indexPath = path.resolve(gitRoot, result.stdout.trim());
+  const saved = fs.existsSync(indexPath) ? fs.readFileSync(indexPath) : undefined;
+  return () => {
+    const current = fs.existsSync(indexPath) ? fs.readFileSync(indexPath) : undefined;
+    if (saved === undefined) {
+      fs.rmSync(indexPath, { force: true });
+    } else if (!current?.equals(saved)) {
+      const tempPath = `${indexPath}.vp-create-transition`;
+      fs.writeFileSync(tempPath, saved);
+      fs.renameSync(tempPath, indexPath);
+    }
+  };
 }
 
 export async function treeChanges(gitRoot: string, before: string, after: string) {
@@ -200,6 +331,16 @@ function createPushBlockingHooksDir() {
   fs.chmodSync(hookPath, 0o755);
   return hooksDir;
 }
+
+/**
+ * Bingo's CLI deletes every file of a project when the package.json of the
+ * project names the repository in the `about.repository` of the template, but
+ * only after `git status` reports a clean work tree. `vp create` cannot read
+ * `about.repository` before the generator runs. An invalid value of this
+ * setting makes `git status` and `git commit` fail for the generator, so
+ * Bingo stops before it deletes files or commits.
+ */
+const BLOCK_GIT_STATUS_CONFIG = ['status.showUntrackedFiles', 'vp-create-transition'] as const;
 
 /** Add a git config entry through `GIT_CONFIG_COUNT`, which applies to every git command a child runs. */
 export function withGitConfig(
@@ -553,18 +694,27 @@ function failTypeScriptBin(name: string): never {
 }
 
 /**
- * The Bingo generators among the dependencies of the root package.json, with
- * a bin that Node.js can run.
+ * The Bingo generators among the dependencies of the target package.json and
+ * the root package.json, with a bin that Node.js can run. Each one resolves
+ * from the target first, so the list shows the copy that the target installs.
  */
-export function installedGenerators(rootDir: string): Array<GeneratorChoice> {
-  const root = readPackageManifest(rootDir);
-  const names = new Set([
-    ...Object.keys(root?.dependencies ?? {}),
-    ...Object.keys(root?.devDependencies ?? {}),
-  ]);
+export function installedGenerators(
+  rootDir: string,
+  targetDir: string = rootDir,
+): Array<GeneratorChoice> {
+  const names = new Set<string>();
+  for (const dir of new Set([targetDir, rootDir])) {
+    const pkg = readPackageManifest(dir);
+    for (const name of [
+      ...Object.keys(pkg?.dependencies ?? {}),
+      ...Object.keys(pkg?.devDependencies ?? {}),
+    ]) {
+      names.add(name);
+    }
+  }
   const generators: Array<GeneratorChoice> = [];
   for (const name of names) {
-    const dir = findInstalledPackage(rootDir, [rootDir], name);
+    const dir = findInstalledPackage(rootDir, [targetDir], name);
     const pkg = dir ? readPackageManifest(dir) : undefined;
     if (dir && pkg && isBingoTemplate(pkg) && pkg.bin && !hasTypeScriptBin(dir, pkg)) {
       generators.push({ name, description: pkg.description, dir });
@@ -614,7 +764,7 @@ function generatorNames(registered: Array<CreateTemplateEntry>, installed: Array
   const names = [...registered.map((entry) => entry.name), ...installed.map((pkg) => pkg.name)];
   return names.length > 0
     ? `Generators that support --transition: ${names.join(', ')}`
-    : 'Found no Bingo generator in create.templates or in the dependencies of the root package.json.';
+    : 'Found no Bingo generator in create.templates or in the dependencies of the target or root package.json.';
 }
 
 function isSamePath(a: string, b: string) {
@@ -632,6 +782,35 @@ function isInNodeModules(file: string) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The snapshots record the files of one git work tree. Return an error for a
+ * target in another git repository, such as a submodule, a nested repository,
+ * or a linked checkout, or for a target behind a symlink.
+ */
+export async function checkTargetRepository(
+  gitRoot: string,
+  targetDir: string,
+): Promise<string | undefined> {
+  const label = relativeLabel(gitRoot, targetDir);
+  const [rootTop, targetTop] = await Promise.all(
+    [gitRoot, targetDir].map((dir) => git(dir, ['rev-parse', '--show-toplevel'])),
+  );
+  if (
+    rootTop.exitCode !== 0 ||
+    targetTop.exitCode !== 0 ||
+    !isSamePath(rootTop.stdout.trim(), targetTop.stdout.trim())
+  ) {
+    return `${label} is in another git repository`;
+  }
+  // A link inside the repository: git records the files at the real path.
+  for (let dir = targetDir; dir !== gitRoot && isInside(gitRoot, dir); dir = path.dirname(dir)) {
+    if (fs.lstatSync(dir).isSymbolicLink()) {
+      return `${label} is behind the link ${relativeLabel(gitRoot, dir)}`;
+    }
+  }
+  return undefined;
 }
 
 // Use the project's package manager to run the generator and install.
@@ -697,12 +876,14 @@ function relativeLabel(rootDir: string, dir: string) {
 
 /**
  * Pick the generator: a `create.templates` name, a workspace package, an
- * installed npm package, a path to a generator, or a prompt.
+ * installed npm package, a path to a generator, or a prompt. An installed
+ * package resolves from the target first.
  */
 async function resolveGenerator(
   workspace: WorkspaceInfoOptional,
   options: TransitionOptions,
   cwd: string,
+  targetDir: string,
 ): Promise<ResolvedGenerator> {
   let templates: Array<CreateTemplateEntry> = [];
   try {
@@ -721,7 +902,7 @@ async function resolveGenerator(
   const registeredDirs = new Set(
     registered.map((entry) => localBingoGeneratorDir(workspace, entry.template)),
   );
-  const installed = installedGenerators(workspace.rootDir).filter(
+  const installed = installedGenerators(workspace.rootDir, targetDir).filter(
     (pkg) => !templates.some((entry) => entry.name === pkg.name) && !registeredDirs.has(pkg.dir),
   );
 
@@ -806,9 +987,8 @@ async function resolveGenerator(
       )}`,
     ]);
   }
-  // Look in the node_modules of the target and of the current directory.
-  const startDirs = options.directory ? [path.resolve(cwd, options.directory), cwd] : [cwd];
-  const resolved = resolveInstalledGenerator(workspace.rootDir, startDirs, name);
+  // Look in the node_modules of the target, then of the current directory.
+  const resolved = resolveInstalledGenerator(workspace.rootDir, [targetDir, cwd], name);
   if (resolved && 'notGenerator' in resolved) {
     fail(`${resolved.notGenerator} is not a Bingo generator`, [GENERATOR_HINT]);
   }
@@ -945,9 +1125,16 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     ]);
   }
 
-  const generator = await resolveGenerator(workspace, options, cwd);
+  // Choose the target first: an installed generator resolves from it.
   const targetDir = await resolveTarget(workspace, options, cwd);
   const targetLabel = relativeLabel(rootDir, targetDir);
+  const targetError = await checkTargetRepository(gitRoot, targetDir);
+  if (targetError) {
+    fail(targetError, [
+      `--transition records and restores the files of the git repository at ${gitRoot}. It does not update a submodule, a nested repository, or a directory behind a link.`,
+    ]);
+  }
+  const generator = await resolveGenerator(workspace, options, cwd, targetDir);
   if (isSamePath(targetDir, generator.dir)) {
     fail(`${targetLabel} is the generator package`, [
       '--transition updates a project that the generator created, not the generator itself.',
@@ -956,14 +1143,13 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   }
   // Bingo's CLI treats a project with the repository of the template as a
   // new copy of the template: it deletes every file except `.git`, ignored
-  // files included, and amends HEAD. The restore cannot bring back ignored
-  // files, so stop before an installed generator runs in its own repository.
-  // Workspace generators are project code; the ones from
-  // `vp create vite:generator` run transitions through Bingo's API, which
-  // deletes no files.
+  // files included, and amends HEAD. An installed generator usually names its
+  // own repository in `about.repository`, so stop before it runs in that
+  // repository. `BLOCK_GIT_STATUS_CONFIG` stops Bingo for every other generator.
+  const targetRepository = repositoryId(readPackageManifest(targetDir)?.repository);
   if (generator.installed) {
     const repository = repositoryId(readPackageManifest(generator.dir)?.repository);
-    if (repository && repository === repositoryId(readPackageManifest(targetDir)?.repository)) {
+    if (repository && repository === targetRepository) {
       fail(`${targetLabel} is in the repository of ${generator.name}`, [
         `Both package.json files name the repository ${repository}. Bingo's CLI then deletes every file in ${targetLabel} except .git, ignored files included, and amends HEAD.`,
         '--transition re-applies an installed generator only to projects from other repositories.',
@@ -1003,7 +1189,52 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   promptLog.info(`Running: ${muted(`${templateInfo.command} ${templateInfo.args.join(' ')}`)}`);
   // `git restore` can change line endings, so record them for a restore.
   const lineEndings = await readLineEndings(gitRoot);
-  const before = await snapshotTree(gitRoot);
+  const restoreIndex = await saveRealIndex(gitRoot);
+  const snapshot = await snapshotRun(gitRoot);
+  try {
+    await applyGenerator({
+      options,
+      gitRoot,
+      rootDir,
+      targetDir,
+      targetLabel,
+      targetRepository,
+      name,
+      dirty: dirty.length > 0,
+      lineEndings,
+      restoreIndex,
+      snapshot,
+      templateInfo,
+      workspaceInfo,
+    });
+  } finally {
+    snapshot.dispose();
+  }
+}
+
+interface ApplyGeneratorContext {
+  options: TransitionOptions;
+  gitRoot: string;
+  rootDir: string;
+  targetDir: string;
+  targetLabel: string;
+  targetRepository: string | undefined;
+  /** The generator name to show. */
+  name: string;
+  /** True when the work tree had uncommitted changes before the run. */
+  dirty: boolean;
+  lineEndings: Map<string, LineEnding>;
+  restoreIndex: () => void;
+  snapshot: RunSnapshot;
+  templateInfo: ReturnType<typeof discoverTemplate>;
+  workspaceInfo: WorkspaceInfo;
+}
+
+/** Run the generator, then review, restore, or keep its changes. */
+async function applyGenerator(context: ApplyGeneratorContext) {
+  const { options, gitRoot, rootDir, targetDir, targetLabel, name, dirty, lineEndings } = context;
+  const { snapshot, templateInfo, workspaceInfo } = context;
+  const before = snapshot.before;
   const headBefore = await gitHead(gitRoot);
   const hooksDir = createPushBlockingHooksDir();
   let exitCode: number;
@@ -1012,10 +1243,15 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       command: templateInfo.command,
       args: templateInfo.args,
       cwd: targetDir,
-      envs: withGitConfig(templateInfo.envs, 'core.hooksPath', hooksDir),
+      envs: withGitConfig(
+        withGitConfig(templateInfo.envs, 'core.hooksPath', hooksDir),
+        ...BLOCK_GIT_STATUS_CONFIG,
+      ),
     }));
   } finally {
     fs.rmSync(hooksDir, { recursive: true, force: true });
+    // Files that the generator staged stay in the work tree, not in the index.
+    context.restoreIndex();
   }
 
   const headAfter = await gitHead(gitRoot);
@@ -1031,14 +1267,19 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     );
   }
 
-  let after = await snapshotTree(gitRoot);
-  let changes = await treeChanges(gitRoot, before, after);
+  let { after, changes } = await snapshot.compare();
   if (exitCode !== 0) {
     promptLog.error(`The generator exited with code ${exitCode}`);
     promptLog.info(
       `If the generator reports ${accent("Unknown option '--mode'")}, it predates --transition. Update it as described in ${GUIDE_URL}`,
     );
     if (changes.length === 0) {
+      // Bingo's CLI stops before it changes a file when it cannot run git status.
+      if (context.targetRepository) {
+        promptLog.info(
+          `If Bingo reports that it clears all files of a repository cloned from ${context.targetRepository}, the template names that repository in about.repository. --transition stopped Bingo before it deleted files. Re-apply such a template through Bingo's runTemplate API, as generators from vp create vite:generator do.`,
+        );
+      }
       cancelAndExit('Transition failed', 1);
     }
     // The generator stopped before it finished, so restore unless the user
@@ -1051,7 +1292,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       await restoreChanges(gitRoot, before, changes, lineEndings);
       log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
     } else {
-      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty.length > 0, before, changes)}`);
+      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
     }
     cancelAndExit('Transition failed', 1);
   }
@@ -1075,8 +1316,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
         },
       );
     }
-    after = await snapshotTree(gitRoot);
-    changes = await treeChanges(gitRoot, before, after);
+    ({ after, changes } = await snapshot.compare());
   }
 
   if (changes.length === 0) {
@@ -1109,6 +1349,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
         packageManagerOverride: workspaceInfo.packageManagerOverride,
       },
     );
+    await handlePendingBuilds(options, workspaceInfo, rootDir, targetDir, installSummary);
   }
 
   log(`${styleText('magenta', '◇')} Re-applied ${name} to ${accent(targetLabel)}`);
@@ -1118,5 +1359,46 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     );
   }
   log(`${styleText('blue', '→')} Review: ${accent('git status --short && git diff')}`);
-  log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty.length > 0, before, changes)}`);
+  log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
+}
+
+/**
+ * After the install, report the build scripts of direct dependencies that the
+ * package manager did not run, and approve them as `vp create` does for a new
+ * project: with `--approve-builds`, or through a prompt.
+ */
+async function handlePendingBuilds(
+  options: TransitionOptions,
+  workspaceInfo: WorkspaceInfo,
+  rootDir: string,
+  targetDir: string,
+  summary: CommandRunSummary | undefined,
+) {
+  if (summary?.status !== 'installed') {
+    return;
+  }
+  const pendingBuilds = await detectGatedBuilds(
+    rootDir,
+    workspaceInfo.packageManager,
+    summary.pendingBuilds,
+  );
+  const targets = resolveApproveBuildTargets(
+    targetDir,
+    pendingBuilds,
+    workspaceInfo.packageManager,
+  );
+  const approved = await approveBuilds({
+    cwd: rootDir,
+    projectDir: targetDir,
+    packageManager: workspaceInfo.packageManager,
+    packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+    targets,
+    interactive: options.interactive,
+    autoApprove: options.approveBuilds,
+    silent: !options.verbose,
+  });
+  // A failed build under non-interactive `--approve-builds` exits non-zero.
+  if (!approved && !options.interactive && options.approveBuilds) {
+    process.exitCode = 1;
+  }
 }

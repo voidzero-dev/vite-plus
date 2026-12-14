@@ -109,6 +109,20 @@ export function resolveLocalBinPath(
 }
 
 // Discover and identify a template
+/** The value of a `--mode` option in the arguments for a template. */
+function forwardedMode(templateArgs: Array<string>): string | undefined {
+  let mode: string | undefined;
+  for (let index = 0; index < templateArgs.length; index++) {
+    const arg = templateArgs[index];
+    if (arg === '--mode') {
+      mode = templateArgs[index + 1];
+    } else if (arg.startsWith('--mode=')) {
+      mode = arg.slice('--mode='.length);
+    }
+  }
+  return mode;
+}
+
 export function discoverTemplate(
   templateName: string,
   templateArgs: Array<string>,
@@ -203,6 +217,14 @@ export function discoverTemplate(
     let type: TemplateType = TemplateType.remote;
     if (isBingoTemplate(pkg)) {
       type = TemplateType.bingo;
+      // Generators from `vp create vite:generator` update an existing project
+      // in transition mode. Through setup, that run skips the git checks,
+      // the review, and the restore of `vp create --transition`.
+      if (bingoMode === 'setup' && forwardedMode(templateArgs) === 'transition') {
+        throw new Error(
+          `--mode transition after -- updates an existing project without the checks of --transition. Run vp create ${templateName} --transition instead`,
+        );
+      }
       // add `--skip-requests` by default for bingo templates
       args.push('--skip-requests');
       // Bingo's CLI switches to transition mode in a directory that contains

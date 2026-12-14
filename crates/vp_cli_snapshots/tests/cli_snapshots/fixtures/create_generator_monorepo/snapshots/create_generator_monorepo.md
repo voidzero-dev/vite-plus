@@ -71,6 +71,12 @@ generator package (bingo dependency is the run hint; no marker keyword)
 }
 ```
 
+## `vpt cp -r generators/cli-generator tools/cli-generator`
+
+
+## `vpt cp -r projects/legacy-app tools/legacy-app`
+
+
 ## `vp install`
 
 install workspace deps so the generator's bin can import bingo
@@ -147,7 +153,23 @@ generated next to the generator under tools/, not the apps/ parent
 export const name = "demo-pkg";
 ```
 
+## `vp create my-generator --no-interactive -- --mode transition --directory demo-pkg --offline`
+
+setup rejects a forwarded --mode transition, which would update tools/demo-pkg without the checks of --transition
+
+**Exit code:** 1
+
+```
+■ --mode transition after -- updates an existing project without the checks of --transition. Run vp create ./tools/my-generator --transition instead
+Failed to generate code
+```
+
 ## `vpt write-file .gitignore 'node_modules
+.env.local
+'`
+
+
+## `vpt write-file tools/legacy-app/.env.local 'SECRET=1
 '`
 
 
@@ -159,6 +181,61 @@ export const name = "demo-pkg";
 
 ## `git -c user.name=vp -c user.email=vp@example.com -c commit.gpgsign=false commit -qm init`
 
+
+## `git tag v1`
+
+
+## `vp create ./tools/cli-generator --transition --no-interactive --directory tools/legacy-app -- --offline`
+
+the template names the repository of tools/legacy-app: --transition stops Bingo's CLI before it deletes the files
+
+**Exit code:** 1
+
+```
+◇ Re-applying ./tools/cli-generator to tools/legacy-app
+● Running: node <workspace>/tools/cli-generator/bin/index.mjs --offline --skip-requests --mode transition
+┌  cli-generator@1.0.0 │
+●  Learn more on:
+│    https://github.com/acme/acme-app
+│
+◇  Running with mode --transition
+│
+│  --offline enabled. You'll need to git push any changes manually.
+│
+●  Tip: to run again with the same input values, use: npx cli-generator --offline --skip-requests --mode
+│
+■  Error: Transitioning a repository cloned from acme/acme-app clears all of its files, but it couldn't be determined whether this one has uncommitted changes. Make sure git is installed and this is a git repository, then re-run.
+│
+└  Operation cancelled. Exiting - maybe another time? 👋
+
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+● If Bingo reports that it clears all files of a repository cloned from acme/acme-app, the template names that repository in about.repository. --transition stopped Bingo before it deleted files. Re-apply such a template through Bingo's runTemplate API, as generators from vp create vite:generator do.
+Transition failed
+```
+
+## `git status --short`
+
+no files changed
+
+```
+```
+
+## `vpt print-file tools/legacy-app/.env.local`
+
+the ignored file is still there
+
+```
+SECRET=1
+```
+
+## `git tag --list`
+
+and so is the tag
+
+```
+v1
+```
 
 ## `vp create my-generator --transition --no-interactive --directory tools/demo-pkg`
 

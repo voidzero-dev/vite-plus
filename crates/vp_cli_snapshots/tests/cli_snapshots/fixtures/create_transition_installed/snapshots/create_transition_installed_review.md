@@ -21,6 +21,11 @@ restore choice.
 
 
 ## `vpt write-file .gitignore 'node_modules
+.env.local
+'`
+
+
+## `vpt write-file .env.local 'SECRET=1
 '`
 
 
@@ -309,6 +314,94 @@ Transition failed
 ## `git status --short`
 
 the restore leaves no changes after the failure
+
+```
+```
+
+## `vp create @acme/rogue-generator --transition -- --unignore`
+
+the generator un-ignores an existing .env.local; restore the previous files
+
+**→ expect-milestone:** `select:select:0`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
+◇ 2 files changed
+  M .gitignore
+  M tsconfig.json
+› Keep these changes?
+  › Yes
+    Show the diff
+    No, restore the previous files
+  ↑/↓ navigate · Enter confirm
+```
+
+**← write-key:** `down`
+
+**→ expect-milestone:** `select:select:1`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
+◇ 2 files changed
+  M .gitignore
+  M tsconfig.json
+› Keep these changes?
+    Yes
+  › Show the diff
+    No, restore the previous files
+  ↑/↓ navigate · Enter confirm
+```
+
+**← write-key:** `down`
+
+**→ expect-milestone:** `select:select:2`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
+◇ 2 files changed
+  M .gitignore
+  M tsconfig.json
+› Keep these changes?
+    Yes
+    Show the diff
+  › No, restore the previous files
+  ↑/↓ navigate · Enter confirm
+```
+
+**← write-key:** `enter`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
+◇ 2 files changed
+  M .gitignore
+  M tsconfig.json
+◇ Keep these changes?
+  No, restore the previous files
+
+◇ Restored the previous files in .
+```
+
+## `vpt print-file .env.local`
+
+the restore leaves the ignored file alone
+
+```
+SECRET=1
+```
+
+## `git status --short`
 
 ```
 ```

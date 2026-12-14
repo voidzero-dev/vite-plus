@@ -300,6 +300,7 @@ async function main() {
       directory: options.directory,
       interactive: options.interactive,
       allowDirty: options.allowDirty,
+      approveBuilds: options.approveBuilds === true,
       verbose: options.verbose,
     });
     return;
@@ -1068,15 +1069,21 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   updateCreateProgress('Scaffolding project');
 
   // Discover template
-  const templateInfo = discoverTemplate(
-    selectedTemplateName,
-    selectedTemplateArgs,
-    workspaceInfo,
-    options.interactive,
-    bundled?.bundledLocalPath,
-    skipShorthandExpansion,
-    isLocalTemplate,
-  );
+  let templateInfo: ReturnType<typeof discoverTemplate>;
+  try {
+    templateInfo = discoverTemplate(
+      selectedTemplateName,
+      selectedTemplateArgs,
+      workspaceInfo,
+      options.interactive,
+      bundled?.bundledLocalPath,
+      skipShorthandExpansion,
+      isLocalTemplate,
+    );
+  } catch (error) {
+    promptLog.error(errorMessage(error));
+    cancelAndExit('Failed to generate code', 1);
+  }
 
   if (selectedParentDir) {
     templateInfo.parentDir = selectedParentDir;

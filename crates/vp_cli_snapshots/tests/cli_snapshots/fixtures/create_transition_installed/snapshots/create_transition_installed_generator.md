@@ -27,7 +27,20 @@ names the repository of `@acme/template`.
 
 
 ## `vpt write-file .gitignore 'node_modules
+.env.local
+packages/nested/
 '`
+
+
+## `vpt write-file .env.local 'SECRET=1
+'`
+
+
+## `vpt write-file packages/nested/package.json '{ "name": "nested" }
+'`
+
+
+## `git init -q packages/nested`
 
 
 ## `git init -q`
@@ -37,6 +50,9 @@ names the repository of `@acme/template`.
 
 
 ## `git -c user.name=vp -c user.email=vp@example.com -c commit.gpgsign=false commit -qm init`
+
+
+## `git tag v1`
 
 
 ## `vp create @acme/generator --transition --no-interactive`
@@ -206,6 +222,18 @@ a generator from the project's own repository fails before it runs: Bingo's CLI 
 No files changed
 ```
 
+## `vp create @acme/generator --transition --no-interactive --directory packages/nested`
+
+a target in another git repository fails: the snapshots cannot cover it
+
+**Exit code:** 1
+
+```
+■ packages/nested is in another git repository
+● --transition records and restores the files of the git repository at <workspace>. It does not update a submodule, a nested repository, or a directory behind a link.
+No files changed
+```
+
 ## `vp create @acme/rogue-generator --transition --no-interactive -- --remote`
 
 Bingo's --remote is reserved: it amends HEAD and pushes
@@ -223,6 +251,14 @@ No files changed
 the failed runs changed no files
 
 ```
+```
+
+## `git tag --list`
+
+and kept the tags
+
+```
+v1
 ```
 
 ## `vp create @acme/rogue-generator --transition --no-interactive -- --fail`
@@ -246,6 +282,59 @@ Transition failed
 ## `git status --short`
 
 the restore leaves no changes
+
+```
+```
+
+## `vp create @acme/rogue-generator --transition --no-interactive -- --unignore --fail`
+
+the generator un-ignores an existing .env.local, then fails: the restore leaves the file alone
+
+**Exit code:** 1
+
+```
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --fail --skip-requests --mode transition
+rogue-generator: could not finish the template
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+◇ 2 files changed
+  M .gitignore
+  A src/partial.ts
+◇ Restored the previous files in .
+Transition failed
+```
+
+## `vpt print-file .env.local`
+
+```
+SECRET=1
+```
+
+## `git status --short`
+
+```
+```
+
+## `vp create @acme/rogue-generator --transition --no-interactive -- --stage --fail`
+
+the generator stages its files, then fails: the restore also puts back the index
+
+**Exit code:** 1
+
+```
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --stage --fail --skip-requests --mode transition
+rogue-generator: could not finish the template
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+◇ 1 file changed
+  A src/partial.ts
+◇ Restored the previous files in .
+Transition failed
+```
+
+## `git status --short`
 
 ```
 ```

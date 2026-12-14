@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   changesOutside,
+  checkTargetRepository,
   findInstalledPackage,
   installedGenerators,
   parseGitStatus,
@@ -15,8 +16,8 @@ import {
   repositoryId,
   resolveInstalledGenerator,
   restoreChanges,
-  snapshotTree,
-  treeChanges,
+  saveRealIndex,
+  snapshotRun,
   withGitConfig,
 } from '../transition.ts';
 
@@ -203,6 +204,37 @@ describe('installed generators', () => {
     }
   });
 
+  it('lists the generators of the target package and prefers its installed copies', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-target-'));
+    const root = path.join(parent, 'repo');
+    const web = path.join(root, 'packages/web');
+    try {
+      writePackage(root, { name: 'repo', devDependencies: { '@scope/gen': '1.0.0' } });
+      writePackage(path.join(root, 'node_modules/@scope/gen'), generator('@scope/gen'));
+      writePackage(web, {
+        name: 'web',
+        devDependencies: { '@scope/gen': '2.0.0', 'web-gen': '1.0.0' },
+      });
+      writePackage(path.join(web, 'node_modules/@scope/gen'), generator('@scope/gen'));
+      writePackage(path.join(web, 'node_modules/web-gen'), generator('web-gen'));
+
+      expect(installedGenerators(root, web)).toEqual([
+        {
+          name: '@scope/gen',
+          description: '@scope/gen generator',
+          dir: path.join(web, 'node_modules/@scope/gen'),
+        },
+        {
+          name: 'web-gen',
+          description: 'web-gen generator',
+          dir: path.join(web, 'node_modules/web-gen'),
+        },
+      ]);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it('resolves a package name, then its create- form', () => {
     const { parent, root, web } = createInstalledWorkspace();
     try {
@@ -275,6 +307,34 @@ describe('changesOutside', () => {
   });
 });
 
+describe('checkTargetRepository', () => {
+  it('rejects a target in a nested git repository or behind a link to another checkout', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-target-repo-'));
+    const root = path.join(parent, 'repo');
+    const other = path.join(parent, 'other');
+    try {
+      writePackage(path.join(root, 'packages/app'), { name: 'app' });
+      gitIn(root, ['init', '-q']);
+      writePackage(path.join(root, 'packages/nested'), { name: 'nested' });
+      gitIn(path.join(root, 'packages/nested'), ['init', '-q']);
+      writePackage(other, { name: 'other' });
+      gitIn(other, ['init', '-q']);
+      // A junction needs no extra rights on Windows; other platforms ignore the type.
+      fs.symlinkSync(other, path.join(root, 'packages/linked'), 'junction');
+
+      expect(await checkTargetRepository(root, path.join(root, 'packages/app'))).toBeUndefined();
+      expect(await checkTargetRepository(root, path.join(root, 'packages/nested'))).toMatch(
+        /another git repository/,
+      );
+      expect(await checkTargetRepository(root, path.join(root, 'packages/linked'))).toMatch(
+        /another git repository/,
+      );
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('tree snapshots', () => {
   it('detect and restore generator changes on top of uncommitted edits', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-snapshot-'));
@@ -290,28 +350,140 @@ describe('tree snapshots', () => {
       fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "dirty": true }\n');
       fs.writeFileSync(path.join(dir, 'notes.md'), 'draft\n');
 
-      const before = await snapshotTree(dir);
-      // The generator overwrites a dirty file, adds a nested file, and deletes a file.
-      fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "generated": true }\n');
-      fs.mkdirSync(path.join(dir, '.vscode/nested'), { recursive: true });
-      fs.writeFileSync(path.join(dir, '.vscode/nested/settings.json'), '{}\n');
-      fs.rmSync(path.join(dir, 'removed.txt'));
-      const after = await snapshotTree(dir);
+      const snapshot = await snapshotRun(dir);
+      try {
+        // The generator overwrites a dirty file, adds a nested file, and deletes a file.
+        fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "generated": true }\n');
+        fs.mkdirSync(path.join(dir, '.vscode/nested'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.vscode/nested/settings.json'), '{}\n');
+        fs.rmSync(path.join(dir, 'removed.txt'));
 
-      const changes = await treeChanges(dir, before, after);
-      expect(changes).toEqual([
-        { status: 'A', path: '.vscode/nested/settings.json' },
-        { status: 'D', path: 'removed.txt' },
-        { status: 'M', path: 'tsconfig.json' },
-      ]);
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'A', path: '.vscode/nested/settings.json' },
+          { status: 'D', path: 'removed.txt' },
+          { status: 'M', path: 'tsconfig.json' },
+        ]);
 
-      await restoreChanges(dir, before, changes);
+        await restoreChanges(dir, snapshot.before, changes);
+      } finally {
+        snapshot.dispose();
+      }
       expect(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf8')).toBe('{ "dirty": true }\n');
       expect(fs.readFileSync(path.join(dir, 'notes.md'), 'utf8')).toBe('draft\n');
       expect(fs.readFileSync(path.join(dir, 'removed.txt'), 'utf8')).toBe('keep\n');
       expect(fs.existsSync(path.join(dir, '.vscode'))).toBe(false);
       // The snapshots leave the real index unchanged.
       expect(gitIn(dir, ['status', '--porcelain'])).toBe(' M tsconfig.json\n?? notes.md\n');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keep a file that .gitignore excluded before the run out of the changes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-ignored-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      fs.writeFileSync(path.join(dir, '.gitignore'), '.env.local\n*.secret\ncache/\n');
+      fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+      fs.writeFileSync(path.join(dir, '.env.local'), 'SECRET=1\n');
+      // A name with characters that .gitignore patterns treat as wildcards.
+      fs.writeFileSync(path.join(dir, 'notes [draft] !#.secret'), 'SECRET=2\n');
+      fs.mkdirSync(path.join(dir, 'cache'));
+      fs.writeFileSync(path.join(dir, 'cache/data.bin'), 'cache\n');
+
+      const lineEndings = await readLineEndings(dir);
+      const snapshot = await snapshotRun(dir);
+      try {
+        // The generator removes the ignore rules, writes a file, and adds a file
+        // to the ignored directory.
+        fs.writeFileSync(path.join(dir, '.gitignore'), '');
+        fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{}\n');
+        fs.writeFileSync(path.join(dir, 'cache/new.bin'), 'new\n');
+        // The file that .gitignore excluded before the run is not added.
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'M', path: '.gitignore' },
+          { status: 'A', path: 'tsconfig.json' },
+        ]);
+
+        await restoreChanges(dir, snapshot.before, changes, lineEndings);
+      } finally {
+        snapshot.dispose();
+      }
+      expect(fs.readFileSync(path.join(dir, '.env.local'), 'latin1')).toBe('SECRET=1\n');
+      expect(fs.readFileSync(path.join(dir, 'notes [draft] !#.secret'), 'latin1')).toBe(
+        'SECRET=2\n',
+      );
+      expect(fs.readFileSync(path.join(dir, 'cache/data.bin'), 'latin1')).toBe('cache\n');
+      expect(fs.readFileSync(path.join(dir, '.gitignore'), 'latin1')).toBe(
+        '.env.local\n*.secret\ncache/\n',
+      );
+      expect(fs.existsSync(path.join(dir, 'tsconfig.json'))).toBe(false);
+      expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keep comparing an untracked file that the generator adds to .gitignore', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-newly-ignored-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+      // An uncommitted file, as with --allow-dirty.
+      fs.writeFileSync(path.join(dir, 'notes.md'), 'draft\n');
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.writeFileSync(path.join(dir, '.gitignore'), 'notes.md\n');
+        expect((await snapshot.compare()).changes).toEqual([{ status: 'A', path: '.gitignore' }]);
+      } finally {
+        snapshot.dispose();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restore the staged files that the generator changed', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-index-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{}\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+      // Different staged and unstaged versions, as with --allow-dirty.
+      fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "staged": true }\n');
+      gitIn(dir, ['add', 'tsconfig.json']);
+      fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "unstaged": true }\n');
+
+      const restoreIndex = await saveRealIndex(dir);
+      const snapshot = await snapshotRun(dir);
+      try {
+        // The generator rewrites and stages a file, and stages a new file.
+        fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "generated": true }\n');
+        fs.writeFileSync(path.join(dir, 'generated.txt'), 'generated\n');
+        gitIn(dir, ['add', 'tsconfig.json', 'generated.txt']);
+        const { changes } = await snapshot.compare();
+        await restoreChanges(dir, snapshot.before, changes);
+        restoreIndex();
+      } finally {
+        snapshot.dispose();
+      }
+      expect(gitIn(dir, ['show', ':tsconfig.json'])).toBe('{ "staged": true }\n');
+      expect(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'latin1')).toBe(
+        '{ "unstaged": true }\n',
+      );
+      expect(fs.existsSync(path.join(dir, 'generated.txt'))).toBe(false);
+      expect(gitIn(dir, ['diff', '--cached', '--name-only'])).toBe('tsconfig.json\n');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -348,12 +520,16 @@ describe('tree snapshots', () => {
         expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
 
         const lineEndings = await readLineEndings(dir);
-        const before = await snapshotTree(dir);
-        for (const name of Object.keys(files)) {
-          fs.writeFileSync(path.join(dir, name), 'generated\n');
+        const snapshot = await snapshotRun(dir);
+        try {
+          for (const name of Object.keys(files)) {
+            fs.writeFileSync(path.join(dir, name), 'generated\n');
+          }
+          const { changes } = await snapshot.compare();
+          await restoreChanges(dir, snapshot.before, changes, lineEndings);
+        } finally {
+          snapshot.dispose();
         }
-        const changes = await treeChanges(dir, before, await snapshotTree(dir));
-        await restoreChanges(dir, before, changes, lineEndings);
 
         for (const [name, content] of Object.entries(files)) {
           expect(fs.readFileSync(path.join(dir, name), 'latin1')).toBe(content);

@@ -95,6 +95,34 @@ describe('discoverTemplate', () => {
     expect(discover(false, 'transition')).toEqual(['--skip-requests', '--mode', 'transition']);
   });
 
+  it('rejects a forwarded --mode transition in setup mode', () => {
+    const workspaceInfo = createWorkspaceWithPackage({
+      name: 'my-template',
+      dependencies: { bingo: '^0.9.3' },
+      bin: './bin/index.ts',
+    });
+    const discover = (templateArgs: Array<string>, interactive: boolean) =>
+      discoverTemplate(
+        'my-template',
+        templateArgs,
+        workspaceInfo,
+        interactive,
+        undefined,
+        undefined,
+        true,
+      );
+
+    // The starter would update an existing directory without the git checks
+    // and the review of `vp create --transition`.
+    for (const interactive of [true, false]) {
+      expect(() => discover(['--mode', 'transition', '--directory', 'demo'], interactive)).toThrow(
+        /vp create my-template --transition/,
+      );
+      expect(() => discover(['--mode=transition'], interactive)).toThrow(/--transition/);
+    }
+    expect(discover(['--mode', 'setup'], false).args).toContain('--mode');
+  });
+
   it('runs a local template referenced by a relative path', () => {
     const workspaceInfo = createWorkspaceWithPackage({
       name: 'my-template',

@@ -1,0 +1,36 @@
+[[case]]
+name = "create_transition_installed_monorepo"
+vp = "local"
+comment = """
+At the root of a pnpm workspace, the package picker selects the target before
+the generator lookup, so the transition runs the copy that the target installs.
+The root installs `@acme/generator@1.0.0`, and `packages/web` installs
+`@acme/generator@2.0.0` and `@acme/web-generator`.
+"""
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "packages/web/node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-generator-1", "node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-generator-2", "packages/web/node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-web-generator", "packages/web/node_modules/@acme/web-generator"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["vp", "create", "@acme/generator", "--transition"], comment = "pick packages/web: the transition runs the 2.0.0 copy of packages/web", continue-on-failure = true, interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "packages/web/generated-by.txt"], continue-on-failure = true },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "apply @acme/generator"], snapshot = false },
+  { argv = ["vp", "create", "@acme/web-generator", "--transition"], comment = "a generator that only packages/web installs resolves after the pick", continue-on-failure = true, interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "packages/web/generated-by.txt"], continue-on-failure = true },
+]

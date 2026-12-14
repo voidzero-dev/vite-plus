@@ -49,17 +49,20 @@ When the target `package.json#repository` names the same GitHub repository as th
 ## Command
 
 ```
-vp create [TEMPLATE] --transition [--directory <DIR>] [--allow-dirty] [--no-interactive] [-- TEMPLATE_OPTIONS]
+vp create [TEMPLATE] --transition [--directory <DIR>] [--allow-dirty] [--approve-builds] [--no-interactive] [-- TEMPLATE_OPTIONS]
 ```
 
-| Flag               | Meaning                                                                                  |
-| ------------------ | ---------------------------------------------------------------------------------------- |
-| `--transition`     | Re-apply `TEMPLATE` to an existing project in Bingo transition mode.                     |
-| `--directory`      | An existing package directory, relative to cwd. It must contain `package.json`.          |
-| `--allow-dirty`    | Run with uncommitted changes. A snapshot records them, so restore still puts them back.  |
-| `TEMPLATE_OPTIONS` | Passed to the generator unchanged. `--mode`, `--directory`, and `--remote` are reserved. |
+| Flag               | Meaning                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `--transition`     | Re-apply `TEMPLATE` to an existing project in Bingo transition mode.                             |
+| `--directory`      | An existing package directory, relative to cwd. It must contain `package.json`.                  |
+| `--allow-dirty`    | Run with uncommitted changes. A snapshot records them, so restore still puts them back.          |
+| `--approve-builds` | Approve the gated build scripts of the target's direct dependencies after the install, as setup. |
+| `TEMPLATE_OPTIONS` | Passed to the generator unchanged. `--mode`, `--directory`, and `--remote` are reserved.         |
 
-Without `--directory`, the target is the package that contains cwd. At the root of a monorepo, interactive mode asks for the package, and non-interactive mode fails with a hint to pass `--directory`. `--directory .` selects the root package. A transition never creates the target, so `--directory` resolves like `cd` and skips the package-name checks of setup mode. The target cannot be the generator package: `cd tools/base && vp create base --transition` fails, because a transition updates a project that the generator created.
+Without `--directory`, the target is the package that contains cwd. At the root of a monorepo, interactive mode asks for the package, and non-interactive mode fails with a hint to pass `--directory`. `--directory .` selects the root package. A transition never creates the target, so `--directory` resolves like `cd` and skips the package-name checks of setup mode. The target cannot be the generator package: `cd tools/base && vp create base --transition` fails, because a transition updates a project that the generator created. The target must be in the git repository of the workspace, and no symlink may lead to it: the snapshots cannot record a submodule, a nested repository, or a linked checkout.
+
+Transition resolves the target before the generator, so an installed generator resolves from the target package.
 
 `--transition` conflicts with flags that only make sense for a new project: `--keep-existing`, `--agent`, `--no-agent`, `--editor`, `--no-editor`, `--git`, `--no-git`, `--hooks`, `--no-hooks`, `--package-manager`, and `--list`.
 
@@ -76,7 +79,7 @@ An installed generator runs at the version in the lockfile. A version in the nam
 Other forms:
 
 - `vp create ./tools/base --transition` runs the generator at that path, relative to cwd, without an entry.
-- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators and the Bingo generators that the root `package.json` depends on, except those with a TypeScript `bin`. Non-interactive mode fails and lists those names.
+- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators and the Bingo generators that the target or the root `package.json` depends on, except those with a TypeScript `bin`. Non-interactive mode fails and lists those names.
 - An org template name (`@acme:base`) fails with a hint to pass the npm package that the entry runs. An org entry can be hidden inside a monorepo (`monorepo: true`) or bundled in the manifest tarball, so mapping it to an installed package needs its own design.
 - Transition reads `create.templates` in standalone projects as well as monorepos.
 - `create.defaultTemplate` does not apply, because it names the template for new packages.
@@ -102,15 +105,16 @@ An installed generator needs a JavaScript `bin`. Node.js does not strip TypeScri
 ## Flow
 
 1. Check that the workspace is inside a git work tree with no uncommitted changes (unless `--allow-dirty`).
-2. Resolve the generator and the target package. Stop when the target is the generator package, or when an installed generator names the repository of the target ([Bingo's fork path](#bingos-fork-path)).
-3. Record the line endings of the text files and the work tree in a snapshot.
-4. Run the generator with cwd set to the target and `--mode transition --skip-requests` appended. `VP_CREATE_INTERACTIVE` keeps its current meaning.
-5. Fail if the generator moved HEAD.
-6. If the generator exits with a non-zero code, print the changed files and restore them. Interactive mode asks first, with the restore choice selected.
-7. Format the changed files with `vp fmt`.
-8. Record a second snapshot and print the files that differ from the first. Warn about changed files outside the target package.
-9. Interactive only: ask whether to keep the changes.
-10. Run `vp install` when a `package.json` changed.
+2. Resolve the target package. Stop when it is in another git repository or behind a symlink.
+3. Resolve the generator, from the target first. Stop when the target is the generator package, or when an installed generator names the repository of the target ([Bingo's fork path](#bingos-fork-path)).
+4. Record the line endings of the text files, the index, the ignored paths, and the work tree in a snapshot.
+5. Run the generator with cwd set to the target and `--mode transition --skip-requests` appended. `VP_CREATE_INTERACTIVE` keeps its current meaning.
+6. Put the index back. Fail if the generator moved HEAD.
+7. If the generator exits with a non-zero code, print the changed files and restore them. Interactive mode asks first, with the restore choice selected.
+8. Format the changed files with `vp fmt`.
+9. Record a second snapshot and print the files that differ from the first. Warn about changed files outside the target package.
+10. Interactive only: ask whether to keep the changes.
+11. Run `vp install` when a `package.json` changed, then handle the gated build scripts of the target's direct dependencies as setup does.
 
 Interactive output:
 
@@ -185,6 +189,10 @@ No files changed
 ● Choose that project with vp create <template> --transition --directory <dir>
 No files changed
 
+■ packages/vendor is in another git repository
+● --transition records and restores the files of the git repository at /work/acme. It does not update a submodule, a nested repository, or a directory behind a link.
+No files changed
+
 ■ . is in the repository of @acme/template@1.0.0
 ● Both package.json files name the repository acme/app. Bingo's CLI then deletes every file in . except .git, ignored files included, and amends HEAD.
 ● --transition re-applies an installed generator only to projects from other repositories.
@@ -193,11 +201,13 @@ No files changed
 
 ## Safety
 
-- **Explicit mode.** `vp create` appends `--mode setup` to interactive runs of local Bingo generators, and `--mode transition` to transition runs. The starter also defaults to `--mode setup` when it runs without the flag, which covers direct `node bin/index.ts` runs. Non-interactive setup runs get no `--mode`: starters scaffolded before this change reject unknown options on that path, and that path always runs setup. A generator that calls Bingo's CLI on its non-interactive path can still infer the mode there.
+- **Explicit mode.** `vp create` appends `--mode setup` to interactive runs of local Bingo generators, and `--mode transition` to transition runs. The starter also defaults to `--mode setup` when it runs without the flag, which covers direct `node bin/index.ts` runs. Non-interactive setup runs get no `--mode`: starters scaffolded before this change reject unknown options on that path, and that path always runs setup. A generator that calls Bingo's CLI on its non-interactive path can still infer the mode there. Setup rejects `--mode transition` and `--mode=transition` after `--` for a local Bingo generator, because the starter would then update an existing directory without these checks.
 - **Clean tree.** By default, `git status --porcelain --untracked-files=all` must be empty for the whole repository, so the result is easy to review and to undo with `git stash`.
-- **Snapshots.** Before and after the generator runs, `vp create` writes the work tree to a git tree object through a temporary copy of the index (`git add --all` and `git write-tree` with `GIT_INDEX_FILE`). The summary, the diff, and the restore compare these two trees, so they cover uncommitted edits under `--allow-dirty` and leave the real index unchanged. Files that `.gitignore` excludes stay out of the summary and the restore.
-- **No push.** `vp create` runs the generator with `core.hooksPath` set to a temporary directory whose `pre-push` hook rejects every push, and reserves Bingo's `--remote`, which amends HEAD and pushes. It also records HEAD before the run and fails with the previous commit when HEAD moved.
-- **Fork path.** Before an installed generator runs, `vp create` compares the `repository` of its `package.json` with the `repository` of the target's `package.json`, and stops when both name the same owner and repository. The fork path deletes ignored files, which the restore cannot bring back. The check uses the package's `repository` because the template's `about.repository` is only known inside the generator. Workspace generators skip the check: they are project code, and the starter never calls Bingo's CLI in transition mode, so its generators cannot reach the fork path.
+- **Snapshots.** Before and after the generator runs, `vp create` writes the work tree to a git tree object through one temporary copy of the index (`GIT_INDEX_FILE`). The first snapshot runs `git add --all`. The later snapshots run `git add --update` for the files in the temporary index, and add the new files from `git ls-files --others --exclude-standard --exclude-from=<paths ignored before the run>`. The summary, the diff, and the restore compare these trees, so they cover uncommitted edits under `--allow-dirty`. A file that `.gitignore` excluded before the run stays out of the comparison when the generator removes the rule, so the restore never deletes it. A file that the first snapshot holds stays in the comparison when the generator adds it to `.gitignore`.
+- **Index.** `vp create` saves the real index before the run and puts it back after the run, so a file that the generator stages with `git add` stays an unstaged change, and a restore leaves the staged versions as they were.
+- **One repository.** The target must be in the work tree of the workspace's git repository, with no symlink on its path. A submodule, a nested repository, or a linked checkout fails before the generator runs.
+- **No commit or push.** `vp create` runs the generator with `core.hooksPath` set to a temporary directory whose `pre-push` hook rejects every push, and with `status.showUntrackedFiles` set to an invalid value, which makes `git status` and `git commit` fail. It reserves Bingo's `--remote`, which amends HEAD and pushes. It also records HEAD before the run and fails with the previous commit when HEAD moved.
+- **Fork path.** Bingo's CLI runs `git status` before it deletes the files of a project with the template's repository, and stops when that command fails. The failing `git status` therefore stops the fork path for every generator, before it deletes files or tags. The template's `about.repository` is only known inside the generator, so `vp create` also compares the `repository` of an installed generator's `package.json` with the target's, and stops early with a clear error when both name the same owner and repository. Workspace generators skip that early check: their `package.json` usually names the same repository as the target.
 - **Restore.** "No, restore the previous files", cancel, and a failed generator run restore each file that the generator changed: `git restore --source=<before tree> --worktree` for changed and deleted files, and deletion for new files. `git restore` converts line endings by `core.autocrlf` and the `eol` attributes, so each run first records the line endings of each text file with `git ls-files --eol`, and the restore gives each file back its recorded LF or CRLF line endings.
 - **Overwrites.** `vp create` adds no merge layer. Bingo replaces each file the template emits and deletes the paths a template lists as `previously`. Keep your version of one file with `git restore <path>`.
 
@@ -227,7 +237,7 @@ argv: node <generator bin> <TEMPLATE_OPTIONS> --skip-requests --mode transition
 env: VP_CREATE_INTERACTIVE=0|1
 ```
 
-A generator must accept `--mode`, must not commit or push, and exits with 0 on success. On any other exit code, `vp create` restores the previous files. Bins built on Bingo's `runTemplateCli` accept these flags today.
+A generator must accept `--mode`, must not commit or push, and exits with 0 on success. `git status` and `git commit` fail inside the generator, and `git add` does not change the index that the user sees after the run. On any other exit code, `vp create` restores the previous files. Bins built on Bingo's `runTemplateCli` accept these flags today.
 
 ### Starter Changes
 
@@ -265,7 +275,7 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 6. A transition test in the starter: `src/template.test.ts` calls `produceTemplate(template, { mode: 'transition', options })` and checks which files a transition writes. The test shows template authors the `produce()` / `setup()` split.
 7. Template author docs for Bingo's `transition()` hook, `previously` for renamed and deleted files, and options passed after `--`, which `vp create` does not store between runs.
 8. A record of the generator and options that created each package. Without it, any generator applies to any package, and a maintainer runs one command for each package. With the record, `--all` or repeated `--directory` can update every package that a generator created. The location of the record (the package's `package.json` or `create.templates`) is open. The record also answers Open Question 2 and removes the limit in [Options Between Runs](#options-between-runs).
-9. Full recovery from Bingo's fork path. The repository check covers installed generators only, so a workspace generator built on Bingo's CLI can still reach that path. The `pre-push` hook and the HEAD check stop the push, but Bingo has already deleted the ignored files, amended HEAD, and can delete local tags. The error suggests `git reset --soft <sha>`, which leaves the generator output staged. Record the refs before the run (`git for-each-ref`), restore moved and deleted refs, and restore HEAD and the work tree from the snapshot.
+9. Ref recovery. A generator can still move refs with plumbing commands such as `git update-ref` or `git tag -d`. The HEAD check reports a moved HEAD and suggests `git reset --soft <sha>`. Record the refs before the run (`git for-each-ref`), and restore moved and deleted refs and HEAD.
 
 ## Open Questions
 
