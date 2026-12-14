@@ -358,13 +358,13 @@ async function testBypass(lockfile) {
   assert.equal(existsSync(join(failedTarget, 'bin/.vp-setup-complete')), false);
   console.log('A failed bypass clears any stale receipt and leaves setup incomplete.');
 
-  // A Node.js alias needs the index, so its outage fails setup after the directory exists.
   writeFileSync(companion, lockfile);
   const retried = createInstallation('node-lookup-retry');
   const alias = { VP_SETUP_NODE_VERSION: 'lts' };
   nodeIndexUnavailable = true;
   await assert.rejects(runSetup(retried, alias), (error) => error.code === 1);
   nodeIndexUnavailable = false;
+  assert.equal(existsSync(join(retried.home, version, 'package.json')), true);
   assert.equal(existsSync(join(retried.home, 'current')), false);
   await runSetup(retried, alias);
   assert.equal(existsSync(join(retried.home, 'current/bin/.vp-setup-complete')), true);
