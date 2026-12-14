@@ -82,7 +82,7 @@
       "automerge": false
     },
     {
-      "description": "Ignore toolchain npm packages managed by .github/workflows/upgrade-deps.yml through upgrade-deps.ts and sync-remote. Official Vitest packages share the runner version; the independently versioned @vitest/browser-webdriverio remains enabled.",
+      "description": "Ignore toolchain npm packages managed by .github/workflows/upgrade-deps.yml through upgrade-deps.ts and sync-remote. Official Vitest packages share the runner version; the independently versioned @vitest/browser-webdriverio remains enabled. varlock follows the peer range of @varlock/vite-integration, which upgrade-deps.ts copies to the vite-plus peer range.",
       "matchManagers": ["npm"],
       "matchPackageNames": [
         "rolldown",
@@ -92,6 +92,7 @@
         "@oxlint/plugins",
         "@tsdown/css",
         "@tsdown/exe",
+        "@varlock/vite-integration",
         "@vitejs/devtools",
         "@vitest/browser",
         "@vitest/browser-playwright",
@@ -111,6 +112,7 @@
         "oxlint",
         "tsdown",
         "tsrs",
+        "varlock",
         "vite",
         "vitest",
         "vitest-dev",

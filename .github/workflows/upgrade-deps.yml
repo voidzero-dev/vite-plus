@@ -186,6 +186,22 @@ jobs:
               it through one catalog entry. If a `tsrs` update breaks declaration emit,
               keep the previous catalog version for both packages. Do not pin a separate
               core version or declare `tsrs` as a core peer.
+            - `vite-plus` bundles `@varlock/vite-integration`, which imports the
+              `varlock` of the project. The upgrade script takes the newest
+              integration, copies its `peerDependencies.varlock` range to
+              `peerDependencies.varlock` in `packages/cli/package.json` and to the
+              `vp add varlock@...` command in `docs/guide/dotenv.md`, and pins the
+              catalog and the `dotenv_*` snapshot fixtures to the newest `varlock`
+              in that range. Keep these values equal. `packages/cli/src/dotenv/vite-plugin.ts`
+              declares the integration types that it uses, and
+              `packages/cli/src/dotenv/__tests__/varlock-types.spec.ts` compares them
+              with the published types during the type check. If that file reports a
+              type error, change the local types and the code that reads them to
+              match the new integration. Do not remove an assertion. The published
+              declarations must not import `varlock`
+              (`packages/cli/src/__tests__/declarations.spec.ts`). When either
+              version or the range changes, run `just snapshot-test dotenv` and
+              `just snapshot-test migration_varlock`.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}
