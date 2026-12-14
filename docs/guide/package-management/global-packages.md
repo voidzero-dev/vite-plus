@@ -31,4 +31,4 @@ vp update -g --latest
 
 With --latest, future updates follow the latest tag instead of the original tag or version range.
 
-An update without `--latest` or a version specification installs the newest release whose `engines.node` accepts the Node.js version the update uses. When no newer release accepts it, the installed version stays, and a warning names the required Node.js version. `--latest` and an explicit version specification install the requested release and print the same warning.
+An update without `--latest` or a version specification installs the newest release that is not deprecated and whose `engines.node` accepts the Node.js version the update uses. When no newer release qualifies, the installed version stays, and a warning gives the reason. `--latest` and an explicit version specification install the requested release, with a warning when its `engines.node` excludes that Node.js version.

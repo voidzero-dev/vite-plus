@@ -17,17 +17,46 @@ pub mod install;
 pub mod outdated;
 pub mod packages;
 
-/// A registry release and the Node.js versions its `engines` field accepts.
+/// A registry release, the Node.js versions its `engines` field accepts, and
+/// its deprecation message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
     pub node_engine: Option<String>,
+    pub deprecated: Option<String>,
 }
 
 impl Release {
     /// Whether `engines.node` accepts `node_version`.
     pub(crate) fn supports(&self, node_version: &str) -> bool {
         self.node_engine.as_deref().is_none_or(|range| version_satisfies(node_version, range))
+    }
+
+    /// Whether a routine update installs this release: `engines.node`
+    /// accepts `node_version` and the registry does not deprecate it. npm
+    /// prefers such releases for a bare name or a range.
+    pub(crate) fn fits_routine_update(&self, node_version: &str) -> bool {
+        self.supports(node_version) && self.deprecated.is_none()
+    }
+
+    /// Why a routine update skips this release of `package_name`.
+    pub(crate) fn skip_reason(&self, package_name: &str, node_version: &str) -> Option<String> {
+        if let Some(node_engine) = self.node_engine.as_deref()
+            && !self.supports(node_version)
+        {
+            return Some(unsupported_node_message(
+                node_version,
+                node_engine,
+                package_name,
+                &self.version,
+            ));
+        }
+        let message = self.deprecated.as_deref()?;
+        Some(format!(
+            "{package_name}@{} is deprecated: {}",
+            self.version,
+            message.lines().next().unwrap_or(message)
+        ))
     }
 }
 
@@ -101,7 +130,7 @@ async fn npm_view(
     // `name` keeps one object per release: npm collapses the output to bare
     // versions when the first release has only a `version`.
     let output = Command::new(npm_path.as_path())
-        .args(["view", "-g", package_spec, "name", "version", "engines", "--json"])
+        .args(["view", "-g", package_spec, "name", "version", "engines", "deprecated", "--json"])
         .envs(env.into_envs())
         // The spinner's raw stdin would be restored by Node when npm exits.
         .stdin(Stdio::null())
@@ -177,7 +206,7 @@ pub(crate) async fn update_releases(
     }
 
     let registry = &NpmRegistry::resolve().await?;
-    Ok(lookup_each(packages, "Checking Node.js support", concurrency, move |package| {
+    Ok(lookup_each(packages, "Checking older releases", concurrency, move |package| {
         registry.update_releases(package)
     })
     .await)
@@ -194,12 +223,12 @@ fn newest_release<'a>(releases: impl IntoIterator<Item = &'a Release>) -> Option
         .map(|(_, release)| release)
 }
 
-/// The newest release whose `engines.node` accepts `node_version`.
-pub(crate) fn newest_supported_release<'a>(
+/// The newest release a routine update installs on `node_version`.
+pub(crate) fn newest_fitting_release<'a>(
     releases: &'a [Release],
     node_version: &str,
 ) -> Option<&'a Release> {
-    newest_release(releases.iter().filter(|release| release.supports(node_version)))
+    newest_release(releases.iter().filter(|release| release.fits_routine_update(node_version)))
 }
 
 /// Whether `version` satisfies `range`. An unparsable version or range
@@ -416,8 +445,8 @@ fn read_package_json_from_tarball(
     Err(Error::Other(format!("Package tarball {spec} must contain package/package.json").into()))
 }
 
-/// `npm view <spec> name version engines --json` prints one object for a
-/// single release and an array for several.
+/// `npm view <spec> name version engines deprecated --json` prints one
+/// object for a single release and an array for several.
 fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
     let value = serde_json::from_slice::<serde_json::Value>(stdout)
         .map_err(|error| Error::Other(format!("Invalid npm view output: {error}").into()))?;
@@ -431,6 +460,11 @@ fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
             Some(Release {
                 version: entry["version"].as_str()?.to_string(),
                 node_engine: entry["engines"]["node"].as_str().map(ToString::to_string),
+                // An empty message withdraws a deprecation.
+                deprecated: entry["deprecated"]
+                    .as_str()
+                    .filter(|message| !message.is_empty())
+                    .map(ToString::to_string),
             })
         })
         .collect())
@@ -440,54 +474,73 @@ fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
 mod tests {
     use super::*;
 
+    fn release(version: &str, node_engine: Option<&str>, deprecated: Option<&str>) -> Release {
+        Release {
+            version: version.to_string(),
+            node_engine: node_engine.map(ToString::to_string),
+            deprecated: deprecated.map(ToString::to_string),
+        }
+    }
+
     #[test]
     fn parses_npm_view_releases() {
         let releases = parse_npm_view_releases(
-            br#"[{"name":"pkg","version":"1.0.1"},{"name":"pkg","version":"2.0.0","engines":{"node":">=99"}},{"name":"pkg","version":"2.1.0","engines":["node >=0.4"]}]"#,
+            br#"[{"name":"pkg","version":"1.0.1"},{"name":"pkg","version":"2.0.0","engines":{"node":">=99"},"deprecated":"Use 2.0.1"},{"name":"pkg","version":"2.1.0","engines":["node >=0.4"],"deprecated":""}]"#,
         )
         .unwrap();
         assert_eq!(
             releases,
             [
-                Release { version: "1.0.1".to_string(), node_engine: None },
-                Release { version: "2.0.0".to_string(), node_engine: Some(">=99".to_string()) },
-                Release { version: "2.1.0".to_string(), node_engine: None },
+                release("1.0.1", None, None),
+                release("2.0.0", Some(">=99"), Some("Use 2.0.1")),
+                release("2.1.0", None, None),
             ]
         );
 
-        let release = parse_npm_view_releases(br#"{"name":"pkg","version":"1.0.1"}"#).unwrap();
-        assert_eq!(release, [Release { version: "1.0.1".to_string(), node_engine: None }]);
+        let releases = parse_npm_view_releases(br#"{"name":"pkg","version":"1.0.1"}"#).unwrap();
+        assert_eq!(releases, [release("1.0.1", None, None)]);
     }
 
     #[test]
-    fn newest_supported_release_skips_unsupported_releases() {
-        let release = |version: &str, node_engine: Option<&str>| Release {
-            version: version.to_string(),
-            node_engine: node_engine.map(ToString::to_string),
-        };
+    fn newest_fitting_release_skips_unsupported_and_deprecated_releases() {
         let releases = [
-            release("1.2.0", Some(">=20")),
-            release("1.10.0", Some("^22.22.3 || >=24.15.0")),
-            release("1.3.0", None),
-            release("2.0.0", Some(">=99")),
+            release("1.2.0", Some(">=20"), None),
+            release("1.10.0", Some("^22.22.3 || >=24.15.0"), None),
+            release("1.3.0", None, None),
+            release("1.4.0", None, Some("Breaking change")),
+            release("2.0.0", Some(">=99"), None),
         ];
 
         let newest = |node_version| {
-            newest_supported_release(&releases, node_version).map(|release| &release.version[..])
+            newest_fitting_release(&releases, node_version).map(|release| &release.version[..])
         };
         assert_eq!(newest("22.19.0"), Some("1.3.0"));
         assert_eq!(newest("24.15.0"), Some("1.10.0"));
         assert_eq!(newest("99.0.0"), Some("2.0.0"));
-        assert_eq!(newest_supported_release(&releases[3..], "22.19.0"), None);
+        assert_eq!(newest_fitting_release(&releases[3..], "22.19.0"), None);
+    }
+
+    #[test]
+    fn skip_reason_names_the_node_requirement_before_the_deprecation() {
+        let reason = |release: Release| release.skip_reason("pkg", "22.19.0");
+        assert_eq!(reason(release("1.0.0", Some(">=20"), None)), None);
+        assert_eq!(
+            reason(release("1.0.1", None, Some("Breaking change\nUse 1.0.2"))).as_deref(),
+            Some("pkg@1.0.1 is deprecated: Breaking change")
+        );
+        assert_eq!(
+            reason(release("2.0.0", Some(">=99"), Some("Breaking change"))).as_deref(),
+            Some(
+                "Node.js 22.19.0 does not satisfy the engines.node constraint '>=99' of pkg@2.0.0"
+            )
+        );
     }
 
     #[test]
     fn newest_release_orders_by_semver_not_publish_order() {
         let newest = |versions: &[&str]| {
-            let releases = versions
-                .iter()
-                .map(|version| Release { version: version.to_string(), node_engine: None })
-                .collect::<Vec<_>>();
+            let releases =
+                versions.iter().map(|version| release(version, None, None)).collect::<Vec<_>>();
             newest_release(&releases).map(|release| release.version.clone())
         };
         // A backport released after a higher version lists last in npm's

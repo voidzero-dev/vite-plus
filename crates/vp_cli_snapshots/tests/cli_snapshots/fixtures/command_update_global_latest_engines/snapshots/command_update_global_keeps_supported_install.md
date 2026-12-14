@@ -4,7 +4,7 @@ A plain `vp update -g` keeps a working installation when the newer release's `en
 
 ## `vp install -g vp-test-engine-gate`
 
-should install 1.0.1, the newest release that supports this Node.js
+should install 1.0.1, the newest release that supports this Node.js and is not deprecated
 
 ```
 info: Installing 1 global package with Node.js <version>

@@ -1,16 +1,17 @@
-# Every release above 1.0.1 declares `engines.node: ">=99"` and, like Angular
-# CLI, exits with status 3 on an older Node.js. On any runner, npm's own
-# resolution of a range or bare name falls back to 1.0.1, while the registry
-# lookup that decides the update reports a newer version.
+# Every release above 1.0.2 declares `engines.node: ">=99"` and, like Angular
+# CLI, exits with status 3 on an older Node.js. The registry marks 1.0.2 as
+# deprecated. On any runner, npm's own resolution of a range or bare name falls
+# back to 1.0.1, while the registry lookup that decides the update reports a
+# newer version.
 
 [[case]]
 name = "command_update_global_newest_supported"
 vp = "global"
-comment = "A plain `vp update -g` installs the newest release that supports the active Node.js when the newest release does not."
+comment = "A plain `vp update -g` installs the newest release that supports the active Node.js and is not deprecated when the newest release does not support it."
 steps = [
   { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
   { argv = ["vpt", "json-edit", "$VP_HOME/packages/vp-test-engine-gate.json", "versionSpec", "null"], comment = "should follow the `latest` tag, like a bare install made when 1.0.0 was the newest release", snapshot = false },
-  { tty = false, argv = ["vp", "update", "-g"], comment = "should update to 1.0.1, not 2.0.0", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should update to 1.0.1, not the deprecated 1.0.2 or 2.0.0", continue-on-failure = true },
   { argv = ["vp-test-engine-gate"], comment = "should run", continue-on-failure = true },
 ]
 after = [
@@ -22,10 +23,37 @@ name = "command_update_global_keeps_supported_install"
 vp = "global"
 comment = "A plain `vp update -g` keeps a working installation when the newer release's `engines` exclude the active Node.js."
 steps = [
-  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate"], comment = "should install 1.0.1, the newest release that supports this Node.js" },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate"], comment = "should install 1.0.1, the newest release that supports this Node.js and is not deprecated" },
   { tty = false, argv = ["vp", "update", "-g"], comment = "should keep 1.0.1 and name the Node.js requirement of 2.0.0", continue-on-failure = true },
   { argv = ["vp-test-engine-gate"], comment = "should still run", continue-on-failure = true },
   { argv = ["vp", "list", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_skips_deprecated"
+vp = "global"
+comment = "A plain `vp update -g` skips a deprecated release that its recorded range resolves to."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { argv = ["vpt", "json-edit", "$VP_HOME/packages/vp-test-engine-gate.json", "versionSpec", "~1.0.0"], comment = "should follow `~1.0.0`, like an install made when 1.0.0 was the newest 1.0 release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should update to 1.0.1 and name the deprecation of 1.0.2", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.1", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_keeps_over_deprecated"
+vp = "global"
+comment = "A plain `vp update -g` keeps the installed release when every newer release in its range is deprecated."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@~1.0.0"], comment = "should install 1.0.1, not the deprecated 1.0.2" },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should keep 1.0.1", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.1", continue-on-failure = true },
 ]
 after = [
   { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },

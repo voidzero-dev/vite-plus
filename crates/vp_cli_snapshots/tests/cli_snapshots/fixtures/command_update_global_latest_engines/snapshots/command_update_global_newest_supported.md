@@ -1,6 +1,6 @@
 # command_update_global_newest_supported
 
-A plain `vp update -g` installs the newest release that supports the active Node.js when the newest release does not.
+A plain `vp update -g` installs the newest release that supports the active Node.js and is not deprecated when the newest release does not support it.
 
 ## `vp install -g vp-test-engine-gate@1.0.0`
 
@@ -14,7 +14,7 @@ should follow the `latest` tag, like a bare install made when 1.0.0 was the newe
 
 ## `vp update -g`
 
-should update to 1.0.1, not 2.0.0
+should update to 1.0.1, not the deprecated 1.0.2 or 2.0.0
 
 ```
 info: Selected vp-test-engine-gate 1.0.1: Node.js <version> does not satisfy the engines.node constraint '>=99' of vp-test-engine-gate@2.0.0

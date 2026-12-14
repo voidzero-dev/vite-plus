@@ -981,7 +981,7 @@ async fn managed_update(
     let mut incomplete = !report.failures.is_empty();
     // Updates install the version they select, so npm cannot resolve the
     // spec a second time to another version (issue #3876).
-    let mut node_limited = Vec::new();
+    let mut held_back = Vec::new();
     for package in report.outdated {
         // A newer `latest` alone (e.g. a version-pinned package) is not
         // updatable; only a newer wanted version is.
@@ -989,10 +989,11 @@ async fn managed_update(
             continue;
         }
         // A routine update installs the newest release that supports the
-        // Node.js version, as npm does for a bare name or a range.
-        if package.follows_recorded_spec && !package.wanted_release.supports(&current_node_version)
+        // Node.js version and is not deprecated.
+        if package.follows_recorded_spec
+            && !package.wanted_release.fits_routine_update(&current_node_version)
         {
-            node_limited.push(package);
+            held_back.push(package);
         } else {
             to_update.push(InstallTarget {
                 spec: package.spec,
@@ -1001,9 +1002,9 @@ async fn managed_update(
         }
     }
 
-    let releases = global::update_releases(&node_limited, concurrency * 3).await?;
+    let releases = global::update_releases(&held_back, concurrency * 3).await?;
     let mut kept_any = false;
-    for (package, releases) in node_limited.into_iter().zip(releases) {
+    for (package, releases) in held_back.into_iter().zip(releases) {
         let releases = match releases {
             Ok(releases) => releases,
             Err(error) => {
@@ -1012,13 +1013,11 @@ async fn managed_update(
                 continue;
             }
         };
-        let reason = global::unsupported_node_message(
-            &current_node_version,
-            package.wanted_release.node_engine.as_deref().unwrap_or_default(),
-            &package.name,
-            &package.wanted_release.version,
-        );
-        match global::newest_supported_release(&releases, &current_node_version) {
+        let reason = package
+            .wanted_release
+            .skip_reason(&package.name, &current_node_version)
+            .unwrap_or_default();
+        match global::newest_fitting_release(&releases, &current_node_version) {
             Some(release) => {
                 output::info(&format!("Selected {} {}: {reason}", package.name, release.version));
                 to_update.push(InstallTarget {
@@ -1026,7 +1025,7 @@ async fn managed_update(
                     version: Some(release.version.clone()),
                 });
             }
-            // Keep the working installation.
+            // No newer release fits, so the installed one stays.
             None => {
                 output::warn(&format!(
                     "Kept {} {}: {reason}",
