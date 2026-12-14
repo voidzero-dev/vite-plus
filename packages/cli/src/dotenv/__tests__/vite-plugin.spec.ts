@@ -525,7 +525,10 @@ describe('clientEnvFilterPlugin', () => {
   it('removes sensitive keys from import.meta.env and keeps public ones', () => {
     const plugin = clientEnvFilterPlugin({
       varlockLoadedEnv: {
-        config: { VITE_SECRET: { isSensitive: true }, VITE_API_URL: { isSensitive: false } },
+        config: {
+          VITE_SECRET: { isSensitive: true, value: 'sk_live' },
+          VITE_API_URL: { isSensitive: false, value: 'https://api' },
+        },
       },
     } as never);
     const warnings: Array<string> = [];
@@ -571,7 +574,7 @@ describe('clientEnvFilterPlugin', () => {
 
   it('removes keys that only an env file that varlock does not load sets', () => {
     const plugin = clientEnvFilterPlugin({
-      varlockLoadedEnv: { config: { VITE_API_URL: { isSensitive: false } } },
+      varlockLoadedEnv: { config: { VITE_API_URL: { isSensitive: false, value: 'https://api' } } },
     } as never);
     const warnings: Array<string> = [];
     const env = { VITE_API_URL: 'https://api', VITE_MODE_ONLY: 'm', VITE_FROM_SHELL: 's' };
@@ -588,9 +591,62 @@ describe('clientEnvFilterPlugin', () => {
     expect(env).toEqual({ VITE_API_URL: 'https://api', VITE_FROM_SHELL: 's' });
     expect(warnings).toEqual([
       expect.stringContaining(
-        'such as .env.development without @currentEnv: VITE_MODE_ONLY. varlock does not validate them.',
+        'such as .env.development: VITE_MODE_ONLY. varlock does not validate them',
       ),
     ]);
+  });
+
+  it('removes a declared key whose value comes only from a file that varlock does not load', () => {
+    // `APP_ENV=staging vp build`: Vite reads `.env.production` for its mode,
+    // and varlock loads `.env.staging`, so it resolved no value for `VITE_SITE`.
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: {
+        config: {
+          VITE_SITE: { isSensitive: false },
+          VITE_API_URL: { isSensitive: false, value: 'https://api' },
+        },
+      },
+    } as never);
+    const warnings: Array<string> = [];
+    const env = { VITE_SITE: 'not-a-url', VITE_API_URL: 'https://api' };
+    // varlock writes each value that it resolved into `process.env`.
+    vi.stubEnv('VITE_API_URL', 'https://api');
+    try {
+      (plugin.configResolved as (config: unknown) => void)({
+        env,
+        mode: 'production',
+        logger: { warn: (message: string) => warnings.push(message) },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(env).toEqual({ VITE_API_URL: 'https://api' });
+    expect(warnings).toEqual([
+      expect.stringContaining('such as .env.production: VITE_SITE. varlock does not validate'),
+    ]);
+  });
+
+  it('keeps a value that varlock resolved when it does not write to process.env', () => {
+    // With `@disableProcessEnvInjection`, the value reaches Vite from the env
+    // file only. It stays when varlock resolved the same value.
+    const plugin = clientEnvFilterPlugin({
+      varlockLoadedEnv: {
+        config: {
+          VITE_API_URL: { isSensitive: false, value: 'https://api' },
+          VITE_PORT: { isSensitive: false, value: 3000 },
+          VITE_SITE: { isSensitive: false, value: 'https://staging' },
+        },
+      },
+    } as never);
+    const warnings: Array<string> = [];
+    const env = { VITE_API_URL: 'https://api', VITE_PORT: '3000', VITE_SITE: 'https://prod' };
+    (plugin.configResolved as (config: unknown) => void)({
+      env,
+      mode: 'production',
+      logger: { warn: (message: string) => warnings.push(message) },
+    });
+    expect(env).toEqual({ VITE_API_URL: 'https://api', VITE_PORT: '3000' });
+    expect(warnings).toEqual([expect.stringContaining('such as .env.production: VITE_SITE.')]);
   });
 
   it('fails an HTML page that reads a removed key, before Vite fills it in', () => {
