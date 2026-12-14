@@ -12,6 +12,7 @@ import {
 import { readJsonObject, requireJsonObject } from '../../scripts/json.ts';
 import {
   findLatestStableVersionForMajor,
+  findLatestStableVersionInRange,
   getBundledDependencyRanges,
   getLatestNodeVersion,
   getPnpmInstallerIntegrity,
@@ -51,6 +52,17 @@ type PnpmWorkspaceVersions = {
   oxlint: string;
   tsrs: string;
   oxcParser: string;
+  varlockIntegration: string;
+  varlock: string;
+};
+
+type VarlockVersions = {
+  /** The version of `@varlock/vite-integration`. */
+  integration: string;
+  /** The `varlock` range that the integration accepts as its peer. */
+  range: string;
+  /** The newest stable `varlock` in that range. */
+  varlock: string;
 };
 
 type PnpmWorkspaceEntry = {
@@ -192,7 +204,7 @@ async function getNpmDistTags(packageName: string): Promise<Record<string, strin
   );
 }
 
-async function getLatestNpmVersionForMajor(packageName: string, major: number): Promise<string> {
+async function fetchNpmVersionList(packageName: string): Promise<Array<string>> {
   const res = await fetch(`https://registry.npmjs.org/${packageName}`, {
     headers: { accept: 'application/vnd.npm.install-v1+json' },
   });
@@ -202,14 +214,35 @@ async function getLatestNpmVersionForMajor(packageName: string, major: number): 
     );
   }
   const data = requireJsonObject(await res.json(), packageName);
-  const version = findLatestStableVersionForMajor(
-    Object.keys(isObjectValue(data.versions) ? data.versions : {}),
-    major,
-  );
+  return Object.keys(isObjectValue(data.versions) ? data.versions : {});
+}
+
+async function getLatestNpmVersionForMajor(packageName: string, major: number): Promise<string> {
+  const version = findLatestStableVersionForMajor(await fetchNpmVersionList(packageName), major);
   if (!version) {
     throw new Error(`No stable ${major}.x version found for ${packageName}`);
   }
   return version;
+}
+
+// vite-plus bundles `@varlock/vite-integration`, which imports the `varlock` of
+// the project. The integration states the `varlock` range that it accepts, so
+// select the newest stable `varlock` in that range for the tests.
+async function getVarlockVersions(): Promise<VarlockVersions> {
+  const data = await fetchNpmVersion('@varlock/vite-integration');
+  const range = isObjectValue(data.peerDependencies) ? data.peerDependencies.varlock : undefined;
+  if (typeof data.version !== 'string' || typeof range !== 'string') {
+    throw new Error(
+      'Invalid npm response for @varlock/vite-integration: missing version or peerDependencies.varlock',
+    );
+  }
+  const varlock = findLatestStableVersionInRange(await fetchNpmVersionList('varlock'), range);
+  if (!varlock) {
+    throw new Error(
+      `No stable varlock version satisfies ${range}, the peer range of @varlock/vite-integration ${data.version}`,
+    );
+  }
+  return { integration: data.version, range, varlock };
 }
 
 async function getLatestPnpmInstaller(): Promise<{ version: string; integrity: string }> {
@@ -391,6 +424,18 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
       replacement: `oxc-parser: =${versions.oxcParser}`,
       newVersion: versions.oxcParser,
     },
+    {
+      name: '@varlock/vite-integration',
+      pattern: /'@varlock\/vite-integration': ([\d.]+(?:-[\w.]+)?)/,
+      replacement: `'@varlock/vite-integration': ${versions.varlockIntegration}`,
+      newVersion: versions.varlockIntegration,
+    },
+    {
+      name: 'varlock',
+      pattern: /\n {2}varlock: ([\d.]+(?:-[\w.]+)?)\n/,
+      replacement: `\n  varlock: ${versions.varlock}\n`,
+      newVersion: versions.varlock,
+    },
   ];
 
   for (const { name, pattern, replacement, newVersion } of entries) {
@@ -410,6 +455,55 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
 
   fs.writeFileSync(filePath, content);
   console.log('Updated pnpm-workspace.yaml');
+}
+
+// ============ Update the varlock peer range ============
+// Files outside the catalog that pin a `varlock` version: these snapshot
+// fixtures install the real package.
+const VARLOCK_FIXTURE_MANIFESTS = [
+  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/app/package.json',
+  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/workspace/apps/web/package.json',
+  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite/package.json',
+];
+
+/** Replace each match of `pattern` in `file`, and return the first captured old value. */
+function replaceInFile(file: string, pattern: RegExp, replacement: string): string {
+  const filePath = path.join(ROOT, file);
+  let oldValue: string | undefined;
+  const updated = fs
+    .readFileSync(filePath, 'utf8')
+    .replace(pattern, (_match: string, captured: string) => {
+      oldValue ??= captured;
+      return replacement;
+    });
+  if (oldValue === undefined) {
+    throw new Error(
+      `Failed to match ${pattern} in ${file}: the pattern is stale, please update it in .github/scripts/upgrade-deps.ts`,
+    );
+  }
+  fs.writeFileSync(filePath, updated);
+  return oldValue;
+}
+
+// The `varlock` peer range of vite-plus is the peer range of the bundled
+// integration. `vp dotenv init` adds varlock at this range, the guide names
+// the command, and the fixtures install the version that the catalog pins.
+function updateVarlockPeerRange({ range, varlock }: VarlockVersions): void {
+  const manifestPath = path.join(ROOT, 'packages/cli/package.json');
+  const manifest = readJsonObject(manifestPath);
+  const peers = manifest.peerDependencies;
+  if (!isObjectValue(peers) || typeof peers.varlock !== 'string') {
+    throw new Error(`Missing peerDependencies.varlock in ${manifestPath}`);
+  }
+  recordChange('varlock (peer range)', peers.varlock, range);
+  peers.varlock = range;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+  replaceInFile('docs/guide/dotenv.md', /vp add varlock@([^\s`]+)/g, `vp add varlock@${range}`);
+  for (const file of VARLOCK_FIXTURE_MANIFESTS) {
+    replaceInFile(file, /"varlock": "(\d+\.\d+\.\d+)"/, `"varlock": "${varlock}"`);
+  }
+  console.log('Updated the varlock peer range, the guide, and the fixtures');
 }
 
 // `pnpm tool sync-remote` copies these pins from the Rolldown catalog, so the
@@ -625,6 +719,7 @@ async function upgradeDependencies(): Promise<void> {
     tsrsVersion,
     oxcParserVersion,
     typescriptDistTags,
+    varlockVersions,
   ] = await Promise.all([
     getLatestNodeVersion(SUPPORTED_NODE_MAJOR),
     getLatestPnpmInstaller(),
@@ -640,6 +735,7 @@ async function upgradeDependencies(): Promise<void> {
     getNpmVersion('tsrs'),
     getNpmVersion('oxc-parser'),
     getNpmDistTags('typescript'),
+    getVarlockVersions(),
   ]);
 
   console.log(`Node.js: ${nodeVersion}`);
@@ -655,6 +751,8 @@ async function upgradeDependencies(): Promise<void> {
   console.log(`@oxlint/plugins (from oxlint): ${oxlintVersion}`);
   console.log(`tsrs: ${tsrsVersion}`);
   console.log(`oxc-parser: ${oxcParserVersion}`);
+  console.log(`@varlock/vite-integration: ${varlockVersions.integration}`);
+  console.log(`varlock (from @varlock/vite-integration): ${varlockVersions.varlock}`);
 
   const { oldVersion, oldIntegrity } = updatePnpmInstallerPins(
     ROOT,
@@ -675,7 +773,10 @@ async function upgradeDependencies(): Promise<void> {
     oxlint: oxlintVersion,
     tsrs: tsrsVersion,
     oxcParser: oxcParserVersion,
+    varlockIntegration: varlockVersions.integration,
+    varlock: varlockVersions.varlock,
   });
+  updateVarlockPeerRange(varlockVersions);
   // Keep the old versions in the metadata until sync-remote selects the new ones.
   for (const name of ROLLDOWN_OXC_PACKAGES) {
     const version = readCatalogExactVersion(name);

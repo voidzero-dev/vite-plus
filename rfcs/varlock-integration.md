@@ -240,7 +240,7 @@ All env-spec parsing and resolution stays in the JS layer:
 
 - New guide `docs/guide/dotenv.md` (schema workflow, sensitivity model, environments, agents) and reference `docs/config/dotenv.md` (the `dotenv` config key; the task `dotenv` option joins it in Phase 3).
 - `docs/guide/cache.md` links to the guide's section on env files in tasks, and the varlock migration rules join `docs/guide/migrate-rules.md`.
-- The guide names the supported varlock range. The version of the inlined integration follows the upstream-bump flow.
+- The guide names the supported varlock range. The daily upgrade workflow (`.github/scripts/upgrade-deps.ts`) takes the newest integration, copies its `varlock` peer range to the peer range of `vite-plus` and to the guide, and pins the catalog and the snapshot fixtures to the newest `varlock` in that range. Renovate leaves both packages to that workflow.
 
 ## Rollout
 
@@ -256,7 +256,7 @@ Every phase is inert for projects without a `.env.schema` file. Existing dotenv 
 
 ## Risks and mitigations
 
-- **Upstream velocity.** Varlock is pre-2.0 and the env-spec RFC is open. Mitigation: pin the inlined integration to an exact version, take the peer range from the integration's own peer range, cover the `vp dotenv` surface and plugin injection with CLI snapshot fixtures, and route upgrades through the existing upstream-bump flow.
+- **Upstream velocity.** Varlock is pre-2.0 and the env-spec RFC is open. Mitigation: pin the inlined integration to an exact version, take the peer range from the integration's own peer range, cover the `vp dotenv` surface and plugin injection with CLI snapshot fixtures, and route upgrades through the existing upstream-bump flow. `vite-plugin.ts` declares the integration types that it reads, because a type import from the integration puts `import "varlock"` in the published declarations, which fails the type check of a project without varlock. A type test compares the local types with the published ones, so an upgrade that changes them fails `vp check`, and a test of the built declarations rejects an import of an optional peer.
 - **Coupling to integration internals.** Vite+ reads the integration's exported load state (`varlockLastError`, `varlockLoadedEnv`) and relies on its `rootDir` option. Mitigation: the integration is inlined at a pinned version, so a project's varlock upgrade cannot change it, and unit tests and snapshot fixtures cover the injection.
 - **Console/stream patching side effects.** Redaction patches global `console` and can patch `process.stdout.write`, also under `vp test`. Mitigation: the schema's `@redact` decorator turns it off; an upstream control would allow a Vite+ default for tests.
 - **varlock version skew.** The inlined integration runs the project's varlock CLI and reads its output, so a project version outside the peer range can change what the integration parses. Mitigation: package managers warn about the peer range on install, and Vite+ warns at run time with the `vp add` command that fixes it.

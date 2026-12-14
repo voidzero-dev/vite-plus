@@ -74,8 +74,9 @@ catalog:
   typescript: ~7.0.2
   valibot: 1.5.0
   validate-npm-package-name: ^8.0.0
-  # A project dependency, and an optional peer of vite-plus (`^1.25.0`, the
-  # peer range of @varlock/vite-integration). Tests run against this version.
+  # A project dependency, and an optional peer of vite-plus at the peer range
+  # of @varlock/vite-integration. Tests run against this version, the newest
+  # in that range. upgrade-deps.ts updates both entries and the peer range.
   varlock: 1.25.0
   verkit: ^0.5.0
   vitest: 5.1.2

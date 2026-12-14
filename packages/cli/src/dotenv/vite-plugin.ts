@@ -3,11 +3,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type {
-  varlockLastError,
-  varlockLoadedEnv,
-  varlockVitePlugin,
-} from '@varlock/vite-integration';
 import type { ConfigEnv, Plugin, PluginOption, UserConfig } from 'vite';
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
@@ -53,11 +48,39 @@ export interface DotenvOptions {
   ssrInjectMode?: 'init-only' | 'auto-load' | 'resolved-env';
 }
 
-/** The parts of `@varlock/vite-integration` that Vite+ uses. */
-interface VarlockIntegration {
-  varlockLastError: typeof varlockLastError;
-  varlockLoadedEnv: typeof varlockLoadedEnv;
-  varlockVitePlugin: typeof varlockVitePlugin;
+/** An item of the env graph that the integration loaded: the fields that Vite+ reads. */
+export interface LoadedEnvItem {
+  value?: unknown;
+  isSensitive?: boolean;
+}
+
+/** The env graph that the integration loaded: the fields that Vite+ reads. */
+export interface LoadedEnvGraph {
+  config: Record<string, LoadedEnvItem>;
+  /** The errors of the load, when it found some. */
+  errors?: object;
+}
+
+/** The options of `varlockVitePlugin()` that Vite+ sets. */
+export interface VarlockPluginOptions {
+  ssrInjectMode?: DotenvOptions['ssrInjectMode'];
+  rootDir?: string;
+}
+
+/**
+ * The parts of `@varlock/vite-integration` that Vite+ uses.
+ *
+ * These types are local on purpose. The declarations of the integration
+ * import `varlock`, an optional peer, and a type import from the integration
+ * here would put that import in the published declarations of `vite-plus`,
+ * which every project loads. `varlock-types.spec.ts` compares them with the
+ * types of the integration.
+ */
+export interface VarlockIntegration {
+  /** The stderr output of the last failed load. */
+  varlockLastError: string | undefined;
+  varlockLoadedEnv: LoadedEnvGraph;
+  varlockVitePlugin: (options?: VarlockPluginOptions) => PluginOption;
 }
 let varlockIntegration: Promise<VarlockIntegration> | undefined;
 
@@ -331,8 +354,8 @@ export function validationGuardPlugin(
     configResolved(config) {
       // Like Vite, timestamp only the logs of a server, not build output.
       const timestamp = config.command === 'serve';
-      const loaded = state.varlockLoadedEnv as { errors?: unknown } | undefined;
-      if (invalidEnv && (state.varlockLastError !== undefined || loaded?.errors)) {
+      const failed = state.varlockLastError !== undefined || state.varlockLoadedEnv?.errors;
+      if (invalidEnv && failed) {
         if (invalidEnv === 'fail-tests') {
           const error = new Error(
             'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
@@ -560,7 +583,7 @@ async function loadDotenvPlugins(
   // integration stays on the root where the schema was detected.
   // The integration reads `ssrInjectMode` when it builds the SSR init code, so
   // the option follows the merged config, which `apply` receives.
-  const pluginOptions: NonNullable<Parameters<VarlockIntegration['varlockVitePlugin']>[0]> = {
+  const pluginOptions: VarlockPluginOptions = {
     rootDir: group.schemaRoot,
   };
   const varlockPlugins = flattenPlugins(integration.varlockVitePlugin(pluginOptions)).map(

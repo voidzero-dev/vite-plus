@@ -130,6 +130,15 @@ export function findLatestStableVersionForMajor(
   return latest?.version;
 }
 
+/** The newest stable version in `versions` that satisfies `range`, if any. */
+export function findLatestStableVersionInRange(
+  versions: Iterable<string>,
+  range: string,
+): string | undefined {
+  const stable = Array.from(versions).filter((version) => STABLE_VERSION_RE.test(version));
+  return findMaxSatisfying(stable, range) ?? undefined;
+}
+
 export async function getLatestNodeVersion(major: number): Promise<string> {
   // The index gives a UTC date without a time. Wait two days from midnight
   // so even releases published late that day are at least 24 hours old.

@@ -52,7 +52,7 @@ Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). Th
 - Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `mcp`, `staged`
 - All third-party dependencies are inlined at build time
 - Only packages that must be resolved at runtime stay external (NAPI binding, `vite`, `vitest`, `oxfmt`, `oxlint`, `varlock`)
-- `@varlock/vite-integration` is inlined, and its `varlock` imports stay external. `varlock` is an optional peer dependency (`^1.25.0`) that the project installs, so `vp dotenv`, the integration, and `varlock/env` in application code share one copy
+- `@varlock/vite-integration` is inlined, and its `varlock` imports stay external. `varlock` is an optional peer dependency, at the peer range of the integration, that the project installs, so `vp dotenv`, the integration, and `varlock/env` in application code share one copy
 - Code splitting creates shared chunks for code used by multiple entries
 - DTS (`.d.ts`) files are generated for all entries
 
