@@ -134,6 +134,8 @@ The wrapper stays thin: it resolves the project's varlock, maps Vite+ convention
 2. `dotenv.schema` is not `false`.
 3. The config is not being read only for metadata (`VP_RESOLVING_CONFIG_METADATA`), like every other built-in plugin. Schema errors must not break `vp run` config extraction.
 
+A config that does not go through the `defineConfig` of `vite-plus` gets no dotenv plugins: `defineConfig` from `vite`, a plain object export, or no config file. A schema next to it then validates nothing in `vp dev`, `vp build`, `vp preview`, and `vp test`. `vp dotenv init` warns about these three cases in a project that serves or builds a client app, and names the fix. It gives no warning for a server, which runs its commands through `vp dotenv exec`, or for an export that it cannot read, such as `mergeConfig(...)`.
+
 Config key, grouped under one Vite+ extension to keep the surface small:
 
 ```ts
@@ -273,6 +275,7 @@ Known gaps after Phase 1, outside the phases above:
 - **Undeclared `VITE_*` keys**: the client env filter removes a `VITE_*` key that the schema does not declare, with a warning, so the app breaks at run time after someone adds a key to `.env.local`. `vp build` should fail instead.
 - **`envPrefix`**: `vp dotenv init`, the client env filter warning, and the docs assume `VITE_`. A project with another `envPrefix`, or several, needs it in `inferFromPrefix`, which takes one prefix.
 - **In-process build-output scan**: the scan plugin spawns `varlock scan`, which resolves the schema a second time, and reads the files that the build wrote. A scan of the bundle in `generateBundle` with the values that the integration already loaded (`varlock/env` exports `scanForLeaks`) avoids the second resolution, can skip short values, and also covers a build that writes no files (`write: false`).
+- **Run-time warning for a config without the integration**: only `defineConfig` from `vite-plus` adds the dotenv plugins, so `vp dev`, `vp build`, `vp preview`, and `vp test` load no schema when the config uses `defineConfig` from `vite`, exports a plain object, or does not exist. `vp dotenv init` warns about these configs, and the guide names them. A project that gets a schema another way sees nothing. The `vp` commands could check for a schema next to such a config and print the same warning.
 - **Init output**: `vp dotenv init` prints the agent notes of `varlock init`, two validation commands, and the Vite+ setup details. One summary of the changed files, the sensitivity decisions, the environment risks, and the next command would be shorter, with the upstream notes available separately.
 - **Credentials in server projects**: a server keeps `@defaultSensitive=false`, so a `DATABASE_URL` with a password in it stays public, and `vp dotenv print` shows it. `init` could mark URLs with credentials `@sensitive`, and point out keys whose sensitivity is unclear without printing their values. This changes the current default for servers.
 - **`explain` for troubleshooting**: `vp dotenv explain` could show the selected environment, the loaded files, the source that wins, the visibility, and the override order, with masked values, and say when a CLI check and a Vite command select different files. The guide should cover the env filtering of `vp run` there.

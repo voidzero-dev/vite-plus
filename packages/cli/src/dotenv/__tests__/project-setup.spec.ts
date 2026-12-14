@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addFmtIgnorePattern,
   availableTypesFile,
+  configExport,
   ignoreInFormatter,
+  unloadedSchemaWarning,
   usesOtherConfigTypes,
   ignoresFile,
   includeCovers,
@@ -637,5 +639,112 @@ describe('ignoreInFormatter', () => {
       status: 'outside-root',
     });
     expect(read('vite.config.ts')).toBe('export default {};\n');
+  });
+});
+
+describe('configExport', () => {
+  it('finds the defineConfig of vite-plus as the default export', () => {
+    for (const source of [
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ plugins: [] });\n",
+      "import { defineConfig as define } from 'vite-plus';\nexport default define(() => ({}));\n",
+      "import { defineConfig } from 'vite-plus';\nimport type { UserConfig } from 'vite';\nexport default (defineConfig({}) satisfies UserConfig);\n",
+      "import { defineConfig } from 'vite-plus';\nconst config = defineConfig({});\nexport default config;\n",
+    ]) {
+      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'vite-plus' });
+    }
+  });
+
+  it('names the module of another defineConfig', () => {
+    expect(
+      configExport(
+        'vite.config.ts',
+        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+      ),
+    ).toEqual({ kind: 'other-define-config', module: 'vite' });
+    expect(
+      configExport(
+        'vite.config.ts',
+        "import { defineConfig } from 'vitest/config';\nexport default defineConfig({});\n",
+      ),
+    ).toEqual({ kind: 'other-define-config', module: 'vitest/config' });
+  });
+
+  it('finds an export without defineConfig', () => {
+    for (const source of [
+      'export default { plugins: [] };\n',
+      "import type { UserConfig } from 'vite-plus';\nexport default { plugins: [] } satisfies UserConfig;\n",
+      "import type { UserConfig } from 'vite';\nconst config: UserConfig = {};\nexport default config;\n",
+      'export default ({ mode }) => ({ define: { MODE: mode } });\n',
+      'export default function () {\n  return {};\n}\n',
+    ]) {
+      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'plain' });
+    }
+  });
+
+  it('does not guess for other shapes', () => {
+    for (const source of [
+      "import { defineConfig, mergeConfig } from 'vite-plus';\nexport default mergeConfig(defineConfig({}), {});\n",
+      "import { withBase } from './base.ts';\nexport default withBase({});\n",
+      "import config from './base.ts';\nexport default config;\n",
+      'module.exports = { plugins: [] };\n',
+    ]) {
+      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'unknown' });
+    }
+  });
+});
+
+describe('unloadedSchemaWarning', () => {
+  const COMMANDS = '`vp dev`, `vp build`, `vp preview`, and `vp test` do not load the schema';
+  const VITE_PLUS_CONFIG =
+    "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n";
+  const VITE_CONFIG = "import { defineConfig } from 'vite';\n\nexport default defineConfig({});\n";
+  const PLAIN_CONFIG = 'export default { plugins: [] };\n';
+
+  it('gives no warning for a config that exports the defineConfig of vite-plus', () => {
+    write('vite.config.ts', VITE_PLUS_CONFIG);
+    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
+  });
+
+  it('warns about a defineConfig of vite', () => {
+    write('vite.config.mjs', VITE_CONFIG);
+    const warning = unloadedSchemaWarning(dir, true);
+    expect(warning).toContain('vite.config.mjs gets `defineConfig` from `vite`');
+    expect(warning).toContain(COMMANDS);
+    expect(warning).toContain('Import it from `vite-plus` instead (`vp migrate` does that)');
+    expect(warning).toContain('`vp dotenv check` validates the values without it.');
+  });
+
+  it('warns about an export without defineConfig', () => {
+    write('vite.config.ts', PLAIN_CONFIG);
+    const warning = unloadedSchemaWarning(dir, true);
+    expect(warning).toContain('vite.config.ts exports its config without `defineConfig`');
+    expect(warning).toContain(COMMANDS);
+    expect(warning).toContain(
+      'Pass the config to `defineConfig` from `vite-plus` and export the result.',
+    );
+  });
+
+  it('warns about a project without a Vite config', () => {
+    const warning = unloadedSchemaWarning(dir, true);
+    expect(warning).toContain('This project has no Vite config');
+    expect(warning).toContain(COMMANDS);
+    expect(warning).toContain(
+      'Add a vite.config.ts that exports `defineConfig({})` from `vite-plus`',
+    );
+  });
+
+  it('gives no warning for a server without a client bundle', () => {
+    expect(unloadedSchemaWarning(dir, false)).toBeUndefined();
+    for (const source of [VITE_CONFIG, PLAIN_CONFIG]) {
+      write('vite.config.ts', source);
+      expect(unloadedSchemaWarning(dir, false)).toBeUndefined();
+    }
+  });
+
+  it('gives no warning when it cannot tell, or cannot parse the config', () => {
+    write('vite.config.ts', "import config from './base.ts';\nexport default config;\n");
+    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
+    write('vite.config.ts', 'export default {\n');
+    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
   });
 });

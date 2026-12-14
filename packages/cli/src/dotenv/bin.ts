@@ -27,6 +27,7 @@ import {
   includeInTsconfig,
   isUserFile,
   typesFileState,
+  unloadedSchemaWarning,
 } from './project-setup.ts';
 import {
   adoptViteSchemaHeader,
@@ -384,6 +385,11 @@ async function runInit(
   const notice = environmentFilesNotice(cwd, schema);
   if (notice !== undefined) {
     warnMsg(notice);
+  }
+  // A schema alone validates nothing in the Vite commands.
+  const unloaded = unloadedSchemaWarning(cwd, clientApp);
+  if (unloaded !== undefined) {
+    warnMsg(unloaded);
   }
   // With a file of the user in the way, `vp dotenv check` would replace it,
   // so the warning above names the next step. It does so too for a path that
