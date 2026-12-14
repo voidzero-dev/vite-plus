@@ -7,7 +7,7 @@ The Astro hint stays visible when Vite starts with its original arguments.
 **→ expect-milestone:** `dev-server:ready`
 
 ```
-note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspace>`.
+note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -18,7 +18,7 @@ note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspa
 **← write-line:** `q`
 
 ```
-note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspace>`.
+note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev`.
 
   VITE+ <version>  ready in <duration>
 

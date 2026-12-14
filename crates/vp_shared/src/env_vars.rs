@@ -227,6 +227,9 @@ pub const VP_RAW_SUBCOMMAND: &str = "VP_RAW_SUBCOMMAND";
 /// its arguments.
 pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 
+/// One-shot origin for copyable bare `vp dev` suggestions after global delegation.
+pub const VP_DEV_INVOCATION_DIR: &str = "VP_DEV_INVOCATION_DIR";
+
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.
 pub const VP_CLI_BIN: &str = "VP_CLI_BIN";
 

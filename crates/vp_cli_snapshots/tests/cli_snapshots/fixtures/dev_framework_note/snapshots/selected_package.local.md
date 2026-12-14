@@ -19,7 +19,7 @@ The default package uses Nuxt and has no dev script.
 
 ```
 note: vp dev: using ./app (defaultPackage in vite.config.ts)
-note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To start Nuxt, run `vp -C app exec nuxt dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -31,7 +31,7 @@ note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace
 
 ```
 note: vp dev: using ./app (defaultPackage in vite.config.ts)
-note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To start Nuxt, run `vp -C app exec nuxt dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -50,7 +50,7 @@ The app's dev script takes precedence over the Nuxt CLI.
 **→ expect-milestone:** `dev-server:ready`
 
 ```
-note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -61,7 +61,7 @@ note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<
 **← write-line:** `q`
 
 ```
-note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 

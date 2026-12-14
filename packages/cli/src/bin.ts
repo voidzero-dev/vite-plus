@@ -81,6 +81,8 @@ async function runInProcess(command: DevCommand): Promise<void> {
 let args = process.argv.slice(2);
 const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
 let explicitChdir = explicitChdirMarker === '1';
+const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_DEV_INVOCATION_DIR;
 if (explicitChdirMarker !== undefined) {
   delete process.env.VP_EXPLICIT_CHDIR;
 }
@@ -192,6 +194,7 @@ if (maybePrintCommandHelp(args)) {
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,
       explicitChdir,
+      invocationDir,
       // A Worker cannot change the working directory, so it keeps Vite in a
       // child process. Rust decides which command can run in this process.
       devInProcess: isMainThread,

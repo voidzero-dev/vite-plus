@@ -1,23 +1,42 @@
 //! Suggest one alternative to bare `vp dev` in the package Vite will use.
 
+use std::path::Path;
+
 use console::style;
 use serde_json::Value;
 use vp_app_target::root_has_intent_signal;
-use vp_cli_help::script_note;
+use vp_cli_help::{error::format_command_args, script_note};
 use vp_static_config::{FieldValue, resolve_static_config};
 use vt_path::AbsolutePath;
 use vt_str::{Str, format};
 
-pub(super) fn resolve(cwd: &AbsolutePath) -> Option<Str> {
+pub(super) fn resolve(cwd: &AbsolutePath, invocation_dir: Option<&Path>) -> Option<Str> {
     let (dir, manifest) = script_note::package_for_note(cwd)?;
     let (action, command) = suggestion(cwd, dir, &manifest)?;
     let builtin = style("`vp dev`").for_stderr().blue().bright();
+    let (command, location) =
+        match invocation_dir.and_then(|origin| command_from(command, origin, dir.as_path())) {
+            Some(command) => (command, Str::default()),
+            // Keep the directory separate for unsafe paths or an older global CLI.
+            None => (command.into(), format!(" in `{}`", dir.as_path().display())),
+        };
     let command = style(format!("`{command}`")).for_stderr().blue().bright();
-    // The caller's shell stays in its original directory after package selection.
-    Some(format!(
-        "{builtin} starts Vite. To {action}, run {command} in `{}`.",
-        dir.as_path().display()
-    ))
+    Some(format!("{builtin} starts Vite. To {action}, run {command}{location}."))
+}
+
+fn command_from(command: &str, origin: &Path, dir: &Path) -> Option<Str> {
+    if origin == dir {
+        return Some(command.into());
+    }
+    let relative = pathdiff::diff_paths(dir, origin);
+    let path = relative.as_deref().unwrap_or(dir).to_str()?;
+    #[cfg(windows)]
+    let path = &path.replace('\\', "/");
+    // Avoid passing a leading dash as an option.
+    let path = if path.starts_with('-') { format!("./{path}") } else { path.into() };
+    let chdir = format_command_args(Some(&path), &[])?;
+    let (program, args) = command.split_once(' ')?;
+    Some(format!("{program} {chdir} {args}"))
 }
 
 fn suggestion(
@@ -25,7 +44,17 @@ fn suggestion(
     dir: &AbsolutePath,
     manifest: &Value,
 ) -> Option<(&'static str, &'static str)> {
-    if manifest["scripts"]["dev"].is_string() {
+    let scripts = &manifest["scripts"];
+    if let Some(script) = scripts["dev"].as_str() {
+        // Running the script starts in the package and repeats target selection.
+        if script.trim() == "vp dev"
+            && cwd == dir
+            && !scripts["predev"].is_string()
+            && !scripts["postdev"].is_string()
+            && !vp_app_target::needs_elicitation("dev", dir)
+        {
+            return None;
+        }
         return Some(("use the package's dev script", "vpr dev"));
     }
 
@@ -76,12 +105,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn formats_commands_relative_to_the_shell() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (dir, command, expected) in [
+            ("", "vpr dev", Some("vpr dev")),
+            ("apps/web", "vp exec nuxt dev", Some("vp -C apps/web exec nuxt dev")),
+            ("apps/my app", "vpr dev", Some(r#"vpr -C "apps/my app" dev"#)),
+            (
+                "packages/site",
+                "vp exec vitepress dev docs",
+                Some("vp -C packages/site exec vitepress dev docs"),
+            ),
+            ("-app", "vpr dev", Some("vpr -C ./-app dev")),
+            ("apps/$web", "vpr dev", None),
+        ] {
+            assert_eq!(command_from(command, root, &root.join(dir)).as_deref(), expected, "{dir}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_directory_separate_when_the_shell_cannot_use_the_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_owned()).unwrap();
+        let app = root.join("$web");
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("package.json"), r#"{"scripts":{"dev":"nuxt dev"}}"#).unwrap();
+        EnvConfig::with_vars(
+            [(env_vars::VP_RUN, None::<&str>), ("npm_lifecycle_event", None)],
+            |_| {
+                for origin in [Some(root.as_path()), None] {
+                    let note = resolve(&app, origin).unwrap();
+                    assert!(note.contains("`vpr dev`"));
+                    assert!(
+                        note.ends_with(
+                            vt_str::format!(" in `{}`.", app.as_path().display()).as_str()
+                        )
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn skips_only_an_equivalent_dev_script_without_falling_back_to_astro() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().to_owned()).unwrap();
+        let mut manifest =
+            json!({"dependencies": {"astro": "*"}, "scripts": {"dev": "  vp dev  "}});
+        assert_eq!(suggestion(&dir, &dir, &manifest), None);
+        assert_eq!(suggestion(&dir.join("demo"), &dir, &manifest).unwrap().1, "vpr dev");
+        for hook in ["predev", "postdev"] {
+            let mut with_hook = manifest.clone();
+            with_hook["scripts"][hook] = json!("node setup.js");
+            assert_eq!(suggestion(&dir, &dir, &with_hook).unwrap().1, "vpr dev");
+        }
+        fs::write(dir.join("vite.config.ts"), "export default { defaultPackage: './app' }")
+            .unwrap();
+        assert_eq!(suggestion(&dir, &dir, &manifest).unwrap().1, "vpr dev");
+        fs::remove_file(dir.join("vite.config.ts")).unwrap();
+        for script in [
+            "vp dev --host",
+            "vp dev --mode staging",
+            "nuxt dev",
+            "astro dev",
+            r#"concurrently "vp dev" "node api.js""#,
+        ] {
+            manifest["scripts"]["dev"] = json!(script);
+            assert_eq!(suggestion(&dir, &dir, &manifest).unwrap().1, "vpr dev", "{script}");
+        }
+    }
+
+    #[test]
     fn prefers_the_project_command_and_skips_uncertain_tasks() {
         let temp = tempfile::tempdir().unwrap();
         let dir = AbsolutePathBuf::new(temp.path().to_owned()).unwrap();
         let manifest = json!({"dependencies": {"astro": "*"}});
         let config = dir.join("vite.config.ts");
         for (source, expected) in [
+            ("export default { run: { tasks: { dev: { command: 'vp dev' } } } }", Some("vpr dev")),
             (
                 "export default { run: { tasks: { dev: { command: 'astro dev --open' } } } }",
                 Some("vpr dev"),
@@ -142,20 +244,19 @@ mod tests {
         EnvConfig::with_vars(
             [(env_vars::VP_RUN, None::<&str>), ("npm_lifecycle_event", None)],
             |_| {
-                assert!(resolve(&demo).is_none());
+                assert!(resolve(&demo, Some(demo.as_path())).is_none());
                 fs::write(
                     app.join("package.json"),
                     "\u{feff}{\"devDependencies\":{\"nuxt\":\"*\"}}",
                 )
                 .unwrap();
-                let note = resolve(&demo).unwrap();
-                assert!(note.contains("vp exec nuxt dev"));
-                assert!(note.contains(app.as_path().to_str().unwrap()));
+                let note = resolve(&demo, Some(demo.as_path())).unwrap();
+                assert!(note.contains("vp -C .. exec nuxt dev"));
                 fs::write(demo.join("vite.config.ts"), "export default { root: 'playground' }")
                     .unwrap();
-                assert!(resolve(&demo).is_none());
+                assert!(resolve(&demo, Some(demo.as_path())).is_none());
                 fs::write(app.join("index.html"), "").unwrap();
-                assert!(resolve(&app).is_none());
+                assert!(resolve(&app, Some(app.as_path())).is_none());
             },
         );
     }

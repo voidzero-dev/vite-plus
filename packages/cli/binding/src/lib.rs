@@ -94,6 +94,8 @@ pub struct CliOptions {
     pub cwd: Option<String>,
     /// Whether `-C` or the global CLI's app target selection fixed the working directory.
     pub explicit_chdir: Option<bool>,
+    /// Original shell directory for dev suggestions.
+    pub invocation_dir: Option<String>,
     /// Return the `vp dev` command in `RunResult.devCommand` instead of
     /// starting it, so that the launcher runs Vite in its own process.
     pub dev_in_process: Option<bool>,
@@ -307,7 +309,8 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
         // Run the CLI in a LocalSet to allow non-Send futures
         let local = tokio::task::LocalSet::new();
         let result = local.block_on(&rt, async {
-            crate::cli::main(cwd, Some(cli_options), args, explicit_chdir).await
+            crate::cli::main(cwd, Some(cli_options), args, explicit_chdir, options.invocation_dir)
+                .await
         });
 
         // Send the result back to the NAPI async context

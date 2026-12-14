@@ -48,7 +48,7 @@ Select a package to dev (↑/↓, Enter to run, type to search): nuxt-app
 ```
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: `vp dev` starts Vite. To use the package's dev task, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -61,7 +61,7 @@ note: `vp dev` starts Vite. To use the package's dev task, run `vpr dev` in `<wo
 ```
 Selected package: nuxt-app (app)
 Tip: run this directly with `vp -C app dev`
-note: `vp dev` starts Vite. To use the package's dev task, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev task, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 

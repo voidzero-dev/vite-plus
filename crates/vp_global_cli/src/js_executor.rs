@@ -35,8 +35,8 @@ pub struct JsExecutor {
     scripts_dir: Option<AbsolutePathBuf>,
     /// Subcommand as the user wrote it, forwarded to the CLI this one runs
     raw_subcommand: Option<String>,
-    /// Whether `-C` or app target selection fixed the command directory
-    explicit_chdir: bool,
+    /// Invocation directory before `-C` or app target selection fixed the command directory
+    before_chdir: Option<AbsolutePathBuf>,
     /// Whether a project-local CLI miss should emit a warning before global fallback
     warn_on_missing_local_cli: bool,
 }
@@ -54,7 +54,7 @@ impl JsExecutor {
             project_runtime: None,
             scripts_dir,
             raw_subcommand: None,
-            explicit_chdir: false,
+            before_chdir: None,
             warn_on_missing_local_cli: true,
         }
     }
@@ -70,8 +70,8 @@ impl JsExecutor {
 
     /// Tell the delegated CLI that `-C` or app target selection fixed the
     /// command directory, so that it does not select another one.
-    pub const fn with_explicit_chdir(mut self, explicit_chdir: bool) -> Self {
-        self.explicit_chdir = explicit_chdir;
+    pub fn with_explicit_chdir(mut self, before_chdir: Option<AbsolutePathBuf>) -> Self {
+        self.before_chdir = before_chdir;
         self
     }
 
@@ -400,8 +400,13 @@ impl JsExecutor {
         if let Some(raw_subcommand) = &self.raw_subcommand {
             cmd.env(vp_shared::env_vars::VP_RAW_SUBCOMMAND, raw_subcommand);
         }
-        if self.explicit_chdir {
+        if let Some(origin) = &self.before_chdir {
             cmd.env(vp_shared::env_vars::VP_EXPLICIT_CHDIR, "1");
+            if args.first().is_some_and(|command| command == "dev")
+                && vp_app_target::is_bare_app_command(&args[1..])
+            {
+                cmd.env(vp_shared::env_vars::VP_DEV_INVOCATION_DIR, origin.as_path());
+            }
         }
         vp_command::sync_child_pwd(&mut cmd, project_path);
         Ok(cmd)

@@ -21,7 +21,7 @@ The default package uses Nuxt and has no dev script.
 VITE+ - The Unified Toolchain for the Web
 
 note: vp dev: using ./app (defaultPackage in vite.config.ts)
-note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To start Nuxt, run `vp -C app exec nuxt dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -35,7 +35,7 @@ note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace
 VITE+ - The Unified Toolchain for the Web
 
 note: vp dev: using ./app (defaultPackage in vite.config.ts)
-note: `vp dev` starts Vite. To start Nuxt, run `vp exec nuxt dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To start Nuxt, run `vp -C app exec nuxt dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -56,7 +56,7 @@ The app's dev script takes precedence over the Nuxt CLI.
 ```
 VITE+ - The Unified Toolchain for the Web
 
-note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -69,7 +69,7 @@ note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<
 ```
 VITE+ - The Unified Toolchain for the Web
 
-note: `vp dev` starts Vite. To use the package's dev script, run `vpr dev` in `<workspace>/app`.
+note: `vp dev` starts Vite. To use the package's dev script, run `vpr -C app dev`.
 
   VITE+ <version>  ready in <duration>
 

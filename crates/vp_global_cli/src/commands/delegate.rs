@@ -18,7 +18,7 @@ pub async fn execute(
     args: &[String],
     raw_subcommand: Option<&str>,
 ) -> Result<ExitStatus, Error> {
-    execute_local(cwd, command, args, raw_subcommand, false).await
+    execute_local(cwd, command, args, raw_subcommand, None).await
 }
 
 /// Execute an app command (`dev`, `build`, `preview`, or `pack`).
@@ -32,11 +32,11 @@ pub async fn execute_app(
     command: &str,
     args: &[String],
     raw_subcommand: Option<&str>,
-    explicit_chdir: bool,
+    before_chdir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
-    let select_target = !explicit_chdir && vp_app_target::is_bare_app_command(args);
+    let select_target = before_chdir.is_none() && vp_app_target::is_bare_app_command(args);
     if !select_target {
-        return execute_local(cwd, command, args, raw_subcommand, explicit_chdir).await;
+        return execute_local(cwd, command, args, raw_subcommand, before_chdir).await;
     }
 
     // The dev launcher prints its note for the selected package. Other app
@@ -49,12 +49,12 @@ pub async fn execute_app(
     };
     let target = vp_app_target::resolve_app_target(command, &cwd)
         .map_err(|error| Error::Other(vt_str::format!("{error:#}")))?;
-    let cwd = match target {
-        AppTarget::CurrentDir(_) => cwd,
+    let selected = match target {
+        AppTarget::CurrentDir(_) => cwd.clone(),
         AppTarget::Dir(dir) => dir,
         AppTarget::Exit(code) => return Ok(crate::cli::exit_status(i32::from(code))),
     };
-    execute_local(cwd, command, args, forwarded, true).await
+    execute_local(selected, command, args, forwarded, Some(cwd)).await
 }
 
 async fn execute_local(
@@ -62,10 +62,10 @@ async fn execute_local(
     command: &str,
     args: &[String],
     raw_subcommand: Option<&str>,
-    fixed_dir: bool,
+    before_chdir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
     let mut executor =
-        JsExecutor::new(None).with_raw_subcommand(raw_subcommand).with_explicit_chdir(fixed_dir);
+        JsExecutor::new(None).with_raw_subcommand(raw_subcommand).with_explicit_chdir(before_chdir);
     let mut full_args = vec![command.to_string()];
     full_args.extend(args.iter().cloned());
     executor.delegate_to_local_cli(&cwd, &full_args).await

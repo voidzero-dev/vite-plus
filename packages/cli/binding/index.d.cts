@@ -4056,6 +4056,8 @@ export interface CliOptions {
   cwd?: string;
   /** Whether `-C` or the global CLI's app target selection fixed the working directory. */
   explicitChdir?: boolean;
+  /** Original shell directory for dev suggestions. */
+  invocationDir?: string;
   /**
    * Return the `vp dev` command in `RunResult.devCommand` instead of
    * starting it, so that the launcher runs Vite in its own process.

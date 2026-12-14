@@ -9,7 +9,7 @@ The Astro hint stays visible when Vite starts with its original arguments.
 ```
 VITE+ - The Unified Toolchain for the Web
 
-note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspace>`.
+note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev`.
 
   VITE+ <version>  ready in <duration>
 
@@ -22,7 +22,7 @@ note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspa
 ```
 VITE+ - The Unified Toolchain for the Web
 
-note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev` in `<workspace>`.
+note: `vp dev` starts Vite. To start Astro, run `vp exec astro dev`.
 
   VITE+ <version>  ready in <duration>
 

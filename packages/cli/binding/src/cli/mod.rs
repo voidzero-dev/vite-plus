@@ -52,6 +52,7 @@ async fn execute_direct_subcommand(
     cwd: &AbsolutePathBuf,
     options: Option<CliOptions>,
     explicit_chdir: bool,
+    invocation_dir: Option<&str>,
 ) -> Result<Outcome, Error> {
     // Vite receives a leading `--` unchanged. Restore it before target
     // selection, so the selection sees the same arguments as the global CLI.
@@ -84,7 +85,7 @@ async fn execute_direct_subcommand(
     let cwd = &cwd;
     // Older global CLIs pass an empty spelling after handling the note.
     let note = if bare_command == Some("dev") && raw_subcommand == Some("dev") {
-        dev_note::resolve(cwd)
+        dev_note::resolve(cwd, invocation_dir.map(std::path::Path::new))
     } else {
         None
     };
@@ -489,6 +490,7 @@ pub async fn main(
     options: Option<CliOptions>,
     args: Option<Vec<String>>,
     explicit_chdir: bool,
+    invocation_dir: Option<String>,
 ) -> Result<Outcome, Error> {
     let raw_args: Vec<String> = args.unwrap_or_else(|| env::args().skip(1).collect());
     // The global CLI resolves aliases to their canonical names before
@@ -530,6 +532,7 @@ pub async fn main(
                 &cwd,
                 options,
                 explicit_chdir,
+                invocation_dir.as_deref(),
             )
             .await
         }

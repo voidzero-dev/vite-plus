@@ -262,7 +262,7 @@ fn clap_error_to_exit_code(e: &clap::Error) -> ExitCode {
 async fn run_corrected_args(
     cwd: &vt_path::AbsolutePathBuf,
     raw_args: &[String],
-    explicit_chdir: bool,
+    before_chdir: Option<vt_path::AbsolutePathBuf>,
 ) -> ExitCode {
     let render_options = RenderOptions { show_header: false };
     let args_with_program: Vec<String> =
@@ -283,7 +283,7 @@ async fn run_corrected_args(
         parsed,
         render_options,
         raw_subcommand.as_deref(),
-        explicit_chdir,
+        before_chdir,
     )
     .await
     {
@@ -567,9 +567,9 @@ async fn run() -> ExitCode {
     // behave exactly as if vp had been started in <dir>. Setting the process
     // cwd (before any command logic runs) keeps `vt_path::current_dir()`
     // callers deep inside command implementations equivalent to the cd form.
-    let mut explicit_chdir = false;
+    let mut before_chdir = None;
     if let Some((dir, consumed)) = parse_leading_chdir(&args[1..]) {
-        explicit_chdir = true;
+        before_chdir = Some(cwd.clone());
         cwd = match apply_chdir(&cwd, &dir) {
             Ok(target) => target,
             Err(message) => {
@@ -646,7 +646,7 @@ async fn run() -> ExitCode {
                     if let Some(corrected_raw_args) = corrected_top_level_args {
                         let suggestion = details.suggestion.as_ref().expect("suggestion exists");
                         if prompt_to_run_suggested_command(suggestion) {
-                            run_corrected_args(&cwd, &corrected_raw_args, explicit_chdir).await
+                            run_corrected_args(&cwd, &corrected_raw_args, before_chdir).await
                         } else {
                             clap_error_to_exit_code(&e)
                         }
@@ -673,7 +673,7 @@ async fn run() -> ExitCode {
                         has_pass_as_value_suggestion(&e),
                     );
                     // `-C` already changed `cwd` and left `raw_args`, so show it again.
-                    let chdir = explicit_chdir.then(|| cwd.as_path().to_string_lossy());
+                    let chdir = before_chdir.is_some().then(|| cwd.as_path().to_string_lossy());
                     let correction = move_package_flags_after_run(&raw_args, &cwd).and_then(
                         |corrected_raw_args| {
                             let suggestion =
@@ -691,7 +691,7 @@ async fn run() -> ExitCode {
                         Some((corrected_raw_args, suggestion))
                             if prompt_to_run_suggested_command(&suggestion) =>
                         {
-                            run_corrected_args(&cwd, &corrected_raw_args, explicit_chdir).await
+                            run_corrected_args(&cwd, &corrected_raw_args, before_chdir).await
                         }
                         _ => clap_error_to_exit_code(&e),
                     }
@@ -705,7 +705,7 @@ async fn run() -> ExitCode {
             }
         }
         Ok(args) => {
-            match run_command(cwd.clone(), args, raw_subcommand.as_deref(), explicit_chdir).await {
+            match run_command(cwd.clone(), args, raw_subcommand.as_deref(), before_chdir).await {
                 Ok(exit_status) => exit_status_to_exit_code(exit_status),
                 Err(e) => {
                     if e.is_user_message() {
