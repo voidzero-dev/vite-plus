@@ -32,23 +32,28 @@ const EXISTING_FILES = ['package.json'];
 
 // The form of the files that Bingo reads from a directory.
 interface ExistingDirectory {
-  [name: string]: ExistingDirectory | [string];
+  [name: string]: ExistingDirectory | [string] | undefined;
+}
+
+function addExistingFile(parent: ExistingDirectory, names: Array<string>, contents: string) {
+  const [name, ...rest] = names;
+  if (rest.length === 0) {
+    parent[name] = [contents];
+    return;
+  }
+  const child = parent[name];
+  const directory: ExistingDirectory = child === undefined || Array.isArray(child) ? {} : child;
+  parent[name] = directory;
+  addExistingFile(directory, rest, contents);
 }
 
 function readExistingFiles(directory: string) {
   const files: ExistingDirectory = {};
   for (const file of EXISTING_FILES) {
     const filePath = path.join(directory, file);
-    if (!fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
-      continue;
+    if (fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+      addExistingFile(files, file.split('/'), fs.readFileSync(filePath, 'utf8'));
     }
-    const names = file.split('/');
-    let parent = files;
-    for (const name of names.slice(0, -1)) {
-      parent[name] ??= {};
-      parent = parent[name] as ExistingDirectory;
-    }
-    parent[names[names.length - 1]] = [fs.readFileSync(filePath, 'utf8')];
   }
   return files;
 }
