@@ -7,7 +7,7 @@
   "vite": {
     "repo": "https://github.com/vitejs/vite.git",
     "branch": "main",
-    "hash": "e6dcf986d63006cf31fdaa3dc31fdfa4237f11b6"
+    "hash": "412beba8e32b3815dc34e9c8c02443d390774ab0"
   },
   "oxc-node": {
     "repo": "https://github.com/oxc-project/oxc-node.git",
