@@ -104,6 +104,19 @@ The Azure Pipelines template supports Microsoft-hosted Linux, macOS, and Windows
 
 For advanced configuration and the complete parameter reference, see the [`setup-vp` Azure Pipelines documentation](https://github.com/voidzero-dev/setup-vp#azure-pipelines).
 
+## Cloudflare Workers Builds
+
+If the Workers Builds image provides `vp` on `PATH`, you do not need `setup-vp` or a separate CLI installation. To check, run `vp --version` as part of your build.
+
+In your Worker's [build settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#build-settings), set **Build command** to one of the following:
+
+- `vp run build` runs your project's `build` script or task. Use this to keep the steps in an existing build.
+- `vp build` runs the built-in Vite production build without running your project's `build` script or task.
+
+If `vp` is not on `PATH`, use the [project-local CLI](/guide/local-cli) after dependency installation. For example, use `pnpm exec vp run build` in a pnpm project that depends on `vite-plus`.
+
+Keep your existing **Deploy command** and **Preview command**. The CLI runs in the build environment, not in the deployed Worker.
+
 ## Automatic Version Updates
 
 Dependabot and Renovate can update exact versions in GitHub Actions workflows.
