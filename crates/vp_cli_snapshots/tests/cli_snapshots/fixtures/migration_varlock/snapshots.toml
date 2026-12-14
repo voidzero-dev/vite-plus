@@ -107,3 +107,20 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config stays as it is", continue-on-failure = true },
   { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_varlock_workspace"
+vp = "local"
+comment = "The workspace root declares the integration, and only the config of a package uses it: one run removes the call and the dependency."
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - apps/*\n"], snapshot = false },
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/package.json", "{\n  \"name\": \"web\",\n  \"private\": true,\n  \"type\": \"module\"\n}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/.env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/vite.config.mjs", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "no warning that the package still uses the dependency of the root", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "apps/web/vite.config.mjs"], comment = "the plugin call is gone", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], comment = "the root does not list the integration", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a second run finds no varlock setup to migrate", continue-on-failure = true },
+]
