@@ -279,6 +279,8 @@ vp dotenv exec -- node scripts/seed.ts
 APP_ENV=production vp dotenv exec -- prisma migrate deploy
 ```
 
+A command that the project installs, such as `prisma` here, runs by name, as with [`vp exec`](/guide/vpx#vp-exec): `vp dotenv exec` puts the `node_modules/.bin` directories of the project and of its workspace first on `PATH`.
+
 When output is piped or redirected, sensitive values are redacted from stdout and stderr. Output to a terminal is not redacted. Redaction replaces every occurrence of a sensitive value, so a short or common value, such as a database password `postgres`, also masks the same word elsewhere in the output, as in `"dialect":"po▒▒▒▒▒"`. Use values that do not occur in normal output.
 
 `vp dotenv exec` runs one command in the schema environment. [`vp run`](/guide/run) runs a task from `vite.config.ts`.

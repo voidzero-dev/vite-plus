@@ -11,12 +11,13 @@ import path from 'node:path';
 
 import { findMonorepoRoot, parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
-import type { RunCommandOptions } from '../utils/command.ts';
+import type { RunInteractiveCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
 import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
+import { prependLocalBins } from '../utils/local-bins.ts';
 import { defaultInteractive } from '../utils/prompts.ts';
 import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
@@ -286,7 +287,7 @@ function holdsBytes(file: string, bytes: Buffer): boolean {
  * must keep varlock from prompting when there is one (`buildVarlockInvocation`).
  */
 async function runInit(
-  options: RunCommandOptions,
+  options: RunInteractiveCommandOptions,
   varlock: VarlockPackage,
   originalSchema: Buffer | undefined,
 ): Promise<number> {
@@ -490,11 +491,15 @@ async function main(): Promise<number> {
     { ...args, interactive: args.interactive && defaultInteractive() },
     originalSchema !== undefined,
   );
+  const envs = withVarlockDefaults(process.env);
   const options = {
     command: process.execPath,
     args: [varlock.cli, ...invocation.argv],
     cwd,
-    envs: withVarlockDefaults(process.env),
+    // `varlock run` finds the command on PATH. A plain terminal has no
+    // `node_modules/.bin` there, so add the directories of the project and of
+    // its workspace, as `vp exec` does.
+    envs: args.command === 'exec' ? prependLocalBins({ ...envs }, cwd) : envs,
     outliveSignals: true,
   };
 

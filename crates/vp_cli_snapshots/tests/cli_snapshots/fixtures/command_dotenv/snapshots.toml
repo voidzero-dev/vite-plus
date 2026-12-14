@@ -46,3 +46,17 @@ steps = [
   { argv = ["vpt", "mkdir", "empty"], snapshot = false },
   { argv = ["vp", "dotenv", "check"], comment = "fails when varlock loads no file", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_dotenv_exec_local_bin"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "vp dotenv exec finds a command of node_modules/.bin by name, as vp exec does."
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/.bin/print-api-url", "#!/usr/bin/env node\nconsole.log(process.env.API_URL, ...process.argv.slice(2));\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "node_modules/.bin/print-api-url"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--", "print-api-url", "--deploy"], comment = "the command gets the value of the schema and its own arguments", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "packages/app/.env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:4000\n"], snapshot = false },
+  { argv = ["vp", "-C", "packages/app", "dotenv", "exec", "--", "print-api-url"], comment = "a workspace package finds the command of the root", continue-on-failure = true },
+]
