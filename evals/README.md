@@ -28,14 +28,14 @@ pnpm eval
 
 The agent has full Bash access, so a separate folder is not enough. This repository contains the grader and the CLI snapshot tests, which show the exact `vp migrate` output. On macOS, the runner starts Claude Code inside a Seatbelt profile (`sandbox-exec`). Every command the agent starts inherits the profile.
 
-| The agent can                                              | The agent cannot                                             |
-| ---------------------------------------------------------- | ------------------------------------------------------------ |
-| read and write the sandbox project                         | read, list, or write `/Users`, including your home folder    |
-| read and write its own `$HOME`, `$TMPDIR`, `$VP_HOME`      | read, list, or write this repository: `EVAL.ts`, snapshots   |
-| read the Node.js that runs the eval                        | read, list, or write the system temp folder, `/private/tmp`  |
-| use npm: `npm view`, `npm search`, `npm install`, `npx`    | write anywhere outside the sandbox, such as `/opt/homebrew`  |
-| reach loopback, where the npm registry and API gateway run | reach any other address, or resolve host names               |
-| start and stop its own processes                           | signal other processes, or open apps and send Apple events   |
+| The agent can                                              | The agent cannot                                            |
+| ---------------------------------------------------------- | ----------------------------------------------------------- |
+| read and write the sandbox project                         | read, list, or write `/Users`, including your home folder   |
+| read and write its own `$HOME`, `$TMPDIR`, `$VP_HOME`      | read, list, or write this repository: `EVAL.ts`, snapshots  |
+| read the Node.js that runs the eval                        | read, list, or write the system temp folder, `/private/tmp` |
+| use npm: `npm view`, `npm search`, `npm install`, `npx`    | write anywhere outside the sandbox, such as `/opt/homebrew` |
+| reach loopback, where the npm registry and API gateway run | reach any other address, or resolve host names              |
+| start and stop its own processes                           | signal other processes, or open apps and send Apple events  |
 
 The sandbox reaches the network only on loopback:
 
