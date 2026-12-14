@@ -34,12 +34,13 @@ import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import {
   isString,
+  lookupProperty,
   objectProperty,
   parseSource,
   sameStaticValue,
-  staticObject,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
@@ -57,7 +58,7 @@ import {
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import { SourceEditor } from '../vitest-v5/ast.ts';
+import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
 import {
@@ -659,13 +660,41 @@ export function injectFmtDefaults(
   );
 }
 
-// Without a root block, each tool discovers its own settings from the package
-// up through its parent directories. Never execute a sibling's config to check.
-function memberToolConfigs(rootDir: string, packages: ReadonlyArray<WorkspacePackage>) {
+// Inspect the export without running config code. An unresolved export can
+// supply either block, so keep the user's settings in that case.
+function readToolConfig(file: string) {
+  try {
+    const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+    const objects = exportedConfigObjects(editor);
+    if (objects.length === 1) {
+      return { editor, config: objects[0] };
+    }
+  } catch {
+    // The config may use syntax the static parser does not support.
+  }
+  return undefined;
+}
+
+// Upstream Vite's defineConfig rejects Vite+ options. Only add new blocks
+// to a plain export or a config whose wrapper accepts those options.
+function acceptsToolBlocks(editor: SourceEditor, config: ObjectExpression): boolean {
+  let parent = editor.parent(config);
+  if (parent?.type === 'ExportDefaultDeclaration' || parent?.type === 'AssignmentExpression') {
+    return true;
+  }
+  while (parent && parent.type !== 'CallExpression') {
+    parent = editor.parent(parent);
+  }
+  return importedName(editor, parent?.callee, new Set([VITE_PLUS_NAME])) === 'defineConfig';
+}
+
+// A private workspace package can have a Vite config without a package name.
+// Check the same directories that the tools search when no root block exists.
+function memberToolConfigs(rootDir: string, workspacePatterns: Array<string>) {
   const owners = new Map<string, string>();
   const seen = new Set<string>();
-  for (const pkg of packages) {
-    let dir = path.join(rootDir, pkg.path);
+  for (const manifest of findPackageJsonFilesFromPatterns(workspacePatterns, rootDir)) {
+    let dir = path.dirname(manifest);
     while (owners.size < 2) {
       const file = findViteConfigUp(dir, rootDir);
       if (!file || path.dirname(file) === rootDir || seen.has(file)) {
@@ -673,15 +702,10 @@ function memberToolConfigs(rootDir: string, packages: ReadonlyArray<WorkspacePac
       }
       seen.add(file);
       dir = path.dirname(path.dirname(file));
-      let blocks: Array<ObjectExpression> = [];
-      try {
-        blocks = exportedConfigObjects(new SourceEditor(file, fs.readFileSync(file, 'utf8')));
-      } catch {
-        // If the export is unreadable, preserve discovery for both tools.
-      }
-      const unknown = !blocks.length || blocks.some((block) => !staticObject(block, true));
+      const member = readToolConfig(file);
       for (const key of ['fmt', 'lint']) {
-        if (unknown || blocks.some((block) => objectProperty(block, key))) {
+        const field = member && lookupProperty(member.config, key);
+        if (!field || field.unknown || field.property) {
           owners.set(key, displayRelative(file, rootDir));
         }
       }
@@ -695,7 +719,7 @@ function memberToolConfigs(rootDir: string, packages: ReadonlyArray<WorkspacePac
  * before its first build and return the changed config for `vp create` to format.
  */
 export function ignoreTanStackRouteTrees(
-  { rootDir, packages }: Pick<WorkspaceInfo, 'rootDir' | 'packages'>,
+  { rootDir, workspacePatterns }: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
   dependencies: ReadonlyMap<string, ReadonlySet<string>>,
   silent = false,
   report?: MigrationReport,
@@ -715,10 +739,18 @@ export function ignoreTanStackRouteTrees(
 
   const configs = detectConfigs(rootDir);
   const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
+  const root = viteConfigPath ? readToolConfig(viteConfigPath) : undefined;
+  const canAdd = !root || acceptsToolBlocks(root.editor, root.config);
+  const manual: Array<string> = [];
   let memberConfigs: Map<string, string> | undefined;
   let changed: string | undefined;
   for (const key of ['fmt', 'lint'] as const) {
-    if (viteConfigPath && hasConfigKey(viteConfigPath, key)) {
+    const field = root && lookupProperty(root.config, key);
+    if (viteConfigPath && (!field || field.unknown || (!field.property && !canAdd))) {
+      manual.push(`${key}.ignorePatterns`);
+      continue;
+    }
+    if (viteConfigPath && field?.property) {
       if (appendRouteTreeIgnores(viteConfigPath, key, routes)) {
         changed = viteConfigPath;
       }
@@ -730,7 +762,7 @@ export function ignoreTanStackRouteTrees(
     ) {
       continue;
     }
-    memberConfigs ??= memberToolConfigs(rootDir, packages);
+    memberConfigs ??= memberToolConfigs(rootDir, workspacePatterns);
     const member = memberConfigs.get(key);
     if (member) {
       warnMigration(
@@ -754,6 +786,15 @@ export function ignoreTanStackRouteTrees(
         silent,
         report,
       ) ?? changed;
+  }
+  if (manual.length) {
+    const reason = canAdd
+      ? `Could not determine which settings apply in ${configs.viteConfig}.`
+      : `${configs.viteConfig} may not accept Vite+ options. Use a plain object export or install vite-plus at the root and use its defineConfig.`;
+    warnMigration(
+      `${reason} Add ${routes.join(', ')} to ${manual.join(' and ')} in the config that defines these settings.`,
+      report,
+    );
   }
   return changed;
 }
@@ -983,16 +1024,9 @@ function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): stri
   if (config?.type !== 'ObjectExpression') {
     return undefined;
   }
-  const properties = config.properties.toReversed();
-  const property = objectProperty({ ...config, properties }, 'ignorePatterns');
-  // A spread or computed key may supply the effective list. Do not override it.
-  for (const prop of properties) {
-    if (prop === property) {
-      break;
-    }
-    if (prop.type === 'SpreadElement' || prop.computed || prop.kind !== 'init') {
-      return undefined;
-    }
+  const { property, unknown } = lookupProperty(config, 'ignorePatterns');
+  if (unknown) {
+    return undefined;
   }
   const patterns = property?.value;
   // Respect existing exclusions and explicit negations, including the

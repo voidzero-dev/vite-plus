@@ -33,3 +33,17 @@ steps = [
   { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
   { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "Full migration also keeps both UI diagnostics.", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_monorepo_tanstack_root_spread"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "cp", "vite.config.ts", "config.before"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "The shared config enables single quotes and type checking." },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "Adding the app keeps the shared settings without duplicate properties." },
+  { argv = ["vpt", "cp", "config.before", "vite.config.ts"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "Full migration from the original config also preserves the spread." },
+]

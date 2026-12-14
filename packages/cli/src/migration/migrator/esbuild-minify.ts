@@ -18,7 +18,8 @@ import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { cancelAndExit } from '../../utils/prompts.ts';
 import { muted } from '../../utils/terminal.ts';
-import { isString, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
+import type { PropertyLookup } from '../ast-utils.ts';
+import { isString, lookupProperty, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
 import type {
   EsbuildMinifierOption,
   EsbuildMinifierState,
@@ -89,30 +90,6 @@ export interface EsbuildMinifierMigration extends EsbuildSettingsScan {
 export interface EsbuildMinifierResolution {
   before?: ResolvedEsbuildMinify;
   after?: ResolvedEsbuildMinify;
-}
-
-interface PropertyLookup {
-  property?: Property;
-  /** A spread, a computed key, or a getter can set the key. */
-  unknown: boolean;
-}
-
-// The property that sets `key` last. A spread or a computed key after it, or a
-// getter, can set `key` instead, so the value is unknown. A spread before the
-// property cannot override it.
-function lookupProperty(object: ObjectExpression, key: string): PropertyLookup {
-  let result: PropertyLookup = { unknown: false };
-  for (const property of object.properties) {
-    if (property.type === 'SpreadElement' || property.computed) {
-      result = { unknown: true };
-    } else if (propertyName(property.key) === key) {
-      result =
-        property.kind === 'init' && !property.method
-          ? { property, unknown: false }
-          : { unknown: true };
-    }
-  }
-  return result;
 }
 
 function finalProperty(object: ObjectExpression, key: string): Property | undefined {

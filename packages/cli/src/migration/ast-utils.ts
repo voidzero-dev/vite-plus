@@ -2,6 +2,7 @@ import type {
   BooleanLiteral,
   Node,
   ObjectExpression,
+  ObjectMethodProperty,
   ObjectProperty,
   Program,
   RegExpLiteral,
@@ -66,6 +67,30 @@ export function unwrapTypeExpression(node: Node): Node {
     node = node.expression;
   }
   return node;
+}
+
+export interface PropertyLookup {
+  property?: ObjectProperty | ObjectMethodProperty;
+  /** A spread, a computed key, or a getter can set the key. */
+  unknown: boolean;
+}
+
+// The property that sets `key` last. A spread or a computed key after it, or a
+// getter, can set `key` instead, so the value is unknown. A spread before the
+// property cannot override it.
+export function lookupProperty(object: ObjectExpression, key: string): PropertyLookup {
+  let result: PropertyLookup = { unknown: false };
+  for (const property of object.properties) {
+    if (property.type === 'SpreadElement' || property.computed) {
+      result = { unknown: true };
+    } else if (propertyName(property.key) === key) {
+      result =
+        property.kind === 'init' && !property.method
+          ? { property, unknown: false }
+          : { unknown: true };
+    }
+  }
+  return result;
 }
 
 export function objectProperty(object: ObjectExpression, key: string): ObjectProperty | undefined {

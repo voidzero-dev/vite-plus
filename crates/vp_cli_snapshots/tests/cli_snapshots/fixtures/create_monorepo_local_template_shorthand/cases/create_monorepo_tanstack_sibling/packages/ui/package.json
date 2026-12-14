@@ -1,4 +1,6 @@
 {
-  "name": "ui",
-  "private": true
+  "private": true,
+  "scripts": {
+    "verify": "vp check src"
+  }
 }

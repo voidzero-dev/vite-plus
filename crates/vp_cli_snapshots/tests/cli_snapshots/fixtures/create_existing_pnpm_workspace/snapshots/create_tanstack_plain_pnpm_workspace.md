@@ -38,3 +38,33 @@ export default {
 pass: All 1 file are correctly formatted (<duration>, <n> threads)
 pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
 ```
+
+## `pnpm add --workspace-root --save-dev --save-exact vite@8.1.3 typescript@7.0.2`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig } from '\''vite'\'';
+
+export default defineConfig({ build: { sourcemap: true } });
+'`
+
+
+## `vp exec tsc -p .`
+
+
+## `vp create @tanstack/start --no-interactive --no-agent --no-editor --no-hooks -- admin`
+
+
+## `vpt print-file vite.config.ts`
+
+Creating another app preserves the upstream Vite config.
+
+```
+import { defineConfig } from 'vite';
+
+export default defineConfig({ build: { sourcemap: true } });
+```
+
+## `vp exec tsc -p .`
+
+```
+```

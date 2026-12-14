@@ -10404,6 +10404,54 @@ describe('TanStack Router in a monorepo', () => {
     },
   );
 
+  it('preserves an unnamed member but ignores directories excluded from the workspace', () => {
+    workspace.workspacePatterns.push('!apps/example');
+    writePkgAt(path.join(root, 'apps/ui'), { private: true });
+    writePkgAt(path.join(root, 'apps/example'), { private: true });
+    fs.writeFileSync(path.join(root, 'apps/ui/vite.config.ts'), 'export default { lint: {} };');
+    fs.writeFileSync(path.join(root, 'apps/example/vite.config.ts'), 'export default { fmt: {} };');
+    const report = createMigrationReport();
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+
+    expect(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null')).toEqual({
+      fmt: { ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+    });
+    expect(report.warnings).toEqual([expect.stringContaining('apps/ui/vite.config.ts')]);
+  });
+
+  it.each([
+    "import { defineConfig } from 'vite'; export default defineConfig({ build: { sourcemap: true } });",
+    "import { defineConfig as config } from 'vite'; export default config({});",
+    "import * as vite from 'vite'; export default vite.defineConfig(() => ({}));",
+  ])('leaves upstream Vite config types intact: %s', (source) => {
+    fs.writeFileSync(config, source);
+    const report = createMigrationReport();
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    expect(ignoreTanStackRouteTrees(workspace, dependencies, true, report)).toBeUndefined();
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+    expect(report.warnings.join(' ')).toContain('vite-plus');
+  });
+
+  it('only updates blocks that take precedence over a root spread', async () => {
+    fs.writeFileSync(
+      config,
+      `const shared = { fmt: { singleQuote: true }, lint: { rules: {} } };
+export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } };`,
+    );
+    const report = createMigrationReport();
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+
+    const { default: result } = await import(pathToFileURL(config).href);
+    expect(result).toEqual({
+      fmt: { singleQuote: true },
+      lint: { rules: { 'no-console': 'error' }, ignorePatterns: ['apps/web/src/routeTree.gen.ts'] },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toContain('fmt: {}, ...shared');
+    expect(report.warnings).toEqual([expect.stringContaining('fmt.ignorePatterns')]);
+  });
+
   it('keeps package config discovery when a spread can supply the settings', () => {
     fs.writeFileSync(
       path.join(root, 'apps/web/vite.config.ts'),
