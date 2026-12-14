@@ -8,6 +8,7 @@ import {
   addFmtIgnorePattern,
   availableTypesFile,
   ignoreInFormatter,
+  usesOtherConfigTypes,
   ignoresFile,
   includeCovers,
   includeInTsconfig,
@@ -247,6 +248,11 @@ function add(source: string) {
   return addFmtIgnorePattern('vite.config.ts', source, 'env.d.ts');
 }
 
+/** A config whose default export must satisfy `type`. */
+function satisfied(imports: string, type: string): string {
+  return `${imports}\nexport default { plugins: [] } satisfies ${type};\n`;
+}
+
 describe('addFmtIgnorePattern', () => {
   it('adds ignorePatterns to an empty fmt object', () => {
     expect(
@@ -365,10 +371,10 @@ describe('addFmtIgnorePattern', () => {
     );
     expect(
       add(
-        "import type { UserConfig } from 'vite';\n\nexport default {\n\tplugins: [],\n} satisfies UserConfig;\n",
+        "import type { UserConfig } from 'vite-plus';\n\nexport default {\n\tplugins: [],\n} satisfies UserConfig;\n",
       ),
     ).toBe(
-      "import type { UserConfig } from 'vite';\n\nexport default {\n\tfmt: { ignorePatterns: ['env.d.ts'] },\n\tplugins: [],\n} satisfies UserConfig;\n",
+      "import type { UserConfig } from 'vite-plus';\n\nexport default {\n\tfmt: { ignorePatterns: ['env.d.ts'] },\n\tplugins: [],\n} satisfies UserConfig;\n",
     );
     expect(
       add(
@@ -403,6 +409,69 @@ describe('addFmtIgnorePattern', () => {
       expect(
         add(`import { defineConfig } from '${module}';\nexport default defineConfig({});\n`),
       ).toBeUndefined();
+    }
+  });
+
+  it('edits a config under `satisfies` only for a type from vite-plus', () => {
+    const fmt = "fmt: { ignorePatterns: ['env.d.ts'] }, ";
+    // The config types of `vite` have no `fmt`: tsc reports TS2353 for the new key.
+    for (const source of [
+      satisfied("import type { UserConfig } from 'vite';", 'UserConfig'),
+      satisfied("import type { UserConfig } from 'vitest/config';", 'UserConfig'),
+      satisfied("import type { UserConfig } from 'vite';\ntype Config = UserConfig;", 'Config'),
+      satisfied("import type { UserConfig } from 'vite-plus';", 'UserConfig & { extra?: true }'),
+      satisfied('', 'GlobalConfig'),
+      "import type { UserConfig } from 'vite';\nimport { defineConfig } from 'vite-plus';\nexport default defineConfig({ plugins: [] } satisfies UserConfig);\n",
+      "import type { UserConfig } from 'vite';\nimport { defineConfig } from 'vite-plus';\nexport default defineConfig(() => ({ plugins: [] }) satisfies UserConfig);\n",
+    ]) {
+      expect(add(source), source).toBeUndefined();
+    }
+    for (const [imports, type] of [
+      ["import type { UserConfig } from 'vite-plus';", 'UserConfig'],
+      ["import { type UserConfig as Config } from 'vite-plus';", 'Config'],
+      ["import type * as vp from 'vite-plus';", 'vp.UserConfig'],
+    ]) {
+      expect(add(satisfied(imports, type))).toBe(
+        `${imports}\nexport default { ${fmt}plugins: [] } satisfies ${type};\n`,
+      );
+    }
+    // A type assertion accepts the new key.
+    expect(
+      add(
+        "import type { UserConfig } from 'vite';\nexport default { plugins: [] } as UserConfig;\n",
+      ),
+    ).toBe(
+      `import type { UserConfig } from 'vite';\nexport default { ${fmt}plugins: [] } as UserConfig;\n`,
+    );
+  });
+
+  it('keeps a config with other types that already ignores the file', () => {
+    for (const source of [
+      "import type { UserConfig } from 'vite';\nexport default { fmt: { ignorePatterns: ['env.d.ts'] } } satisfies UserConfig;\n",
+      "import { defineConfig } from 'vite';\nexport default defineConfig({ fmt: { ignorePatterns: ['*.d.ts'] } });\n",
+    ]) {
+      expect(add(source)).toBe(source);
+    }
+  });
+
+  it('tells a config whose types can reject fmt', () => {
+    expect(usesOtherConfigTypes('vite.config.ts', "import { defineConfig } from 'vite';\n")).toBe(
+      true,
+    );
+    expect(
+      usesOtherConfigTypes(
+        'vite.config.ts',
+        "import type { UserConfig } from 'vite';\nexport default {} satisfies UserConfig;\n",
+      ),
+    ).toBe(true);
+    for (const source of [
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n",
+      "import type { UserConfig } from 'vite-plus';\nexport default {} satisfies UserConfig;\n",
+      'export default {};\n',
+      // A `satisfies` that is not around the config object.
+      "import { defineConfig } from 'vite-plus';\nconst port = 3000 satisfies number;\nexport default defineConfig({ server: { port } });\n",
+    ]) {
+      expect(usesOtherConfigTypes('vite.config.ts', source), source).toBe(false);
     }
   });
 
@@ -502,6 +571,33 @@ describe('ignoreInFormatter', () => {
       status: 'manual',
       configFile: 'vite.config.ts',
       pattern: 'env.d.ts',
+    });
+  });
+
+  it('gives the reason for a config whose types can reject fmt', () => {
+    const viteTypes =
+      "import type { UserConfig } from 'vite';\n\nexport default {\n  plugins: [],\n} satisfies UserConfig;\n";
+    write('vite.config.ts', viteTypes);
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      configFile: 'vite.config.ts',
+      pattern: 'env.d.ts',
+      reason: 'other-config-types',
+    });
+    expect(read('vite.config.ts')).toBe(viteTypes);
+    write(
+      'vite.config.ts',
+      "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+    );
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toMatchObject({ reason: 'other-config-types' });
+    // The root config of a workspace has the same reason.
+    const app = path.join(dir, 'apps/web');
+    fs.mkdirSync(app, { recursive: true });
+    expect(ignoreInFormatter(app, 'env.d.ts', dir)).toEqual({
+      status: 'manual',
+      configFile: path.join('..', '..', 'vite.config.ts'),
+      pattern: 'apps/web/env.d.ts',
+      reason: 'other-config-types',
     });
   });
 

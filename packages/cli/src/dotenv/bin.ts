@@ -176,7 +176,9 @@ function setUpTypesFile(cwd: string, typesFile: string) {
     );
   } else if (formatter.status === 'manual') {
     warnMsg(
-      `Add '${formatter.pattern}' to \`fmt.ignorePatterns\` in ${formatter.configFile}, so that \`vp check\` does not report the format of the file that varlock generates.`,
+      formatter.reason === 'other-config-types'
+        ? `${formatter.configFile} has config types that are not from \`vite-plus\`, and the types of \`vite\` have no \`fmt\`, so \`vp dotenv init\` did not edit it. Import \`defineConfig\` or the config type from \`vite-plus\`, then add '${formatter.pattern}' to \`fmt.ignorePatterns\`, so that \`vp check\` does not report the format of the file that varlock generates.`
+        : `Add '${formatter.pattern}' to \`fmt.ignorePatterns\` in ${formatter.configFile}, so that \`vp check\` does not report the format of the file that varlock generates.`,
     );
   } else if (formatter.status === 'unknown-root') {
     warnMsg(
