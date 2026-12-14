@@ -38,6 +38,8 @@ The GitHub Action sets up Vite+, the required Node.js version, and the package m
 
 `setup-vp` runs `vp install` by default. If you set `run-install: false`, make sure to add a `vp install` step before running other commands. With `cache: true`, `setup-vp` handles dependency caching for you automatically.
 
+When a lockfile change restores an older pnpm store, `setup-vp` removes unused packages before it saves the new cache. Set `cache-prune: false` to keep them. See [Prune the pnpm store](https://github.com/voidzero-dev/setup-vp#prune-the-pnpm-store) for the requirements.
+
 ::: tip
 `setup-vp` caches package-manager data. To reuse Vite Task results across CI runs, see [GitHub Actions Cache](/guide/github-actions-cache) or [Remote Caching](/guide/remote-caching).
 :::
