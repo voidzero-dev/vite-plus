@@ -12,8 +12,11 @@ steps = [
 name = "create_monorepo_tanstack_route_tree"
 vp = "local"
 steps = [
-  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
-  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The root config keeps the shared lint exclusions and adds the app's route tree." },
-  { argv = ["vpt", "write-file", "packages/web/src/routeTree.gen.ts", "/* eslint-disable */\nexport const route = '/'\n"], snapshot = false },
-  { argv = ["vp", "check", "vite.config.ts", "packages/web"], comment = "The root config is formatted and both tools skip the regenerated file." },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/web/src/routeTree.gen.ts", "/* eslint-disable */ export const route=1"], snapshot = false },
+  { argv = ["vp", "check", "vite.config.ts", "packages/web"], comment = "Check the root config and the web app before creating another app." },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "admin", "@tanstack/solid-start"], snapshot = false },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Adding admin preserves the web exclusions, the single-quote setting and the shared lint exclusions." },
+  { argv = ["vpt", "write-file", "packages/admin/src/routeTree.gen.ts", "/* eslint-disable */ export const route=2"], snapshot = false },
+  { argv = ["vp", "check", "vite.config.ts", "packages/web", "packages/admin"], comment = "Formatting and linting skip both generated files." },
 ]

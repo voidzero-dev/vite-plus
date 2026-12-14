@@ -6,7 +6,7 @@ export default {
       { name: "starter", description: "TanStack app", template: "./packages/starter-template" },
     ],
   },
-  fmt: {},
+  fmt: { singleQuote: true },
   lint: {
     ignorePatterns: shared.ignorePatterns,
     rules: { "unicorn/no-abusive-eslint-disable": "error" },

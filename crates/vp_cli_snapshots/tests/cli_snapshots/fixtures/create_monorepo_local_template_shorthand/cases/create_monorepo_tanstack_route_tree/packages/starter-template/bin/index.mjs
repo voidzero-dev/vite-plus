@@ -1,10 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-mkdirSync('web');
+const [name, dependency] = process.argv.slice(2);
+
+mkdirSync(name);
 writeFileSync(
-  'web/package.json',
+  `${name}/package.json`,
   JSON.stringify({
-    name: 'web',
-    dependencies: { '@tanstack/react-start': 'file:../starter-template' },
+    name,
+    dependencies: { [dependency]: 'file:../starter-template' },
   }),
 );
