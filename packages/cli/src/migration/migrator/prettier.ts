@@ -17,9 +17,8 @@ import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
 import {
-  hasOnlyInjectedDefaults,
-  hasOnlyTanStackFmtIgnore,
-  preserveTanStackFmtIgnore,
+  appendRouteTreeIgnores,
+  readInjectedDefaults,
   rewriteToolLintStagedConfigFiles,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -175,11 +174,10 @@ export async function migratePrettierToOxfmt(
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     let originalViteConfig: string | undefined;
-    let preserveIgnore = false;
+    let ignorePatterns: Array<string> | undefined;
     if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
-      const withoutDefaults = hasOnlyInjectedDefaults(viteConfigPath, 'fmt')
-        ? removeConfigKey(viteConfigPath, 'fmt')
-        : undefined;
+      ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
+      const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {
         warnMigration(
           `Kept Prettier because ${viteConfig} already has a fmt config. Move the Prettier options into it manually, then remove Prettier.`,
@@ -187,7 +185,6 @@ export async function migratePrettierToOxfmt(
         );
         return 'skipped';
       }
-      preserveIgnore = hasOnlyTanStackFmtIgnore(viteConfigPath);
       originalViteConfig = fs.readFileSync(viteConfigPath, 'utf8');
       fs.writeFileSync(viteConfigPath, withoutDefaults.content);
     }
@@ -222,8 +219,8 @@ export async function migratePrettierToOxfmt(
         }
         return result.status;
       }
-      if (viteConfigPath && preserveIgnore) {
-        preserveTanStackFmtIgnore(viteConfigPath);
+      if (viteConfigPath && ignorePatterns?.length) {
+        appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns);
       }
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
       if (result.reviewNotes) {

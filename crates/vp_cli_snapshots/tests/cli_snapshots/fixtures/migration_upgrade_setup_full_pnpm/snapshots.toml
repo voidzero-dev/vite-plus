@@ -9,3 +9,34 @@ steps = [
   { argv = ["vpt", "print-file", ".node-version"], comment = "volta.node is migrated to .node-version by the full setup", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tsconfig.json"], comment = "tsconfig baseUrl is removed by the full setup", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_full_tanstack_baseurl"
+vp = "local"
+env = { VP_CLI_BIN = "./fix-baseurl.mjs" }
+steps = [
+  { argv = ["vpt", "chmod", "+x", "fix-baseurl.mjs"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"vite-plus":"^0.1.21"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: [apps/*]"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/package.json", '{"name":"web","dependencies":{"@tanstack/react-start":"*"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The first migration excludes the generated route tree from both tools after removing baseUrl." },
+  { argv = ["vpt", "cp", "vite.config.ts", "config.before"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["node", "-e", "const fs = require('node:fs'); require('node:assert/strict').deepEqual(fs.readFileSync('vite.config.ts'), fs.readFileSync('config.before'));"], comment = "A second full migration leaves the root config byte-for-byte unchanged." },
+]
+
+[[case]]
+name = "migration_full_tanstack_member_baseurl"
+vp = "local"
+steps = [
+  { argv = ["vpt", "chmod", "+x", "fix-baseurl.mjs"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"vite-plus":"^0.1.21"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: [apps/*]"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/package.json", '{"name":"web","dependencies":{"@tanstack/react-start":"*"}}'], snapshot = false },
+  { argv = ["vpt", "cp", "tsconfig.json", "apps/web/tsconfig.json"], snapshot = false },
+  { argv = ["vpt", "rm", "tsconfig.json"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], envs = [["VP_CLI_BIN", "${workspace}/fix-baseurl.mjs"]], snapshot = false },
+  { argv = ["vpt", "print-file", "apps/web/vite.config.ts"], comment = "Repairing the app's baseUrl enables its local lint settings." },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The root fmt exclusion leaves the app's lint settings active." },
+]

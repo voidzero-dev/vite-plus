@@ -1,6 +1,6 @@
 import type { Node, ObjectExpression } from '@oxc-project/types';
 
-import { propertyName } from '../ast-utils.ts';
+import { propertyName, unwrapTypeExpression } from '../ast-utils.ts';
 import type { SourceEditor } from './ast.ts';
 import { CONFIG_SOURCES, importedName, isModuleExports } from './ast.ts';
 
@@ -91,6 +91,28 @@ export function resolveConfigExpression(
     }
   }
   return node?.type === 'ObjectExpression' ? node : undefined;
+}
+
+// The config objects that the file exports, read without running config code.
+export function exportedConfigObjects(editor: SourceEditor): Array<ObjectExpression> {
+  const objects: Array<ObjectExpression> = [];
+  for (const statement of editor.ast.body) {
+    let exported: Node | undefined;
+    if (statement.type === 'ExportDefaultDeclaration') {
+      exported = statement.declaration;
+    } else if (
+      statement.type === 'ExpressionStatement' &&
+      statement.expression.type === 'AssignmentExpression' &&
+      isModuleExports(editor, statement.expression.left)
+    ) {
+      exported = statement.expression.right;
+    }
+    const object = exported && resolveConfigExpression(editor, unwrapTypeExpression(exported));
+    if (object) {
+      objects.push(object);
+    }
+  }
+  return objects;
 }
 
 /** Read a Vitest config object. Reject spreads that can set `root`, `test`,

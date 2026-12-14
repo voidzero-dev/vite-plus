@@ -14,6 +14,7 @@ import {
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
   addFrameworkShim,
+  collectProjectDependencyNames,
   createCatalogDependencyResolver,
   detectEslintProject,
   detectFramework,
@@ -21,6 +22,7 @@ import {
   detectTsupProject,
   hasFrameworkShim,
   injectCreateDefaultTemplate,
+  ignoreTanStackRouteTrees,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
@@ -339,9 +341,7 @@ async function main() {
   let shouldSetupHooks = false;
   let bundled: Extract<OrgResolution, { kind: 'bundled' }> | undefined;
   let skipShorthandExpansion = false;
-  // Root config path written by generator auto-registration, formatted as part
-  // of the monorepo format pass below rather than in a separate step.
-  let registeredConfigPath: string | undefined;
+  let updatedRootConfig: string | undefined;
   const installArgs = process.env.CI ? ['--no-frozen-lockfile'] : undefined;
 
   // Local templates declared in `create.templates` are only offered inside a
@@ -1287,7 +1287,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       };
       generatorName = generatorPkg.name ?? packageName;
       if (generatorName) {
-        registeredConfigPath = await registerLocalTemplate(
+        updatedRootConfig = await registerLocalTemplate(
           workspaceInfo.rootDir,
           {
             name: generatorName,
@@ -1473,44 +1473,40 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await installAndMigrate(workspaceInfo.rootDir);
     }
     updateCreateProgress('Integrating into monorepo');
+    const { rootDir, packageManagerVersion: resolvedVersion } = workspaceInfo;
     const skipStagedMigration = shouldSkipStagedMigrationForHooks(
       fullPath,
       shouldSetupHooks,
-      workspaceInfo.packageManager,
+      packageManager,
     );
-    const supportCatalog = workspaceSupportsCatalog(
-      workspaceInfo.rootDir,
-      workspaceInfo.packageManager,
-      workspaceInfo.packageManagerVersion,
-    );
-    rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
+    const supportCatalog = workspaceSupportsCatalog(rootDir, packageManager, resolvedVersion);
+    const workspacePatterns = [...workspaceInfo.workspacePatterns, projectDir];
+    rewriteMonorepoProject(fullPath, packageManager, {
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
       silent: compactOutput,
       catalogDependencyResolver: createCatalogDependencyResolver(
-        workspaceInfo.rootDir,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
+        rootDir,
+        packageManager,
+        resolvedVersion,
       ),
       workspaceContext: {
-        rootDir: workspaceInfo.rootDir,
-        packages: discoverWorkspacePackages(
-          [...workspaceInfo.workspacePatterns, projectDir],
-          workspaceInfo.rootDir,
-        ),
+        rootDir,
+        packages: discoverWorkspacePackages(workspacePatterns, rootDir),
       },
       supportCatalog,
     });
+    updatedRootConfig =
+      ignoreTanStackRouteTrees(
+        { rootDir, workspacePatterns },
+        collectProjectDependencyNames(fullPath),
+        compactOutput,
+      ) ?? updatedRootConfig;
     if (isApplicationTemplate) {
       widenTsconfigInclude(fullPath);
     }
     if (supportCatalog) {
-      ensureCreateCatalogEntries(
-        workspaceInfo.rootDir,
-        fullPath,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
-      );
+      ensureCreateCatalogEntries(rootDir, fullPath, packageManager, resolvedVersion);
     }
     for (const framework of detectFramework(fullPath)) {
       if (!hasFrameworkShim(fullPath, framework)) {
@@ -1519,20 +1515,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     updateCreateProgress('Installing dependencies');
     installSummary = await runViteInstall(
-      workspaceInfo.rootDir,
+      rootDir,
       options.interactive,
       installArgs,
       installOptions,
     );
-    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary, templateBuildPolicy);
-    // Also format the root config when generator registration rewrote it (the
-    // merge writes a JSON-style block), so no separate format step is needed.
-    formatPaths = registeredConfigPath
-      ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
+    await handleIgnoredBuilds(fullPath, rootDir, installSummary, templateBuildPolicy);
+    // Generator registration and route tree ignores can also change the root config.
+    formatPaths = updatedRootConfig
+      ? [projectDir, path.relative(rootDir, updatedRootConfig)]
       : [projectDir];
-    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, formatPaths);
+    fmtSummary = await formatProject(rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
-    installDir = displayRelative(workspaceInfo.rootDir, cwd);
+    installDir = displayRelative(rootDir, cwd);
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {
