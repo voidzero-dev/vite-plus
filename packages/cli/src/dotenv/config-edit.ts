@@ -1,7 +1,7 @@
 // Text edits of a Vite config object that keep the style of the file: its
 // quotes, indentation, semicolons, and whether an object spans lines.
 
-import type { ArrayExpression, Node, ObjectExpression, Span } from '@oxc-project/types';
+import type { ArrayExpression, Node, ObjectExpression, Program, Span } from '@oxc-project/types';
 
 import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
 
@@ -75,9 +75,29 @@ function isConfigObject(object: ObjectExpression, parents: ReadonlyMap<Node, Nod
   );
 }
 
+/** The types of the `satisfies` expressions that wrap `object`, without another node between. */
+function satisfiesTypesAround(
+  object: ObjectExpression,
+  parents: ReadonlyMap<Node, Node>,
+): Array<Node> {
+  const types: Array<Node> = [];
+  let current = parents.get(object);
+  while (current !== undefined && TRANSPARENT_PARENTS.has(current.type)) {
+    if (current.type === 'TSSatisfiesExpression') {
+      types.push(current.typeAnnotation);
+    }
+    current = parents.get(current);
+  }
+  return types;
+}
+
 export interface ConfigSource {
   /** The Vite config object literals, in source order. */
   objects: Array<ObjectExpression>;
+  /** The types that the config objects must satisfy, as in `{ ... } satisfies UserConfig`. */
+  satisfiesTypes: Array<Node>;
+  /** The top-level statements of the file. */
+  body: Program['body'];
   /** The comments in the file. */
   comments: ReadonlyArray<Span>;
   /** The quote of the first string literal, or `"`, the formatter default. */
@@ -91,6 +111,7 @@ export function parseConfig(file: string, source: string): ConfigSource {
   // in `parents` when it is checked.
   const parents = new Map<Node, Node>();
   const objects: Array<ObjectExpression> = [];
+  const satisfiesTypes: Array<Node> = [];
   let quote: ConfigSource['quote'] | undefined;
   walk(program, (node, parent) => {
     if (parent) {
@@ -98,13 +119,14 @@ export function parseConfig(file: string, source: string): ConfigSource {
     }
     if (node.type === 'ObjectExpression' && isConfigObject(node, parents)) {
       objects.push(node);
+      satisfiesTypes.push(...satisfiesTypesAround(node, parents));
     }
     if (quote === undefined && isString(node)) {
       const first = source[node.start];
       quote = first === "'" || first === '"' ? first : undefined;
     }
   });
-  return { objects, comments, quote: quote ?? '"' };
+  return { objects, satisfiesTypes, body: program.body, comments, quote: quote ?? '"' };
 }
 
 /** The values of the `key` properties of `objects`. */

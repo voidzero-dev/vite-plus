@@ -6,11 +6,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { ObjectProperty } from '@oxc-project/types';
+import type { Node, ObjectProperty } from '@oxc-project/types';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
-import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
+import { isString, propertyName } from '../migration/ast-utils.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import {
   appendMissingJsoncArrayItems,
@@ -18,6 +18,7 @@ import {
   readJsonFile,
 } from '../utils/json.ts';
 import { includePatternCoversDotFiles } from '../utils/tsconfig.ts';
+import type { ConfigSource } from './config-edit.ts';
 import {
   afterTrailingComment,
   insertFirstElement,
@@ -250,11 +251,11 @@ export function ignoresFile(patterns: ReadonlyArray<string>, file: string): bool
 }
 
 /**
- * Whether `source` imports `defineConfig` from another module than
+ * Whether the file imports `defineConfig` from another module than
  * `vite-plus`, such as `vite`, whose config type has no `fmt`.
  */
-function importsOtherDefineConfig(file: string, source: string): boolean {
-  return parseSource(file, source).program.body.some(
+function importsOtherDefineConfig(body: ConfigSource['body']): boolean {
+  return body.some(
     (statement) =>
       statement.type === 'ImportDeclaration' &&
       statement.source.value !== 'vite-plus' &&
@@ -268,22 +269,76 @@ function importsOtherDefineConfig(file: string, source: string): boolean {
 }
 
 /**
+ * Whether `type` is a reference to a type that the file imports from
+ * `vite-plus`: `UserConfig` after `import type { UserConfig } from
+ * 'vite-plus'`, or `vp.UserConfig` after `import type * as vp from
+ * 'vite-plus'`. An alias, an intersection, or a global type is not: Vite+
+ * cannot tell if it accepts `fmt`.
+ */
+function isVitePlusType(type: Node, body: ConfigSource['body']): boolean {
+  if (type.type !== 'TSTypeReference') {
+    return false;
+  }
+  const name = type.typeName;
+  const local = name.type === 'TSQualifiedName' ? name.left : name;
+  if (local.type !== 'Identifier') {
+    return false;
+  }
+  const kind = name.type === 'TSQualifiedName' ? 'ImportNamespaceSpecifier' : 'ImportSpecifier';
+  return body.some(
+    (statement) =>
+      statement.type === 'ImportDeclaration' &&
+      statement.source.value === 'vite-plus' &&
+      statement.specifiers.some(
+        (specifier) => specifier.type === kind && specifier.local.name === local.name,
+      ),
+  );
+}
+
+/**
+ * Whether the config has a type that can reject `fmt`: a `defineConfig` from
+ * another module than `vite-plus`, or `satisfies` with a type that is not
+ * imported from `vite-plus`. The config types of `vite` have no `fmt`, so
+ * TypeScript reports the new key in a project that does not load the types
+ * of `vite-plus`.
+ */
+function hasOtherConfigTypes({ body, satisfiesTypes }: ConfigSource): boolean {
+  return (
+    importsOtherDefineConfig(body) || satisfiesTypes.some((type) => !isVitePlusType(type, body))
+  );
+}
+
+/** `hasOtherConfigTypes` for the Vite config in `source`. */
+export function usesOtherConfigTypes(file: string, source: string): boolean {
+  return hasOtherConfigTypes(parseConfig(file, source));
+}
+
+/**
  * Insert `value` into the `fmt.ignorePatterns` of the Vite config in
  * `source`. A config without `fmt` gets the key. Returns the new source, the
  * unchanged source when a pattern already covers `value`, or `undefined` when
  * the config has no single `fmt` object literal to edit, or a shape where
- * the edit could break it: a `defineConfig` from another module than
- * `vite-plus`, or a spread that can bring its own `fmt`.
+ * the edit could break it: config types that can reject `fmt`
+ * (`hasOtherConfigTypes`), or a spread that can bring its own `fmt`.
  */
 export function addFmtIgnorePattern(
   file: string,
   source: string,
   value: string,
 ): string | undefined {
-  const { objects, comments, quote } = parseConfig(file, source);
-  if (importsOtherDefineConfig(file, source)) {
-    return undefined;
-  }
+  const config = parseConfig(file, source);
+  const updated = withFmtIgnorePattern(config, source, value);
+  // A config that already ignores the file needs no edit, whatever its types.
+  return updated !== undefined && updated !== source && hasOtherConfigTypes(config)
+    ? undefined
+    : updated;
+}
+
+function withFmtIgnorePattern(
+  { objects, comments, quote }: ConfigSource,
+  source: string,
+  value: string,
+): string | undefined {
   const fmtValues = propertyValues(objects, 'fmt');
   const literal = stringLiteral(value, quote);
   if (fmtValues.length === 0) {
@@ -342,8 +397,11 @@ export type FormatterIgnoreResult =
   | { status: 'added'; configFile: string }
   /** `configFile` already ignores the file. */
   | { status: 'present'; configFile: string }
-  /** The user adds `pattern` to `configFile`, which Vite+ could not edit or must not edit. */
-  | { status: 'manual'; configFile: string; pattern: string }
+  /**
+   * The user adds `pattern` to `configFile`, which Vite+ could not edit or
+   * must not edit. With `reason`, the config has types that can reject `fmt`.
+   */
+  | { status: 'manual'; configFile: string; pattern: string; reason?: 'other-config-types' }
   /** Vite+ could not find the workspace root, whose config holds the setting. */
   | { status: 'unknown-root' }
   /** The file is outside the workspace root, where the formatter does not look. */
@@ -393,13 +451,18 @@ export function ignoreInFormatter(
   }
   const source = fs.readFileSync(configPath, 'utf8');
   let updated: string | undefined;
+  let otherTypes = false;
   try {
     updated = addFmtIgnorePattern(configPath, source, pattern);
+    otherTypes = updated === undefined && usesOtherConfigTypes(configPath, source);
   } catch {
     updated = undefined;
   }
   if (updated === source) {
     return { status: 'present', configFile };
+  }
+  if (otherTypes) {
+    return { status: 'manual', configFile, pattern, reason: 'other-config-types' };
   }
   if (updated === undefined || inPackage) {
     return { status: 'manual', configFile, pattern };
