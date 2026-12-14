@@ -17,6 +17,7 @@ import {
   DOTENV_SCHEMA_FILE,
   findVarlockPackage,
   hasDotenvSchema,
+  loadedFiles,
   missingVarlockMessage,
   schemaDirectory,
   varlockVersionWarning,
@@ -54,11 +55,21 @@ export interface LoadedEnvItem {
   isSensitive?: boolean;
 }
 
+/** A source of the env graph, such as an env file or the directory that holds the files. */
+export interface LoadedEnvSource {
+  /** The path of a file source, relative to `basePath` of the graph. */
+  path?: string;
+  enabled?: boolean;
+}
+
 /** The env graph that the integration loaded: the fields that Vite+ reads. */
 export interface LoadedEnvGraph {
   config: Record<string, LoadedEnvItem>;
   /** The errors of the load, when it found some. */
   errors?: object;
+  /** The directory that varlock loaded from. */
+  basePath?: string;
+  sources?: Array<LoadedEnvSource>;
 }
 
 /** The options of `varlockVitePlugin()` that Vite+ sets. */
@@ -298,6 +309,16 @@ function loadedValue(state: VarlockLoadState, variable: string): string | undefi
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : undefined;
 }
 
+/**
+ * An error of a plugin hook without stack frames: they point into the plugin
+ * runner of Vite, not at the cause.
+ */
+function hookError(message: string): Error {
+  const error = new Error(message);
+  error.stack = `${error.name}: ${error.message}`;
+  return error;
+}
+
 /** The name of the main plugin of `@varlock/vite-integration`. */
 const VARLOCK_INTEGRATION_PLUGIN = 'inject-varlock-config';
 
@@ -357,12 +378,9 @@ export function validationGuardPlugin(
       const failed = state.varlockLastError !== undefined || state.varlockLoadedEnv?.errors;
       if (invalidEnv && failed) {
         if (invalidEnv === 'fail-tests') {
-          const error = new Error(
+          throw hookError(
             'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
           );
-          // The frames point into Vite's plugin runner, not at the cause.
-          error.stack = `${error.name}: ${error.message}`;
-          throw error;
         }
         config.logger.warn(
           'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
@@ -405,6 +423,35 @@ export function validationGuardPlugin(
       if (warning !== undefined) {
         config.logger.warn(warning, { timestamp });
       }
+    },
+  };
+}
+
+/**
+ * Fail the config resolution when the merged config sets `dotenv.schema: true`
+ * and varlock loaded no file. A schema root with `varlock.loadPath` in its
+ * package.json counts as a schema for the detection, but varlock exits with
+ * code 0 when that directory has no `.env.schema` and no env file, so nothing
+ * has validation. `vp dotenv check` fails for the same load.
+ *
+ * A failed load has its own report: the integration stops a build, and
+ * `validationGuardPlugin` stops `vp test`.
+ */
+export function requireLoadedFilesPlugin(state: VarlockLoadState, schemaRoot: string): Plugin {
+  return {
+    name: 'vite-plus:dotenv-require-loaded-files',
+    configResolved() {
+      const graph = state.varlockLoadedEnv;
+      if (state.varlockLastError !== undefined || graph?.errors) {
+        return;
+      }
+      if (graph !== undefined && loadedFiles(graph, schemaRoot).length > 0) {
+        return;
+      }
+      const directory = graph?.basePath ?? schemaRoot;
+      throw hookError(
+        `\`dotenv.schema\` is true, but varlock loaded no ${DOTENV_SCHEMA_FILE} or env file from ${directory}, so no value has validation. Point \`varlock.loadPath\` in package.json at the directory of the schema.`,
+      );
     },
   };
 }
@@ -606,6 +653,9 @@ async function loadDotenvPlugins(
       }),
     ),
     gateDotenvPlugin(clientEnvFilterPlugin(integration), group),
+    gateDotenvPlugin(requireLoadedFilesPlugin(integration, group.schemaRoot), group, {
+      enabled: (options) => options.schema === true,
+    }),
   ];
   if (role === 'follower') {
     return shared;
@@ -665,14 +715,30 @@ export function isDotenvEntry(plugin: unknown): boolean {
  * that root has a schema. Vite awaits plugin promises before it calls
  * `apply`, so the check must not be a rejected promise, or a later
  * `dotenv.schema: false` could not win.
+ *
+ * `owner` is `'project'` for an independent Vitest project that found no
+ * schema in its own root and has no config whose schema it can use. Vitest
+ * gives a project config without `root` the directory of its file as the
+ * final root, where `defineProject` did not look.
  */
-export function requireSchemaPlugin(detectedRoot: string): Plugin {
+export function requireSchemaPlugin(
+  detectedRoot: string,
+  owner: 'root' | 'project' = 'root',
+): Plugin {
   return {
     name: REQUIRE_SCHEMA_PLUGIN_NAME,
     apply: (config) => config.dotenv?.schema === true,
     configResolved(config) {
       const finalRoot = path.resolve(config.root);
-      if (finalRoot !== detectedRoot && hasDotenvSchema(finalRoot)) {
+      const notLoaded = finalRoot !== detectedRoot && hasDotenvSchema(finalRoot);
+      if (owner === 'project') {
+        throw hookError(
+          notLoaded
+            ? `\`dotenv.schema\` is true in a test project, and ${finalRoot} has a schema, but it was not loaded. A project config looks for ${DOTENV_SCHEMA_FILE} in its own \`root\`, or else in the working directory (${detectedRoot}). Set \`root: import.meta.dirname\` in the config of the project.`
+            : `\`dotenv.schema\` is true in a test project, but ${finalRoot} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`, and no other config loaded a schema that the project can use. Run \`vp dotenv init\` in ${finalRoot} or in the workspace root.`,
+        );
+      }
+      if (notLoaded) {
         throw new Error(
           `\`dotenv.schema\` is true, and ${finalRoot} has a schema, but it was not loaded. Vite+ looks for ${DOTENV_SCHEMA_FILE} in the \`root\` of vite.config.ts or the working directory (${detectedRoot}), not in a root given on the command line. Run vp from ${finalRoot}, or use \`vp -C <dir> <command>\`.`,
         );
@@ -722,6 +788,9 @@ export function dotenvPlugins(config: UserConfig): Array<PluginOption> {
  * project that no config before it loaded a schema for, such as a
  * `defineProject` file that `vp test` runs alone. Such a schema loads as for
  * a root config, and fails like one when the process has loaded another.
+ *
+ * A project that finds no schema and has none to use loads nothing. With
+ * `dotenv.schema: true`, it fails like a root config.
  */
 export function dotenvProjectPlugins(
   config: UserConfig,
@@ -736,5 +805,10 @@ export function dotenvProjectPlugins(
   if (own !== undefined && own !== owner) {
     return [lazyDotenvEntry({ schemaRoot: own }, 'root')];
   }
-  return owner === undefined ? [] : [lazyDotenvEntry({ schemaRoot: owner }, 'follower')];
+  if (owner !== undefined) {
+    return [lazyDotenvEntry({ schemaRoot: owner }, 'follower')];
+  }
+  return config.dotenv?.schema === true
+    ? [requireSchemaPlugin(path.resolve(config.root ?? process.cwd()), 'project')]
+    : [];
 }
