@@ -94,6 +94,8 @@ pub struct CliOptions {
     pub cwd: Option<String>,
     /// Whether `-C` or the global CLI's app target selection fixed the working directory.
     pub explicit_chdir: Option<bool>,
+    /// Original shell directory for dev suggestions.
+    pub invocation_dir: Option<String>,
     /// Return the `vp dev` command in `RunResult.devCommand` instead of
     /// starting it, so that the launcher runs Vite in its own process.
     pub dev_in_process: Option<bool>,
@@ -132,6 +134,8 @@ pub struct DevCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
+    /// Diagnostic to print before starting Vite.
+    pub note: Option<String>,
 }
 
 impl From<cli::InProcessCommand> for DevCommand {
@@ -140,6 +144,7 @@ impl From<cli::InProcessCommand> for DevCommand {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            note: command.note.map(|note| note.to_string()),
             env: command
                 .env
                 .into_iter()
@@ -265,6 +270,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
     let in_process_dev = options.dev_in_process.unwrap_or(false);
+    let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
     let node_exec_path = Arc::from(OsStr::new(&options.node_exec_path));
@@ -293,6 +299,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             ),
             node_version,
             in_process_dev,
+            invocation_dir,
         };
 
         // Create a new single-threaded runtime for non-Send futures
