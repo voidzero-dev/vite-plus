@@ -883,12 +883,26 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
                     .into(),
                 )
             };
-            let owned = has_wrapper_for_version(version_dir.as_path())
+            let dir = version_dir.as_path();
+            let owned = if !tokio::fs::symlink_metadata(dir)
                 .await
-                .map_err(|error| unreadable(version_dir.join("package.json").as_path(), error))?
-                || is_interrupted_install(version_dir.as_path())
+                .map_err(|error| unreadable(dir, error))?
+                .is_dir()
+            {
+                false
+            } else if has_wrapper_for_version(dir)
+                .await
+                .map_err(|error| unreadable(&dir.join("package.json"), error))?
+            {
+                // Even a valid wrapper cannot authorize writing through a bin link.
+                let bin = dir.join("bin");
+                !entry_type(&bin)
                     .await
-                    .map_err(|error| unreadable(version_dir.as_path(), error))?;
+                    .map_err(|error| unreadable(&bin, error))?
+                    .is_some_and(|kind| kind.is_symlink())
+            } else {
+                is_interrupted_install(dir).await.map_err(|error| unreadable(dir, error))?
+            };
             if owned {
                 return Ok(false);
             }
@@ -901,6 +915,14 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
             ))
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+async fn entry_type(path: &Path) -> std::io::Result<Option<std::fs::FileType>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -969,6 +991,7 @@ pub async fn cleanup_old_versions(
         // semver build metadata (see `forced_reinstall_dir_name`), so they pass
         // this filter and get garbage-collected like any other version dir.
         if js_semver::Version::parse(&name_str).is_ok()
+            && entry.file_type().await.is_ok_and(|kind| kind.is_dir())
             && has_wrapper_for_version(&entry.path()).await.unwrap_or(false)
         {
             let metadata = entry.metadata().await?;
@@ -997,7 +1020,11 @@ pub async fn cleanup_old_versions(
 /// for the version that its directory name names. Every installer has written it.
 async fn has_wrapper_for_version(dir: &Path) -> std::io::Result<bool> {
     let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let content = match tokio::fs::read(dir.join("package.json")).await {
+    let manifest = dir.join("package.json");
+    if !entry_type(&manifest).await?.is_some_and(|kind| kind.is_file()) {
+        return Ok(false);
+    }
+    let content = match tokio::fs::read(manifest).await {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
@@ -1628,6 +1655,60 @@ mod tests {
         for dir in [&interrupted, &extracting] {
             assert!(!create_version_dir(dir).await.unwrap(), "{dir:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_version_dir_rejects_symlinks_below_the_data_root() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let data = root.join("data");
+        std::fs::create_dir(root.join("real-data")).unwrap();
+        symlink(root.join("real-data"), &data).unwrap();
+        let version = data.join("1.2.3");
+        assert!(create_version_dir(&version).await.unwrap());
+        generate_wrapper_package_json(&version, "1.2.3").await.unwrap();
+        assert!(!create_version_dir(&version).await.unwrap());
+
+        let outside = root.join("outside");
+        std::fs::create_dir_all(outside.join("bin")).unwrap();
+        let linked_version = data.join("1.2.4");
+        symlink(&outside, &linked_version).unwrap();
+        assert!(create_version_dir(&linked_version).await.is_err());
+
+        symlink(outside.join("bin"), version.join("bin")).unwrap();
+        assert!(create_version_dir(&version).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_ownership_evidence_cannot_authorize_reuse_or_cleanup() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let data = root.join("data");
+        let version = data.join("1.2.3");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("notes.txt"), "keep").unwrap();
+        generate_wrapper_package_json(&root, "1.2.3").await.unwrap();
+        let wrapper = version.join("package.json");
+        symlink(root.join("package.json"), &wrapper).unwrap();
+        let linked_version = data.join("1.2.4");
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        generate_wrapper_package_json(&outside, "1.2.4").await.unwrap();
+        symlink(&outside, &linked_version).unwrap();
+
+        assert!(create_version_dir(&version).await.is_err());
+        assert!(create_version_dir(&linked_version).await.is_err());
+        cleanup_old_versions(&data, 0, &[]).await.unwrap();
+        assert!(wrapper.as_path().is_symlink());
+        assert!(linked_version.as_path().is_symlink());
+        assert_eq!(std::fs::read_to_string(version.join("notes.txt")).unwrap(), "keep");
+        assert!(outside.join("package.json").as_path().is_file());
     }
 
     #[cfg(unix)]
