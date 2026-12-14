@@ -7,3 +7,13 @@ steps = [
   { argv = ["vpt", "stat-file", "packages/my-app/.oxlintrc.json", "--assert-not", "file"], comment = "standalone lint config merge-skipped and removed", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "packages/my-app/.oxfmtrc.json", "--assert-not", "file"], comment = "standalone fmt config merge-skipped and removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_monorepo_tanstack_route_tree"
+vp = "local"
+steps = [
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The root config keeps the shared lint exclusions and adds the app's route tree." },
+  { argv = ["vpt", "write-file", "packages/web/src/routeTree.gen.ts", "/* eslint-disable */\nexport const route = '/'\n"], snapshot = false },
+  { argv = ["vp", "check", "vite.config.ts", "packages/web"], comment = "The root config is formatted and both tools skip the regenerated file." },
+]

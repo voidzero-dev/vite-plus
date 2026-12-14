@@ -12,8 +12,8 @@ import {
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
   collectCatalogAdditions,
-  collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
@@ -30,7 +30,7 @@ import {
   hasOwnWebdriverioDependency,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
-  injectMonorepoTanStackRouteTreeIgnore,
+  ignoreTanStackRouteTrees,
   managedOverridePackages,
   mergeManagedPnpmOverrides,
   mergeManagedPnpmPeerDependencyRules,
@@ -63,7 +63,6 @@ import {
   sourceTreeReferencesRetainedVitestModule,
   takePnpmWorkspaceSettings,
   trackPeerDependencyRuleRemoval,
-  usesTanStackRouter,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   workspaceUsesVitestDirectly,
@@ -110,10 +109,7 @@ export function rewriteStandaloneProject(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(projectPath, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
-    projectPath,
-    workspaceInfo.packages,
-  );
+  const originalDependencies = collectProjectDependencyNames(projectPath, workspaceInfo.packages);
   // This function and its helpers read the source signals through one shared
   // scan of the source tree. The signals do not depend on package.json, and no
   // scanned source file changes before the last read.
@@ -362,12 +358,12 @@ export function rewriteStandaloneProject(
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
-  const directDependencies = originalOxlintDependencies.get(projectPath);
+  const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });
-  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalOxlintDependencies);
+  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportPeerDependencyRuleRemoval();
@@ -398,7 +394,7 @@ export function rewriteMonorepo(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(workspaceInfo.rootDir, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
+  const originalDependencies = collectProjectDependencyNames(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
   );
@@ -557,21 +553,14 @@ export function rewriteMonorepo(
   removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs);
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
-  injectMonorepoTanStackRouteTreeIgnore(
-    workspaceInfo.rootDir,
-    // The route tree is generated inside a member package, so detect the
-    // framework through any workspace manifest, not just the root's.
-    [...originalOxlintDependencies.values()].some((deps) => usesTanStackRouter(deps)),
-    silent,
-    report,
-  );
+  ignoreTanStackRouteTrees(workspaceInfo.rootDir, originalDependencies, silent, report);
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
-    originalOxlintDependencies,
+    originalDependencies,
   );
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);

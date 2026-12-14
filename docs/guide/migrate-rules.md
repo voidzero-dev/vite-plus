@@ -24,6 +24,10 @@ On a project that already depends on `vite-plus`, `vp migrate` performs an upgra
 
 When a default upgrade skips setup actions that would apply, it prints a hint to run `vp migrate --full`. Runner uses that `--full` keeps with a warning, such as a ts-node command that type-checks or a `require('ts-node').register()` call, do not trigger the hint. Fresh (non Vite+) projects always run the full migration.
 
+## TanStack Router
+
+In a monorepo, `vp migrate` adds each TanStack app's default route tree (for example, `apps/web/src/routeTree.gen.ts`) to the root `fmt.ignorePatterns` and `lint.ignorePatterns`. TanStack Router regenerates this file on each build. If the workspace already uses Vite+, run `vp migrate --full` to add the exclusions. For a custom route tree path, add that path to both lists manually.
+
 ## Oxlint JSON Inheritance
 
 When `.oxlintrc.json` or `.oxlintrc.jsonc` uses `extends`, `vp migrate` resolves each file path relative to the config that declares it. It creates shared TypeScript configs and imports them through `lint.extends`, including nested inheritance. Oxlint applies the existing merge order, rule severities, and overrides. Plain `vp lint` uses the migrated rules without a `-c` flag.

@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { stripComments } from 'jsonc-parser';
-import { braceExpand } from 'minimatch';
+import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
 import {
@@ -611,26 +611,21 @@ export function injectLintTypeCheckDefaults(
   );
 }
 
-const TANSTACK_FMT_DEFAULTS = { ignorePatterns: ['src/routeTree.gen.ts'] };
+const TANSTACK_ROUTE_TREE = 'src/routeTree.gen.ts';
 
-const TANSTACK_ROUTER_PACKAGES = [
-  '@tanstack/react-start',
-  '@tanstack/solid-start',
-  '@tanstack/router-plugin',
-];
-
-export function usesTanStackRouter(directDependencies?: ReadonlySet<string>): boolean {
-  return TANSTACK_ROUTER_PACKAGES.some((name) => directDependencies?.has(name));
+// Only plain paths can be Vite+ defaults. Keep globs and negations user-owned.
+function isRouteTreePath(file: string): boolean {
+  return (
+    !/^[!#/]|[*?[{]/.test(file) &&
+    !file.startsWith('../') &&
+    (file === TANSTACK_ROUTE_TREE || file.endsWith('/' + TANSTACK_ROUTE_TREE))
+  );
 }
 
-export function projectUsesTanStackRouter(projectPath: string): boolean {
-  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
-  const names = new Set<string>([
-    ...Object.keys(pkg?.dependencies ?? {}),
-    ...Object.keys(pkg?.devDependencies ?? {}),
-    ...Object.keys(pkg?.optionalDependencies ?? {}),
-  ]);
-  return usesTanStackRouter(names);
+function usesTanStackRouter(dependencies?: ReadonlySet<string>): boolean {
+  return ['@tanstack/react-start', '@tanstack/solid-start', '@tanstack/router-plugin'].some(
+    (name) => dependencies?.has(name),
+  );
 }
 
 export function injectFmtDefaults(
@@ -643,50 +638,64 @@ export function injectFmtDefaults(
     projectPath,
     'fmt',
     '.vite-plus-fmt-init.oxfmtrc.json',
-    JSON.stringify(usesTanStackRouter(directDependencies) ? TANSTACK_FMT_DEFAULTS : {}),
+    JSON.stringify(
+      usesTanStackRouter(directDependencies) ? { ignorePatterns: [TANSTACK_ROUTE_TREE] } : {},
+    ),
     silent,
     report,
   );
 }
 
-// TanStack Router rewrites its generated route tree with its own style on every
-// build, so no config that `vp check` resolves may format or lint the file. In a
-// monorepo the root `vite.config.ts` owns `fmt` and `lint` for every package,
-// and the generated tree can sit at any depth (e.g.
-// `apps/web/src/routeTree.gen.ts`), so the ignore must be a workspace-wide glob
-// rather than the app-relative pattern standalone projects get.
-const TANSTACK_ROUTE_TREE_MONOREPO_PATTERN = '**/routeTree.gen.ts';
-
 /**
- * Add the generated TanStack Router route tree to the ignore patterns of the
- * monorepo root config that owns `fmt` and `lint`. Appends to an existing
- * `ignorePatterns` list and creates the block when the root config has none.
+ * `vp check` reads the root config. Exclude each app's default route tree
+ * before its first build and return the changed config for `vp create` to format.
  */
-export function injectMonorepoTanStackRouteTreeIgnore(
+export function ignoreTanStackRouteTrees(
   rootDir: string,
-  usesTanStackRouter: boolean,
+  dependencies: ReadonlyMap<string, ReadonlySet<string>>,
   silent = false,
   report?: MigrationReport,
-): void {
-  if (!usesTanStackRouter) {
-    return;
+): string | undefined {
+  const routes: Array<string> = [];
+  for (const [project, names] of dependencies) {
+    if (usesTanStackRouter(names)) {
+      const route = displayRelative(path.join(project, TANSTACK_ROUTE_TREE), rootDir);
+      if (isRouteTreePath(route)) {
+        routes.push(route);
+      }
+    }
   }
+  if (!routes.length) {
+    return undefined;
+  }
+
   const configs = detectConfigs(rootDir);
-  for (const configKey of ['fmt', 'lint'] as const) {
-    const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
-    if (viteConfigPath && hasConfigKey(viteConfigPath, configKey)) {
-      upsertConfigIgnorePattern(viteConfigPath, configKey, TANSTACK_ROUTE_TREE_MONOREPO_PATTERN);
+  const viteConfigPath = configs.viteConfig && path.join(rootDir, configs.viteConfig);
+  let changed: string | undefined;
+  for (const key of ['fmt', 'lint'] as const) {
+    if (viteConfigPath && hasConfigKey(viteConfigPath, key)) {
+      if (appendRouteTreeIgnores(viteConfigPath, key, routes)) {
+        changed = viteConfigPath;
+      }
       continue;
     }
-    injectConfigDefaults(
-      rootDir,
-      configKey,
-      `.vite-plus-${configKey}-route-tree-init.json`,
-      JSON.stringify({ ignorePatterns: [TANSTACK_ROUTE_TREE_MONOREPO_PATTERN] }),
-      silent,
-      report,
-    );
+    // Do not shadow a separate config or undo the lint defaults' baseUrl guard.
+    if (
+      key === 'fmt' ? configs.oxfmtConfig : configs.oxlintConfig || hasBaseUrlInTsconfig(rootDir)
+    ) {
+      continue;
+    }
+    changed =
+      injectConfigDefaults(
+        rootDir,
+        key,
+        `.vite-plus-${key}-${randomUUID()}.json`,
+        JSON.stringify({ ignorePatterns: routes }),
+        silent,
+        report,
+      ) ?? changed;
   }
+  return changed;
 }
 
 /**
@@ -723,10 +732,10 @@ function injectConfigDefaults(
   tempFileContent: string,
   silent: boolean,
   report?: MigrationReport,
-): void {
+): string | undefined {
   const configs = detectConfigs(projectPath);
   if (configs.viteConfig && hasConfigKey(path.join(projectPath, configs.viteConfig), configKey)) {
-    return;
+    return undefined;
   }
 
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
@@ -741,7 +750,9 @@ function injectConfigDefaults(
   }
   if (result.updated) {
     fs.writeFileSync(fullViteConfigPath, result.content);
+    return fullViteConfigPath;
   }
+  return undefined;
 }
 
 function configImportOffset(filename: string, source: string): number {
@@ -814,41 +825,57 @@ function followsSpread(node: unknown, offset: number): boolean | undefined {
 }
 
 /**
- * Whether the existing `configKey` block holds only the defaults that Vite+
- * writes on its own and a migrated tool config can replace.
+ * Only Vite+ defaults can be replaced during a later tool migration.
+ * Keep the generated route tree paths so the new settings can inherit them.
  */
-export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: string): boolean {
-  // The blocks `injectFmtDefaults` and `injectLintTypeCheckDefaults` write.
-  const injected =
-    configKey === 'fmt'
-      ? [{}, TANSTACK_FMT_DEFAULTS]
-      : configKey === 'lint'
-        ? [createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })]
-        : undefined;
-  if (!injected) {
-    return false;
+export function readInjectedDefaults(
+  viteConfigPath: string,
+  configKey: string,
+): { ignorePatterns: Array<string> } | undefined {
+  if (configKey !== 'fmt' && configKey !== 'lint') {
+    return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
   if (!value) {
-    return false;
+    return undefined;
   }
   try {
     // Vite+ prepends its blocks, so one that follows a spread was written by
     // the user to override it. Replacing that block could move it before the
     // spread, where the spread wins over the converted settings.
     if (followsSpread(parseSource(viteConfigPath, value.source).program, value.start) !== false) {
-      return false;
+      return undefined;
     }
     const existing = staticValue(value.text);
-    return (
-      !!existing &&
-      injected.some((config) => {
-        const expected = staticValue(JSON.stringify(config));
-        return !!expected && sameStaticValue(existing, expected);
-      })
+    if (existing?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const patterns = objectProperty(existing, 'ignorePatterns')?.value;
+    const ignorePatterns: Array<string> = [];
+    if (patterns) {
+      if (patterns.type !== 'ArrayExpression' || !patterns.elements.length) {
+        return undefined;
+      }
+      for (const entry of patterns.elements) {
+        if (!isString(entry) || !isRouteTreePath(entry.value)) {
+          return undefined;
+        }
+        ignorePatterns.push(entry.value);
+      }
+    }
+    // Adding an app can create a block with just the ignores. A fresh
+    // migration also installs the default lint rules and type checks.
+    const onlyIgnores = patterns && existing.properties.length === 1;
+    const defaults =
+      configKey === 'lint' && !onlyIgnores
+        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
+        : {};
+    const expected = staticValue(
+      JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults),
     );
+    return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -890,41 +917,61 @@ function existingConfigValue(
   };
 }
 
-export function hasOnlyTanStackFmtIgnore(viteConfigPath: string): boolean {
-  const existing = existingConfigValue(viteConfigPath, 'fmt');
-  const value = existing && staticValue(existing.text);
-  const expected = staticValue(JSON.stringify(TANSTACK_FMT_DEFAULTS));
-  return !!value && !!expected && sameStaticValue(value, expected);
-}
-
-function withRouteTreeIgnore(text: string, route: string): string | undefined {
-  const statement = parseSource('fmt.ts', `(${text}\n)`).program.body[0];
-  const fmt = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
-  if (fmt?.type !== 'ObjectExpression') {
+function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): string | undefined {
+  const statement = parseSource('config.ts', `(${text}\n)`).program.body[0];
+  const config = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  if (config?.type !== 'ObjectExpression') {
     return undefined;
   }
-  const properties = fmt.properties.toReversed();
-  const patterns = objectProperty({ ...fmt, properties }, 'ignorePatterns')?.value;
-  const pattern = JSON.stringify(route);
-  if (!patterns) {
-    return `${text.slice(0, fmt.start)}"ignorePatterns": [${pattern}], ${text.slice(fmt.start)}`;
-  }
-  if (patterns.type === 'Literal' && patterns.value === null) {
-    return `${text.slice(0, patterns.start - 1)}[${pattern}]${text.slice(patterns.end - 1)}`;
-  }
-  if (patterns.type !== 'ArrayExpression') {
-    if (patterns.type === 'Literal') {
-      // A scalar literal is not a pattern list; leave the invalid config alone.
+  const properties = config.properties.toReversed();
+  const property = objectProperty({ ...config, properties }, 'ignorePatterns');
+  // A spread or computed key may supply the effective list. Do not override it.
+  for (const prop of properties) {
+    if (prop === property) {
+      break;
+    }
+    if (prop.type === 'SpreadElement' || prop.computed || prop.kind !== 'init') {
       return undefined;
     }
-    // A dynamic value (the monorepo root's `ignorePatterns: cloudflare.ignorePatterns`)
-    // cannot be appended in place, so preserve it as the spread head of a new list.
-    const spread = text.slice(patterns.start - 1, patterns.end - 1);
-    return `${text.slice(0, patterns.start - 1)}[...${spread}, ${pattern}]${text.slice(patterns.end - 1)}`;
+  }
+  const patterns = property?.value;
+  // Respect existing exclusions and explicit negations, including the
+  // workspace-wide **/routeTree.gen.ts workaround.
+  const existing = patterns?.type === 'ArrayExpression' ? patterns.elements.filter(isString) : [];
+  const additions = routes.filter(
+    (route) =>
+      !existing.some(({ value }) =>
+        minimatch(route, value.replace(/^!?\/?/, ''), {
+          dot: true,
+          nonegate: true,
+          matchBase: !value.includes('/'),
+        }),
+      ),
+  );
+  if (!additions.length) {
+    return undefined;
+  }
+  const list = additions.map((route) => JSON.stringify(route)).join(', ');
+  if (!patterns) {
+    return `${text.slice(0, config.start)}"ignorePatterns": [${list}], ${text.slice(config.start)}`;
+  }
+  const before = text.slice(0, patterns.start - 1);
+  const after = text.slice(patterns.end - 1);
+  if (patterns.type === 'Literal' && patterns.value === null) {
+    return `${before}[${list}]${after}`;
   }
   if (
-    patterns.elements.some((entry) => isString(entry) && entry.value.replace(/^!/, '') === route)
+    patterns.type === 'Identifier' ||
+    patterns.type === 'MemberExpression' ||
+    patterns.type === 'ChainExpression'
   ) {
+    // The monorepo template uses cloudflare.ignorePatterns. Other shared
+    // configs can omit the list or use an object shorthand.
+    const reference = text.slice(patterns.start - 1, patterns.end - 1);
+    const key = property?.shorthand ? 'ignorePatterns: ' : '';
+    return `${before}${key}[...(${reference} ?? []), ${list}]${after}`;
+  }
+  if (patterns.type !== 'ArrayExpression') {
     return undefined;
   }
   const end = patterns.end - 2;
@@ -932,27 +979,23 @@ function withRouteTreeIgnore(text: string, route: string): string | undefined {
   const tail = text.slice(start, end);
   const tokens = stripComments(tail.replaceAll(/[\u2028\u2029]/g, '\n'));
   const comma = patterns.elements.length && !tokens.includes(',') ? ',' : '';
-  return `${text.slice(0, start)}${comma}${tail.trimEnd()}\n${pattern}${text.slice(end)}`;
+  return `${text.slice(0, start)}${comma}${tail.trimEnd()}\n${list}${text.slice(end)}`;
 }
 
-function withTanStackFmtIgnore(text: string): string | undefined {
-  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
-  return withRouteTreeIgnore(text, route);
-}
-
-function upsertConfigIgnorePattern(viteConfigPath: string, configKey: string, route: string): void {
+export function appendRouteTreeIgnores(
+  viteConfigPath: string,
+  configKey: 'fmt' | 'lint',
+  routes: ReadonlyArray<string>,
+): boolean {
   const existing = existingConfigValue(viteConfigPath, configKey);
-  const updated = existing && withRouteTreeIgnore(existing.text, route);
-  if (existing && updated !== undefined) {
-    const { source, start, text } = existing;
-    const content = source.slice(0, start) + updated + source.slice(start + text.length);
-    fs.writeFileSync(viteConfigPath, content);
+  const updated = existing && withRouteTreeIgnores(existing.text, routes);
+  if (!existing || updated === undefined) {
+    return false;
   }
-}
-
-export function preserveTanStackFmtIgnore(viteConfigPath: string): void {
-  const [route] = TANSTACK_FMT_DEFAULTS.ignorePatterns;
-  upsertConfigIgnorePattern(viteConfigPath, 'fmt', route);
+  const { source, start, text } = existing;
+  const content = source.slice(0, start) + updated + source.slice(start + text.length);
+  fs.writeFileSync(viteConfigPath, content);
+  return true;
 }
 
 function mergeAndRemoveJsonConfig(
@@ -978,8 +1021,8 @@ function mergeAndRemoveJsonConfig(
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
   // same decision before its conversion, see `migratePrettierToOxfmt`.
-  const replaceDefaults = keyExists && hasOnlyInjectedDefaults(fullViteConfigPath, configKey);
-  if (keyExists && !replaceDefaults) {
+  const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
+  if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
     const imports = configImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
@@ -1017,10 +1060,14 @@ function mergeAndRemoveJsonConfig(
   }
   // Only delete the original JSON after a successful merge. Resolved lint
   // configs contain object extends, which JSON Oxlint configs do not accept.
-  const mergeConfig = replaceDefaults ? upsertJsonConfig : mergeJsonConfig;
+  const mergeConfig = defaults ? upsertJsonConfig : mergeJsonConfig;
   let input = modulePlan?.configContent;
-  if (configKey === 'fmt' && replaceDefaults && hasOnlyTanStackFmtIgnore(fullViteConfigPath)) {
-    input = withTanStackFmtIgnore(fs.readFileSync(fullJsonConfigPath, 'utf8'));
+  if (defaults?.ignorePatterns.length) {
+    input =
+      withRouteTreeIgnores(
+        input ?? fs.readFileSync(fullJsonConfigPath, 'utf8'),
+        defaults.ignorePatterns,
+      ) ?? input;
   }
   let result;
   if (input === undefined) {

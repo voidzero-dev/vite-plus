@@ -292,19 +292,23 @@ export default defineConfig({
     },
   );
 
+  const standalone = ['src/routeTree.gen.ts'];
+  const monorepo = ['apps/web/src/routeTree.gen.ts', 'apps/admin/src/routeTree.gen.ts'];
   it.each([
-    ['{ semi: false }', ['src/routeTree.gen.ts']],
-    ['{ semi: false, ignorePatterns: ["目录/**"] }', ['目录/**', 'src/routeTree.gen.ts']],
+    ['{ semi: false }', standalone, standalone],
+    ['{ semi: false }', monorepo, monorepo],
+    ['{ semi: false, ignorePatterns: ["目录/**"] }', standalone, ['目录/**', ...standalone]],
     [
       '{ semi: false, ignorePatterns: ["fixtures/**", "src/routeTree.gen.ts"] }',
-      ['fixtures/**', 'src/routeTree.gen.ts'],
+      standalone,
+      ['fixtures/**', ...standalone],
     ],
-  ])('preserves the route-tree ignore after Prettier produces %s', async (fmt, expected) => {
+  ] as const)('merges Prettier output %s with %j', async (fmt, routes, expected) => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     fs.writeFileSync(
       viteConfigPath,
-      'export default { fmt: { ignorePatterns: ["src/routeTree.gen.ts"] }, lint: {} };\n',
+      `export default { fmt: { ignorePatterns: ${JSON.stringify(routes)} }, lint: {} };\n`,
     );
     mockRunCommandSilently.mockImplementation(async () => {
       const config = fs.readFileSync(viteConfigPath, 'utf8');
@@ -327,6 +331,7 @@ export default defineConfig({
 
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
+    ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
     // Vite+ prepends its empty block. One after a spread overrides the spread,
     // and the converted options would land before it and lose to it.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],

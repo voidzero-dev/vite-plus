@@ -65,6 +65,7 @@ import {
   checkVitestVersion,
   checkViteVersion,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectToolchainVersionChanges,
   confirmEsbuildMinifierMigration,
@@ -93,6 +94,7 @@ import {
   hasFrameworkShim,
   detectLegacyGitHooksMigrationCandidate,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   installGitHooks,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
@@ -1423,6 +1425,15 @@ async function main() {
       )
     ) {
       didMigrate = true;
+    }
+
+    // An app created before route trees were excluded can opt in with --full.
+    if (fullSetup && workspaceInfoOptional.isMonorepo) {
+      const { rootDir, packages } = workspaceInfoOptional;
+      const dependencies = collectProjectDependencyNames(rootDir, packages);
+      if (ignoreTanStackRouteTrees(rootDir, dependencies, true, report)) {
+        didMigrate = true;
+      }
     }
 
     // finalizeCore has finished; stop the spinner before the interactive setup

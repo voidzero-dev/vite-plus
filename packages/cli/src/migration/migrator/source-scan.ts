@@ -577,7 +577,7 @@ function matchesSourceSignal(
  */
 export function sourceTreeReferencesOxlintPluginsPackage(
   projectPath: string,
-  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectOxlintDependencyNames(
+  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectProjectDependencyNames(
     projectPath,
   ),
 ): boolean {
@@ -658,7 +658,7 @@ export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> 
 // Capture the original dependency names before migration injects new toolchain
 // packages. Check peers only for original dependencies that survive migration;
 // newly injected packages are not installed until after source cleanup.
-export function collectOxlintDependencyNames(
+export function collectProjectDependencyNames(
   rootDir: string,
   packages?: ReadonlyArray<{ path: string }>,
 ): Map<string, ReadonlySet<string>> {
@@ -680,7 +680,7 @@ export function collectOxlintDependencyNames(
 export function dropDeadOxlintPluginsDependency(
   rootDir: string,
   packages?: ReadonlyArray<{ path: string }>,
-  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectOxlintDependencyNames(
+  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectProjectDependencyNames(
     rootDir,
     packages,
   ),

@@ -14,6 +14,7 @@ import {
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
   addFrameworkShim,
+  collectProjectDependencyNames,
   createCatalogDependencyResolver,
   detectEslintProject,
   detectFramework,
@@ -21,12 +22,11 @@ import {
   detectTsupProject,
   hasFrameworkShim,
   injectCreateDefaultTemplate,
-  injectMonorepoTanStackRouteTreeIgnore,
+  ignoreTanStackRouteTrees,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
   promptTsupMigration,
-  projectUsesTanStackRouter,
   rewriteMonorepo,
   rewriteMonorepoProject,
   rewriteStandaloneProject,
@@ -341,9 +341,7 @@ async function main() {
   let shouldSetupHooks = false;
   let bundled: Extract<OrgResolution, { kind: 'bundled' }> | undefined;
   let skipShorthandExpansion = false;
-  // Root config path written by generator auto-registration, formatted as part
-  // of the monorepo format pass below rather than in a separate step.
-  let registeredConfigPath: string | undefined;
+  let updatedRootConfig: string | undefined;
   const installArgs = process.env.CI ? ['--no-frozen-lockfile'] : undefined;
 
   // Local templates declared in `create.templates` are only offered inside a
@@ -1289,7 +1287,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       };
       generatorName = generatorPkg.name ?? packageName;
       if (generatorName) {
-        registeredConfigPath = await registerLocalTemplate(
+        updatedRootConfig = await registerLocalTemplate(
           workspaceInfo.rootDir,
           {
             name: generatorName,
@@ -1503,14 +1501,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       },
       supportCatalog,
     });
-    // TanStack Router rewrites its generated route tree on every build, and the
-    // root config owns `fmt` and `lint` in a monorepo, so exclude the file
-    // there for the newly added app.
-    injectMonorepoTanStackRouteTreeIgnore(
-      workspaceInfo.rootDir,
-      projectUsesTanStackRouter(fullPath),
-      compactOutput,
-    );
+    updatedRootConfig =
+      ignoreTanStackRouteTrees(
+        workspaceInfo.rootDir,
+        collectProjectDependencyNames(fullPath),
+        compactOutput,
+      ) ?? updatedRootConfig;
     if (isApplicationTemplate) {
       widenTsconfigInclude(fullPath);
     }
@@ -1535,10 +1531,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installOptions,
     );
     await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary, templateBuildPolicy);
-    // Also format the root config when generator registration rewrote it (the
-    // merge writes a JSON-style block), so no separate format step is needed.
-    formatPaths = registeredConfigPath
-      ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
+    // Generator registration and route tree ignores can also change the root config.
+    formatPaths = updatedRootConfig
+      ? [projectDir, path.relative(workspaceInfo.rootDir, updatedRootConfig)]
       : [projectDir];
     fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
