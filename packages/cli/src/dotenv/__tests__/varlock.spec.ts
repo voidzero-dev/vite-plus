@@ -6,12 +6,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
 import type { JsonObject } from '../../utils/json-value.ts';
+import type { AddWorkspace } from '../varlock.ts';
 import {
+  addVarlockArgs,
+  addVarlockCommand,
   buildVarlockInvocation,
   findPackageRoot,
   findVarlockPackage,
   formatCheckPassMessage,
   hasDotenvSchema,
+  missingVarlockMessage,
   moveVarlockToDependencies,
   otherLoadPaths,
   parseLoadOutput,
@@ -388,26 +392,109 @@ describe('unmatchedEnvWarning', () => {
 
 describe('varlockRangeWarning', () => {
   it('warns about a range that allows versions outside the supported one', () => {
-    expect(varlockRangeWarning('^1.25.0', 'package.json', '^1.25.0')).toBeUndefined();
-    expect(varlockRangeWarning('1.30.2', 'package.json', '^1.25.0')).toBeUndefined();
-    expect(varlockRangeWarning('workspace:*', 'package.json', '^1.25.0')).toBeUndefined();
-    expect(varlockRangeWarning('catalog:', 'package.json', '^1.25.0')).toBeUndefined();
-    expect(varlockRangeWarning('^1.10.0', 'apps/web/package.json', '^1.25.0')).toMatch(
-      /^varlock \^1\.10\.0 in apps\/web\/package\.json allows versions that this version of Vite\+ does not support \(\^1\.25\.0\)\./,
+    const add = 'vp add -w varlock@^1.25.0';
+    expect(varlockRangeWarning('^1.25.0', 'package.json', add, '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('1.30.2', 'package.json', add, '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('workspace:*', 'package.json', add, '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('catalog:', 'package.json', add, '^1.25.0')).toBeUndefined();
+    expect(varlockRangeWarning('^1.10.0', 'apps/web/package.json', add, '^1.25.0')).toBe(
+      'varlock ^1.10.0 in apps/web/package.json allows versions that this version of Vite+ does not support (^1.25.0). Run `vp add -w varlock@^1.25.0`.',
     );
-    expect(varlockRangeWarning('^2.0.0', 'package.json', '^1.25.0')).toBeDefined();
+    expect(varlockRangeWarning('^2.0.0', 'package.json', add, '^1.25.0')).toBeDefined();
+  });
+});
+
+describe('the command that adds varlock', () => {
+  const dependency = `varlock@${supportedVarlockRange()}`;
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-add-varlock-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function write(file: string, content: string): void {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), content);
+  }
+
+  function workspace(
+    packageManager: AddWorkspace['packageManager'],
+    packageManagerVersion: string,
+    workspacePatterns = ['apps/*'],
+  ): AddWorkspace {
+    return { rootDir: dir, packageManager, packageManagerVersion, workspacePatterns };
+  }
+
+  it('has -w at the root of a pnpm or Yarn 1 workspace, which refuses the dependency without it', () => {
+    write('package.json', '{}\n');
+    expect(addVarlockArgs(dir, workspace('pnpm', '10.34.10'))).toEqual(['add', '-w', dependency]);
+    expect(addVarlockArgs(dir, workspace('pnpm', 'latest'))).toEqual(['add', '-w', dependency]);
+    expect(addVarlockArgs(dir, workspace('yarn', '1.22.22'))).toEqual(['add', '-w', dependency]);
+    // A directory of the root package without its own package.json.
+    write('config/.env.schema', 'PORT=3000\n');
+    expect(addVarlockArgs(path.join(dir, 'config'), workspace('pnpm', '10.34.10'))).toEqual([
+      'add',
+      '-w',
+      dependency,
+    ]);
+  });
+
+  it('has no flag where the package manager needs none or rejects it', () => {
+    write('package.json', '{}\n');
+    write('apps/web/package.json', '{}\n');
+    const plain = ['add', dependency];
+    // A workspace package.
+    expect(addVarlockArgs(path.join(dir, 'apps/web'), workspace('pnpm', '10.34.10'))).toEqual(
+      plain,
+    );
+    // A pnpm-workspace.yaml with settings only: pnpm fails with -w outside a workspace.
+    expect(addVarlockArgs(dir, workspace('pnpm', '12.11.2', []))).toEqual(plain);
+    // Yarn 2 and later reject the flag.
+    expect(addVarlockArgs(dir, workspace('yarn', '4.9.2'))).toEqual(plain);
+    expect(addVarlockArgs(dir, workspace('yarn', 'latest'))).toEqual(plain);
+    expect(addVarlockArgs(dir, workspace('npm', '11.6.0'))).toEqual(plain);
+    expect(addVarlockArgs(dir, workspace('bun', '1.3.0'))).toEqual(plain);
+    expect(addVarlockArgs(dir, workspace(undefined, 'latest'))).toEqual(plain);
+    expect(addVarlockArgs(dir)).toEqual(plain);
+  });
+
+  it('detects the workspace of the project for the messages', async () => {
+    write(
+      'package.json',
+      '{ "name": "root", "private": true, "packageManager": "pnpm@10.34.10" }\n',
+    );
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write('apps/web/package.json', '{ "name": "web", "private": true }\n');
+    const web = path.join(dir, 'apps/web');
+
+    expect(await addVarlockCommand(dir)).toBe(`vp add -w ${dependency}`);
+    expect(await addVarlockCommand(web)).toBe(`vp add ${dependency}`);
+    expect(await missingVarlockMessage(dir)).toBe(
+      `${dir} has .env.schema, but varlock is not installed. Add it to the project with \`vp add -w ${dependency}\`.`,
+    );
+    expect(await varlockVersionWarning('1.24.0', dir, '^1.25.0')).toBe(
+      `varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run \`vp add -w ${dependency}\`.`,
+    );
+    expect(await varlockVersionWarning('1.24.0', web, '^1.25.0')).toContain(
+      `Run \`vp add ${dependency}\`.`,
+    );
   });
 });
 
 describe('varlockVersionWarning', () => {
-  it('warns only outside the supported range', () => {
-    expect(varlockVersionWarning('1.25.0', '^1.25.0')).toBeUndefined();
-    expect(varlockVersionWarning('1.30.2', '^1.25.0')).toBeUndefined();
-    expect(varlockVersionWarning('unknown', '^1.25.0')).toBeUndefined();
-    expect(varlockVersionWarning('1.24.0', '^1.25.0')).toMatch(
+  it('warns only outside the supported range', async () => {
+    const dir = os.tmpdir();
+    expect(await varlockVersionWarning('1.25.0', dir, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('1.30.2', dir, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('unknown', dir, '^1.25.0')).toBeUndefined();
+    expect(await varlockVersionWarning('1.24.0', dir, '^1.25.0')).toMatch(
       /^varlock 1\.24\.0 is installed, but this version of Vite\+ supports varlock \^1\.25\.0\./,
     );
-    expect(varlockVersionWarning('2.0.0', '^1.25.0')).toContain('varlock 2.0.0');
+    expect(await varlockVersionWarning('2.0.0', dir, '^1.25.0')).toContain('varlock 2.0.0');
   });
 });
 

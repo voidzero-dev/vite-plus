@@ -1099,7 +1099,7 @@ async function executeMigrationPlan(
   // 6d. varlock Vite integration → the integration that Vite+ adds
   if (plan.migrateVarlock) {
     updateMigrationProgress('Migrating varlock');
-    migrateVarlockToVitePlus(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateVarlockToVitePlus(workspaceInfo.rootDir, workspaceInfo.packages, report, workspaceInfo);
   }
 
   // Earlier setup and tool migrations can abort or change the preflight inputs.
@@ -1762,6 +1762,7 @@ async function main() {
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          workspaceInfoOptional,
         );
         didMigrate ||= varlockResult.changed;
         needsInstall ||= varlockResult.dependencyChanged;
