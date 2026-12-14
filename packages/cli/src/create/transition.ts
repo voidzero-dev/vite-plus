@@ -439,7 +439,12 @@ export async function restoreChanges(
     if (!isRealDirectoryPath(gitRoot, path.dirname(filePath))) {
       continue;
     }
-    fs.rmSync(filePath, { force: true });
+    // An added path is a file or a link, never a directory. unlink removes a
+    // link without its target; `fs.rmSync` in Node.js 24.11 throws EISDIR
+    // for a link to a directory.
+    if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isDirectory() === false) {
+      fs.unlinkSync(filePath);
+    }
     // Remove directories that only held generated files.
     let dir = path.dirname(filePath);
     while (dir !== gitRoot && isInside(gitRoot, dir) && fs.readdirSync(dir).length === 0) {

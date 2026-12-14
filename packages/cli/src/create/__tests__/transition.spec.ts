@@ -548,7 +548,7 @@ describe('tree snapshots', () => {
         try {
           // Bingo's `previously` removes the link, then the generator writes a
           // local directory.
-          fs.rmSync(path.join(dir, 'packages/app/.vscode'));
+          fs.unlinkSync(path.join(dir, 'packages/app/.vscode'));
           fs.mkdirSync(path.join(dir, 'packages/app/.vscode'));
           fs.writeFileSync(path.join(dir, 'packages/app/.vscode/extensions.json'), '{}\n');
           const { changes } = await snapshot.compare();
@@ -564,6 +564,37 @@ describe('tree snapshots', () => {
         expect(fs.readFileSync(path.join(dir, 'shared/vscode/extensions.json'), 'latin1')).toBe(
           '{ "shared": true }\n',
         );
+        expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // git for Windows checks out symlinks as files unless core.symlinks is set.
+  it.skipIf(process.platform === 'win32')(
+    'remove a link to a directory that the generator added, and keep the directory',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-added-link-'));
+      try {
+        gitIn(dir, ['init', '-q']);
+        fs.writeFileSync(path.join(dir, '.gitignore'), '/shared/\n');
+        fs.mkdirSync(path.join(dir, 'shared'));
+        fs.writeFileSync(path.join(dir, 'shared/settings.json'), '{}\n');
+        gitIn(dir, ['add', '-A']);
+        gitIn(dir, ['commit', '-qm', 'init']);
+
+        const snapshot = await snapshotRun(dir);
+        try {
+          fs.symlinkSync('shared', path.join(dir, 'settings'));
+          const { changes } = await snapshot.compare();
+          expect(changes).toEqual([{ status: 'A', path: 'settings' }]);
+          await restoreChanges(dir, snapshot.before, changes);
+        } finally {
+          snapshot.dispose();
+        }
+        expect(fs.existsSync(path.join(dir, 'settings'))).toBe(false);
+        expect(fs.readFileSync(path.join(dir, 'shared/settings.json'), 'latin1')).toBe('{}\n');
         expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
