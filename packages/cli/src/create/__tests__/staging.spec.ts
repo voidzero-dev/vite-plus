@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import {
   mergeIntoTarget,
   relativeStagingDir,
 } from '../staging.ts';
+import { ensureDefaultGitignoreEntries } from '../utils.ts';
 
 let rootDir: string;
 
@@ -189,8 +191,86 @@ describe('mergeIntoTarget', () => {
     expect(result.written).toEqual(['.vscode/extensions.json']);
     expect(result.skipped).toEqual(['.vscode/settings.json']);
     expect(result.gitignorePatterns).toEqual([
-      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json', '!.env.example'] },
+      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json'] },
     ]);
+  });
+
+  it('anchors basename and directory exceptions to the entries the template created', () => {
+    write(sourceDir, '.gitignore', '!.env.example\n!generated/\n!generated/*.local\n!*.local\n');
+    write(sourceDir, '.env.example', 'template');
+    write(sourceDir, 'generated/example.local', 'template');
+    write(targetDir, '.gitignore', '.env.*\ngenerated/\n*.local\n');
+    write(targetDir, 'config/.env.example', 'mine');
+    write(targetDir, 'config/generated/private.local', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+      { path: '.gitignore', patterns: ['!/.env.example', '!/generated/', '!generated/*.local'] },
+    ]);
+  });
+
+  it.each([false, true])(
+    'keeps generated examples visible to Git with root example: %s',
+    (root) => {
+      write(targetDir, '.gitignore', '.env*\n!/.env.example\n');
+      write(targetDir, 'config/.env.example', 'mine');
+      execFileSync('git', ['init', '-q'], { cwd: targetDir });
+      ensureDefaultGitignoreEntries(sourceDir, { keepExisting: true });
+      if (root) {
+        write(sourceDir, '.env.example', 'template');
+      }
+      write(sourceDir, 'apps/web/.env.example', 'template');
+
+      const result = mergeIntoTarget(sourceDir, targetDir);
+
+      expect(result.written).toEqual(root ? ['.env.example', 'apps'] : ['apps']);
+      const visible = execFileSync(
+        'git',
+        ['ls-files', '--others', '--exclude-standard', '--', '*.env.example'],
+        { cwd: targetDir, encoding: 'utf8' },
+      );
+      expect(visible.trim().split('\n')).toEqual(
+        root ? ['.env.example', 'apps/web/.env.example'] : ['apps/web/.env.example'],
+      );
+    },
+  );
+
+  it('does not broaden a root-only exception when adding the default dotenv rules', () => {
+    write(sourceDir, '.gitignore', '!/.env.example\n');
+    write(sourceDir, '.env.example', 'template');
+    write(sourceDir, 'apps/web/.env.example', 'template');
+    write(targetDir, '.gitignore', '.env*\n');
+    ensureDefaultGitignoreEntries(sourceDir, { keepExisting: true });
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, '.gitignore')).toMatch(/\.env\.\*\n!\/\.env\.example\n$/);
+  });
+
+  it('scopes bare names to their ignore file and escapes generated path components', () => {
+    write(sourceDir, 'app/.gitignore', '*.local\n!keep.local\n!/root.local\n');
+    write(sourceDir, 'app/[test]/keep.local', 'template');
+    write(sourceDir, 'app/[test]/root.local', 'template');
+    write(sourceDir, 'other/keep.local', 'template');
+    write(targetDir, 'app/t/keep.local', 'mine');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'app/.gitignore')).toBe('*.local\n!/\\[test]/keep.local\n');
+  });
+
+  it('filters a new .gitignore in an existing directory without losing comments or line endings', () => {
+    write(
+      sourceDir,
+      '.gitignore',
+      '# local\r\n*.local\r\n!keep.local\r\n!new.local\t\r\n!new.local\r\n',
+    );
+    write(sourceDir, 'new.local', 'template');
+    write(targetDir, 'keep.local', 'mine');
+
+    const result = mergeIntoTarget(sourceDir, targetDir);
+    expect(result.written).toContain('.gitignore');
+    expect(result.gitignorePatterns).toEqual([]);
+    expect(read(targetDir, '.gitignore')).toBe('# local\r\n*.local\r\n!/new.local\r\n');
   });
 
   it('checks negations against the directory of a nested .gitignore', () => {
@@ -200,7 +280,7 @@ describe('mergeIntoTarget', () => {
     write(targetDir, 'app/keep.local', 'mine');
 
     expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
-      { path: 'app/.gitignore', patterns: ['*.local', '!new.local'] },
+      { path: 'app/.gitignore', patterns: ['*.local', '!/new.local'] },
     ]);
   });
 

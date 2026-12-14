@@ -93,23 +93,47 @@ export interface MergeResult {
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
   const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
-  // Merged after the copy, when `written` tells which entries the copy created.
-  const gitignores: Array<{ displayPath: string; sourcePath: string; targetPath: string }> = [];
+  // Unlike `written`, ignore rules need the individual paths inside copied directories.
+  const created = new Set<string>();
+  // Even a new .gitignore can override exclusions from a parent or .git/info/exclude.
+  const gitignores: Array<string> = [];
+
+  // Exclusive creation prevents overwriting entries that appear during the merge.
+  const copyNewEntry = (displayPath: string) => {
+    const sourcePath = path.join(sourceDir, displayPath);
+    const targetPath = path.join(targetDir, displayPath);
+    const stats = fs.lstatSync(sourcePath);
+    if (stats.isDirectory()) {
+      fs.mkdirSync(targetPath);
+      for (const name of fs.readdirSync(sourcePath)) {
+        copyNewEntry(`${displayPath}/${name}`);
+      }
+    } else if (stats.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(sourcePath), targetPath);
+    } else {
+      fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+    }
+    created.add(displayPath);
+  };
+
   const mergeDir = (relativeDir: string) => {
     const entries = fs.readdirSync(path.join(sourceDir, relativeDir), { withFileTypes: true });
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
       const relativePath = path.join(relativeDir, entry.name);
       const displayPath = relativePath.split(path.sep).join('/');
-      const sourcePath = path.join(sourceDir, relativePath);
       const targetPath = path.join(targetDir, relativePath);
       const targetStats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
-      if (!targetStats) {
-        copyNewEntry(sourcePath, targetPath);
+      if (entry.name === '.gitignore' && entry.isFile() && (!targetStats || targetStats.isFile())) {
+        gitignores.push(displayPath);
+        if (!targetStats) {
+          created.add(displayPath);
+          result.written.push(displayPath);
+        }
+      } else if (!targetStats) {
+        copyNewEntry(displayPath);
         result.written.push(displayPath);
       } else if (entry.isDirectory() && targetStats.isDirectory()) {
         mergeDir(relativePath);
-      } else if (entry.name === '.gitignore' && entry.isFile() && targetStats.isFile()) {
-        gitignores.push({ displayPath, sourcePath, targetPath });
       } else {
         result.skipped.push(displayPath);
       }
@@ -118,31 +142,62 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   fs.mkdirSync(targetDir, { recursive: true });
   mergeDir('');
 
-  const isCreated = (relativePath: string) =>
-    result.written.some(
-      (written) => relativePath === written || relativePath.startsWith(`${written}/`),
-    );
-  for (const { displayPath, sourcePath, targetPath } of gitignores) {
-    const gitignoreDir = path.posix.dirname(displayPath);
-    const patterns = appendMissingGitignorePatterns(
-      targetPath,
-      fs.readFileSync(sourcePath, 'utf8'),
-      (pattern) => {
-        if (!pattern.startsWith('!')) {
-          return true;
-        }
-        const negatedPath = path.posix.join(gitignoreDir, negatedPathPrefix(pattern));
-        return (
-          isCreated(negatedPath) ||
-          fs.lstatSync(path.join(targetDir, negatedPath), { throwIfNoEntry: false }) === undefined
-        );
-      },
-    );
+  for (const displayPath of gitignores) {
+    const sourcePath = path.join(sourceDir, displayPath);
+    const targetPath = path.join(targetDir, displayPath);
+    const gitignoreDir = displayPath.slice(0, -'.gitignore'.length);
+    const content = fs
+      .readFileSync(sourcePath, 'utf8')
+      .split('\n')
+      .flatMap((line) => scopeGitignoreLine(line, gitignoreDir, created))
+      .join('\n');
+    if (created.has(displayPath)) {
+      fs.writeFileSync(targetPath, content, { flag: 'wx', mode: fs.statSync(sourcePath).mode });
+      continue;
+    }
+    const patterns = appendMissingGitignorePatterns(targetPath, content);
     if (patterns.length > 0) {
       result.gitignorePatterns.push({ path: displayPath, patterns });
     }
   }
   return result;
+}
+
+function scopeGitignoreLine(
+  line: string,
+  gitignoreDir: string,
+  created: ReadonlySet<string>,
+): string | Array<string> {
+  const pattern = line.trim();
+  if (!pattern.startsWith('!')) {
+    return line;
+  }
+  // Git ignores trailing spaces but treats tabs as part of the filename.
+  if (line.replace(/ *\r?$/, '') !== pattern) {
+    return [];
+  }
+  const prefix = negatedPathPrefix(pattern);
+  if (!prefix) {
+    return [];
+  }
+  if (!/^![^/]+\/?$/.test(pattern)) {
+    return created.has(gitignoreDir + prefix) ? line : [];
+  }
+
+  // Git matches a bare name at every depth, even with a trailing slash.
+  const exceptions: Array<string> = [];
+  for (const file of created) {
+    if (!file.startsWith(gitignoreDir) || path.posix.basename(file) !== prefix) {
+      continue;
+    }
+    const relative = file.slice(gitignoreDir.length);
+    if (/[\r\n]/.test(relative)) {
+      continue;
+    }
+    const literal = relative.replaceAll(/[*?[\\]/g, String.raw`\$&`);
+    exceptions.push(`!/${literal}${line.slice(1 + prefix.length)}`);
+  }
+  return exceptions.toSorted();
 }
 
 /**
@@ -162,20 +217,4 @@ function negatedPathPrefix(pattern: string): string {
     segments.push(segment);
   }
   return segments.join('/');
-}
-
-// Each call fails when the destination exists, so a path that appears during
-// the merge is never overwritten.
-function copyNewEntry(sourcePath: string, targetPath: string) {
-  const stats = fs.lstatSync(sourcePath);
-  if (stats.isDirectory()) {
-    fs.mkdirSync(targetPath);
-    for (const name of fs.readdirSync(sourcePath)) {
-      copyNewEntry(path.join(sourcePath, name), path.join(targetPath, name));
-    }
-  } else if (stats.isSymbolicLink()) {
-    fs.symlinkSync(fs.readlinkSync(sourcePath), targetPath);
-  } else {
-    fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
-  }
 }

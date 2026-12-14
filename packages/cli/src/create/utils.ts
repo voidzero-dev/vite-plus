@@ -267,12 +267,7 @@ export function renameFiles(projectDir: string): void {
   }
 }
 
-const DOTENV_GITIGNORE_LINES = [
-  '# dotenv environment variable files',
-  '.env',
-  '.env.*',
-  '!.env.example',
-] as const;
+const DOTENV_GITIGNORE_LINES = ['# dotenv environment variable files', '.env', '.env.*'] as const;
 
 /**
  * Make sure the scaffolded project's `.gitignore` excludes default generated
@@ -282,7 +277,10 @@ const DOTENV_GITIGNORE_LINES = [
  * may ship without a `.gitignore`) don't end up tracking dependencies or
  * local environment files on the user's first commit.
  */
-export function ensureDefaultGitignoreEntries(projectDir: string): void {
+export function ensureDefaultGitignoreEntries(
+  projectDir: string,
+  { keepExisting = false } = {},
+): void {
   const gitignorePath = path.join(projectDir, '.gitignore');
   let content = '';
   try {
@@ -296,9 +294,19 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     lines.push('node_modules');
   }
 
-  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter(
+  const missingDotenvLines: Array<string> = DOTENV_GITIGNORE_LINES.filter(
     (line) => !hasGitignoreLine(content, line),
   );
+  const example =
+    keepExisting && hasGitignoreLine(content, '!/.env.example')
+      ? '!/.env.example'
+      : '!.env.example';
+  if (
+    !hasGitignoreLine(content, example) ||
+    (keepExisting && missingDotenvLines.includes('.env.*'))
+  ) {
+    missingDotenvLines.push(example);
+  }
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
     if (lines.length > 0 || (startsDotenvSection && content.trim() !== '')) {
@@ -331,30 +339,33 @@ function appendGitignoreLines(
 }
 
 /**
- * Append the patterns of a template `.gitignore` that `gitignorePath` does not
- * have yet, under a comment that names their origin. Patterns that `include`
- * rejects are left out.
+ * Append missing template patterns and repeat exceptions after new exclusions.
  *
  * Returns the appended patterns.
  */
 export function appendMissingGitignorePatterns(
   gitignorePath: string,
   templateContent: string,
-  include: (pattern: string) => boolean = () => true,
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
   const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const missing = new Set<string>();
+  let addedExclusion = false;
   for (const rawLine of templateContent.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (line === '' || line.startsWith('#') || missing.has(line) || !include(line)) {
+    if (line === '' || line.startsWith('#')) {
       continue;
     }
     const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
-    if (!present) {
-      missing.add(line);
+    const exception = line.startsWith('!');
+    // Git uses the last matching rule, so a new exclusion can override an earlier exception.
+    if (present && !(exception && addedExclusion)) {
+      continue;
     }
+    addedExclusion ||= !exception;
+    missing.delete(line);
+    missing.add(line);
   }
   if (missing.size > 0) {
     const separator = content.trim() === '' ? [] : [''];
@@ -369,11 +380,7 @@ export function appendMissingGitignorePatterns(
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';
 const VSCODE_EXTENSIONS_PATH = '.vscode/extensions.json';
-const VSCODE_CONFIG_UNIGNORE_BLOCK = [
-  '!.vscode/',
-  `!${VSCODE_SETTINGS_PATH}`,
-  `!${VSCODE_EXTENSIONS_PATH}`,
-] as const;
+const VSCODE_CONFIG_PATHS = [VSCODE_SETTINGS_PATH, VSCODE_EXTENSIONS_PATH];
 
 /**
  * Make generated VS Code workspace config trackable when `vp create` writes VS Code config.
@@ -399,17 +406,14 @@ export function ensureGitignoreVsCodeEditorConfigs(
     return;
   }
 
-  if (createdPaths === undefined || createdPaths.includes('.vscode')) {
-    appendGitignoreBlock(gitignorePath, content, VSCODE_CONFIG_UNIGNORE_BLOCK);
-    return;
-  }
-  const createdFiles = [VSCODE_SETTINGS_PATH, VSCODE_EXTENSIONS_PATH].filter((file) =>
-    createdPaths.includes(file),
-  );
+  const existingDir = createdPaths !== undefined && !createdPaths.includes('.vscode');
+  const createdFiles = existingDir
+    ? VSCODE_CONFIG_PATHS.filter((file) => createdPaths.includes(file))
+    : VSCODE_CONFIG_PATHS;
   if (createdFiles.length > 0) {
     appendGitignoreBlock(gitignorePath, content, [
-      '!.vscode/',
-      '.vscode/*',
+      createdPaths === undefined ? '!.vscode/' : '!/.vscode/',
+      ...(existingDir ? ['.vscode/*'] : []),
       ...createdFiles.map((file) => `!${file}`),
     ]);
   }

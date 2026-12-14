@@ -134,7 +134,7 @@ vp create vite:application --directory . --keep-existing
 
 - Existing files stay unchanged. When the template has a file at the same path, `vp create` keeps your file and lists the template file that it skipped.
 - Editor configs follow the same rule: an existing `.vscode/settings.json` keeps its content and its ignore rules, and `vp create` adds only the missing editor files. Git can track the VS Code files that `vp create` added, even when `.gitignore` excludes `.vscode/`.
-- `.gitignore` is the exception: `vp create` appends the template patterns that your `.gitignore` does not have yet. It leaves out a negation such as `!.vscode/settings.json` when that path already exists, so ignored files stay ignored.
+- `.gitignore` is the exception: `vp create` appends missing template patterns or creates the file if needed. It limits exceptions to files and directories it creates. For example, if the template uses `!.env.example` and adds `apps/web/.env.example`, `vp create` writes `!/apps/web/.env.example` so an ignored `config/.env.example` stays ignored.
 - `vp fmt` runs only on the files that `vp create` added.
 - Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`. Without hook setup, lifecycle scripts such as `"prepare": "vp config"` do not change the hooks during the dependency install.
 

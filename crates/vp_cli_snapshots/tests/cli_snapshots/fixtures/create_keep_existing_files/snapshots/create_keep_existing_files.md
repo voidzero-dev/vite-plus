@@ -29,7 +29,7 @@ Target directory "<workspace>/my-app" is not empty
 ● Using package name: my-app
 ● Skipped Git hooks setup in the existing repository. Pass --hooks to set them up
 ● Kept existing files instead of the template versions: public/favicon.svg
-● Added 19 template patterns to .gitignore
+● Added 18 template patterns to .gitignore
 ◇ Scaffolded . with Vite application
 • Node <version>  pnpm <version>
 → Next: vp run
@@ -121,6 +121,15 @@ The --keep-existing option cannot scaffold into an existing project
 ```
 
 ## `vpt write-file editor-app/.gitignore '.vscode/
+.env.*
+'`
+
+
+## `vpt write-file editor-app/config/.env.example 'existing
+'`
+
+
+## `vpt write-file editor-app/config/.vscode/private.json '{}
 '`
 
 
@@ -159,12 +168,14 @@ the existing VS Code settings are unchanged
 { "editor.fontSize": 18 }
 ```
 
-## `cd editor-app && git check-ignore .vscode/settings.json`
+## `cd editor-app && git check-ignore .vscode/settings.json config/.env.example config/.vscode/private.json`
 
-the existing VS Code settings stay ignored
+existing settings and nested files stay ignored
 
 ```
 .vscode/settings.json
+config/.env.example
+config/.vscode/private.json
 ```
 
 ## `vpt stat-file editor-app/.vscode/extensions.json --assert file`

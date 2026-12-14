@@ -40,7 +40,7 @@ the install runs the template's prepare script
 ```
 ● Using package name: install-repo
 ● Skipped Git hooks setup in the existing repository. Pass --hooks to set them up
-● Added 3 template patterns to .gitignore
+● Added 2 template patterns to .gitignore
 ◇ Scaffolded .
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>

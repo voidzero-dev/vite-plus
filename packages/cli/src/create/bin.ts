@@ -940,7 +940,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     workspaceInfo.monorepoScope = scaffoldWorkspace.monorepoScope;
     // The copy appends the rules that an existing `.gitignore` does not have.
     if (result.exitCode === 0 && addDefaultIgnoreRules) {
-      ensureDefaultGitignoreEntries(staging.projectPath);
+      ensureDefaultGitignoreEntries(staging.projectPath, { keepExisting: true });
     }
     // The project is copied into the target, so the target is the project directory.
     return { result: { ...result, projectDir: dir }, staging };

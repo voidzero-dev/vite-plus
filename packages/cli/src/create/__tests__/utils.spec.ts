@@ -367,7 +367,9 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/*\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode', 'package.json']);
-      expect(gitignore()).toBe(`.vscode/*\n${vscodeUnignoreBlock}`);
+      expect(gitignore()).toBe(
+        '.vscode/*\n!/.vscode/\n!.vscode/settings.json\n!.vscode/extensions.json\n',
+      );
     });
 
     it('leaves the ignore rules of existing VS Code settings unchanged', () => {
@@ -381,7 +383,7 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
-      const expected = '.vscode/\n!.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
+      const expected = '.vscode/\n!/.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
       expect(gitignore()).toBe(expected);
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
       expect(gitignore()).toBe(expected);
@@ -475,6 +477,17 @@ describe('appendMissingGitignorePatterns', () => {
 
     expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n')).toEqual([]);
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(content);
+  });
+
+  it('repeats an existing exception after a new exclusion only once', () => {
+    fs.writeFileSync(gitignorePath, '.env*\n!/.env.example\n');
+    const template = '.env.*\n!/.env.example\n';
+
+    expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([
+      '.env.*',
+      '!/.env.example',
+    ]);
+    expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([]);
   });
 
   it('treats node_modules with a trailing slash as present', () => {

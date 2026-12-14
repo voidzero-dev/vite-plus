@@ -9,6 +9,14 @@
 ## `cd repo && git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit --quiet -m 'existing repository'`
 
 
+## `vpt write-file repo/.git/info/exclude '.env.*
+'`
+
+
+## `vpt write-file repo/config/.env.example 'existing
+'`
+
+
 ## `cd repo && vp create @your-org:workspace --no-interactive --no-agent --no-editor --directory . --keep-existing --git`
 
 a bundled monorepo without .gitignore is scaffolded into an existing repository
@@ -32,7 +40,6 @@ node_modules
 # dotenv environment variable files
 .env
 .env.*
-!.env.example
 ```
 
 ## `vpt write-file repo/.env 'SECRET=1
@@ -47,12 +54,15 @@ node_modules
 '`
 
 
-## `cd repo && git status --porcelain --untracked-files=all -- .env .env.example node_modules/demo`
+## `cd repo && git check-ignore .env .env.example config/.env.example node_modules/demo/index.js`
 
-Git ignores .env and node_modules but not .env.example
+the new .gitignore keeps user files excluded and ignores generated dependencies
 
 ```
-?? .env.example
+.env
+.env.example
+config/.env.example
+node_modules/demo/index.js
 ```
 
 ## `cd prettier-repo && git init --quiet`
