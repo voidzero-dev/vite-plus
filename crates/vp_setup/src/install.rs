@@ -896,8 +896,6 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
     }
 }
 
-/// Whether `dir` holds only the `bin` directory, which is all an install leaves
-/// before it writes the wrapper.
 async fn holds_only_bin(dir: &Path) -> std::io::Result<bool> {
     let mut entries = tokio::fs::read_dir(dir).await?;
     let mut has_bin = false;
@@ -973,8 +971,6 @@ pub async fn cleanup_old_versions(
 
 /// Whether `dir` holds the wrapper written by [`generate_wrapper_package_json`]
 /// for the version that its directory name names. Every installer has written it.
-/// A read failure other than a missing file returns the error, because it leaves
-/// ownership unknown.
 async fn has_wrapper_for_version(dir: &Path) -> std::io::Result<bool> {
     let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
     let content = match tokio::fs::read(dir.join("package.json")).await {
