@@ -29,6 +29,8 @@ import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import { configEnvUse } from '../varlock/env-reads.ts';
+import type { VitePlusIntegration } from '../varlock/integration-state.ts';
+import { vitePlusIntegration } from '../varlock/integration-state.ts';
 import type { DependencyBag } from './shared.ts';
 import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
@@ -90,20 +92,69 @@ function importsViteIntegration(file: string): boolean {
   }
 }
 
-/** The project directories with a varlock Vite setup: the integration in package.json or vite.config. */
-function varlockProjectDirs(
+/**
+ * The configs in `dir` that import the integration and set `dotenv.schema`
+ * to `false`: the project keeps its own integration there.
+ */
+function ownIntegrationConfigs(dir: string): Array<string> {
+  return viteConfigFiles(dir).filter((file) => {
+    if (!importsViteIntegration(file)) {
+      return false;
+    }
+    try {
+      return vitePlusIntegration(file, fs.readFileSync(file, 'utf8'), dir).state === 'off';
+    } catch {
+      return false;
+    }
+  });
+}
+
+interface VarlockProjects {
+  /** The project directories with a varlock Vite setup to migrate. */
+  dirs: Array<string>;
+  /** The configs that keep their own integration, as `displayRelative` names them. */
+  ownConfigs: Set<string>;
+}
+
+/**
+ * The project directories with a varlock Vite setup: the integration in
+ * package.json or vite.config. A directory whose configs all keep their own
+ * integration is not one: the project chose that setup with
+ * `dotenv: { schema: false }`, so the migration has nothing to change there.
+ */
+function varlockProjects(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
-): Array<string> {
-  return getWorkspaceProjectPaths({
+): VarlockProjects {
+  const projects = getWorkspaceProjectPaths({
     rootDir,
     packages: packages ? [...packages] : undefined,
-  }).filter(
-    (dir) =>
-      installedPackages(readPackageJsonIfExists(path.join(dir, 'package.json'))).has(
+  }).map((dir) => {
+    const configs = viteConfigFiles(dir).filter(importsViteIntegration);
+    return {
+      dir,
+      configs,
+      own: ownIntegrationConfigs(dir),
+      installed: installedPackages(readPackageJsonIfExists(path.join(dir, 'package.json'))).has(
         VITE_INTEGRATION,
-      ) || viteConfigFiles(dir).some(importsViteIntegration),
+      ),
+    };
+  });
+  const ownConfigs = new Set(
+    projects.flatMap(({ own }) => own.map((file) => displayRelative(file))),
   );
+  const dirs = projects
+    .filter(({ dir, configs, own, installed }) => {
+      if (configs.length > own.length) {
+        return true;
+      }
+      // Without a config of its own, the root dependency can serve the
+      // integration that a package keeps.
+      const servesOwnConfig = configs.length > 0 || (dir === rootDir && ownConfigs.size > 0);
+      return installed && !servesOwnConfig;
+    })
+    .map(({ dir }) => dir);
+  return { dirs, ownConfigs };
 }
 
 /**
@@ -114,7 +165,7 @@ export function detectVarlockProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
 ): boolean {
-  return varlockProjectDirs(rootDir, packages).length > 0;
+  return varlockProjects(rootDir, packages).dirs.length > 0;
 }
 
 /**
@@ -229,6 +280,11 @@ export interface VarlockPluginRemoval {
   kept: number;
   /** The calls stay because the default export is not a Vite+ `defineConfig(...)`. */
   withoutVitePlusConfig?: boolean;
+  /**
+   * The calls stay because Vite+ does not add its integration to the config,
+   * or the migration cannot tell: a state other than `loads`.
+   */
+  integration?: VitePlusIntegration;
   /**
    * The text of the options object of a removed call, such as
    * `{ ssrInjectMode: 'resolved-env' }`, which becomes `dotenv` in the config.
@@ -489,28 +545,45 @@ function exportsVitePlusConfig(
 }
 
 /**
- * Remove the varlock Vite plugin from the config `file`, and move the options
- * of the removed calls to `dotenv`. The calls stay when they cannot move, or
- * when Vite+ would not add its integration to the config.
+ * Remove the varlock Vite plugin from the config `file` of the project in
+ * `dir`, and move the options of the removed calls to `dotenv`.
  *
- * A config that reads a variable of the env files in `schemaRoot` when it
- * loads gets `varlock/auto-load`, and so does one for which the migration
- * cannot tell, with a reason for a warning. See `configEnvUse`.
+ * The calls stay when they cannot move, and when Vite+ would not add its
+ * integration to the config: the calls would go, and nothing would load the
+ * schema. That is a config that does not export the Vite+ `defineConfig`,
+ * that sets `dotenv.schema` to `false`, or whose root has no schema. They
+ * also stay when the migration cannot read `root` or `dotenv`.
+ *
+ * A config that reads a variable of the env files in its root when it loads
+ * gets `varlock/auto-load`, and so does one for which the migration cannot
+ * tell, with a reason for a warning. See `configEnvUse`.
  */
 function migrateViteConfig(
   file: string,
   source: string,
   pkg: PackageManifest | undefined,
-  schemaRoot: string,
+  dir: string,
 ): VarlockPluginRemoval {
   const result = removeVarlockVitePlugin(file, source, { moveOptions: true });
+  const calls = result.removed + result.kept;
+  if (calls === 0) {
+    return result;
+  }
+  const kept = { source, removed: 0, kept: calls };
+  const integration = vitePlusIntegration(file, source, dir);
+  if (integration.state === 'off') {
+    return { ...kept, integration };
+  }
+  if (!exportsVitePlusConfig(file, source, pkg)) {
+    return { ...kept, withoutVitePlusConfig: true };
+  }
+  if (integration.state !== 'loads') {
+    return { ...kept, integration };
+  }
   if (result.removed === 0) {
     return result;
   }
-  if (!exportsVitePlusConfig(file, source, pkg)) {
-    return { source, removed: 0, kept: result.removed, withoutVitePlusConfig: true };
-  }
-  const envUse = configEnvUse(file, source, schemaRoot);
+  const envUse = configEnvUse(file, source, integration.schemaRoot);
   const remove = (from: string, moveOptions: boolean): VarlockPluginRemoval => {
     const removal = removeVarlockVitePlugin(file, from, {
       moveOptions,
@@ -623,7 +696,8 @@ export function migrateVarlockToVitePlus(
 ) {
   let changed = false;
   let dependencyChanged = false;
-  for (const dir of varlockProjectDirs(rootDir, packages)) {
+  const { dirs, ownConfigs } = varlockProjects(rootDir, packages);
+  for (const dir of dirs) {
     const isRoot = dir === rootDir;
     const packageJsonPath = path.join(dir, 'package.json');
     const packageJson = readPackageJsonIfExists(packageJsonPath);
@@ -646,7 +720,18 @@ export function migrateVarlockToVitePlus(
           report,
           `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only to \`export default defineConfig(...)\` from \`vite-plus\`, and this config exports something else. To switch, export the config through \`defineConfig\` and remove the call.`,
         );
-      } else if (result.kept > 0) {
+      } else if (result.integration?.state === 'no-schema') {
+        const root = displayRelative(result.integration.root) || 'the project directory';
+        addMigrationWarning(
+          report,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only when the root of the config has .env.schema or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`,
+        );
+      } else if (result.integration?.state === 'unknown') {
+        addMigrationWarning(
+          report,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: the migration cannot read \`${result.integration.option}\` of the config, so it cannot tell if Vite+ adds its varlock integration. Vite+ adds it when the root has .env.schema and \`dotenv.schema\` is not false. If it does, remove the call.`,
+        );
+      } else if (result.integration === undefined && result.kept > 0) {
         addMigrationWarning(
           report,
           `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds the varlock integration itself, so both would run. The migration moves the calls only when each one is an item of the \`plugins\` list of the config and all pass the same options, with \`ssrInjectMode\` as the only one. Move \`ssrInjectMode\` to \`dotenv: { ssrInjectMode }\` and remove the calls, or set \`dotenv: { schema: false }\` to keep only yours.`,
@@ -661,7 +746,8 @@ export function migrateVarlockToVitePlus(
         dependencyChanged =
           removeDependency(packageJsonPath, VITE_INTEGRATION) || dependencyChanged;
         dependencyChanged = addVarlockDependency(packageJsonPath) || dependencyChanged;
-      } else {
+      } else if (!ownConfigs.has(use)) {
+        // A config that keeps its own integration uses the dependency by choice.
         addMigrationWarning(
           report,
           `Kept the ${VITE_INTEGRATION} dependency in ${displayRelative(packageJsonPath)}: ${use} still uses it.`,
