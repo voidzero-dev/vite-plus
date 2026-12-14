@@ -425,6 +425,36 @@ describe('migrateVarlockToVitePlus', () => {
     ]);
   });
 
+  it('cleans the dependencies of a workspace in one run', () => {
+    // The root declares the integration, and only the config of a package uses it.
+    fs.rmSync(path.join(dir, 'vite.config.ts'));
+    fs.rmSync(path.join(dir, '.env.schema'));
+    write('apps/web/package.json', '{ "name": "web", "private": true }\n');
+    write('apps/web/vite.config.mjs', VITE_CONFIG);
+    write('apps/web/.env.schema', 'APP_ENV=development\n');
+    const run = () => {
+      const report = createMigrationReport();
+      const result = migrateVarlockToVitePlus(dir, [{ name: 'web', path: 'apps/web' }], report);
+      return { ...result, warnings: report.warnings };
+    };
+
+    expect(run()).toEqual({ changed: true, dependencyChanged: true, warnings: [] });
+
+    expect(read('apps/web/vite.config.mjs')).not.toContain('varlock');
+    const manifest = read('package.json');
+    expect(readJsonFile(path.join(dir, 'package.json'))).toEqual({
+      name: 'app',
+      private: true,
+      dependencies: { varlock: '^1.25.0' },
+      devDependencies: { vite: '^7.0.0' },
+    });
+    expect(detectVarlockProject(dir, [{ name: 'web', path: 'apps/web' }])).toBe(false);
+
+    // A second run has nothing to do.
+    expect(run()).toEqual({ changed: false, dependencyChanged: false, warnings: [] });
+    expect(read('package.json')).toBe(manifest);
+  });
+
   it('adds varlock when the project had it only through the integration', () => {
     packageJson({ dependencies: { react: '^19.0.0' } });
 
