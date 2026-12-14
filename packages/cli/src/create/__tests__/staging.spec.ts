@@ -206,12 +206,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
       {
         path: '.gitignore',
-        patterns: [
-          '!/.env.example',
-          '!/generated/',
-          '!generated/*.local',
-          '!/generated/example.local',
-        ],
+        patterns: ['!/.env.example', '!/generated/', '!generated/*.local'],
       },
     ]);
   });
@@ -225,78 +220,26 @@ describe('mergeIntoTarget', () => {
     return visible.split('\n').filter(Boolean);
   }
 
-  it.each(['.gitignore', '.git/info/exclude'])(
-    'limits wildcard exceptions to newly created files when existing files are ignored by %s',
-    (ignoreFile) => {
-      write(targetDir, 'old.example.local', 'mine');
-      write(targetDir, 'config/old.example.local', 'mine');
-      execFileSync('git', ['init', '-q'], { cwd: targetDir });
-      write(targetDir, ignoreFile, '*.local\n');
-      write(sourceDir, '.gitignore', '*.local\n!*.example.local\n');
-      write(sourceDir, 'api.example.local', 'template');
-      write(sourceDir, 'config/.env.example.local', 'template');
-      write(sourceDir, 'config/private.local', 'template');
-
-      mergeIntoTarget(sourceDir, targetDir);
-
-      expect(visibleFiles('*.local')).toEqual(['api.example.local', 'config/.env.example.local']);
-    },
-  );
-
-  it.each([true, false])(
-    'matches exceptions with core.ignorecase=%s in the target repository',
-    (ignoreCase) => {
-      write(targetDir, 'old.example.local', 'mine');
-      execFileSync('git', ['init', '-q'], { cwd: targetDir });
-      execFileSync('git', ['config', 'core.ignorecase', String(ignoreCase)], { cwd: targetDir });
-      write(targetDir, '.git/info/exclude', '*.local\n');
-      write(
-        sourceDir,
-        '.gitignore',
-        '*.local\n!*.EXAMPLE.local\n!SAMPLE.local\n!/CONFIG/ROOT.local\n!exact.local\n',
-      );
-      write(sourceDir, 'api.example.local', 'template');
-      write(sourceDir, 'config/sample.local', 'template');
-      write(sourceDir, 'config/root.local', 'template');
-      write(sourceDir, 'exact.local', 'template');
-
-      mergeIntoTarget(sourceDir, targetDir);
-
-      const expected = ignoreCase
-        ? ['api.example.local', 'config/root.local', 'config/sample.local', 'exact.local']
-        : ['exact.local'];
-      expect(visibleFiles('*.local')).toEqual(expected);
-      const rules = read(targetDir, '.gitignore');
-      for (const file of expected) {
-        expect(rules).toContain(`!/${file}\n`);
+  it.each([false, true])(
+    'keeps only the dotenv examples the template allows with existing .gitignore: %s',
+    (existing) => {
+      if (existing) {
+        write(targetDir, '.gitignore', '# existing\n');
+      } else {
+        fs.mkdirSync(targetDir);
       }
+      execFileSync('git', ['init', '-q'], { cwd: targetDir });
+      write(sourceDir, '.gitignore', '!/.env.example\n!/apps/web/.env.example\n');
+      write(sourceDir, '.env.example', 'template');
+      write(sourceDir, 'apps/web/.env.example', 'template');
+      write(sourceDir, 'apps/other/.env.example', 'template');
+      ensureDefaultGitignoreEntries(sourceDir, { keepExisting: true });
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      expect(visibleFiles('*.env.example')).toEqual(['.env.example', 'apps/web/.env.example']);
     },
   );
-
-  it('only expands directory wildcards to directories and preserves CRLF', () => {
-    write(sourceDir, '.gitignore', '*\r\n!*/\r\n');
-    write(sourceDir, 'app/file.txt', 'template');
-    write(targetDir, 'config/private.txt', 'mine');
-
-    mergeIntoTarget(sourceDir, targetDir);
-
-    expect(read(targetDir, '.gitignore')).toBe('*\r\n!/app/\r\n');
-  });
-
-  it('matches wildcard paths relative to their .gitignore and escapes the resulting paths', () => {
-    write(targetDir, 'app/config/old.local', 'mine');
-    write(sourceDir, 'app/.gitignore', '*.local\n!/*.local\n!config/[ab]?.local\n');
-    write(sourceDir, 'app/[test].local', 'template');
-    write(sourceDir, 'app/config/a1.local', 'template');
-    write(sourceDir, 'app/config/c2.local', 'template');
-    write(sourceDir, 'other.local', 'template');
-
-    mergeIntoTarget(sourceDir, targetDir);
-
-    expect(read(targetDir, 'app/.gitignore')).toBe(
-      '*.local\n!/\\[test].local\n!/config/a1.local\n',
-    );
-  });
 
   it.each([false, true])(
     'keeps generated examples visible to Git with root example: %s',

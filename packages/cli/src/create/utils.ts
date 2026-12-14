@@ -290,10 +290,16 @@ export function ensureDefaultGitignoreEntries(
   const missingDotenvLines: Array<string> = DOTENV_GITIGNORE_LINES.filter(
     (line) => !existing.has(line),
   );
-  const example =
-    keepExisting && existing.has('!/.env.example') ? '!/.env.example' : '!.env.example';
-  if (!existing.has(example) || (keepExisting && missingDotenvLines.includes('.env.*'))) {
-    missingDotenvLines.push(example);
+  if (keepExisting) {
+    // Git uses the last matching rule, so repeat the template's dotenv exceptions after new exclusions.
+    const exceptions = [...existing].filter((line) => /^!(?:.*\/)?\.env(?:\.[^/]*)?$/.test(line));
+    if (exceptions.length === 0) {
+      missingDotenvLines.push('!.env.example');
+    } else if (missingDotenvLines.some((line) => !line.startsWith('#'))) {
+      missingDotenvLines.push(...exceptions);
+    }
+  } else if (!existing.has('!.env.example')) {
+    missingDotenvLines.push('!.env.example');
   }
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
@@ -340,6 +346,7 @@ export function appendMissingGitignorePatterns(
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const missing = new Set<string>();
   let addedExclusion = false;
+  let addedException = false;
   for (const rawLine of templateContent.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '' || line.startsWith('#')) {
@@ -347,11 +354,15 @@ export function appendMissingGitignorePatterns(
     }
     const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
     const exception = line.startsWith('!');
-    // Git uses the last matching rule, so a new exclusion can override an earlier exception.
-    if (present && !(exception && addedExclusion)) {
+    // Git uses the last matching rule, so a new rule can override an earlier rule of the other kind.
+    if (present && !(exception ? addedExclusion : addedException)) {
       continue;
     }
-    addedExclusion ||= !exception;
+    if (exception) {
+      addedException = true;
+    } else {
+      addedExclusion = true;
+    }
     missing.delete(line);
     missing.add(line);
   }

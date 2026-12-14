@@ -490,6 +490,18 @@ describe('appendMissingGitignorePatterns', () => {
     expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([]);
   });
 
+  it('repeats an existing exclusion after a new exception only once', () => {
+    fs.writeFileSync(gitignorePath, '*.secret.local\n');
+    const template = '*.local\n!/api.secret.local\n*.secret.local\n';
+
+    expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([
+      '*.local',
+      '!/api.secret.local',
+      '*.secret.local',
+    ]);
+    expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([]);
+  });
+
   it('treats node_modules with a trailing slash as present', () => {
     fs.writeFileSync(gitignorePath, 'node_modules/\r\n.env');
 
