@@ -7,3 +7,43 @@ steps = [
   { argv = ["vpt", "stat-file", "packages/my-app/.oxlintrc.json", "--assert-not", "file"], comment = "standalone lint config merge-skipped and removed", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "packages/my-app/.oxfmtrc.json", "--assert-not", "file"], comment = "standalone fmt config merge-skipped and removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_monorepo_tanstack_route_tree"
+vp = "local"
+steps = [
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/web/src/routeTree.gen.ts", "/* eslint-disable */ export const route=1"], snapshot = false },
+  { argv = ["vp", "check", "vite.config.ts", "packages/web"], comment = "Check the root config and the web app before creating another app." },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "admin", "@tanstack/solid-start"], snapshot = false },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Adding admin preserves the web exclusions, the single-quote setting and the shared lint exclusions." },
+  { argv = ["vpt", "write-file", "packages/admin/src/routeTree.gen.ts", "/* eslint-disable */ export const route=2"], snapshot = false },
+  { argv = ["vp", "check", "vite.config.ts", "packages/web", "packages/admin"], comment = "Formatting and linting skip both generated files." },
+]
+
+[[case]]
+name = "create_monorepo_tanstack_sibling"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/ui/src/index.ts", "console.log(\"hi\");\n"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "The UI package requires single quotes and forbids console.log.", continue-on-failure = true },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "Creating web keeps both UI diagnostics.", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "src"], cwd = "packages/ui", comment = "Full migration also keeps both UI diagnostics.", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_monorepo_tanstack_root_spread"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "cp", "vite.config.ts", "config.before"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "The shared config enables single quotes and type checking." },
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web", "@tanstack/react-start"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "Adding the app keeps the shared settings without duplicate properties." },
+  { argv = ["vpt", "cp", "config.before", "vite.config.ts"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  { argv = ["vp", "check", "--continue-on-error", "vite.config.ts"], comment = "Full migration from the original config also preserves the spread." },
+]

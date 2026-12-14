@@ -25,7 +25,7 @@ import {
   RETENTION_SCAN_SKIP_DIRS,
 } from './shared.ts';
 
-type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<WorkspacePackage> };
+type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
@@ -577,7 +577,7 @@ function matchesSourceSignal(
  */
 export function sourceTreeReferencesOxlintPluginsPackage(
   projectPath: string,
-  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectOxlintDependencyNames(
+  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectProjectDependencyNames(
     projectPath,
   ),
 ): boolean {
@@ -658,12 +658,12 @@ export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> 
 // Capture the original dependency names before migration injects new toolchain
 // packages. Check peers only for original dependencies that survive migration;
 // newly injected packages are not installed until after source cleanup.
-export function collectOxlintDependencyNames(
+export function collectProjectDependencyNames(
   rootDir: string,
   packages?: ReadonlyArray<{ path: string }>,
 ): Map<string, ReadonlySet<string>> {
   const names = new Map<string, ReadonlySet<string>>();
-  for (const dir of [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))]) {
+  for (const dir of getWorkspaceProjectPaths({ rootDir, packages })) {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
     names.set(dir, collectInstallDependencyNames(pkg));
   }
@@ -680,14 +680,13 @@ export function collectOxlintDependencyNames(
 export function dropDeadOxlintPluginsDependency(
   rootDir: string,
   packages?: ReadonlyArray<{ path: string }>,
-  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectOxlintDependencyNames(
+  originalDependencies: ReadonlyMap<string, ReadonlySet<string>> = collectProjectDependencyNames(
     rootDir,
     packages,
   ),
 ): boolean {
   let changed = false;
-  const dirs = [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
-  for (const dir of dirs) {
+  for (const dir of getWorkspaceProjectPaths({ rootDir, packages })) {
     const packageJsonPath = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(packageJsonPath);
     if (pkg?.devDependencies?.[OXLINT_PLUGINS_PACKAGE] === undefined) {
