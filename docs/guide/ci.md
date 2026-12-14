@@ -106,14 +106,19 @@ For advanced configuration and the complete parameter reference, see the [`setup
 
 ## Cloudflare Workers Builds
 
-The Workers Builds image includes the global `vp` CLI on `PATH`. You do not need `setup-vp` or a separate CLI installation.
+The Workers Builds image includes the global `vp` CLI on `PATH`. The **Build command**, **Deploy command**, and **Preview command** all run in this environment and can call `vp`. You do not need `setup-vp` or a separate CLI installation.
 
 In your Worker's [build settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#build-settings), set **Build command** to one of the following:
 
 - `vp run build` runs your project's `build` script or task. Use this to keep the steps in an existing build.
 - `vp build` runs the built-in Vite production build without running your project's `build` script or task.
 
-Keep your existing **Deploy command** and **Preview command**. The CLI runs in the build environment, not in the deployed Worker.
+If your project has Wrangler installed, you can use `vp exec` to run it:
+
+- **Deploy command:** `vp exec wrangler deploy`
+- **Preview command:** `vp exec wrangler preview` for a Worker that uses Worker Previews.
+
+`vp preview` serves a Vite build locally. It does not create a Cloudflare Preview.
 
 ## Automatic Version Updates
 
