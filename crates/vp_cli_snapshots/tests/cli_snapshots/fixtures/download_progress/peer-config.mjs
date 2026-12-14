@@ -73,7 +73,12 @@ const packages = new Map(
 let registry;
 let upgradeArchive;
 let upgradeIntegrity;
+let nodeIndexUnavailable = false;
 const server = createServer((request, response) => {
+  if (nodeIndexUnavailable && request.url === '/index.json') {
+    response.writeHead(404).end();
+    return;
+  }
   // Native upgrade metadata is separate from the authenticated pnpm fixture registry.
   if (upgradeArchive) {
     if (request.url === '/platform.tgz') {
@@ -342,6 +347,7 @@ async function testBypass(lockfile) {
   const failedTarget = join(failed.home, version);
   const failedReceipt = join(failedTarget, 'node_modules/.vp-install-complete');
   mkdirSync(join(failedTarget, 'node_modules'), { recursive: true });
+  writeFileSync(join(failedTarget, 'package.json'), JSON.stringify(installManifest(version)));
   writeFileSync(failedReceipt, createHash('sha256').update(lockfile).digest());
   // A fresh offline store makes resolution fail without any external requests or retries.
   await assert.rejects(
@@ -351,6 +357,18 @@ async function testBypass(lockfile) {
   assert.equal(existsSync(failedReceipt), false);
   assert.equal(existsSync(join(failedTarget, 'bin/.vp-setup-complete')), false);
   console.log('A failed bypass clears any stale receipt and leaves setup incomplete.');
+
+  // A Node.js alias needs the index, so its outage fails setup after the directory exists.
+  writeFileSync(companion, lockfile);
+  const retried = createInstallation('node-lookup-retry');
+  const alias = { VP_SETUP_NODE_VERSION: 'lts' };
+  nodeIndexUnavailable = true;
+  await assert.rejects(runSetup(retried, alias), (error) => error.code === 1);
+  nodeIndexUnavailable = false;
+  assert.equal(existsSync(join(retried.home, 'current')), false);
+  await runSetup(retried, alias);
+  assert.equal(existsSync(join(retried.home, 'current/bin/.vp-setup-complete')), true);
+  console.log('Setup retries in the same directory after a failed Node.js version lookup.');
 }
 
 async function testInstallConfig(lockfile) {

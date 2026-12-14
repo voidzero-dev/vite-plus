@@ -352,6 +352,8 @@ async fn run(
     };
     if deploy {
         install::create_version_dir(&version_dir).await?;
+        // Claim the directory first, so a retry after any later failure can reuse it.
+        install::generate_wrapper_package_json(&version_dir, install_version).await?;
         tokio::fs::create_dir_all(version_dir.join("bin")).await?;
         install::clear_self_setup_marker(&version_dir).await?;
         if !same_file::is_same_file(source, binary.as_path()).unwrap_or(false) {
