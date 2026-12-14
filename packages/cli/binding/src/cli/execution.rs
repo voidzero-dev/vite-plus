@@ -60,7 +60,13 @@ fn in_process_command(
             env.push((Str::from(name.inner().to_str()?), Str::from(value.to_str()?)));
         }
     }
-    Some(InProcessCommand { entry: entry.clone(), args: args.to_vec(), cwd: cwd.clone(), env })
+    Some(InProcessCommand {
+        entry: entry.clone(),
+        args: args.to_vec(),
+        cwd: cwd.clone(),
+        env,
+        note: None,
+    })
 }
 
 /// Resolve a single subcommand and execute it.
@@ -74,16 +80,25 @@ pub(super) async fn resolve_and_execute(
     envs: &Arc<EnvMap>,
     cwd: &AbsolutePathBuf,
     in_process_dev: bool,
+    note: Option<Str>,
 ) -> Result<Outcome, Error> {
     let is_dev = matches!(subcommand, SynthesizableSubcommand::Dev { .. });
     let is_interactive = is_dev || matches!(subcommand, SynthesizableSubcommand::Preview { .. });
-    let resolved = resolver.resolve(subcommand, envs, cwd).await.map_err(Error::Anyhow)?;
+    let resolved = resolver.resolve(subcommand, envs, cwd).await;
     if is_dev
         && in_process_dev
-        && let Some(command) = in_process_command(&resolved, cwd)
+        && let Ok(resolved) = &resolved
+        && let Some(mut command) = in_process_command(resolved, cwd)
     {
+        command.note = note;
         return Ok(Outcome::InProcess(command));
     }
+    // Without a launcher handoff (including a resolution failure), Rust
+    // still needs to tell the user about the package command.
+    if let Some(note) = note {
+        vp_shared::output::note(&note);
+    }
+    let resolved = resolved.map_err(Error::Anyhow)?;
     let mut cmd = build_resolved_command(&resolved, cwd)?;
 
     // For interactive commands (dev, preview), use terminal guard to restore terminal state on exit
