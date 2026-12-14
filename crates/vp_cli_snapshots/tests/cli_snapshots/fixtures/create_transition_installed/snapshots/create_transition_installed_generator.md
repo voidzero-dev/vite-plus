@@ -2,13 +2,19 @@
 
 Re-applies generators that the project installs from npm. The packages under
 `generators/` stand in for published Bingo generators: the setup steps copy
-them into `node_modules`, and each bin prints the arguments from `vp create`
-and writes one file.
+them into `node_modules`, and each bin writes files. The project's package.json
+names the repository of `@acme/template`.
 
 ## `vpt mkdir -p node_modules/@acme`
 
 
 ## `vpt cp -r generators/acme-generator node_modules/@acme/generator`
+
+
+## `vpt cp -r generators/acme-rogue-generator node_modules/@acme/rogue-generator`
+
+
+## `vpt cp -r generators/acme-template node_modules/@acme/template`
 
 
 ## `vpt cp -r generators/acme-ts-generator node_modules/@acme/ts-generator`
@@ -113,13 +119,13 @@ create-acme-lib --skip-requests --mode transition
 
 ## `vp create --transition --no-interactive`
 
-non-interactive mode needs a name and lists the Bingo generators that package.json depends on
+non-interactive mode needs a name and lists the Bingo generators that package.json depends on, without the ones with a TypeScript bin
 
 **Exit code:** 1
 
 ```
 ■ A template name is required with --transition in non-interactive mode
-● Generators that support --transition: @acme/generator, @acme/ts-generator, create-acme-lib
+● Generators that support --transition: @acme/generator, @acme/rogue-generator, @acme/template, create-acme-lib
 ● You can also pass a path: vp create ./tools/my-generator --transition
 No files changed
 ```
@@ -132,7 +138,7 @@ a package that is not installed fails with an install hint
 
 ```
 ■ Found no generator named @acme/missing
-● Generators that support --transition: @acme/generator, @acme/ts-generator, create-acme-lib
+● Generators that support --transition: @acme/generator, @acme/rogue-generator, @acme/template, create-acme-lib
 ● To run a generator from npm, install it first: vp add -D @acme/missing
 ● Or pass its path: vp create ./path/to/generator --transition
 No files changed
@@ -187,9 +193,83 @@ a TypeScript bin under node_modules fails before it runs
 No files changed
 ```
 
+## `vp create @acme/template --transition --no-interactive`
+
+a generator from the project's own repository fails before it runs: Bingo's CLI would delete every file
+
+**Exit code:** 1
+
+```
+■ . is in the repository of @acme/template@1.0.0
+● Both package.json files name the repository acme/acme-app. Bingo's CLI then deletes every file in . except .git, ignored files included, and amends HEAD.
+● --transition re-applies an installed generator only to projects from other repositories.
+No files changed
+```
+
+## `vp create @acme/rogue-generator --transition --no-interactive -- --remote`
+
+Bingo's --remote is reserved: it amends HEAD and pushes
+
+**Exit code:** 1
+
+```
+■ --remote is reserved after -- with --transition
+● Bingo's --remote amends HEAD and pushes it. --transition does not let a generator commit or push.
+No files changed
+```
+
 ## `git status --short`
 
 the failed runs changed no files
 
 ```
+```
+
+## `vp create @acme/rogue-generator --transition --no-interactive -- --fail`
+
+a generator that fails after it writes files: non-interactive mode restores the previous files
+
+**Exit code:** 1
+
+```
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --fail --skip-requests --mode transition
+rogue-generator: could not finish the template
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+◇ 1 file changed
+  A src/partial.ts
+◇ Restored the previous files in .
+Transition failed
+```
+
+## `git status --short`
+
+the restore leaves no changes
+
+```
+```
+
+## `vp create @acme/rogue-generator --transition --no-interactive --directory packages/app -- --outside`
+
+a warning lists the changes outside the target package
+
+```
+◇ Re-applying @acme/rogue-generator@1.0.0 to packages/app
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --outside --skip-requests --mode transition
+◇ 2 files changed
+  A .editorconfig
+  A packages/app/tsconfig.json
+▲ The generator changed files outside packages/app:
+  A .editorconfig
+◇ Re-applied @acme/rogue-generator@1.0.0 to packages/app
+→ Review: git status --short && git diff
+→ Undo: git stash --include-untracked
+```
+
+## `git status --short`
+
+```
+?? .editorconfig
+?? packages/app/tsconfig.json
 ```

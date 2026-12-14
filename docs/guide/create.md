@@ -264,15 +264,27 @@ import { z } from 'zod';
 
 const packageJsonSchema = z.looseObject({ name: z.string().optional() });
 
+// Bingo reads a file as a string, or as a tuple of its contents and options.
+function readPackageJson(file: unknown) {
+  const contents: unknown = Array.isArray(file) ? file[0] : file;
+  if (typeof contents !== 'string') {
+    return undefined;
+  }
+  try {
+    const result = packageJsonSchema.safeParse(JSON.parse(contents));
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default createTemplate({
   options: {
     name: z.string().describe('Package name'),
     packageJson: packageJsonSchema.optional().describe('Existing package.json'),
   },
   prepare({ files }) {
-    const contents = files?.['package.json'];
-    const packageJson =
-      typeof contents === 'string' ? packageJsonSchema.parse(JSON.parse(contents)) : undefined;
+    const packageJson = readPackageJson(files?.['package.json']);
     return { name: packageJson?.name, packageJson };
   },
   async produce({ options }) {
@@ -337,23 +349,28 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 - `--directory` names an existing package directory, relative to the current directory.
 - Without `--directory`, it uses the package that contains the current directory.
 - At the root of a monorepo, interactive mode asks for the package. Non-interactive mode requires `--directory`. Pass `--directory .` to update the root package.
+- The target cannot be the generator package itself.
 
-The repository must have no uncommitted changes. `vp create` then:
+`--transition` uses git to review and restore the changes, so the project must be in a git repository with no uncommitted changes. `vp create` then:
 
 1. Runs the generator in the package directory with `--mode transition`.
 2. Formats the changed files.
-3. Lists the changed files. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files. Cancel the prompt to restore the previous files.
+3. Lists the changed files, and warns about changed files outside the target package. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
 4. Installs dependencies when a `package.json` changed.
 
-The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. Review the result with `git status` and `git diff`, and undo it with `git stash --include-untracked`. When the generator changes nothing, `vp create` reports that the package has no changes.
+When the generator exits with an error, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it.
+
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
 
 Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the root `package.json` depends on. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
+
+`vp create` refuses to run an installed generator when its `package.json` names the same `repository` as the target package. Bingo's CLI treats such a project as a new copy of the template and deletes every file except `.git`, ignored files included.
 
 #### Update an older generator
 
 Generators scaffolded before `--transition` existed fail with `Unknown option '--mode'`. To update one, scaffold a new generator with `vp create vite:generator`, then copy its `bin/index.ts` into the old generator. Move the files that a project changes after creation, such as source files, from `produce()` to `setup()`, and add a `prepare()` that infers the options from the existing files.
 
-A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript. `vp create` stops with an error when an installed generator has a TypeScript `bin`.
+A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript, for example with `vp pack bin/index.ts`. `vp create` stops with an error when an installed generator has a TypeScript `bin`, and leaves such generators out of the picker.
 
 ## Organization Templates
 

@@ -4,12 +4,14 @@ vp = "local"
 comment = """
 Re-applies generators that the project installs from npm. The packages under
 `generators/` stand in for published Bingo generators: the setup steps copy
-them into `node_modules`, and each bin prints the arguments from `vp create`
-and writes one file.
+them into `node_modules`, and each bin writes files. The project's package.json
+names the repository of `@acme/template`.
 """
 steps = [
   { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/acme-generator", "node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-rogue-generator", "node_modules/@acme/rogue-generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-template", "node_modules/@acme/template"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/acme-ts-generator", "node_modules/@acme/ts-generator"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/create-acme-lib", "node_modules/create-acme-lib"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/left-pad", "node_modules/left-pad"], snapshot = false },
@@ -27,13 +29,19 @@ steps = [
   { argv = ["git", "status", "--short"], continue-on-failure = true },
   { argv = ["git", "add", "-A"], snapshot = false },
   { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "apply create-acme-lib"], snapshot = false },
-  { argv = ["vp", "create", "--transition", "--no-interactive"], comment = "non-interactive mode needs a name and lists the Bingo generators that package.json depends on", continue-on-failure = true },
+  { argv = ["vp", "create", "--transition", "--no-interactive"], comment = "non-interactive mode needs a name and lists the Bingo generators that package.json depends on, without the ones with a TypeScript bin", continue-on-failure = true },
   { argv = ["vp", "create", "@acme/missing", "--transition", "--no-interactive"], comment = "a package that is not installed fails with an install hint", continue-on-failure = true },
   { argv = ["vp", "create", "@acme/generator@2.0.0", "--transition", "--no-interactive"], comment = "a versioned name fails: the transition runs the installed version", continue-on-failure = true },
   { argv = ["vp", "create", "@acme:base", "--transition", "--no-interactive"], comment = "an org template name fails with a hint to pass its package", continue-on-failure = true },
   { argv = ["vp", "create", "left-pad", "--transition", "--no-interactive"], comment = "an installed package without a bingo dependency is not a generator", continue-on-failure = true },
   { argv = ["vp", "create", "@acme/ts-generator", "--transition", "--no-interactive"], comment = "a TypeScript bin under node_modules fails before it runs", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/template", "--transition", "--no-interactive"], comment = "a generator from the project's own repository fails before it runs: Bingo's CLI would delete every file", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--", "--remote"], comment = "Bingo's --remote is reserved: it amends HEAD and pushes", continue-on-failure = true },
   { argv = ["git", "status", "--short"], comment = "the failed runs changed no files", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--", "--fail"], comment = "a generator that fails after it writes files: non-interactive mode restores the previous files", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], comment = "the restore leaves no changes", continue-on-failure = true },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--no-interactive", "--directory", "packages/app", "--", "--outside"], comment = "a warning lists the changes outside the target package", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], continue-on-failure = true },
 ]
 
 [[case]]
@@ -42,11 +50,13 @@ vp = "local"
 comment = """
 Without a name, interactive mode lists the installed Bingo generators. After the
 generator runs, the review prompt shows the diff, and the restore choice puts
-back the previous files.
+back the previous files. After a generator fails, the prompt selects the
+restore choice.
 """
 steps = [
   { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/acme-generator", "node_modules/@acme/generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-rogue-generator", "node_modules/@acme/rogue-generator"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/acme-ts-generator", "node_modules/@acme/ts-generator"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "generators/create-acme-lib", "node_modules/create-acme-lib"], snapshot = false },
   { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
@@ -74,4 +84,9 @@ steps = [
   ] },
   { argv = ["git", "status", "--short"], comment = "the restore leaves no changes" },
   { argv = ["vpt", "print-file", "tsconfig.json"] },
+  { argv = ["vp", "create", "@acme/rogue-generator", "--transition", "--", "--fail"], comment = "the generator fails; the prompt starts on the restore choice", continue-on-failure = true, interactions = [
+    { "expect-milestone" = "select:select:2" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["git", "status", "--short"], comment = "the restore leaves no changes after the failure" },
 ]

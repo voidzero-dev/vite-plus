@@ -42,8 +42,14 @@ The starter infers options with `prepare()` in `src/template.ts` and writes the 
 Files that only `setup()` returns, such as `src/index.ts`, stay unchanged.
 Pass options that `prepare()` cannot infer after `--`.
 
-To share the generator through npm, publish it with a JavaScript `bin`, because Node.js does not strip types under `node_modules`.
-A project that installs it re-applies it by package name, at the version in its lockfile:
+To share the generator through npm, publish it with a JavaScript `bin`, because Node.js does not strip types under `node_modules`:
+
+1. Build the bin with `vp pack bin/index.ts`. It writes `dist/index.mjs` and keeps the dependencies external.
+2. In `package.json`, set `"bin"` to `"./dist/index.mjs"` and `"files"` to `["dist"]`, and remove `"private": true`.
+3. Publish the package.
+
+`vp create` then runs `dist/index.mjs` in this workspace too, so run `vp pack bin/index.ts` again after each change.
+A project that installs the generator re-applies it by package name, at the version in its lockfile:
 
 ```bash
 vp create @your-org/generator --transition

@@ -2,12 +2,16 @@
 
 Without a name, interactive mode lists the installed Bingo generators. After the
 generator runs, the review prompt shows the diff, and the restore choice puts
-back the previous files.
+back the previous files. After a generator fails, the prompt selects the
+restore choice.
 
 ## `vpt mkdir -p node_modules/@acme`
 
 
 ## `vpt cp -r generators/acme-generator node_modules/@acme/generator`
+
+
+## `vpt cp -r generators/acme-rogue-generator node_modules/@acme/rogue-generator`
 
 
 ## `vpt cp -r generators/acme-ts-generator node_modules/@acme/ts-generator`
@@ -43,7 +47,7 @@ VITE+ - The Unified Toolchain for the Web
 
 › Which generator do you want to re-apply?
   › @acme/generator: Acme project conventions
-    @acme/ts-generator
+    @acme/rogue-generator
     create-acme-lib
   ↑/↓ navigate · Enter confirm
 ```
@@ -254,4 +258,57 @@ the restore leaves no changes
     "strict": false
   }
 }
+```
+
+## `vp create @acme/rogue-generator --transition -- --fail`
+
+the generator fails; the prompt starts on the restore choice
+
+**Exit code:** 1
+
+**→ expect-milestone:** `select:select:2`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --fail --skip-requests --mode transition
+rogue-generator: could not finish the template
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+◇ 2 files changed
+  A src/partial.ts
+  M tsconfig.json
+› Keep these changes?
+    Yes
+    Show the diff
+  › No, restore the previous files
+  ↑/↓ navigate · Enter confirm
+```
+
+**← write-key:** `enter`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Re-applying @acme/rogue-generator@1.0.0 to .
+● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --fail --skip-requests --mode transition
+rogue-generator: could not finish the template
+■ The generator exited with code 1
+● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
+◇ 2 files changed
+  A src/partial.ts
+  M tsconfig.json
+◇ Keep these changes?
+  No, restore the previous files
+
+◇ Restored the previous files in .
+Transition failed
+```
+
+## `git status --short`
+
+the restore leaves no changes after the failure
+
+```
 ```

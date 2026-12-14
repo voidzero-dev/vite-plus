@@ -78,7 +78,7 @@ function localTemplateDir(
 // A single bin (string, or a one-entry object) is unambiguous. For multiple
 // bin entries, prefer the one named after the package (scoped or unscoped) and
 // fail clearly otherwise, since a local generator is run directly by `node`.
-function resolveLocalBinPath(
+export function resolveLocalBinPath(
   localPackagePath: string,
   packageName: string,
   bin: Record<string, string> | string | undefined,

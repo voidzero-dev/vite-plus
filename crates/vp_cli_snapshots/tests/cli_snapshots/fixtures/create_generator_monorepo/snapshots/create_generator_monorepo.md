@@ -184,6 +184,19 @@ at the monorepo root, non-interactive mode asks for --directory instead of updat
 No files changed
 ```
 
+## `vp create my-generator --transition --no-interactive --directory tools/my-generator`
+
+the generator package itself is not a target
+
+**Exit code:** 1
+
+```
+■ tools/my-generator is the generator package
+● --transition updates a project that the generator created, not the generator itself.
+● Choose that project with vp create <template> --transition --directory <dir>
+No files changed
+```
+
 ## `vpt replace-file-content tools/demo-pkg/tsconfig.json '"strict": true' '"strict": false'`
 
 
@@ -239,4 +252,5 @@ a path selects the generator; --allow-dirty still reports a dirty file that the 
   M tools/demo-pkg/tsconfig.json
 ◇ Re-applied ./tools/my-generator to tools/demo-pkg
 → Review: git status --short && git diff
+→ Undo: git restore --source=<tree> --worktree -- :/
 ```

@@ -29,6 +29,7 @@ steps = [
   { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
   { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "the generated project is up to date with its generator", continue-on-failure = true },
   { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive"], comment = "at the monorepo root, non-interactive mode asks for --directory instead of updating the root package", continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/my-generator"], comment = "the generator package itself is not a target", continue-on-failure = true },
   { argv = ["vpt", "replace-file-content", "tools/demo-pkg/tsconfig.json", '"strict": true', '"strict": false'], snapshot = false },
   { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "uncommitted changes stop the transition before the generator runs", continue-on-failure = true },
   { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "loosen strict"], snapshot = false },

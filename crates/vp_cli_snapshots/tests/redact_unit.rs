@@ -507,6 +507,22 @@ fn masks_lint_staged_backup_hashes() {
 }
 
 #[test]
+fn masks_the_git_tree_in_restore_commands_only() {
+    let input = concat!(
+        "→ Undo: git restore --source=0123456789abcdef0123456789abcdef01234567 --worktree -- :/\n",
+        "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
+    )
+    .to_owned();
+    assert_eq!(
+        redact_output(input, &[], true),
+        concat!(
+            "→ Undo: git restore --source=<tree> --worktree -- :/\n",
+            "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
+        )
+    );
+}
+
+#[test]
 fn normalizes_managed_executable_paths_and_missing_commands() {
     let input = concat!(
         r#""bin_path": "<home>/.vite-plus/js_runtime/node/24.18.1/node.exe""#,

@@ -6,11 +6,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  changesOutside,
   findInstalledPackage,
   installedGenerators,
   parseGitStatus,
   parseTreeChanges,
   readLineEndings,
+  repositoryId,
   resolveInstalledGenerator,
   restoreChanges,
   snapshotTree,
@@ -45,6 +47,7 @@ function generator(name: string): TestPackageJson {
 /**
  * A workspace with generators in node_modules:
  * - `@scope/gen` and `create-foo` (Bingo, with a bin) at the root
+ * - `ts-gen` (Bingo, with a TypeScript bin) at the root
  * - `lib` (no Bingo) and `nobin` (Bingo, no bin) at the root
  * - `local-gen` (Bingo) only in packages/web
  * - `outside-gen` (Bingo) in the parent of the root
@@ -54,9 +57,19 @@ function createInstalledWorkspace() {
   const root = path.join(parent, 'repo');
   writePackage(root, {
     name: 'repo',
-    devDependencies: { '@scope/gen': '1.2.0', lib: '1.0.0', nobin: '1.0.0', missing: '1.0.0' },
+    devDependencies: {
+      '@scope/gen': '1.2.0',
+      'ts-gen': '1.0.0',
+      lib: '1.0.0',
+      nobin: '1.0.0',
+      missing: '1.0.0',
+    },
   });
   writePackage(path.join(root, 'node_modules/@scope/gen'), generator('@scope/gen'));
+  const tsGen = path.join(root, 'node_modules/ts-gen');
+  writePackage(tsGen, { ...generator('ts-gen'), bin: { 'ts-gen': './bin/index.ts' } });
+  fs.mkdirSync(path.join(tsGen, 'bin'));
+  fs.writeFileSync(path.join(tsGen, 'bin/index.ts'), '');
   writePackage(path.join(root, 'node_modules/create-foo'), generator('create-foo'));
   writePackage(path.join(root, 'node_modules/lib'), { name: 'lib', version: '1.0.0' });
   writePackage(path.join(root, 'node_modules/nobin'), {
@@ -175,7 +188,7 @@ describe('installed generators', () => {
     }
   });
 
-  it('lists the Bingo generators with a bin among the root dependencies', () => {
+  it('lists the Bingo generators with a JavaScript bin among the root dependencies', () => {
     const { parent, root } = createInstalledWorkspace();
     try {
       expect(installedGenerators(root)).toEqual([
@@ -196,12 +209,19 @@ describe('installed generators', () => {
       expect(resolveInstalledGenerator(root, [root], '@scope/gen')).toEqual({
         name: '@scope/gen@1.2.0',
         specifier: './node_modules/@scope/gen',
+        dir: path.join(root, 'node_modules/@scope/gen'),
         installed: true,
       });
       expect(resolveInstalledGenerator(root, [root], 'foo')).toEqual({
         name: 'create-foo@1.2.0',
         specifier: './node_modules/create-foo',
+        dir: path.join(root, 'node_modules/create-foo'),
         installed: true,
+      });
+      // The name resolves, so the transition can explain why the bin cannot run.
+      expect(resolveInstalledGenerator(root, [root], 'ts-gen')).toMatchObject({
+        name: 'ts-gen@1.2.0',
+        typeScriptBin: true,
       });
       expect(resolveInstalledGenerator(root, [web, root], 'local-gen')).toMatchObject({
         specifier: './packages/web/node_modules/local-gen',
@@ -213,6 +233,45 @@ describe('installed generators', () => {
     } finally {
       fs.rmSync(parent, { recursive: true, force: true });
     }
+  });
+});
+
+describe('repositoryId', () => {
+  it.each([
+    ['acme/app', 'acme/app'],
+    ['github:acme/app', 'acme/app'],
+    ['gitlab:acme/app#main', 'acme/app'],
+    ['https://github.com/acme/app', 'acme/app'],
+    ['git+https://github.com/Acme/App.git', 'acme/app'],
+    ['git+ssh://git@github.com/acme/app.git', 'acme/app'],
+    ['git@github.com:acme/app.git', 'acme/app'],
+    ['git://github.com/acme/app.git#v1.0.0', 'acme/app'],
+  ])('reads the owner and the name of %s', (url, expected) => {
+    expect(repositoryId(url)).toBe(expected);
+    expect(repositoryId({ type: 'git', url, directory: 'packages/app' })).toBe(expected);
+  });
+
+  it.each([undefined, '', 'gist:11081aaa281', 'https://example.com', { type: 'git' }, 42])(
+    'returns undefined for %j',
+    (repository) => {
+      expect(repositoryId(repository)).toBeUndefined();
+    },
+  );
+});
+
+describe('changesOutside', () => {
+  it('returns the changes outside the target directory', () => {
+    const gitRoot = path.join(os.tmpdir(), 'repo');
+    const changes = [
+      { status: 'M', path: 'packages/web/tsconfig.json' },
+      { status: 'A', path: 'packages/web-extra/index.ts' },
+      { status: 'M', path: '.editorconfig' },
+    ];
+    expect(changesOutside(gitRoot, path.join(gitRoot, 'packages/web'), changes)).toEqual([
+      { status: 'A', path: 'packages/web-extra/index.ts' },
+      { status: 'M', path: '.editorconfig' },
+    ]);
+    expect(changesOutside(gitRoot, gitRoot, changes)).toEqual([]);
   });
 });
 

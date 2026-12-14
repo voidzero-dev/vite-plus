@@ -22,7 +22,12 @@ import {
 } from '../utils/prompts.ts';
 import { accent, formatDuration, log, muted } from '../utils/terminal.ts';
 import { detectWorkspace, isBingoTemplate } from '../utils/workspace.ts';
-import { discoverTemplate, expandCreateShorthand, getDegitSource } from './discovery.ts';
+import {
+  discoverTemplate,
+  expandCreateShorthand,
+  getDegitSource,
+  resolveLocalBinPath,
+} from './discovery.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
 import { CreateConfigSchemaError, isRelativePath, parseOrgScopedSpec } from './org-manifest.ts';
 import { getConfiguredCreate } from './org-resolve.ts';
@@ -53,10 +58,11 @@ export interface TreeChange {
   path: string;
 }
 
-// Arguments that `vp create --transition` sets for the generator itself.
-const RESERVED_TEMPLATE_ARGS = ['--mode', '--directory'];
-// Keep each git invocation under the Windows command-line length limit.
-const PATHS_PER_GIT_COMMAND = 100;
+// Arguments that `vp create --transition` sets for the generator itself, and
+// Bingo's `--remote`, which amends HEAD and pushes it.
+const RESERVED_TEMPLATE_ARGS = ['--mode', '--directory', '--remote'];
+// Keep each command line under the Windows length limit.
+const PATHS_PER_COMMAND = 100;
 const GUIDE_URL = 'https://viteplus.dev/guide/create#re-apply-a-generator';
 const GENERATOR_HINT =
   'A generator is a package that depends on bingo and has a bin entry, such as one from vp create vite:generator.';
@@ -272,7 +278,7 @@ export async function restoreChanges(
   lineEndings: Map<string, LineEnding> = new Map(),
 ) {
   const existed = changes.flatMap((change) => (change.status === 'A' ? [] : [change.path]));
-  for (const paths of chunk(existed, PATHS_PER_GIT_COMMAND)) {
+  for (const paths of chunk(existed, PATHS_PER_COMMAND)) {
     const result = await git(gitRoot, [
       'restore',
       `--source=${before}`,
@@ -318,6 +324,115 @@ function formatChanges(changes: Array<TreeChange>) {
   return changes.map((change) => `${change.status} ${change.path}`).join('\n');
 }
 
+/** The changes to files outside the target directory, such as files at the workspace root. */
+export function changesOutside(gitRoot: string, targetDir: string, changes: Array<TreeChange>) {
+  return changes.filter((change) => !isInside(targetDir, path.join(gitRoot, change.path)));
+}
+
+function reportChanges(
+  gitRoot: string,
+  targetDir: string,
+  targetLabel: string,
+  changes: Array<TreeChange>,
+) {
+  promptLog.step(
+    `${changes.length} ${changes.length === 1 ? 'file' : 'files'} changed\n${formatChanges(changes)}`,
+  );
+  const outside = changesOutside(gitRoot, targetDir, changes);
+  if (outside.length > 0) {
+    promptLog.warn(
+      `The generator changed files outside ${accent(targetLabel)}:\n${formatChanges(outside)}`,
+    );
+  }
+}
+
+/**
+ * Ask whether to keep the changes, and show the diff on request. A cancel
+ * restores the previous files and exits.
+ */
+async function reviewChanges(
+  gitRoot: string,
+  before: string,
+  after: string,
+  changes: Array<TreeChange>,
+  lineEndings: Map<string, LineEnding>,
+  initialValue: 'keep' | 'restore',
+): Promise<'keep' | 'restore'> {
+  while (true) {
+    const choice = await select({
+      message: 'Keep these changes?',
+      options: [
+        { value: 'keep', label: 'Yes' },
+        { value: 'diff', label: 'Show the diff' },
+        { value: 'restore', label: 'No, restore the previous files' },
+      ],
+      initialValue,
+    });
+    if (isCancel(choice)) {
+      await restoreChanges(gitRoot, before, changes, lineEndings);
+      cancelAndExit('Cancelled. Restored the previous files');
+    }
+    if (choice !== 'diff') {
+      return choice;
+    }
+    await showDiff(gitRoot, before, after);
+  }
+}
+
+/**
+ * The command that undoes the kept changes. `git stash` undoes them only when
+ * nothing else was uncommitted; otherwise restore the snapshot from before the run.
+ */
+function undoCommand(dirty: boolean, before: string, changes: Array<TreeChange>) {
+  if (!dirty) {
+    return accent('git stash --include-untracked');
+  }
+  const restore = accent(`git restore --source=${before} --worktree -- :/`);
+  return changes.some((change) => change.status === 'A')
+    ? `${restore}, then delete the added files`
+    : restore;
+}
+
+/**
+ * The owner and the name of a package.json `repository`, such as `acme/app`,
+ * which Bingo's CLI compares with the `about.repository` of a template.
+ */
+export function repositoryId(repository: unknown): string | undefined {
+  const url =
+    typeof repository === 'string'
+      ? repository
+      : repository !== null &&
+          typeof repository === 'object' &&
+          'url' in repository &&
+          typeof repository.url === 'string'
+        ? repository.url
+        : undefined;
+  if (!url) {
+    return undefined;
+  }
+  let repoPath = url
+    .trim()
+    .replace(/#.*$/, '')
+    .replace(/^git\+/, '');
+  const shortcut = /^(?:github|gitlab|bitbucket):(.+)$/.exec(repoPath);
+  // `git@github.com:owner/name.git`
+  const scpLike = /^[^\s/@]+@[^\s/:]+:(.+)$/.exec(repoPath);
+  if (shortcut) {
+    repoPath = shortcut[1];
+  } else if (scpLike) {
+    repoPath = scpLike[1];
+  } else if (!/^[^\s/:@]+\/[^\s/:@]+$/.test(repoPath)) {
+    try {
+      repoPath = new URL(repoPath).pathname;
+    } catch {
+      return undefined;
+    }
+  }
+  const [owner, name] = repoPath.replace(/^\/+/, '').split('/');
+  const repo = name?.replace(/\.git$/, '');
+  return owner && repo ? `${owner}/${repo}`.toLowerCase() : undefined;
+}
+
 function unsupportedTemplate(name: string): never {
   fail(`Template "${name}" does not support --transition`, [
     '--transition re-applies a Bingo generator from the workspace, such as one from vp create vite:generator, or from an installed npm package.',
@@ -350,7 +465,8 @@ interface PackageManifest {
   name?: string;
   version?: string;
   description?: string;
-  bin?: unknown;
+  repository?: unknown;
+  bin?: Record<string, string> | string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
 }
@@ -376,7 +492,11 @@ interface ResolvedGenerator {
   name: string;
   /** A `create.templates` value: a workspace package name or a root-relative path. */
   specifier: string;
+  /** The package directory of the generator. */
+  dir: string;
   installed?: boolean;
+  /** True for an installed generator with a bin that Node.js cannot run. */
+  typeScriptBin?: boolean;
 }
 
 // An npm package name without a version, such as `create-foo` or `@scope/foo`.
@@ -407,7 +527,35 @@ export function findInstalledPackage(
   return undefined;
 }
 
-/** The Bingo generators with a bin among the dependencies of the root package.json. */
+/**
+ * True when the bin of a generator package is a TypeScript file under
+ * node_modules, where Node.js does not strip types.
+ */
+function hasTypeScriptBin(dir: string, pkg: PackageManifest) {
+  let binPath: string | undefined;
+  try {
+    binPath = resolveLocalBinPath(dir, pkg.name ?? path.basename(dir), pkg.bin);
+  } catch {
+    return false;
+  }
+  return isTypeScriptBinInNodeModules(binPath);
+}
+
+function isTypeScriptBinInNodeModules(binPath: string | undefined) {
+  return binPath !== undefined && /\.[cm]?ts$/.test(binPath) && isInNodeModules(binPath);
+}
+
+function failTypeScriptBin(name: string): never {
+  fail(`${name} has a TypeScript bin in node_modules`, [
+    'Node.js does not strip types from files under node_modules, so it cannot run this bin.',
+    'Publish the generator with a JavaScript bin, for example one built with vp pack.',
+  ]);
+}
+
+/**
+ * The Bingo generators among the dependencies of the root package.json, with
+ * a bin that Node.js can run.
+ */
 export function installedGenerators(rootDir: string): Array<GeneratorChoice> {
   const root = readPackageManifest(rootDir);
   const names = new Set([
@@ -418,7 +566,7 @@ export function installedGenerators(rootDir: string): Array<GeneratorChoice> {
   for (const name of names) {
     const dir = findInstalledPackage(rootDir, [rootDir], name);
     const pkg = dir ? readPackageManifest(dir) : undefined;
-    if (pkg && isBingoTemplate(pkg) && pkg.bin) {
+    if (dir && pkg && isBingoTemplate(pkg) && pkg.bin && !hasTypeScriptBin(dir, pkg)) {
       generators.push({ name, description: pkg.description, dir });
     }
   }
@@ -448,11 +596,16 @@ export function resolveInstalledGenerator(
       notGenerator ??= candidate;
       continue;
     }
-    return {
+    const resolved: ResolvedGenerator = {
       name: pkg.version ? `${candidate}@${pkg.version}` : candidate,
       specifier: `./${relativeLabel(rootDir, dir)}`,
+      dir,
       installed: true,
     };
+    if (hasTypeScriptBin(dir, pkg)) {
+      resolved.typeScriptBin = true;
+    }
+    return resolved;
   }
   return notGenerator ? { notGenerator } : undefined;
 }
@@ -462,6 +615,14 @@ function generatorNames(registered: Array<CreateTemplateEntry>, installed: Array
   return names.length > 0
     ? `Generators that support --transition: ${names.join(', ')}`
     : 'Found no Bingo generator in create.templates or in the dependencies of the root package.json.';
+}
+
+function isSamePath(a: string, b: string) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
 }
 
 /** True when the real path of a file is inside a node_modules directory. */
@@ -607,7 +768,7 @@ async function resolveGenerator(
     if (!localBingoGeneratorDir(workspace, specifier)) {
       fail(`${name} is not a Bingo generator`, [GENERATOR_HINT]);
     }
-    return { name, specifier };
+    return { name, specifier, dir };
   }
 
   const entry = templates.find((template) => template.name === name);
@@ -616,13 +777,15 @@ async function resolveGenerator(
     unsupportedTemplate(name);
   }
   if (entry) {
-    if (!localBingoGeneratorDir(workspace, specifier)) {
+    const dir = localBingoGeneratorDir(workspace, specifier);
+    if (!dir) {
       unsupportedTemplate(name);
     }
-    return { name, specifier };
+    return { name, specifier, dir };
   }
-  if (localBingoGeneratorDir(workspace, name)) {
-    return { name, specifier: name };
+  const workspaceDir = localBingoGeneratorDir(workspace, name);
+  if (workspaceDir) {
+    return { name, specifier: name, dir: workspaceDir };
   }
   if (workspace.packages.some((pkg) => pkg.name === name)) {
     fail(`${name} is not a Bingo generator`, [GENERATOR_HINT]);
@@ -648,6 +811,9 @@ async function resolveGenerator(
   const resolved = resolveInstalledGenerator(workspace.rootDir, startDirs, name);
   if (resolved && 'notGenerator' in resolved) {
     fail(`${resolved.notGenerator} is not a Bingo generator`, [GENERATOR_HINT]);
+  }
+  if (resolved?.typeScriptBin) {
+    failTypeScriptBin(resolved.name);
   }
   if (resolved) {
     return resolved;
@@ -750,6 +916,11 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
         `Choose the project before --: ${accent('vp create <template> --transition --directory <dir>')}`,
       ]);
     }
+    if (name === '--remote') {
+      fail('--remote is reserved after -- with --transition', [
+        "Bingo's --remote amends HEAD and pushes it. --transition does not let a generator commit or push.",
+      ]);
+    }
   }
 
   const cwd = process.cwd();
@@ -777,6 +948,28 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   const generator = await resolveGenerator(workspace, options, cwd);
   const targetDir = await resolveTarget(workspace, options, cwd);
   const targetLabel = relativeLabel(rootDir, targetDir);
+  if (isSamePath(targetDir, generator.dir)) {
+    fail(`${targetLabel} is the generator package`, [
+      '--transition updates a project that the generator created, not the generator itself.',
+      `Choose that project with ${accent('vp create <template> --transition --directory <dir>')}`,
+    ]);
+  }
+  // Bingo's CLI treats a project with the repository of the template as a
+  // new copy of the template: it deletes every file except `.git`, ignored
+  // files included, and amends HEAD. The restore cannot bring back ignored
+  // files, so stop before an installed generator runs in its own repository.
+  // Workspace generators are project code; the ones from
+  // `vp create vite:generator` run transitions through Bingo's API, which
+  // deletes no files.
+  if (generator.installed) {
+    const repository = repositoryId(readPackageManifest(generator.dir)?.repository);
+    if (repository && repository === repositoryId(readPackageManifest(targetDir)?.repository)) {
+      fail(`${targetLabel} is in the repository of ${generator.name}`, [
+        `Both package.json files name the repository ${repository}. Bingo's CLI then deletes every file in ${targetLabel} except .git, ignored files included, and amends HEAD.`,
+        '--transition re-applies an installed generator only to projects from other repositories.',
+      ]);
+    }
+  }
 
   const workspaceInfo = await resolveWorkspaceInfo(workspace, options);
   let templateInfo;
@@ -797,12 +990,8 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   if (templateInfo.type !== TemplateType.bingo) {
     unsupportedTemplate(generator.name);
   }
-  const binPath = templateInfo.args[0];
-  if (/\.[cm]?ts$/.test(binPath) && isInNodeModules(binPath)) {
-    fail(`${generator.name} has a TypeScript bin in node_modules`, [
-      'Node.js does not strip types from files under node_modules, so it cannot run this bin.',
-      'Publish the generator with a JavaScript bin, for example one built with vp pack.',
-    ]);
+  if (isTypeScriptBinInNodeModules(templateInfo.args[0])) {
+    failTypeScriptBin(generator.name);
   }
 
   const name = accent(generator.name);
@@ -812,8 +1001,8 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       : ` (${generator.specifier})`;
   promptLog.step(`Re-applying ${name}${source} to ${accent(targetLabel)}`);
   promptLog.info(`Running: ${muted(`${templateInfo.command} ${templateInfo.args.join(' ')}`)}`);
-  // Only an interactive run can restore the previous files.
-  const lineEndings = options.interactive ? await readLineEndings(gitRoot) : undefined;
+  // `git restore` can change line endings, so record them for a restore.
+  const lineEndings = await readLineEndings(gitRoot);
   const before = await snapshotTree(gitRoot);
   const headBefore = await gitHead(gitRoot);
   const hooksDir = createPushBlockingHooksDir();
@@ -842,20 +1031,29 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     );
   }
 
-  // `git stash` undoes the transition only when nothing else was uncommitted.
-  const undoCommand = dirty.length === 0 ? 'git stash --include-untracked' : undefined;
   let after = await snapshotTree(gitRoot);
   let changes = await treeChanges(gitRoot, before, after);
   if (exitCode !== 0) {
-    fail(
-      `The generator exited with code ${exitCode}`,
-      [
-        ...(changes.length > 0 ? [`Changed files:\n${formatChanges(changes)}`] : []),
-        ...(changes.length > 0 && undoCommand ? [`Undo them with ${accent(undoCommand)}`] : []),
-        `If the generator reports ${accent("Unknown option '--mode'")}, it predates --transition. Update it as described in ${GUIDE_URL}`,
-      ],
-      'Transition failed',
+    promptLog.error(`The generator exited with code ${exitCode}`);
+    promptLog.info(
+      `If the generator reports ${accent("Unknown option '--mode'")}, it predates --transition. Update it as described in ${GUIDE_URL}`,
     );
+    if (changes.length === 0) {
+      cancelAndExit('Transition failed', 1);
+    }
+    // The generator stopped before it finished, so restore unless the user
+    // keeps the files to inspect them.
+    reportChanges(gitRoot, targetDir, targetLabel, changes);
+    const choice = options.interactive
+      ? await reviewChanges(gitRoot, before, after, changes, lineEndings, 'restore')
+      : 'restore';
+    if (choice === 'restore') {
+      await restoreChanges(gitRoot, before, changes, lineEndings);
+      log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
+    } else {
+      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty.length > 0, before, changes)}`);
+    }
+    cancelAndExit('Transition failed', 1);
   }
 
   // Format generated files like a new project, so an unchanged template
@@ -867,12 +1065,16 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       : [];
   });
   if (formatPaths.length > 0) {
-    await runViteFmt(
-      rootDir,
-      options.interactive,
-      ['--no-error-on-unmatched-pattern', ...formatPaths],
-      { silent: !options.verbose },
-    );
+    for (const paths of chunk(formatPaths, PATHS_PER_COMMAND)) {
+      await runViteFmt(
+        rootDir,
+        options.interactive,
+        ['--no-error-on-unmatched-pattern', ...paths],
+        {
+          silent: !options.verbose,
+        },
+      );
+    }
     after = await snapshotTree(gitRoot);
     changes = await treeChanges(gitRoot, before, after);
   }
@@ -885,34 +1087,13 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     return;
   }
 
-  promptLog.step(
-    `${changes.length} ${changes.length === 1 ? 'file' : 'files'} changed\n${formatChanges(changes)}`,
-  );
-
+  reportChanges(gitRoot, targetDir, targetLabel, changes);
   if (options.interactive) {
-    while (true) {
-      const choice = await select({
-        message: 'Keep these changes?',
-        options: [
-          { value: 'keep', label: 'Yes' },
-          { value: 'diff', label: 'Show the diff' },
-          { value: 'restore', label: 'No, restore the previous files' },
-        ],
-      });
-      if (isCancel(choice)) {
-        await restoreChanges(gitRoot, before, changes, lineEndings);
-        cancelAndExit('Cancelled. Restored the previous files');
-      }
-      if (choice === 'diff') {
-        await showDiff(gitRoot, before, after);
-        continue;
-      }
-      if (choice === 'restore') {
-        await restoreChanges(gitRoot, before, changes, lineEndings);
-        log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
-        return;
-      }
-      break;
+    const choice = await reviewChanges(gitRoot, before, after, changes, lineEndings, 'keep');
+    if (choice === 'restore') {
+      await restoreChanges(gitRoot, before, changes, lineEndings);
+      log(`${styleText('magenta', '◇')} Restored the previous files in ${accent(targetLabel)}`);
+      return;
     }
   }
 
@@ -937,7 +1118,5 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     );
   }
   log(`${styleText('blue', '→')} Review: ${accent('git status --short && git diff')}`);
-  if (undoCommand) {
-    log(`${styleText('blue', '→')} Undo: ${accent(undoCommand)}`);
-  }
+  log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty.length > 0, before, changes)}`);
 }
