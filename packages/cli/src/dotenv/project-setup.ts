@@ -2,6 +2,9 @@
 // generates: TypeScript must see it, and the formatter must skip it, because
 // varlock rewrites it in its own style on every load. The edits follow the
 // quotes, indentation, and line breaks of each file.
+//
+// `init` also reads the default export of the Vite config, to tell the user
+// when the Vite commands do not load the schema.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +13,7 @@ import type { Node, ObjectProperty } from '@oxc-project/types';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
-import { isString, propertyName } from '../migration/ast-utils.ts';
+import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import {
   appendMissingJsoncArrayItems,
@@ -418,6 +421,138 @@ export function isOutsideRoot(pattern: string, platformPath: path.PlatformPath =
 
 function findViteConfig(dir: string): string | undefined {
   return VITE_CONFIG_FILES.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
+}
+
+/**
+ * What a Vite config exports by default. `defineConfig` from `vite-plus`
+ * adds the varlock integration, so only a `vite-plus` export loads the
+ * schema in `vp dev`, `vp build`, `vp preview`, and `vp test`.
+ */
+export type ConfigExport =
+  | { kind: 'vite-plus' | 'plain' | 'unknown' }
+  | { kind: 'other-define-config'; module: string };
+
+/** `node` without the expressions that wrap a value and do not change it. */
+function unwrap(node: Node | null | undefined): Node | undefined {
+  let current = node ?? undefined;
+  while (
+    current?.type === 'ParenthesizedExpression' ||
+    current?.type === 'TSAsExpression' ||
+    current?.type === 'TSSatisfiesExpression'
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/** The value of the top-level variable `name`. */
+function variableValue(body: ConfigSource['body'], name: string): Node | undefined {
+  for (const statement of body) {
+    if (statement.type !== 'VariableDeclaration') {
+      continue;
+    }
+    for (const { id, init } of statement.declarations) {
+      if (id.type === 'Identifier' && id.name === name) {
+        return init ?? undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The module that the file imports `defineConfig` from under the name `local`. */
+function defineConfigModule(body: ConfigSource['body'], local: string): string | undefined {
+  for (const statement of body) {
+    if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') {
+      continue;
+    }
+    const imported = statement.specifiers.some(
+      (specifier) =>
+        specifier.type === 'ImportSpecifier' &&
+        specifier.importKind !== 'type' &&
+        specifier.imported.type === 'Identifier' &&
+        specifier.imported.name === 'defineConfig' &&
+        specifier.local.name === local,
+    );
+    if (imported) {
+      return statement.source.value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The default export of the Vite config in `source`. `unknown` for a shape
+ * that this function cannot read, such as `mergeConfig(...)`, a value from
+ * another module, or a CommonJS config.
+ */
+export function configExport(file: string, source: string): ConfigExport {
+  const { body } = parseSource(file, source).program;
+  let exported = unwrap(
+    body.find((statement) => statement.type === 'ExportDefaultDeclaration')?.declaration,
+  );
+  if (exported?.type === 'Identifier') {
+    exported = unwrap(variableValue(body, exported.name));
+  }
+  switch (exported?.type) {
+    case 'ObjectExpression':
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+    case 'FunctionDeclaration':
+      return { kind: 'plain' };
+    case 'CallExpression': {
+      const module =
+        exported.callee.type === 'Identifier'
+          ? defineConfigModule(body, exported.callee.name)
+          : undefined;
+      if (module === undefined) {
+        return { kind: 'unknown' };
+      }
+      return module === 'vite-plus'
+        ? { kind: 'vite-plus' }
+        : { kind: 'other-define-config', module };
+    }
+    default:
+      return { kind: 'unknown' };
+  }
+}
+
+/**
+ * The warning for a project in `cwd` whose Vite commands do not load the
+ * schema: its Vite config does not export `defineConfig(...)` from
+ * `vite-plus`, or it has no Vite config. `undefined` when the config loads
+ * the schema, when this function cannot tell, and for a project that does
+ * not serve or build a client app with Vite (`clientApp`), such as a server.
+ */
+export function unloadedSchemaWarning(cwd: string, clientApp: boolean): string | undefined {
+  if (!clientApp) {
+    return undefined;
+  }
+  const configPath = findViteConfig(cwd);
+  let subject: string;
+  let fix: string;
+  if (configPath === undefined) {
+    subject = 'This project has no Vite config';
+    fix = 'Add a vite.config.ts that exports `defineConfig({})` from `vite-plus`.';
+  } else {
+    let exported: ConfigExport;
+    try {
+      exported = configExport(configPath, fs.readFileSync(configPath, 'utf8'));
+    } catch {
+      return undefined;
+    }
+    const file = path.basename(configPath);
+    if (exported.kind === 'other-define-config') {
+      subject = `${file} gets \`defineConfig\` from \`${exported.module}\``;
+      fix = 'Import it from `vite-plus` instead (`vp migrate` does that).';
+    } else if (exported.kind === 'plain') {
+      subject = `${file} exports its config without \`defineConfig\``;
+      fix = 'Pass the config to `defineConfig` from `vite-plus` and export the result.';
+    } else {
+      return undefined;
+    }
+  }
+  return `${subject}, so \`vp dev\`, \`vp build\`, \`vp preview\`, and \`vp test\` do not load the schema: Vite+ adds its varlock integration only to a config that exports \`defineConfig(...)\` from \`vite-plus\`. ${fix} \`vp dotenv check\` validates the values without it.`;
 }
 
 /**

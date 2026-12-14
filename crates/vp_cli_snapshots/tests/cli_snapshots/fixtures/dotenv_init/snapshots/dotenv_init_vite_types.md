@@ -52,6 +52,7 @@ Kept your env.d.ts: varlock writes the ENV types to env.varlock.d.ts.
 Added env.varlock.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
 warn: vite.config.ts has config types that are not from `vite-plus`, and the types of `vite` have no `fmt`, so `vp dotenv init` did not edit it. Import `defineConfig` or the config type from `vite-plus`, then add 'env.varlock.d.ts' to `fmt.ignorePatterns`, so that `vp check` does not report the format of the file that varlock generates.
 warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: vite.config.ts exports its config without `defineConfig`, so `vp dev`, `vp build`, `vp preview`, and `vp test` do not load the schema: Vite+ adds its varlock integration only to a config that exports `defineConfig(...)` from `vite-plus`. Pass the config to `defineConfig` from `vite-plus` and export the result. `vp dotenv check` validates the values without it.
 Review .env.schema, then run `vp dotenv check` to validate the values.
 ```
 
@@ -87,6 +88,7 @@ If you need to make changes to your schema or values, you can update your files 
 See more docs at https://varlock.dev/guides/schema
 Added env.varlock.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
 warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+warn: vite.config.ts exports its config without `defineConfig`, so `vp dev`, `vp build`, `vp preview`, and `vp test` do not load the schema: Vite+ adds its varlock integration only to a config that exports `defineConfig(...)` from `vite-plus`. Pass the config to `defineConfig` from `vite-plus` and export the result. `vp dotenv check` validates the values without it.
 Run `vp dotenv check` to validate the values.
 ```
 
