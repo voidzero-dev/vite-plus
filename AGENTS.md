@@ -66,4 +66,4 @@ Write new CLI tests, including interactive flows, in `crates/vp_cli_snapshots/te
 
 ## Pull Requests
 
-Prefer a stack of small PRs for work with separable layers. Use the `gh-stack` extension or github.com; stacks require branches in this repository, so use standalone PRs from forks. Follow [CONTRIBUTING.md](CONTRIBUTING.md#submitting-pull-requests) for submission and commit-signing requirements.
+Prefer [stacked PRs](CONTRIBUTING.md#submitting-pull-requests) for changes that build on each other. For branches in this repository, use the `gh-stack` extension or GitHub.com. We recommend [forkstack](https://forkstack.dev/) for stacks from forks.

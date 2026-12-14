@@ -237,7 +237,12 @@ The full case/step/interaction reference (including the `vpt` helper tool and mi
 
 ## Submitting Pull Requests
 
-Keep pull requests small and focused. Split changes that can be reviewed and merged independently into separate PRs. If one change depends on another, submit the dependent PR after its prerequisite has merged.
+Keep pull requests small and focused. Submit independent changes as separate PRs.
+
+If one change depends on another, you can submit both for review before the first PR merges. Create each branch from the previous one and submit the PRs as a stack.
+
+- If all branches are in this repository, use [GitHub's native stacked PRs](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests) on GitHub.com or with `gh stack`.
+- If you're working from a fork, we recommend [forkstack](https://forkstack.dev/). It opens each PR against `main` and adds a comment with the merge order and a link to just that PR's changes. See the [forkstack contributor guide](https://forkstack.dev/docs/contributing) to get started.
 
 ## Pull upstream dependencies
 
