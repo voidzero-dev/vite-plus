@@ -290,16 +290,10 @@ export function ensureDefaultGitignoreEntries(
   const missingDotenvLines: Array<string> = DOTENV_GITIGNORE_LINES.filter(
     (line) => !existing.has(line),
   );
-  if (keepExisting) {
-    // Git uses the last matching rule, so repeat the template's dotenv exceptions after new exclusions.
-    const exceptions = [...existing].filter((line) => /^!(?:.*\/)?\.env(?:\.[^/]*)?$/.test(line));
-    if (exceptions.length === 0) {
-      missingDotenvLines.push('!.env.example');
-    } else if (missingDotenvLines.some((line) => !line.startsWith('#'))) {
-      missingDotenvLines.push(...exceptions);
-    }
-  } else if (!existing.has('!.env.example')) {
-    missingDotenvLines.push('!.env.example');
+  const example =
+    keepExisting && existing.has('!/.env.example') ? '!/.env.example' : '!.env.example';
+  if (!existing.has(example) || (keepExisting && missingDotenvLines.includes('.env.*'))) {
+    missingDotenvLines.push(example);
   }
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];

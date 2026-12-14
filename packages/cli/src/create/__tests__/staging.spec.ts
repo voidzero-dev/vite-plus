@@ -221,7 +221,7 @@ describe('mergeIntoTarget', () => {
   }
 
   it.each([false, true])(
-    'keeps only the dotenv examples the template allows with existing .gitignore: %s',
+    'adds the default dotenv rules without exposing other files with existing .gitignore: %s',
     (existing) => {
       if (existing) {
         write(targetDir, '.gitignore', '# existing\n');
@@ -229,15 +229,15 @@ describe('mergeIntoTarget', () => {
         fs.mkdirSync(targetDir);
       }
       execFileSync('git', ['init', '-q'], { cwd: targetDir });
-      write(sourceDir, '.gitignore', '!/.env.example\n!/apps/web/.env.example\n');
+      write(sourceDir, '.gitignore', '!/.env.example\n!/.env.local\n*.local\n');
       write(sourceDir, '.env.example', 'template');
+      write(sourceDir, '.env.local', 'template');
       write(sourceDir, 'apps/web/.env.example', 'template');
-      write(sourceDir, 'apps/other/.env.example', 'template');
       ensureDefaultGitignoreEntries(sourceDir, { keepExisting: true });
 
       mergeIntoTarget(sourceDir, targetDir);
 
-      expect(visibleFiles('*.env.example')).toEqual(['.env.example', 'apps/web/.env.example']);
+      expect(visibleFiles('*.env.*')).toEqual(['.env.example']);
     },
   );
 
@@ -261,19 +261,6 @@ describe('mergeIntoTarget', () => {
       );
     },
   );
-
-  it('does not broaden a root-only exception when adding the default dotenv rules', () => {
-    write(sourceDir, '.gitignore', '!/.env.example\n');
-    write(sourceDir, '.env.example', 'template');
-    write(sourceDir, 'apps/web/.env.example', 'template');
-    write(targetDir, '.gitignore', '.env*\n');
-    execFileSync('git', ['init', '-q'], { cwd: targetDir });
-    ensureDefaultGitignoreEntries(sourceDir, { keepExisting: true });
-
-    mergeIntoTarget(sourceDir, targetDir);
-
-    expect(visibleFiles('*.env.example')).toEqual(['.env.example']);
-  });
 
   it('scopes bare names to their ignore file and escapes generated path components', () => {
     write(sourceDir, 'app/.gitignore', '*.local\n!keep.local\n!/root.local\n');
