@@ -25,7 +25,7 @@ import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
-import { accent, errorMsg, log } from './utils/terminal.ts';
+import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
@@ -69,16 +69,21 @@ async function runInProcess(command: DevCommand): Promise<void> {
       }
     }
   }
+  // Vite checks Node's bytesWritten before clearing the startup screen.
+  // A note written directly by Rust is invisible to that check.
+  if (command.note) {
+    noteMsg(command.note);
+  }
   await import(pathToFileURL(command.entry).href);
 }
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
-let explicitChdir = explicitChdirMarker === '1';
-if (explicitChdirMarker !== undefined) {
-  delete process.env.VP_EXPLICIT_CHDIR;
-}
+// Consume the global CLI's directory markers before running any user code.
+let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
+const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_EXPLICIT_CHDIR;
+delete process.env.VP_DEV_INVOCATION_DIR;
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;
@@ -187,6 +192,7 @@ if (maybePrintCommandHelp(args)) {
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,
       explicitChdir,
+      invocationDir,
       // A Worker cannot change the working directory, so it keeps Vite in a
       // child process. Rust decides which command can run in this process.
       devInProcess: isMainThread,
