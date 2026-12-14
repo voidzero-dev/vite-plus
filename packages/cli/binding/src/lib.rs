@@ -270,6 +270,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
     let in_process_dev = options.dev_in_process.unwrap_or(false);
+    let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
     let node_exec_path = Arc::from(OsStr::new(&options.node_exec_path));
@@ -298,6 +299,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             ),
             node_version,
             in_process_dev,
+            invocation_dir,
         };
 
         // Create a new single-threaded runtime for non-Send futures
@@ -309,8 +311,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
         // Run the CLI in a LocalSet to allow non-Send futures
         let local = tokio::task::LocalSet::new();
         let result = local.block_on(&rt, async {
-            crate::cli::main(cwd, Some(cli_options), args, explicit_chdir, options.invocation_dir)
-                .await
+            crate::cli::main(cwd, Some(cli_options), args, explicit_chdir).await
         });
 
         // Send the result back to the NAPI async context

@@ -66,32 +66,32 @@ vp = ["local", "global"]
 comment = "A plain vp dev script needs no hint, even with Astro installed."
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "  vp dev  "], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"  vp dev  \"", interactions = [
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "  vp dev  "', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "vp dev --host"], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"vp dev --host\"", interactions = [
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "vp dev --host"', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "vp dev --mode staging"], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"vp dev --mode staging\"", interactions = [
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "vp dev --mode staging"', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "nuxt dev"], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"nuxt dev\"", interactions = [
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "nuxt dev"', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "astro dev"], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"astro dev\"", interactions = [
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "astro dev"', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
-  { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "concurrently \"vp dev\" \"node api.js\""], snapshot = false },
-  { argv = ["vp", "dev"], comment = "scripts.dev = \"concurrently \\\"vp dev\\\" \\\"node api.js\\\"\"", interactions = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.dev", 'concurrently "vp dev" "node api.js"'], snapshot = false },
+  { argv = ["vp", "dev"], comment = 'scripts.dev = "concurrently \"vp dev\" \"node api.js\""', interactions = [
     { "expect-milestone" = "dev-server:ready" },
     { "write-line" = "q" },
   ] },
@@ -104,8 +104,8 @@ comment = "Run the suggested command from the workspace root and check the child
 steps = [
   { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - apps/*\n"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "node wrong-package.js"], snapshot = false },
-  { argv = ["vpt", "write-file", "apps/my app/package.json", "{\"name\":\"web\",\"scripts\":{\"dev\":\"node check.cjs --mode staging\"}}"], snapshot = false },
-  { argv = ["vpt", "write-file", "apps/my app/check.cjs", "console.log(process.argv.slice(2).join(\" \"));"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/my app/package.json", '{"name":"web","scripts":{"dev":"node check.cjs --mode staging"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/my app/check.cjs", 'console.log(process.argv.slice(2).join(" "));'], snapshot = false },
   { argv = ["vpt", "cp", "vite.config.ts", "apps/my app/vite.config.ts"], snapshot = false },
   { argv = ["vp", "dev"], comment = "Only one workspace member has a Vite config.", interactions = [
     { "expect-milestone" = "dev-server:ready" },
@@ -119,7 +119,7 @@ name = "vitepress_docs"
 vp = ["local", "global"]
 comment = "The docs argument stays relative to the selected package."
 steps = [
-  { argv = ["vpt", "write-file", "packages/site/package.json", "{\"name\":\"site\",\"devDependencies\":{\"vitepress\":\"*\"}}"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/site/package.json", '{"name":"site","devDependencies":{"vitepress":"*"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "packages/site/docs/.vitepress/config.ts", "export default {};"], snapshot = false },
   { argv = ["vpt", "cp", "vite.config.ts", "packages/site/vite.config.ts"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "export default { defaultPackage: './packages/site' };"], snapshot = false },

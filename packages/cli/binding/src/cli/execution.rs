@@ -52,7 +52,6 @@ fn build_resolved_command(
 fn in_process_command(
     resolved: &ResolvedSubcommand,
     cwd: &AbsolutePathBuf,
-    note: Option<Str>,
 ) -> Option<InProcessCommand> {
     let (entry, args) = resolved.args.split_first()?;
     let mut env = Vec::new();
@@ -66,7 +65,7 @@ fn in_process_command(
         args: args.to_vec(),
         cwd: cwd.clone(),
         env,
-        note,
+        note: None,
     })
 }
 
@@ -89,8 +88,9 @@ pub(super) async fn resolve_and_execute(
     if is_dev
         && in_process_dev
         && let Ok(resolved) = &resolved
-        && let Some(command) = in_process_command(resolved, cwd, note.clone())
+        && let Some(mut command) = in_process_command(resolved, cwd)
     {
+        command.note = note;
         return Ok(Outcome::InProcess(command));
     }
     // Without a launcher handoff (including a resolution failure), Rust

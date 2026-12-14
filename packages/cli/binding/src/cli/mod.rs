@@ -49,10 +49,9 @@ async fn execute_direct_subcommand(
     mut subcommand: SynthesizableSubcommand,
     raw_args: &[String],
     raw_subcommand: Option<&str>,
-    cwd: &AbsolutePathBuf,
+    cwd: AbsolutePathBuf,
     options: Option<CliOptions>,
     explicit_chdir: bool,
-    invocation_dir: Option<&str>,
 ) -> Result<Outcome, Error> {
     // Vite receives a leading `--` unchanged. Restore it before target
     // selection, so the selection sees the same arguments as the global CLI.
@@ -65,8 +64,9 @@ async fn execute_direct_subcommand(
     // A bare dev command gets a single note after selecting its package.
     // Other built-ins keep their script note in the invocation directory.
     let bare_command = subcommand.bare_app_command();
-    if bare_command != Some("dev") {
-        script_note::print(raw_subcommand, cwd);
+    let bare_dev = bare_command == Some("dev");
+    if !bare_dev {
+        script_note::print(raw_subcommand, &cwd);
     }
 
     // A bare app command at a workspace root resolves its target first
@@ -74,18 +74,19 @@ async fn execute_direct_subcommand(
     // in the resolved directory (rfcs/cwd-flag.md). An explicit `-C`,
     // including a directory that the global CLI already selected, skips this.
     let target = match bare_command.filter(|_| !explicit_chdir) {
-        Some(command) => vp_app_target::resolve_app_target(command, cwd)?,
+        Some(command) => vp_app_target::resolve_app_target(command, &cwd)?,
         None => AppTarget::CurrentDir(None),
     };
     let (cwd, workspace_root_hint, retargeted) = match target {
         AppTarget::Exit(code) => return Ok(Outcome::Exit(ExitStatus(code))),
         AppTarget::Dir(dir) => (dir, None, true),
-        AppTarget::CurrentDir(workspace_root) => (cwd.clone(), workspace_root, false),
+        AppTarget::CurrentDir(workspace_root) => (cwd, workspace_root, false),
     };
     let cwd = &cwd;
     // Older global CLIs pass an empty spelling after handling the note.
-    let note = if bare_command == Some("dev") && raw_subcommand == Some("dev") {
-        dev_note::resolve(cwd, invocation_dir.map(std::path::Path::new))
+    let note = if bare_dev && raw_subcommand == Some("dev") {
+        let invocation_dir = options.as_ref().and_then(|opts| opts.invocation_dir.as_deref());
+        dev_note::resolve(cwd, invocation_dir)
     } else {
         None
     };
@@ -490,7 +491,6 @@ pub async fn main(
     options: Option<CliOptions>,
     args: Option<Vec<String>>,
     explicit_chdir: bool,
-    invocation_dir: Option<String>,
 ) -> Result<Outcome, Error> {
     let raw_args: Vec<String> = args.unwrap_or_else(|| env::args().skip(1).collect());
     // The global CLI resolves aliases to their canonical names before
@@ -520,19 +520,14 @@ pub async fn main(
             if let SynthesizableSubcommand::Preview { args } = &mut subcmd {
                 vp_shared::restore_preview_separator(&args_vec, args, raw_subcommand.as_deref());
             }
-            // Only the built-ins can be mistaken for a script. `run`/`cache`
-            // below are the script path itself; `install` and friends
-            // legitimately trigger a project's `install` lifecycle scripts
-            // through the package manager, so redirecting those to `vpr` would
-            // be wrong; and `exec` names a binary rather than a task.
+            // Only built-ins can be mistaken for a package script.
             execute_direct_subcommand(
                 subcmd,
                 &args_vec,
                 raw_subcommand.as_deref(),
-                &cwd,
+                cwd,
                 options,
                 explicit_chdir,
-                invocation_dir.as_deref(),
             )
             .await
         }

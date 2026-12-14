@@ -50,7 +50,7 @@ export function formatDuration(durationMs: number) {
 // Standard message prefix functions matching the Rust CLI convention.
 // Diagnostics go to stderr.
 
-export function noteMsg(msg: string) {
+export function noteMsg(msg: string): void {
   console.error(styleText(['dim', 'bold'], 'note:'), msg);
 }
 

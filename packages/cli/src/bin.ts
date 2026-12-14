@@ -79,13 +79,11 @@ async function runInProcess(command: DevCommand): Promise<void> {
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
-let explicitChdir = explicitChdirMarker === '1';
+// Consume the global CLI's directory markers before running any user code.
+let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
 const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_EXPLICIT_CHDIR;
 delete process.env.VP_DEV_INVOCATION_DIR;
-if (explicitChdirMarker !== undefined) {
-  delete process.env.VP_EXPLICIT_CHDIR;
-}
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;

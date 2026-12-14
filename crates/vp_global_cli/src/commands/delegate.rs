@@ -32,20 +32,19 @@ pub async fn execute_app(
     command: &str,
     args: &[String],
     raw_subcommand: Option<&str>,
-    before_chdir: Option<AbsolutePathBuf>,
+    invocation_dir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
-    let select_target = before_chdir.is_none() && vp_app_target::is_bare_app_command(args);
-    if !select_target {
-        return execute_local(cwd, command, args, raw_subcommand, before_chdir).await;
+    if invocation_dir.is_some() || !vp_app_target::is_bare_app_command(args) {
+        return execute_local(cwd, command, args, raw_subcommand, invocation_dir).await;
     }
 
     // The dev launcher prints its note for the selected package. Other app
     // commands still point at scripts in the invocation directory.
     let forwarded = if command == "dev" {
-        Some(command)
+        command
     } else {
         script_note::print(raw_subcommand.or(Some(command)), &cwd);
-        Some("")
+        "" // The local CLI must not repeat this note.
     };
     let target = vp_app_target::resolve_app_target(command, &cwd)
         .map_err(|error| Error::Other(vt_str::format!("{error:#}")))?;
@@ -54,7 +53,7 @@ pub async fn execute_app(
         AppTarget::Dir(dir) => dir,
         AppTarget::Exit(code) => return Ok(crate::cli::exit_status(i32::from(code))),
     };
-    execute_local(selected, command, args, forwarded, Some(cwd)).await
+    execute_local(selected, command, args, Some(forwarded), Some(cwd)).await
 }
 
 async fn execute_local(
@@ -62,10 +61,11 @@ async fn execute_local(
     command: &str,
     args: &[String],
     raw_subcommand: Option<&str>,
-    before_chdir: Option<AbsolutePathBuf>,
+    invocation_dir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
-    let mut executor =
-        JsExecutor::new(None).with_raw_subcommand(raw_subcommand).with_explicit_chdir(before_chdir);
+    let mut executor = JsExecutor::new(None)
+        .with_raw_subcommand(raw_subcommand)
+        .with_invocation_dir(invocation_dir);
     let mut full_args = vec![command.to_string()];
     full_args.extend(args.iter().cloned());
     executor.delegate_to_local_cli(&cwd, &full_args).await

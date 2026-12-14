@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, future::Future, pin::Pin, sync::Arc};
+use std::{ffi::OsStr, future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use rustc_hash::FxHashMap;
@@ -190,6 +190,8 @@ pub struct CliOptions {
     /// When set, `vp dev` returns [`Outcome::InProcess`] and starts no
     /// process, so the launcher can run Vite in its own process.
     pub in_process_dev: bool,
+    /// The shell directory used to make dev suggestions copyable.
+    pub invocation_dir: Option<PathBuf>,
     pub lint: BoxedResolverFn,
     pub fmt: BoxedResolverFn,
     pub vite: BoxedResolverFn,

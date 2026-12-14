@@ -43,7 +43,7 @@ use vp_shared::{exit_code_from_status, output};
 pub use crate::cli::try_parse_args_from;
 use crate::cli::{
     RenderOptions, command_for_completion, command_for_completion_without_tasks, raw_subcommand,
-    run_command, run_command_with_options, try_parse_args_from_with_options,
+    run_command, try_parse_args_from_with_options,
 };
 
 /// Parse a leading `-C <dir>` / `-C=<dir>` / `-C<dir>` at the start of the
@@ -248,10 +248,22 @@ fn replace_top_level_typoed_subcommand(
     Some(corrected)
 }
 
-fn exit_status_to_exit_code(exit_status: ExitStatus) -> ExitCode {
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let code = exit_code_from_status(exit_status) as u8;
-    ExitCode::from(code)
+fn command_exit_code(result: Result<ExitStatus, error::Error>) -> ExitCode {
+    match result {
+        Ok(status) => {
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+            let code = exit_code_from_status(status) as u8;
+            ExitCode::from(code)
+        }
+        Err(error) => {
+            if error.is_user_message() {
+                output::raw_stderr(&format!("{error}"));
+            } else {
+                output::error(&format!("{error}"));
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn clap_error_to_exit_code(e: &clap::Error) -> ExitCode {
@@ -260,9 +272,9 @@ fn clap_error_to_exit_code(e: &clap::Error) -> ExitCode {
 }
 
 async fn run_corrected_args(
-    cwd: &vt_path::AbsolutePathBuf,
+    cwd: vt_path::AbsolutePathBuf,
     raw_args: &[String],
-    before_chdir: Option<vt_path::AbsolutePathBuf>,
+    invocation_dir: Option<vt_path::AbsolutePathBuf>,
 ) -> ExitCode {
     let render_options = RenderOptions { show_header: false };
     let args_with_program: Vec<String> =
@@ -278,25 +290,9 @@ async fn run_corrected_args(
         }
     };
 
-    match run_command_with_options(
-        cwd.clone(),
-        parsed,
-        render_options,
-        raw_subcommand.as_deref(),
-        before_chdir,
-    )
-    .await
-    {
-        Ok(exit_status) => exit_status_to_exit_code(exit_status),
-        Err(e) => {
-            if e.is_user_message() {
-                output::raw_stderr(&format!("{e}"));
-            } else {
-                output::error(&format!("{e}"));
-            }
-            ExitCode::FAILURE
-        }
-    }
+    let result =
+        run_command(cwd, parsed, render_options, raw_subcommand.as_deref(), invocation_dir).await;
+    command_exit_code(result)
 }
 
 fn dump_dirs_from_env_config() -> bool {
@@ -567,16 +563,17 @@ async fn run() -> ExitCode {
     // behave exactly as if vp had been started in <dir>. Setting the process
     // cwd (before any command logic runs) keeps `vt_path::current_dir()`
     // callers deep inside command implementations equivalent to the cd form.
-    let mut before_chdir = None;
+    let mut invocation_dir = None;
     if let Some((dir, consumed)) = parse_leading_chdir(&args[1..]) {
-        before_chdir = Some(cwd.clone());
-        cwd = match apply_chdir(&cwd, &dir) {
+        let target = match apply_chdir(&cwd, &dir) {
             Ok(target) => target,
             Err(message) => {
                 output::raw_stderr(&message);
                 return ExitCode::FAILURE;
             }
         };
+        invocation_dir = Some(cwd);
+        cwd = target;
         args.drain(1..=consumed);
     }
 
@@ -646,7 +643,7 @@ async fn run() -> ExitCode {
                     if let Some(corrected_raw_args) = corrected_top_level_args {
                         let suggestion = details.suggestion.as_ref().expect("suggestion exists");
                         if prompt_to_run_suggested_command(suggestion) {
-                            run_corrected_args(&cwd, &corrected_raw_args, before_chdir).await
+                            run_corrected_args(cwd, &corrected_raw_args, invocation_dir).await
                         } else {
                             clap_error_to_exit_code(&e)
                         }
@@ -673,7 +670,7 @@ async fn run() -> ExitCode {
                         has_pass_as_value_suggestion(&e),
                     );
                     // `-C` already changed `cwd` and left `raw_args`, so show it again.
-                    let chdir = before_chdir.is_some().then(|| cwd.as_path().to_string_lossy());
+                    let chdir = invocation_dir.is_some().then(|| cwd.as_path().to_string_lossy());
                     let correction = move_package_flags_after_run(&raw_args, &cwd).and_then(
                         |corrected_raw_args| {
                             let suggestion =
@@ -691,7 +688,7 @@ async fn run() -> ExitCode {
                         Some((corrected_raw_args, suggestion))
                             if prompt_to_run_suggested_command(&suggestion) =>
                         {
-                            run_corrected_args(&cwd, &corrected_raw_args, before_chdir).await
+                            run_corrected_args(cwd, &corrected_raw_args, invocation_dir).await
                         }
                         _ => clap_error_to_exit_code(&e),
                     }
@@ -705,17 +702,15 @@ async fn run() -> ExitCode {
             }
         }
         Ok(args) => {
-            match run_command(cwd.clone(), args, raw_subcommand.as_deref(), before_chdir).await {
-                Ok(exit_status) => exit_status_to_exit_code(exit_status),
-                Err(e) => {
-                    if e.is_user_message() {
-                        output::raw_stderr(&format!("{e}"));
-                    } else {
-                        output::error(&format!("{e}"));
-                    }
-                    ExitCode::FAILURE
-                }
-            }
+            let result = run_command(
+                cwd,
+                args,
+                RenderOptions::default(),
+                raw_subcommand.as_deref(),
+                invocation_dir,
+            )
+            .await;
+            command_exit_code(result)
         }
     };
 
