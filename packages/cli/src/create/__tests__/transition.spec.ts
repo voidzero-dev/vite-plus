@@ -452,6 +452,126 @@ describe('tree snapshots', () => {
     }
   });
 
+  it('compare a new file in a directory that holds only ignored files', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-ignored-dir-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      // The rules of the monorepo starter's .gitignore.
+      fs.writeFileSync(
+        path.join(dir, '.gitignore'),
+        'node_modules\n.vscode/*\n!.vscode/extensions.json\n',
+      );
+      fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+      fs.mkdirSync(path.join(dir, '.vscode'));
+      fs.writeFileSync(path.join(dir, '.vscode/launch.json'), '{ "launch": true }\n');
+      // An untracked package that holds only node_modules.
+      fs.mkdirSync(path.join(dir, 'tools/new/node_modules'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'tools/new/node_modules/dep.js'), 'dep\n');
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.writeFileSync(path.join(dir, '.vscode/extensions.json'), '{}\n');
+        fs.writeFileSync(path.join(dir, '.vscode/launch.json'), '{ "generated": true }\n');
+        fs.writeFileSync(path.join(dir, 'tools/new/package.json'), '{}\n');
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'A', path: '.vscode/extensions.json' },
+          { status: 'A', path: 'tools/new/package.json' },
+        ]);
+        await restoreChanges(dir, snapshot.before, changes);
+      } finally {
+        snapshot.dispose();
+      }
+      expect(fs.existsSync(path.join(dir, '.vscode/extensions.json'))).toBe(false);
+      expect(fs.existsSync(path.join(dir, 'tools/new/package.json'))).toBe(false);
+      expect(fs.readFileSync(path.join(dir, 'tools/new/node_modules/dep.js'), 'latin1')).toBe(
+        'dep\n',
+      );
+      expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restore a file or directory that the generator replaced with the other type', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-replace-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      fs.writeFileSync(path.join(dir, 'config'), 'config\n');
+      fs.mkdirSync(path.join(dir, 'lib'));
+      fs.writeFileSync(path.join(dir, 'lib/util.ts'), 'export {};\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.rmSync(path.join(dir, 'config'));
+        fs.mkdirSync(path.join(dir, 'config'));
+        fs.writeFileSync(path.join(dir, 'config/a.json'), '{}\n');
+        fs.rmSync(path.join(dir, 'lib'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'lib'), 'lib\n');
+        const { changes } = await snapshot.compare();
+        await restoreChanges(dir, snapshot.before, changes);
+      } finally {
+        snapshot.dispose();
+      }
+      expect(fs.readFileSync(path.join(dir, 'config'), 'latin1')).toBe('config\n');
+      expect(fs.readFileSync(path.join(dir, 'lib/util.ts'), 'latin1')).toBe('export {};\n');
+      expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // git for Windows checks out symlinks as files unless core.symlinks is set.
+  it.skipIf(process.platform === 'win32')(
+    'restore a link that the generator replaced with a directory, and keep the file behind it',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-link-'));
+      try {
+        gitIn(dir, ['init', '-q']);
+        gitIn(dir, ['config', 'core.autocrlf', 'false']);
+        // The shared settings are ignored, so git has no copy of them.
+        fs.writeFileSync(path.join(dir, '.gitignore'), '/shared/\n');
+        fs.mkdirSync(path.join(dir, 'shared/vscode'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'shared/vscode/extensions.json'), '{ "shared": true }\n');
+        fs.mkdirSync(path.join(dir, 'packages/app'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'packages/app/package.json'), '{}\n');
+        fs.symlinkSync('../../shared/vscode', path.join(dir, 'packages/app/.vscode'));
+        gitIn(dir, ['add', '-A']);
+        gitIn(dir, ['commit', '-qm', 'init']);
+
+        const snapshot = await snapshotRun(dir);
+        try {
+          // Bingo's `previously` removes the link, then the generator writes a
+          // local directory.
+          fs.rmSync(path.join(dir, 'packages/app/.vscode'));
+          fs.mkdirSync(path.join(dir, 'packages/app/.vscode'));
+          fs.writeFileSync(path.join(dir, 'packages/app/.vscode/extensions.json'), '{}\n');
+          const { changes } = await snapshot.compare();
+          expect(changes).toEqual([
+            { status: 'D', path: 'packages/app/.vscode' },
+            { status: 'A', path: 'packages/app/.vscode/extensions.json' },
+          ]);
+          await restoreChanges(dir, snapshot.before, changes);
+        } finally {
+          snapshot.dispose();
+        }
+        expect(fs.readlinkSync(path.join(dir, 'packages/app/.vscode'))).toBe('../../shared/vscode');
+        expect(fs.readFileSync(path.join(dir, 'shared/vscode/extensions.json'), 'latin1')).toBe(
+          '{ "shared": true }\n',
+        );
+        expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('restore the staged files that the generator changed', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-index-'));
     try {

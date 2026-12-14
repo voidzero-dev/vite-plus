@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -172,6 +173,37 @@ export interface RunSnapshot {
 }
 
 /**
+ * Drop the directory entries of `git ls-files --ignored --directory` whose
+ * directory no ignore rule matches. Git lists such a directory when it holds
+ * only ignored files, as `.vscode/` does with the rules `.vscode/*` and
+ * `!.vscode/extensions.json`. It lists the ignored files in it too, so a new
+ * file there, such as `.vscode/extensions.json`, stays in the comparison.
+ */
+function dropUnignoredDirectories(gitRoot: string, entries: Array<string>) {
+  const directories = entries.filter((entry) => entry.endsWith('/'));
+  if (directories.length === 0) {
+    return entries;
+  }
+  // Without the trailing slash, git checks the path as it is on disk, so a
+  // rule such as `build/` still matches the directory.
+  const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+    cwd: gitRoot,
+    input: directories.map((entry) => `${entry.slice(0, -1)}\0`).join(''),
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  // Exit code 1 means that no path is ignored.
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    fail('Could not record the files before the transition', [
+      result.error ? errorMessage(result.error) : result.stderr.toString().trim(),
+    ]);
+  }
+  const ignoredDirectories = new Set(result.stdout.toString().split('\0').filter(Boolean));
+  return entries.filter(
+    (entry) => !entry.endsWith('/') || ignoredDirectories.has(entry.slice(0, -1)),
+  );
+}
+
+/**
  * Record the work tree as a git tree object before a generator runs, with
  * the uncommitted edits and the untracked files that .gitignore does not
  * exclude. A temporary copy of the index keeps the real index unchanged.
@@ -199,7 +231,8 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
       fs.copyFileSync(realIndex, envs.GIT_INDEX_FILE);
     }
     // `--directory` lists a fully ignored directory once, such as
-    // `node_modules/`, with a trailing slash.
+    // `node_modules/`, with a trailing slash. It also lists an untracked
+    // directory that holds only ignored files, and the files in it.
     const ignoredResult = await git(gitRoot, [
       'ls-files',
       '-z',
@@ -214,7 +247,10 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         ignoredResult.stderr || added.stderr,
       ]);
     }
-    const ignored = ignoredResult.stdout.split('\0').filter(Boolean);
+    const ignored = dropUnignoredDirectories(
+      gitRoot,
+      ignoredResult.stdout.split('\0').filter(Boolean),
+    );
     const isIgnoredBefore = (file: string) =>
       ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
     // Patterns from --exclude-from take precedence over .gitignore files, and
@@ -418,6 +454,25 @@ export async function restoreChanges(
   changes: Array<TreeChange>,
   lineEndings: Map<string, LineEnding> = new Map(),
 ) {
+  // Remove the added files first. A restore can put back a link or a file
+  // where the generator wrote a directory, and a removal after it would then
+  // follow the link or fail.
+  for (const change of changes) {
+    if (change.status !== 'A') {
+      continue;
+    }
+    const filePath = path.join(gitRoot, change.path);
+    if (!isRealDirectoryPath(gitRoot, path.dirname(filePath))) {
+      continue;
+    }
+    fs.rmSync(filePath, { force: true });
+    // Remove directories that only held generated files.
+    let dir = path.dirname(filePath);
+    while (dir !== gitRoot && isInside(gitRoot, dir) && fs.readdirSync(dir).length === 0) {
+      fs.rmdirSync(dir);
+      dir = path.dirname(dir);
+    }
+  }
   const existed = changes.flatMap((change) => (change.status === 'A' ? [] : [change.path]));
   for (const paths of chunk(existed, PATHS_PER_COMMAND)) {
     const result = await git(gitRoot, [
@@ -437,19 +492,17 @@ export async function restoreChanges(
       restoreLineEnding(path.join(gitRoot, filePath), ending);
     }
   }
-  for (const change of changes) {
-    if (change.status !== 'A') {
-      continue;
+}
+
+/** Whether each directory below `gitRoot` down to `dir` exists and is not a link. */
+function isRealDirectoryPath(gitRoot: string, dir: string) {
+  for (let current = dir; current !== gitRoot && isInside(gitRoot, current);) {
+    if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) {
+      return false;
     }
-    const filePath = path.join(gitRoot, change.path);
-    fs.rmSync(filePath, { force: true });
-    // Remove directories that only held generated files.
-    let dir = path.dirname(filePath);
-    while (dir !== gitRoot && isInside(gitRoot, dir) && fs.readdirSync(dir).length === 0) {
-      fs.rmdirSync(dir);
-      dir = path.dirname(dir);
-    }
+    current = path.dirname(current);
   }
+  return true;
 }
 
 async function showDiff(gitRoot: string, before: string, after: string) {
@@ -1016,6 +1069,9 @@ async function resolveTarget(
   cwd: string,
 ): Promise<string> {
   const rootDir = workspace.rootDir;
+  // pnpm writes settings such as allowBuilds to pnpm-workspace.yaml in a
+  // single-package project too. Only a file that lists packages makes a monorepo.
+  const hasMembers = workspace.isMonorepo && workspace.workspacePatterns.length > 0;
   if (options.directory) {
     // Resolve like `cd`: the directory names an existing project, not a new package name.
     const targetDir = path.resolve(cwd, options.directory);
@@ -1032,8 +1088,7 @@ async function resolveTarget(
     }
     if (!fs.existsSync(path.join(targetDir, 'package.json'))) {
       const packageRoot = findPackageRoot(path.dirname(targetDir), rootDir);
-      const suggestRoot =
-        packageRoot !== undefined && !(workspace.isMonorepo && packageRoot === rootDir);
+      const suggestRoot = packageRoot !== undefined && !(hasMembers && packageRoot === rootDir);
       fail(`${label} has no package.json`, [
         '--transition updates the package that contains package.json.',
         suggestRoot
@@ -1052,7 +1107,7 @@ async function resolveTarget(
       'Run it in the project directory, or pass --directory.',
     ]);
   }
-  if (!workspace.isMonorepo || packageRoot !== rootDir) {
+  if (!hasMembers || packageRoot !== rootDir) {
     return packageRoot;
   }
 
@@ -1357,6 +1412,11 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     log(
       `${styleText('green', '✓')} Dependencies installed in ${formatDuration(installSummary.durationMs)}`,
     );
+  } else if (installSummary?.status === 'failed') {
+    // The changed package.json files stay, so a CI step after this one must
+    // not run on top of a failed install.
+    log(`${styleText('red', '✗')} Dependencies were not installed`);
+    process.exitCode = 1;
   }
   log(`${styleText('blue', '→')} Review: ${accent('git status --short && git diff')}`);
   log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);

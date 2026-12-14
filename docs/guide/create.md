@@ -348,7 +348,7 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 
 - `--directory` names an existing package directory, relative to the current directory.
 - Without `--directory`, it uses the package that contains the current directory.
-- At the root of a monorepo, interactive mode asks for the package. Non-interactive mode requires `--directory`. Pass `--directory .` to update the root package.
+- At the root of a monorepo, interactive mode asks for the package. Non-interactive mode requires `--directory`. Pass `--directory .` to update the root package. A `pnpm-workspace.yaml` that holds only settings, such as `allowBuilds`, does not make a monorepo.
 - The target cannot be the generator package itself.
 - The target must be in the git repository of the workspace. A submodule, a nested repository, or a directory behind a symlink cannot be a target.
 
@@ -357,7 +357,7 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 1. Runs the generator in the package directory with `--mode transition`.
 2. Formats the changed files.
 3. Lists the changed files, and warns about changed files outside the target package. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
-4. Installs dependencies when a `package.json` changed. Gated build scripts of the target's direct dependencies get the same prompt and guidance as in a [new project](#dependency-build-scripts), and `--approve-builds` approves them.
+4. Installs dependencies when a `package.json` changed. Gated build scripts of the target's direct dependencies get the same prompt and guidance as in a [new project](#dependency-build-scripts), and `--approve-builds` approves them. When the install fails, `vp create` keeps the changes and exits with 1.
 
 When the generator exits with an error, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it.
 
