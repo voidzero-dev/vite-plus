@@ -16,6 +16,7 @@ interface Integration {
 }
 type LoadedGraph = Integration['varlockLoadedEnv'];
 type LoadedItem = LoadedGraph['config'][string];
+type LoadedSource = LoadedGraph['sources'][number];
 
 // `vite-plugin.ts` declares the types of the integration that it uses, so
 // that the published declarations do not import `varlock`. These assertions
@@ -47,5 +48,8 @@ describe('the local types of the varlock Vite integration', () => {
     expectTypeOf<LoadedGraph>().toHaveProperty('errors');
     expectTypeOf<LoadedItem>().toHaveProperty('value');
     expectTypeOf<LoadedItem>().toHaveProperty('isSensitive').toEqualTypeOf<boolean>();
+    expectTypeOf<LoadedGraph>().toHaveProperty('basePath').toEqualTypeOf<string | undefined>();
+    expectTypeOf<LoadedSource>().toHaveProperty('path').toEqualTypeOf<string | undefined>();
+    expectTypeOf<LoadedSource>().toHaveProperty('enabled').toEqualTypeOf<boolean>();
   });
 });
