@@ -5,6 +5,7 @@ import {
   adoptViteSchemaHeader,
   currentEnvVariable,
   environmentsWithEnvFiles,
+  generatedOutputs,
   isPublicByDefault,
   itemsSensitiveByDefault,
   markItemsPublic,
@@ -15,7 +16,6 @@ import {
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
-  typesDecoratorName,
   typesFilePath,
 } from '../schema-header.ts';
 
@@ -185,8 +185,6 @@ describe('typesFilePath', () => {
   it('reads the deprecated @generateTypes(lang=ts, ...)', () => {
     const legacy = '# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n';
     expect(typesFilePath(legacy)).toBe('env.d.ts');
-    expect(typesDecoratorName(legacy)).toBe('@generateTypes');
-    expect(typesDecoratorName(INIT_SCHEMA)).toBe('@generateTsTypes');
     expect(setTypesFilePath(legacy, 'env.varlock.d.ts')).toBe(
       '# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n',
     );
@@ -195,8 +193,49 @@ describe('typesFilePath', () => {
 
   it('is undefined without the decorator in the header', () => {
     expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
-    expect(typesDecoratorName('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
     expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
+  });
+});
+
+describe('generatedOutputs', () => {
+  it('lists each decorator of the header that writes a file, in order', () => {
+    expect(
+      generatedOutputs(
+        '# @generateTsTypes(path=types/env.d.ts)\n' +
+          "# @generateTypes(lang=ts, path='legacy.d.ts')\n" +
+          '# @generatePythonEnv(path="env.py")\n' +
+          '# @generateTsTypes(importMetaEnv=none, path=env.d.ts)\n# ---\nA=\n',
+      ),
+    ).toEqual([
+      { decorator: '@generateTsTypes', types: true, path: 'types/env.d.ts' },
+      { decorator: '@generateTypes', types: true, path: 'legacy.d.ts' },
+      { decorator: '@generatePythonEnv', types: false, path: 'env.py' },
+      { decorator: '@generateTsTypes', types: true, path: 'env.d.ts' },
+    ]);
+  });
+
+  it('has no path for a value that is not plain', () => {
+    for (const value of [
+      "concat('env', '.d.ts')",
+      "concat('env', fallback('.d.ts', '.ts'))",
+      '$TYPES_FILE',
+      '"$DIR/env.d.ts"',
+    ]) {
+      expect(
+        generatedOutputs(`# @generateTsTypes(path=${value}, importMetaEnv=none)\n# ---\nA=\n`),
+      ).toEqual([{ decorator: '@generateTsTypes', types: true, path: undefined }]);
+    }
+    // varlock rejects a decorator without `path`, so it writes no file.
+    expect(generatedOutputs('# @generateTsTypes(importMetaEnv=none)\n# ---\nA=\n')).toEqual([
+      { decorator: '@generateTsTypes', types: true, path: undefined },
+    ]);
+  });
+
+  it('skips what writes no file', () => {
+    // varlock rejects `@generateTypes` for another language.
+    expect(generatedOutputs('# @generateTypes(lang=py, path=env.py)\n# ---\nA=\n')).toEqual([]);
+    expect(generatedOutputs('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toEqual([]);
+    expect(generatedOutputs('# @defaultSensitive=false\n# ---\nA=\n')).toEqual([]);
   });
 });
 
