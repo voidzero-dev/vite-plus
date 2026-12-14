@@ -116,7 +116,7 @@ For security, pnpm, bun, yarn (Berry), and npm (v12+) do not run a dependency's 
 
 - Interactive: you are asked which of those dependencies to approve and build (nothing is selected by default).
 - Non-interactive: a note lists them and points at `vp pm approve-builds`.
-- `--approve-builds` approves and builds them automatically. With pnpm, automatic per-package approval requires pnpm 11 or later. The picker is available starting in pnpm 10.1. Run `pnpm approve-builds` from the workspace root to select the builds to approve.
+- `--approve-builds`: approves and builds them automatically, so non-interactive runs (CI) can produce a ready-to-use project. With pnpm 10, run `vp pm approve-builds` to choose builds manually, since automatic per-package approval requires pnpm 11 or later.
 
 Approval is recorded the way each package manager expects: pnpm's `allowBuilds`, bun's `trustedDependencies`, npm's `allowScripts`, or yarn's `dependenciesMeta.<pkg>.built` (in the workspace root manifest). npm 11 and older run build scripts during install, so there is nothing to approve there.
 

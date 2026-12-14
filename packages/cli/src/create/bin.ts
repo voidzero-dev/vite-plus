@@ -829,8 +829,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   // After a successful install, surface gated build scripts (native builds like
   // better-sqlite3 the template added as a direct dependency, or builds a
-  // third-party template approved in its discarded standalone pnpm config)
-  // that the package manager blocked, and let the user approve them.
+  // third-party template approved in its discarded standalone pnpm config) that
+  // the package manager blocked, and let the user approve them. `projectPath` is
+  // the created package whose direct deps decide what is worth prompting for;
+  // `installCwd` is where the package manager (and `node_modules`) lives.
   // Gated builds reported by the ESLint/Prettier migration pre-install. yarn
   // only emits YN0004 on the first install, so the later main install won't
   // re-report them; carry them forward so detection still sees them.

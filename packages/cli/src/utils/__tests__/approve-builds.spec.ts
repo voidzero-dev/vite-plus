@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { log } from '@voidzero-dev/vite-plus-prompts';
+// oxlint-disable-next-line import/no-namespace -- The spies replace individual exports on the prompt module.
+import * as prompts from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
@@ -389,9 +390,25 @@ describe('resolveApproveBuildTargets', () => {
 describe('approveBuilds', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('points a pnpm 10 --approve-builds run to the workspace picker', async () => {
-    const info = vi.spyOn(log, 'info').mockImplementation(() => {});
-    vi.spyOn(log, 'warn').mockImplementation(() => {});
+  it.each([
+    {
+      context: 'with --approve-builds',
+      interactive: false,
+      autoApprove: true,
+      success: false,
+      messageEnd: '.',
+    },
+    {
+      context: 'after selecting a build',
+      interactive: true,
+      autoApprove: false,
+      success: true,
+      messageEnd: `, or re-create with ${accent('--approve-builds')}.`,
+    },
+  ])('prints pnpm 10 manual approval guidance $context', async (testCase) => {
+    const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue(['workerd']);
 
     await expect(
       approveBuilds({
@@ -400,14 +417,17 @@ describe('approveBuilds', () => {
         packageManager: PackageManager.pnpm,
         packageManagerVersion: '10.34.10',
         targets: ['workerd'],
-        interactive: false,
-        autoApprove: true,
+        interactive: testCase.interactive,
+        autoApprove: testCase.autoApprove,
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe(testCase.success);
 
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      `Build scripts were not run for: ${accent('workerd')}.`,
+    );
     expect(info).toHaveBeenCalledExactlyOnceWith(
-      `These dependencies may not work until built. Run ${accent('pnpm approve-builds')} from ` +
-        'the workspace root and select the builds to approve.',
+      `These dependencies may not work until built. Run ${accent('vp pm approve-builds')} in ` +
+        `the project to approve them${testCase.messageEnd}`,
     );
   });
 });

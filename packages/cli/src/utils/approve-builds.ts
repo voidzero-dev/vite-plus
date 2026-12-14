@@ -407,6 +407,7 @@ export function approveBuildsCommand(
 function printApproveBuildsGuidance(
   targets: Array<string>,
   packageManager: PackageManager | undefined,
+  autoApprove = false,
 ): void {
   log.warn(`Build scripts were not run for: ${accent(targets.join(', '))}.`);
   // yarn has no `approve-builds` command, so point at its own workflow instead.
@@ -419,9 +420,10 @@ function printApproveBuildsGuidance(
     return;
   }
   const command = approveBuildsCommand(targets, packageManager);
+  const recreateHint = autoApprove ? '' : `, or re-create with ${accent('--approve-builds')}`;
   log.info(
     `These dependencies may not work until built. Run ${accent(command)} in the ` +
-      `project to approve them, or re-create with ${accent('--approve-builds')}.`,
+      `project to approve them${recreateHint}.`,
   );
 }
 
@@ -635,11 +637,7 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
     !pnpmSupportsPositionalApprove(packageManagerVersion)
   ) {
     // Older pnpm releases have no positional approval command.
-    log.warn(`Build scripts were not run for: ${accent(selected.join(', '))}.`);
-    log.info(
-      `These dependencies may not work until built. Run ${accent('pnpm approve-builds')} from ` +
-        'the workspace root and select the builds to approve.',
-    );
+    printApproveBuildsGuidance(selected, packageManager, autoApprove);
     return !(autoApprove && !interactive);
   }
   return runBuildAndReport(
