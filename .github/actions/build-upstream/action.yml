@@ -132,7 +132,7 @@ runs:
     # This release includes the AArch64 Cortex-A53 linker fix and prebuilt binaries.
     - name: Install cargo-zigbuild (musl)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
-      uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
       with:
         tool: cargo-zigbuild@0.24.1
 
