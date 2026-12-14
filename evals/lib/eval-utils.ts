@@ -7,7 +7,15 @@
 // that point elsewhere on the machine.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 import type { JsonObject, JsonValue } from '../../packages/cli/src/utils/json-value.ts';
@@ -25,10 +33,14 @@ function requiredEnv(name: string): string {
   return value;
 }
 
+// The runner passes the project path already resolved (the sandbox root is a
+// realpath, and its parent is not writable from the sandbox), so it is the
+// trusted root as given. Resolving it here would trust a symlink that the
+// agent put in place of the project: every file check would then accept files
+// outside the sandbox. With the path as given, a replaced or deleted project
+// fails each check on its own, instead of the grader failing to load.
 export const projectDir = requiredEnv('EVAL_PROJECT_DIR');
-// The agent may have deleted the project. Each check then fails on its own,
-// instead of the whole grader failing to load (an infrastructure failure).
-const projectRoot = existsSync(projectDir) ? realpathSync(projectDir) : projectDir;
+const projectRoot = projectDir;
 const parsedCommandEnv = parseJsonValue(requiredEnv('EVAL_COMMAND_ENV'));
 if (!isStringRecord(parsedCommandEnv)) {
   throw new Error('EVAL_COMMAND_ENV must be a JSON object of strings');
@@ -77,8 +89,20 @@ function insideProject(target: string): string {
   return real;
 }
 
+/**
+ * Whether `file` is in the project. Its folder must resolve inside the
+ * project, so a replaced project root cannot answer for files elsewhere. A
+ * symlink counts as present, even when it leads nowhere.
+ */
 export function exists(file: string): boolean {
-  return existsSync(path.join(projectDir, file));
+  const target = path.join(projectDir, file);
+  insideProject(path.dirname(target));
+  try {
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function readText(file: string): string {
