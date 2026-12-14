@@ -28,6 +28,7 @@ import { isString, parseSource, propertyName } from '../ast-utils.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
+import { configEnvUse } from '../varlock/env-reads.ts';
 import type { DependencyBag } from './shared.ts';
 import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
@@ -233,6 +234,13 @@ export interface VarlockPluginRemoval {
    * `{ ssrInjectMode: 'resolved-env' }`, which becomes `dotenv` in the config.
    */
   dotenvOptions?: string;
+  /** `import 'varlock/auto-load'` took the place of the import of the integration. */
+  autoLoadAdded?: boolean;
+  /**
+   * Why the config got `varlock/auto-load` although the migration found no
+   * read of a loaded variable in it: it could not tell.
+   */
+  autoLoadReason?: string;
 }
 
 /**
@@ -288,15 +296,15 @@ function valueImports(program: Program, module: string): Array<ImportDeclaration
  * `moveOptions`, which returns them for `dotenv` in the config, and only
  * when `ssrInjectMode` is the only one.
  *
- * When the import goes, and the config reads `varlock/env`, it gets
- * `import 'varlock/auto-load'` in its place: the import of the integration
- * loaded the schema before the config ran, and the integration that Vite+
- * adds loads it later.
+ * When the import goes, and the config reads `varlock/env` or `loadEarly` is
+ * set, it gets `import 'varlock/auto-load'` in its place: the import of the
+ * integration loaded the schema before the config ran, and the integration
+ * that Vite+ adds loads it later.
  */
 export function removeVarlockVitePlugin(
   file: string,
   source: string,
-  { moveOptions = false }: { moveOptions?: boolean } = {},
+  { moveOptions = false, loadEarly = false }: { moveOptions?: boolean; loadEarly?: boolean } = {},
 ): VarlockPluginRemoval {
   const { program, bindings, comments } = parseSource(file, source);
   // With more than one config object, such as the returns of two branches,
@@ -370,8 +378,9 @@ export function removeVarlockVitePlugin(
     edits.push(...pluginRemovals(source, list, listCalls, parents, comments));
   }
   let autoLoad =
-    valueImports(program, VARLOCK_ENV).length > 0 &&
+    (loadEarly || valueImports(program, VARLOCK_ENV).length > 0) &&
     valueImports(program, VARLOCK_AUTO_LOAD).length === 0;
+  let autoLoadAdded = false;
   for (const { declaration, specifier, index } of specifiers) {
     if (declaration.specifiers.length === 1) {
       const statement = wholeStatement(source, declaration);
@@ -383,6 +392,7 @@ export function removeVarlockVitePlugin(
           text: `import ${quote}${VARLOCK_AUTO_LOAD}${quote};${newline}`,
         });
         autoLoad = false;
+        autoLoadAdded = true;
       } else {
         edits.push(statement);
       }
@@ -406,9 +416,14 @@ export function removeVarlockVitePlugin(
   for (const edit of edits.toSorted((left, right) => right.start - left.start)) {
     rewritten = rewritten.slice(0, edit.start) + (edit.text ?? '') + rewritten.slice(edit.end);
   }
-  return dotenvOptions === undefined || dotenvOptions === ''
-    ? { source: rewritten, removed: calls.length, kept: 0 }
-    : { source: rewritten, removed: calls.length, kept: 0, dotenvOptions };
+  const result: VarlockPluginRemoval = { source: rewritten, removed: calls.length, kept: 0 };
+  if (dotenvOptions !== undefined && dotenvOptions !== '') {
+    result.dotenvOptions = dotenvOptions;
+  }
+  if (autoLoadAdded) {
+    result.autoLoadAdded = true;
+  }
+  return result;
 }
 
 /** Whether the `vp migrate` import rewrite moves imports of `module` in the package to `vite-plus`. */
@@ -477,11 +492,16 @@ function exportsVitePlusConfig(
  * Remove the varlock Vite plugin from the config `file`, and move the options
  * of the removed calls to `dotenv`. The calls stay when they cannot move, or
  * when Vite+ would not add its integration to the config.
+ *
+ * A config that reads a variable of the env files in `schemaRoot` when it
+ * loads gets `varlock/auto-load`, and so does one for which the migration
+ * cannot tell, with a reason for a warning. See `configEnvUse`.
  */
 function migrateViteConfig(
   file: string,
   source: string,
   pkg: PackageManifest | undefined,
+  schemaRoot: string,
 ): VarlockPluginRemoval {
   const result = removeVarlockVitePlugin(file, source, { moveOptions: true });
   if (result.removed === 0) {
@@ -490,16 +510,24 @@ function migrateViteConfig(
   if (!exportsVitePlusConfig(file, source, pkg)) {
     return { source, removed: 0, kept: result.removed, withoutVitePlusConfig: true };
   }
+  const envUse = configEnvUse(file, source, schemaRoot);
+  const remove = (from: string, moveOptions: boolean): VarlockPluginRemoval => {
+    const removal = removeVarlockVitePlugin(file, from, {
+      moveOptions,
+      loadEarly: envUse.reads || envUse.unknown !== undefined,
+    });
+    return removal.autoLoadAdded && envUse.unknown !== undefined
+      ? { ...removal, autoLoadReason: envUse.unknown }
+      : removal;
+  };
   if (result.dotenvOptions === undefined) {
-    return result;
+    return remove(source, true);
   }
   // `dotenv` goes in before the calls go out, so that a config whose only
   // property was `plugins` keeps its layout. A config that already sets
   // `dotenv`, or has no single config object, keeps the calls.
   const withDotenv = addConfigProperty(file, source, 'dotenv', result.dotenvOptions);
-  return withDotenv === undefined
-    ? removeVarlockVitePlugin(file, source)
-    : removeVarlockVitePlugin(file, withDotenv, { moveOptions: true });
+  return withDotenv === undefined ? remove(source, false) : remove(withDotenv, true);
 }
 
 /** The first file in `dir` whose content matches, as a reason to keep a dependency. */
@@ -602,10 +630,16 @@ export function migrateVarlockToVitePlus(
     const manifest = packageJson && { ...packageJson, name: packageName(packageJsonPath) };
     for (const file of viteConfigFiles(dir)) {
       const source = fs.readFileSync(file, 'utf8');
-      const result = migrateViteConfig(file, source, manifest);
+      const result = migrateViteConfig(file, source, manifest, dir);
       if (result.source !== source) {
         fs.writeFileSync(file, result.source);
         changed = true;
+      }
+      if (result.autoLoadReason !== undefined) {
+        addMigrationWarning(
+          report,
+          `Added \`import '${VARLOCK_AUTO_LOAD}'\` to ${displayRelative(file)}: ${result.autoLoadReason}, so the migration cannot tell if the config reads values of .env.schema before Vite+ loads them. The import loads them first, as the import of ${VITE_INTEGRATION} did. Remove it if the config reads none.`,
+        );
       }
       if (result.withoutVitePlusConfig) {
         addMigrationWarning(

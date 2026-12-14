@@ -1,0 +1,40 @@
+# migration_varlock_env_read_unknown
+
+## `vpt write-file vite.config.ts 'import { varlockVitePlugin } from '\''@varlock/vite-integration'\'';
+import { defineConfig, loadEnv } from '\''vite'\'';
+
+export default defineConfig(({ mode }) => ({
+  plugins: [varlockVitePlugin()],
+  server: { proxy: { '\''/api'\'': loadEnv(mode, process.cwd()).VITE_API_URL } },
+}));
+'`
+
+
+## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
+
+the migration cannot tell what loadEnv returns to the config, so it adds varlock/auto-load, with a warning
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+● varlock Vite integration detected. Auto-migrating to Vite+...
+◇ Migrated . to Vite+ <version>
+• Node <version>  pnpm <version>
+• 1 file had imports rewritten
+• varlock setup migrated to Vite+ (`vp dotenv`): run `vp dotenv init` next to .env.schema to set up its types file
+! Warnings:
+  - Added `import 'varlock/auto-load'` to vite.config.ts: vite.config.ts calls `loadEnv`, so the migration cannot tell if the config reads values of .env.schema before Vite+ loads them. The import loads them first, as the import of @varlock/vite-integration did. Remove it if the config reads none.
+```
+
+## `vpt print-file vite.config.ts`
+
+```
+import 'varlock/auto-load';
+import { defineConfig, loadEnv } from 'vite-plus';
+
+export default defineConfig(({ mode }) => ({
+  fmt: {},
+  lint: {"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"rules":{"vite-plus/prefer-vite-plus-imports":"error"},"options":{"typeAware":true,"typeCheck":true}},
+  server: { proxy: { '/api': loadEnv(mode, process.cwd()).VITE_API_URL } },
+}));
+```
