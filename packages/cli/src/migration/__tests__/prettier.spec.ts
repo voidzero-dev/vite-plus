@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
@@ -35,6 +35,7 @@ describe('Prettier migration', () => {
 
   beforeEach(() => {
     vi.stubEnv('VP_CLI_BIN', undefined);
+    vi.mocked(promptLog.success).mockClear();
     projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-prettier-'));
     fs.writeFileSync(path.join(projectPath, 'package.json'), JSON.stringify(packageJson));
   });
@@ -108,6 +109,7 @@ describe('Prettier migration', () => {
 
   it('removes Prettier only after Oxfmt succeeds', async () => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    fs.writeFileSync(path.join(projectPath, 'prettier.config.js'), 'export default {};');
     mockRunCommandSilently.mockResolvedValue({
       exitCode: 0,
       stdout: Buffer.alloc(0),
@@ -123,6 +125,9 @@ describe('Prettier migration', () => {
     ).resolves.toBe('migrated');
 
     expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(false);
+    expect(fs.existsSync(path.join(projectPath, 'prettier.config.js'))).toBe(false);
+    expect(report.removedConfigCount).toBe(2);
+    expect(promptLog.success).not.toHaveBeenCalled();
     expect(JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'))).toEqual({
       name: 'fixture',
       scripts: { format: 'vp fmt .' },

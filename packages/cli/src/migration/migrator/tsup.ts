@@ -25,6 +25,7 @@ import type { DependencyBag } from './shared.ts';
 import {
   declaresRuntimeDependency,
   readPackageJsonIfExists,
+  removeMigratedConfigFile,
   removeReplacedDevDependency,
 } from './shared.ts';
 
@@ -570,34 +571,10 @@ function deleteTsupConfigFiles(
   report?: MigrationReport,
   silent = false,
 ): void {
-  const configs = detectConfigs(basePath);
-  if (configs.tsupConfig && configs.tsupConfig !== TSUP_PACKAGE_JSON_CONFIG) {
-    const configPath = path.join(basePath, configs.tsupConfig);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
-    }
-  }
-  // Also clean up any stale tsup config files that detectConfigs didn't pick
-  // (tsup only uses one config, but users may have leftover files).
   for (const file of TSUP_CONFIG_FILES) {
-    if (file === configs.tsupConfig) {
-      continue; // already handled above
-    }
     const configPath = path.join(basePath, file);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
+    if (!preservedConfigs.has(configPath)) {
+      removeMigratedConfigFile(configPath, report, silent);
     }
   }
   // Remove "tsup" key from package.json if present — `tsdown-migrate`

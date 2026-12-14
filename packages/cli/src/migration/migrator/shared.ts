@@ -371,6 +371,23 @@ export function infoMigration(message: string, report?: MigrationReport) {
   }
 }
 
+export function removeMigratedConfigFile(
+  configPath: string,
+  report?: MigrationReport,
+  silent = false,
+): void {
+  if (!fs.existsSync(configPath)) {
+    return;
+  }
+  fs.unlinkSync(configPath);
+  if (report) {
+    report.removedConfigCount++;
+  }
+  if (!silent) {
+    promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
+  }
+}
+
 export function checkViteVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vite', '7.0.0');
 }
