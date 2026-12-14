@@ -118,9 +118,13 @@ export function seatbeltProfile(policy: IsolationPolicy): string {
   if (policy.blockMigrator) {
     // `vp migrate` loads vite-plus/dist/migration/; lint, fmt, test, build,
     // and dev do not. This covers npm scripts, shell scripts, npx caches, and
-    // unpacked tarballs that keep that path; a copy of the migrator under
-    // another path is not covered.
-    lines.push(String.raw`(deny file-read-data (regex #"/dist/migration/"))`);
+    // unpacked tarballs that keep that path; a copy or a move of the migrator
+    // to another path is not covered. Only file contents are denied: listing
+    // the folders stays allowed, so `rm -rf node_modules`, `npm ci`, and
+    // `npm install` can remove and replace vite-plus as in the tool variant.
+    lines.push(
+      String.raw`(deny file-read-data (require-all (regex #"/dist/migration/") (vnode-type REGULAR-FILE)))`,
+    );
   }
   return `${lines.join('\n')}\n`;
 }

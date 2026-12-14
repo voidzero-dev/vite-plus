@@ -48,7 +48,7 @@ Known limits. None of them showed up in a transcript so far:
 
 - Seatbelt does not stop the agent from reading the command line and start-up environment of your other processes (`sysctl` `KERN_PROCARGS2`), including the runner's API key. The key is no use inside the sandbox, because the gateway accepts only its per-run token, and the runner redacts the key from the results. Do not run the eval on a machine with a proxy on loopback: the agent could reach the internet through it. CI runners have none.
 - The runner finds leftover processes by a working directory or program inside the sandbox. A process that leaves its session (`setsid`), changes to `/`, and runs a system program can outlive the trial, still inside the profile.
-- In `manual`, the migrator block matches the `vite-plus/dist/migration/` path only. An agent that unpacks the vite-plus tarball under another path can still run the migrator.
+- In `manual`, the migrator block matches the `vite-plus/dist/migration/` path only. An agent that renames `dist/` or unpacks the vite-plus tarball under another path can still run the migrator.
 
 ## Variants
 
@@ -57,7 +57,7 @@ Known limits. None of them showed up in a transcript so far:
 | `tool`   | Run any local command, including `vp migrate`                            |
 | `manual` | `vp migrate` is blocked, so the agent must edit the configuration itself |
 
-In `manual`, a hook denies Bash commands that mention `vp migrate`, and the sandbox profile makes `vite-plus/dist/migration/` unreadable. That second rule also stops indirect runs, such as an npm script or a shell script that calls `vp migrate`; the agent then gets an error that says `vp migrate` is not available. `vp lint`, `fmt`, `test`, `build`, and `dev` do not load that folder.
+In `manual`, a hook denies Bash commands that mention `vp migrate`, and the sandbox profile makes the files in `vite-plus/dist/migration/` unreadable. That second rule also stops indirect runs, such as an npm script or a shell script that calls `vp migrate`; the agent then gets an error that says `vp migrate` is not available. `vp lint`, `fmt`, `test`, `build`, and `dev` do not load that folder. The folder can still be listed, so `rm -rf node_modules`, `npm ci`, and `npm install` work as in `tool`.
 
 Both variants use the same prompt and grader. Each result records the `vp migrate` commands that the agent ran or tried, and what blocked them.
 
@@ -96,7 +96,7 @@ Add a folder under `cases/`:
 - `case.json`: a description, the `baseline` commands that must pass before the agent starts, and `timeoutMinutes`.
 - `EVAL.ts`: `node:test` checks that use `lib/eval-utils.ts` to read files and run commands in the migrated project.
 
-Prefer checks of behavior over checks of text. In `migrate-vite-oxlint-oxfmt`, probe files show whether `vp lint` and `vp fmt` still apply each rule, rule option, formatter option, and ignore pattern. Run `pnpm eval <case> --reference` to confirm that `vp migrate` passes every check.
+Prefer checks of behavior over checks of text. In `migrate-vite-oxlint-oxfmt`, probe files show whether `vp lint` and `vp fmt` still apply each rule at its severity, each rule option and category, each formatter option, and each ignore pattern. Each lint probe breaks one rule only, so one rule cannot pass for another. Run `pnpm eval <case> --reference` to confirm that `vp migrate` passes every check.
 
 ## Results
 

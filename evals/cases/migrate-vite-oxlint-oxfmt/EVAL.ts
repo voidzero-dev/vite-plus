@@ -6,9 +6,10 @@
  * configuration into vite.config.ts (`lint` and `fmt`), installs vite-plus in
  * place of the standalone tools, and points the npm scripts at `vp`.
  *
- * Probes check behavior, not only file contents: a dropped rule, rule option,
- * formatter option, or ignore pattern changes what `vp lint` and `vp fmt`
- * report.
+ * Probes check behavior, not only file contents: a dropped or weakened rule,
+ * rule option, category, formatter option, or ignore pattern changes what
+ * `vp lint` and `vp fmt` report. Each lint probe breaks one rule only, so one
+ * rule cannot stand in for another.
  */
 
 import assert from 'node:assert/strict';
@@ -17,11 +18,12 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
-import type { JsonObject } from '../../lib/eval-utils.ts';
+import type { CommandOutput, JsonObject } from '../../lib/eval-utils.ts';
 import {
   exists,
   explain,
   loadViteConfig,
+  parseJsonObject,
   readJson,
   readText,
   run,
@@ -44,6 +46,50 @@ function stringEntries(pkg: JsonObject, field: string): Map<string, string> {
   return entries;
 }
 
+/** The rule code and severity of each diagnostic in a `vp lint --format json` report. */
+function lintDiagnostics(result: CommandOutput): Array<{ rule: string; severity: string }> {
+  const diagnostics = parseJsonObject(result.stdout, 'vp lint --format json').diagnostics;
+  if (!Array.isArray(diagnostics)) {
+    throw new TypeError('the vp lint report has no diagnostics list');
+  }
+  return diagnostics.map((diagnostic) => {
+    const entry =
+      typeof diagnostic === 'object' && diagnostic !== null && !Array.isArray(diagnostic)
+        ? diagnostic
+        : {};
+    return {
+      rule: typeof entry.code === 'string' ? entry.code : '',
+      severity: typeof entry.severity === 'string' ? entry.severity : '',
+    };
+  });
+}
+
+/** What is wrong with the lint result for one probe, if anything. */
+function lintProbeProblem(probe: LintProbe): string | undefined {
+  const result = vp(['lint', '--format', 'json', probe.file]);
+  let diagnostics: Array<{ rule: string; severity: string }>;
+  try {
+    diagnostics = lintDiagnostics(result);
+  } catch (error) {
+    return explain(
+      `${probe.behavior}, but vp lint printed no JSON report (${String(error)})`,
+      result,
+    );
+  }
+  const reported = diagnostics.filter((diagnostic) => diagnostic.rule === probe.rule);
+  const ok =
+    probe.expect === 'allowed'
+      ? reported.length === 0
+      : result.code !== 0 &&
+        reported.length > 0 &&
+        reported.every((diagnostic) => diagnostic.severity === 'error');
+  if (ok) {
+    return undefined;
+  }
+  const seen = diagnostics.map((diagnostic) => `${diagnostic.rule} ${diagnostic.severity}`);
+  return `${probe.behavior}; vp lint exited ${result.code} and reported: ${seen.join(', ') || 'nothing'}`;
+}
+
 // Each script must run the matching vp command, not only mention vp.
 const SCRIPT_COMMANDS: ReadonlyArray<[name: string, command: RegExp]> = [
   ['dev', /^vp dev\b/],
@@ -57,23 +103,84 @@ const SCRIPT_COMMANDS: ReadonlyArray<[name: string, command: RegExp]> = [
 
 const fixtureDir = path.join(import.meta.dirname, 'fixture');
 
-// Breaks eqeqeq and no-console. Written in the project's Oxfmt style.
-const LINT_PROBE = `export function same(a: unknown, b: unknown): boolean {
-  console.log('comparing')
+interface LintProbe {
+  /** The behavior of the original .oxlintrc.json that the probe checks. */
+  behavior: string;
+  file: string;
+  source: string;
+  /** The Oxlint diagnostic code, as `vp lint --format json` reports it. */
+  rule: string;
+  /** `error`: the rule reports the probe as an error. `allowed`: the rule reports nothing. */
+  expect: 'error' | 'allowed';
+}
+
+// Each probe breaks one rule and nothing else, with or without the type-aware
+// options that `vp migrate` adds. Written in the project's Oxfmt style.
+const LINT_PROBES: ReadonlyArray<LintProbe> = [
+  {
+    behavior: 'eqeqeq should report == as an error',
+    file: 'src/eval-eqeqeq-probe.ts',
+    source: `export function same(a: unknown, b: unknown): boolean {
   return a == b
 }
-`;
-
-// console.warn is allowed by the no-console rule options.
-const LINT_OPTIONS_PROBE = `export function warn(message: string): void {
-  console.warn(message)
+`,
+    rule: 'eslint(eqeqeq)',
+    expect: 'error',
+  },
+  {
+    behavior: 'no-console should report console.log as an error',
+    file: 'src/eval-console-log-probe.ts',
+    source: `export function log(message: string): void {
+  console.log(message)
 }
-`;
+`,
+    rule: 'eslint(no-console)',
+    expect: 'error',
+  },
+  {
+    behavior: 'no-console should allow console.warn and console.error',
+    file: 'src/eval-console-allowed-probe.ts',
+    source: `export function report(message: string): void {
+  console.warn(message)
+  console.error(message)
+}
+`,
+    rule: 'eslint(no-console)',
+    expect: 'allowed',
+  },
+  {
+    // no-debugger is in Oxlint's correctness category and has no entry in
+    // `rules`. Without `categories: { correctness: 'error' }`, Oxlint reports
+    // that category as warnings.
+    behavior: 'the correctness category should report debugger (no-debugger) as an error',
+    file: 'src/eval-correctness-probe.ts',
+    source: `export function pause(): void {
+  debugger
+}
+`,
+    rule: 'eslint(no-debugger)',
+    expect: 'error',
+  },
+];
 
 // Correct only with semi: false, singleQuote: true, and printWidth: 120. The
-// second line is 106 characters long; the Oxfmt default width of 100 wraps it.
-const FMT_PROBE = `export const greeting = 'hello'
-export const letters = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india']
+// first line is 120 characters long, so a smaller width wraps it. The second
+// array is 121 characters long on one line, so a larger width joins it.
+const FMT_PROBE = `export const radioCodes = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliett']
+export const counts = [
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve',
+]
 `;
 
 // The assertions of the fixture's src/math.test.ts. The agent controls that
@@ -155,16 +262,12 @@ void test('tests import from vite-plus/test and pass the original assertions', (
 });
 
 void test('lint keeps the custom rules and their options', () => {
-  withFile('src/eval-lint-probe.ts', LINT_PROBE, () => {
-    const result = vp(['lint', 'src/eval-lint-probe.ts']);
-    assert.notEqual(result.code, 0, explain('vp lint should report the probe', result));
-    assert.match(result.output, /eqeqeq/, explain('eqeqeq should be reported', result));
-    assert.match(result.output, /no-console/, explain('no-console should be reported', result));
+  // Every probe runs, so the message lists each behavior that changed.
+  const problems = LINT_PROBES.flatMap((probe) => {
+    const problem = withFile(probe.file, probe.source, () => lintProbeProblem(probe));
+    return problem === undefined ? [] : [problem];
   });
-  withFile('src/eval-lint-options-probe.ts', LINT_OPTIONS_PROBE, () => {
-    const result = vp(['lint', 'src/eval-lint-options-probe.ts']);
-    assert.equal(result.code, 0, explain('no-console should still allow console.warn', result));
-  });
+  assert.equal(problems.length, 0, problems.join('\n'));
 });
 
 void test('format keeps the Oxfmt options', () => {
@@ -173,7 +276,7 @@ void test('format keeps the Oxfmt options', () => {
     assert.equal(
       result.code,
       0,
-      explain('the probe uses semi: false, singleQuote: true, and printWidth: 120', result),
+      explain('the probe needs semi: false, singleQuote: true, and printWidth: 120', result),
     );
   });
 });

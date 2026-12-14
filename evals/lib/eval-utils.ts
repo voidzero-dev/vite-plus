@@ -50,7 +50,10 @@ const sandboxProfile = requiredEnv('EVAL_SANDBOX_PROFILE');
 
 export interface CommandOutput {
   code: number | null;
+  /** stdout and stderr together, for assertion messages. */
   output: string;
+  /** stdout alone, for commands that print a machine-readable report. */
+  stdout: string;
 }
 
 export function run(command: string, args: Array<string>, timeoutMs = 300_000): CommandOutput {
@@ -62,14 +65,22 @@ export function run(command: string, args: Array<string>, timeoutMs = 300_000): 
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const error = result.error ? `\n${String(result.error)}` : '';
-  return { code: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}${error}` };
+  return {
+    code: result.status,
+    output: `${result.stdout ?? ''}${result.stderr ?? ''}${error}`,
+    stdout: result.stdout ?? '',
+  };
 }
 
 /** Run the project's own `vp`, as installed by the migration. */
 export function vp(args: Array<string>): CommandOutput {
   const bin = path.join(projectDir, 'node_modules', '.bin', 'vp');
   if (!existsSync(bin)) {
-    return { code: null, output: 'node_modules/.bin/vp is missing: vite-plus is not installed' };
+    return {
+      code: null,
+      output: 'node_modules/.bin/vp is missing: vite-plus is not installed',
+      stdout: '',
+    };
   }
   return run(bin, args);
 }
@@ -175,4 +186,5 @@ export function loadViteConfig(): JsonObject {
   return parseJsonObject(result.output, file);
 }
 
+export { parseJsonObject };
 export type { JsonObject, JsonValue };
