@@ -3,7 +3,11 @@
 //! This module defines the CLI structure using clap and routes commands
 //! to their appropriate handlers.
 
-use std::{collections::HashSet, ffi::OsStr, process::ExitStatus};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+    process::ExitStatus,
+};
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::ArgValueCompleter;
@@ -813,6 +817,7 @@ async fn managed_install(
             ignore_scripts,
             concurrency: concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY),
             update: false,
+            pinned_versions: None,
         },
     )
     .await
@@ -850,6 +855,8 @@ fn display_node_version(version: &str) -> String {
 struct NodeMismatchPackage {
     name: String,
     spec: String,
+    /// Installed registry version, which a reinstall keeps.
+    version: String,
     installed_node: String,
 }
 
@@ -893,6 +900,7 @@ async fn managed_update(
                 node_mismatches.push(NodeMismatchPackage {
                     name: metadata.name.clone(),
                     spec: if latest { metadata.latest_spec() } else { metadata.update_spec() },
+                    version: metadata.version.clone(),
                     installed_node: metadata.platform.node.clone(),
                 });
             }
@@ -941,6 +949,7 @@ async fn managed_update(
                     node_mismatches.push(NodeMismatchPackage {
                         name: package_name,
                         spec,
+                        version: metadata.version,
                         installed_node: metadata.platform.node,
                     });
                 }
@@ -974,6 +983,10 @@ async fn managed_update(
     // Skipped lookups make the update incomplete; keep going but exit
     // nonzero so scripts can tell.
     let incomplete = !report.failures.is_empty();
+    // Registry packages install the exact version this update resolved for
+    // them, by package name. Installing the spec again would let npm resolve
+    // it a second time and pick another version (issue #3876).
+    let mut pinned_versions = HashMap::new();
     to_update.extend(
         report
             .outdated
@@ -981,11 +994,16 @@ async fn managed_update(
             // A newer `latest` alone (e.g. a version-pinned package) is not
             // updatable; only a newer wanted version is.
             .filter(|package| package.wanted != package.current)
-            .map(|package| package.spec),
+            .map(|package| {
+                pinned_versions.insert(package.name, package.wanted_version);
+                package.spec
+            }),
     );
 
     let outdated_specs = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
     node_mismatches.retain(|package| !outdated_specs.contains(package.spec.as_str()));
+    let failed_specs =
+        report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
 
     if should_reinstall_node_mismatches(
         &node_mismatches,
@@ -993,13 +1011,20 @@ async fn managed_update(
         reinstall_node_mismatch,
         ignore_node_mismatch,
     ) {
-        to_update.extend(node_mismatches.into_iter().map(|package| package.spec));
+        // A package that is not outdated reinstalls the version already
+        // installed. Without a registry answer, npm resolves the spec.
+        to_update.extend(node_mismatches.into_iter().map(|package| {
+            if !failed_specs.contains(package.spec.as_str())
+                && js_semver::Version::parse(&package.version).is_ok()
+            {
+                pinned_versions.insert(package.name, package.version);
+            }
+            package.spec
+        }));
     }
 
     // Installs save the new spec only after they succeed.
     let to_update_set = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
-    let failed_specs =
-        report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
     for (package_name, new_spec, query_spec) in &spec_rewrites {
         if failed_specs.contains(query_spec.as_str()) || to_update_set.contains(query_spec.as_str())
         {
@@ -1027,6 +1052,7 @@ async fn managed_update(
             ignore_scripts: false,
             concurrency,
             update: true,
+            pinned_versions: Some(&pinned_versions),
         },
     )
     .await

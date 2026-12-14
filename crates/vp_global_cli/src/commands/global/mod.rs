@@ -217,6 +217,15 @@ pub(crate) fn alias_target(version_spec: &str) -> Option<String> {
     parse_package_spec(target).ok().map(|(name, _)| name).filter(|name| !name.is_empty())
 }
 
+/// Registry spec that installs exactly `version` of the package `spec`
+/// installs, keeping an npm alias.
+pub(crate) fn exact_version_spec(package_name: &str, spec: &str, version: &str) -> String {
+    match update_version_spec(spec).as_deref().and_then(alias_target) {
+        Some(target) => format!("{package_name}@npm:{target}@{version}"),
+        None => format!("{package_name}@{version}"),
+    }
+}
+
 /// `npm view` rejects alias specs, so query the aliased package itself.
 fn registry_query_spec(spec: &str) -> String {
     if !is_local_package_spec(spec)
@@ -429,6 +438,24 @@ mod tests {
         );
         assert_eq!(update_version_spec("some-pkg@npm:"), None);
         assert_eq!(update_version_spec("some-pkg@npm:./local"), None);
+    }
+
+    #[test]
+    fn exact_version_spec_pins_the_installed_package() {
+        assert_eq!(exact_version_spec("some-pkg", "some-pkg", "2.0.0"), "some-pkg@2.0.0");
+        assert_eq!(exact_version_spec("some-pkg", "some-pkg@^1.0.0", "1.2.0"), "some-pkg@1.2.0");
+        assert_eq!(
+            exact_version_spec("@scope/pkg", "@scope/pkg@next", "3.0.0-beta.1"),
+            "@scope/pkg@3.0.0-beta.1"
+        );
+        assert_eq!(
+            exact_version_spec("typescript", "typescript@npm:cowsay", "1.6.0"),
+            "typescript@npm:cowsay@1.6.0"
+        );
+        assert_eq!(
+            exact_version_spec("alias", "alias@npm:@types/node@^20", "20.1.0"),
+            "alias@npm:@types/node@20.1.0"
+        );
     }
 
     #[test]

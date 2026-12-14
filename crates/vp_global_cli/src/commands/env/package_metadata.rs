@@ -113,14 +113,11 @@ impl PackageMetadata {
 
     /// Registry spec update flows should reinstall this package with:
     /// qualified with the recorded version spec when the install had one,
-    /// the `latest` dist-tag otherwise. The tag must be explicit: npm
-    /// resolves a bare name to the newest version whose `engines` the
-    /// current Node.js satisfies, which can silently install a version
-    /// older than both the `latest` tag and the installed one.
+    /// the bare name (implicit `latest`) otherwise.
     pub fn update_spec(&self) -> String {
         match &self.version_spec {
             Some(spec) => format!("{}@{spec}", self.name),
-            None => format!("{}@latest", self.name),
+            None => self.name.clone(),
         }
     }
 
@@ -136,13 +133,10 @@ impl PackageMetadata {
     }
 
     /// Registry spec for the `latest` dist-tag of the installed package.
-    /// The tag is explicit so npm installs that tag: a bare name lets npm
-    /// pick the newest version satisfying `engines` instead, which can be
-    /// an older release (see `update_spec`).
     pub fn latest_spec(&self) -> String {
         match self.latest_version_spec() {
             Some(spec) => format!("{}@{spec}", self.name),
-            None => format!("{}@latest", self.name),
+            None => self.name.clone(),
         }
     }
 
@@ -355,14 +349,14 @@ mod tests {
             HashSet::new(),
             "npm".to_string(),
         );
-        assert_eq!(metadata.update_spec(), "some-pkg@latest");
+        assert_eq!(metadata.update_spec(), "some-pkg");
 
         metadata.version_spec = Some("nightly".to_string());
         assert_eq!(metadata.update_spec(), "some-pkg@nightly");
 
         metadata.version_spec = Some("^1.0.0".to_string());
         assert_eq!(metadata.update_spec(), "some-pkg@^1.0.0");
-        assert_eq!(metadata.latest_spec(), "some-pkg@latest");
+        assert_eq!(metadata.latest_spec(), "some-pkg");
     }
 
     #[test]

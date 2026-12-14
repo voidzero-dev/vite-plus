@@ -24,20 +24,25 @@ use crate::{
             package_metadata::{PackageMetadata, is_legacy_install_id, is_nested_install_id},
         },
         global::{
-            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, is_local_package_spec, parse_package_spec,
-            update_version_spec,
+            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, exact_version_spec, is_local_package_spec,
+            parse_package_spec, update_version_spec,
         },
     },
     error::Error,
 };
 
 struct Package<'a> {
+    /// Spec the installed package records for later updates.
     spec: &'a str,
+    /// Spec npm installs.
+    install_spec: String,
     install: Option<InstalledPackage>,
 }
 
 struct InstalledPackage {
     installed_version: Option<String>,
+    /// The package's `engines.node` constraint.
+    node_engine: Option<String>,
     bin_names: Vec<String>,
     js_bins: HashSet<String>,
     install_id: String,
@@ -124,6 +129,12 @@ pub struct InstallOptions<'a> {
     pub concurrency: usize,
     /// Whether this is a `vp update -g` operation.
     pub update: bool,
+    /// Exact registry versions to install, by package name. Update flows
+    /// install the version their registry lookup resolved: npm's own
+    /// resolution of a range or bare name prefers releases whose `engines`
+    /// fit the current Node.js, so it can install an older version. The
+    /// package still records its spec for later updates.
+    pub pinned_versions: Option<&'a HashMap<String, String>>,
 }
 
 /// Install global packages in parallel.
@@ -131,7 +142,14 @@ pub async fn install(
     package_specs: &[String],
     options: InstallOptions<'_>,
 ) -> Result<(), InstallError> {
-    let InstallOptions { node_version, force, ignore_scripts, concurrency, update } = options;
+    let InstallOptions {
+        node_version,
+        force,
+        ignore_scripts,
+        concurrency,
+        update,
+        pinned_versions,
+    } = options;
     if package_specs.is_empty() {
         return Ok(());
     }
@@ -156,7 +174,11 @@ pub async fn install(
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;
         }
-        packages.insert(package_name, Package { spec: package_spec, install: None });
+        let install_spec = match pinned_versions.and_then(|versions| versions.get(&package_name)) {
+            Some(version) => exact_version_spec(&package_name, package_spec, version),
+            None => package_spec.clone(),
+        };
+        packages.insert(package_name, Package { spec: package_spec, install_spec, install: None });
     }
     if packages.is_empty() {
         return Ok(());
@@ -226,16 +248,17 @@ pub async fn install(
     loop {
         while !stop_scheduling && installs.len() < concurrency {
             let Some(package_name) = package_names.next() else { break };
-            let package = packages.get(package_name).unwrap();
+            let install_spec = packages.get(package_name).unwrap().install_spec.clone();
+            let (npm_path, node_bin_dir) = (&npm_path, &node_bin_dir);
 
-            installs.push(async {
+            installs.push(async move {
                 (
                     package_name.clone(),
                     install_one(
                         package_name,
-                        package.spec,
-                        &npm_path,
-                        &node_bin_dir,
+                        &install_spec,
+                        npm_path,
+                        node_bin_dir,
                         ignore_scripts,
                     )
                     .await,
@@ -267,10 +290,11 @@ pub async fn install(
     drop(progress);
 
     // 5. Finalize installed packages.
-    for (index, (package_name, Package { spec, install })) in packages.into_iter().enumerate() {
+    for (index, (package_name, Package { spec, install, .. })) in packages.into_iter().enumerate() {
         let lock_file = install_locks.remove(&package_name);
         let Some(InstalledPackage {
             installed_version,
+            node_engine,
             mut bin_names,
             mut js_bins,
             install_id,
@@ -504,6 +528,17 @@ pub async fn install(
                 .join(", ");
             output::raw(&format!("  Bins: {}", bins));
         }
+        // npm only warns about an unsupported Node.js, and its output stays
+        // hidden on success.
+        if let Some(constraint) = node_engine.as_deref()
+            && !node_version_satisfies(&node_version, constraint)
+        {
+            output::warn(&format!(
+                "Node.js {node_version} does not satisfy the engines.node constraint '{constraint}' \
+                 of {package_name}@{}",
+                installed_version.as_deref().unwrap_or("unknown")
+            ));
+        }
         if index + 1 < packages_count {
             output::raw("");
         }
@@ -590,6 +625,7 @@ async fn install_one(
     };
 
     let installed_version = package_json["version"].as_str().map(ToString::to_string);
+    let node_engine = package_json["engines"]["node"].as_str().map(ToString::to_string);
     let binary_infos = extract_binaries(&package_json, &node_modules_dir);
 
     let mut bin_names = Vec::new();
@@ -619,13 +655,31 @@ async fn install_one(
     }
 
     Ok((
-        InstalledPackage { installed_version, bin_names, js_bins, install_id, install_dir },
+        InstalledPackage {
+            installed_version,
+            node_engine,
+            bin_names,
+            js_bins,
+            install_id,
+            install_dir,
+        },
         lock_file,
     ))
 }
 
 fn new_install_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// Whether `node_version` satisfies an `engines.node` constraint. An
+/// unparsable constraint gets no warning.
+fn node_version_satisfies(node_version: &str, constraint: &str) -> bool {
+    let (Ok(version), Ok(range)) =
+        (js_semver::Version::parse(node_version), js_semver::Range::parse(constraint))
+    else {
+        return true;
+    };
+    range.satisfies(&version)
 }
 
 async fn restore_package_metadata(package_name: &str, previous_metadata: Option<&PackageMetadata>) {
@@ -1473,6 +1527,7 @@ touch "$npm_config_prefix/prepared"
                 ignore_scripts: true,
                 concurrency: 5,
                 update: false,
+                pinned_versions: None,
             };
             let mut installs = Box::pin(async {
                 tokio::join!(install(&specs, options()), install(&specs, options()))
@@ -1545,6 +1600,7 @@ printf '#!/bin/sh\n' > "$package/cli"
                     ignore_scripts: true,
                     concurrency: 1,
                     update: false,
+                    pinned_versions: None,
                 };
 
                 install(&["pkg-a".to_string()], options(false)).await.unwrap();

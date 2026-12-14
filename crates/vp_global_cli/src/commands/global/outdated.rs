@@ -24,6 +24,10 @@ pub struct OutdatedPackage {
     /// Newest version within the version spec recorded at install time (or
     /// given on the command line); what an update would install.
     pub wanted: String,
+    /// Registry version behind `wanted`, without the alias label. Updates
+    /// install exactly this version: npm's own resolution of `spec` can pick
+    /// an older release, for example one whose `engines` fit the current Node.js.
+    pub wanted_version: String,
     /// Newest version on the registry's `latest` dist-tag.
     pub latest: String,
     /// Spec an update reinstalls the package with.
@@ -106,12 +110,10 @@ fn spec_alias_target(spec: &str) -> Option<String> {
 }
 
 /// `latest` follows the package the spec installs, so an explicit `name@6` drops the installed alias.
-/// The tag is explicit: a bare name would not deduplicate with `update_spec`, and
-/// `npm view` resolves both forms to the same `latest` dist-tag version.
 fn latest_query(name: &str, alias_target: Option<&str>) -> String {
     match alias_target {
         Some(target) => format!("{name}@npm:{target}"),
-        None => format!("{name}@latest"),
+        None => name.to_string(),
     }
 }
 
@@ -211,7 +213,8 @@ pub async fn get_outdated_packages(
         };
         // Label alias versions like `npm outdated`, so switching the aliased package is a change too.
         let current = aliased_version(package.alias_target().as_deref(), package.version.trim());
-        let wanted = aliased_version(target_alias.as_deref(), &wanted);
+        let wanted_version = wanted;
+        let wanted = aliased_version(target_alias.as_deref(), &wanted_version);
         let latest = aliased_version(target_alias.as_deref(), &latest);
         if current == wanted && current == latest {
             continue;
@@ -221,6 +224,7 @@ pub async fn get_outdated_packages(
             name: package.name,
             current,
             wanted,
+            wanted_version,
             latest,
             spec,
             install_id: package.install_id,
@@ -454,13 +458,13 @@ mod tests {
     #[test]
     fn wanted_and_latest_resolves_both_distinct_specs() {
         let specs = registry_specs(&installed(Some("^1.0.0")), LookupMode::WantedAndLatest);
-        assert_eq!(specs, ["some-pkg@^1.0.0", "some-pkg@latest"]);
+        assert_eq!(specs, ["some-pkg@^1.0.0", "some-pkg"]);
     }
 
     #[test]
-    fn wanted_and_latest_deduplicates_the_qualified_latest_spec() {
+    fn wanted_and_latest_deduplicates_the_bare_spec() {
         let specs = registry_specs(&installed(None), LookupMode::WantedAndLatest);
-        assert_eq!(specs, ["some-pkg@latest"]);
+        assert_eq!(specs, ["some-pkg"]);
     }
 
     #[test]
@@ -478,26 +482,24 @@ mod tests {
         let mut installed = installed(Some("npm:other"));
         installed[0].1 = "some-pkg@latest".into();
         let specs = registry_specs(&installed, LookupMode::WantedAndLatest);
-        // The explicit spec drops the alias, and the `latest` dist-tag lookup
-        // deduplicates against the same qualified spec.
-        assert_eq!(specs, ["some-pkg@latest"]);
+        assert_eq!(specs, ["some-pkg@latest", "some-pkg"]);
     }
 
     #[test]
     fn wanted_and_latest_reports_a_failed_latest_lookup() {
         let versions = HashMap::from([
             ("some-pkg@^1.0.0".into(), Ok("1.2.0".into())),
-            ("some-pkg@latest".into(), Err("latest lookup failed\nnpm log path".into())),
+            ("some-pkg".into(), Err("latest lookup failed\nnpm log path".into())),
         ]);
 
         let failure = resolve_package_versions(
             &versions,
-            "some-pkg@latest",
+            "some-pkg",
             "some-pkg@^1.0.0",
             LookupMode::WantedAndLatest,
         )
         .unwrap_err();
 
-        assert_eq!(failure, ("some-pkg@latest".into(), "latest lookup failed".into()));
+        assert_eq!(failure, ("some-pkg".into(), "latest lookup failed".into()));
     }
 }

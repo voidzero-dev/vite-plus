@@ -1,13 +1,45 @@
+# Every release above 1.0.0 declares `engines.node: ">=99"`, so on any runner
+# npm's own resolution of a range or bare name falls back to 1.0.0 while the
+# registry lookup that decides the update reports a newer version.
+
 [[case]]
 name = "command_update_global_latest_engines"
 vp = "global"
-comment = "`vp update -g --latest` must install the `latest` dist-tag release even when its `engines` exclude the active Node.js: a bare npm spec would let npm fall back to an older engine-compatible version and silently downgrade the installed package (issue #3876)."
+comment = "`vp update -g --latest` installs the release the `latest` tag names, even when its `engines` exclude the active Node.js (issue #3876)."
 steps = [
-  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install the pinned release even though its engines exclude this Node.js (npm engine-strict is off by default)", snapshot = false, continue-on-failure = true },
-  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should record 1.0.0", continue-on-failure = true },
-  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-gate"], comment = "should update to the latest-tagged 2.0.0, not fall back to the engine-compatible 0.9.0", continue-on-failure = true },
-  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not have downgraded the installed version", continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.1.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-gate"], comment = "should update to 2.0.0, not fall back to the engine-compatible 1.0.0", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not downgrade the installed version", continue-on-failure = true },
 ]
 after = [
   { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_engines"
+vp = "global"
+comment = "An update to a version range installs the newest version in the range."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.1.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@^1.0.0"], comment = "should update to 1.2.0, not fall back to the engine-compatible 1.0.0", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not downgrade the installed version", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-gate.json", 'versionSpec": "^1.0.0"'], comment = "should record the range, not the installed version" },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_alias_latest_engines"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "`vp update -g --latest` on an npm alias installs the release the aliased package's `latest` tag names."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "engine-gate-alias@npm:vp-test-engine-gate@1.1.0"], comment = "should install the pinned alias", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "engine-gate-alias"], comment = "should update to 2.0.0, not fall back to the engine-compatible 1.0.0", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "engine-gate-alias"], comment = "should not downgrade the installed version", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/engine-gate-alias.json", 'versionSpec": "npm:vp-test-engine-gate"'], comment = "should keep the alias, not the installed version" },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "engine-gate-alias"], continue-on-failure = true },
 ]
