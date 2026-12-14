@@ -904,7 +904,7 @@ pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Erro
     }
 }
 
-/// Files an install writes to `bin` before the wrapper, besides `.tmp*` temporaries.
+/// Files an install writes to `bin` before the wrapper.
 const INTERRUPTED_INSTALL_BIN_FILES: [&str; 5] =
     ["vp", "vp.exe", "vp-shim.exe", lockfile::INSTALL_LOCKFILE, crate::SELF_SETUP_MARKER];
 
@@ -923,8 +923,9 @@ async fn is_interrupted_install(dir: &Path) -> std::io::Result<bool> {
     let mut binaries = tokio::fs::read_dir(dir.join("bin")).await?;
     while let Some(entry) = binaries.next_entry().await? {
         let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !INTERRUPTED_INSTALL_BIN_FILES.contains(&name.as_ref()) && !name.starts_with(".tmp") {
+        if !INTERRUPTED_INSTALL_BIN_FILES.contains(&name.to_string_lossy().as_ref())
+            || !entry.file_type().await?.is_file()
+        {
             return Ok(false);
         }
     }
@@ -1580,18 +1581,27 @@ mod tests {
         let bin_beside_other_files = data.join("1.3.0");
         std::fs::create_dir_all(bin_beside_other_files.join("bin")).unwrap();
         std::fs::write(bin_beside_other_files.join("notes.txt"), "other tool").unwrap();
-        // Reusing it would add a wrapper, and cleanup would later delete the other tool's files.
-        let other_files_in_bin = data.join("1.4.0");
-        std::fs::create_dir_all(other_files_in_bin.join("bin")).unwrap();
-        std::fs::write(other_files_in_bin.join("bin").join("other-tool"), "other tool").unwrap();
-
-        for dir in [
-            &empty,
-            &foreign,
-            &wrapper_for_other_version,
-            &bin_beside_other_files,
-            &other_files_in_bin,
+        // Reusing any of these would add a wrapper, and cleanup would later delete the
+        // other tool's files.
+        let mut other_files_in_bin = Vec::new();
+        for (version, file) in [
+            ("1.4.0", "other-tool"),
+            ("1.5.0", "vp.exe/data.txt"),
+            ("1.6.0", ".tmp-backup/notes.txt"),
+            ("1.7.0", ".tmp-report"),
+            ("1.8.0", ".tmpA1b2C3"),
         ] {
+            let dir = data.join(version);
+            let path = dir.join("bin").join(file);
+            std::fs::create_dir_all(path.as_path().parent().unwrap()).unwrap();
+            std::fs::write(&path, "other tool").unwrap();
+            other_files_in_bin.push(dir);
+        }
+
+        for dir in [&empty, &foreign, &wrapper_for_other_version, &bin_beside_other_files]
+            .into_iter()
+            .chain(&other_files_in_bin)
+        {
             let error = create_version_dir(dir).await.unwrap_err().to_string();
             assert!(error.contains("could not verify"), "{dir:?}: {error}");
             assert!(!error.contains("remove"), "{dir:?}: {error}");
@@ -1612,7 +1622,6 @@ mod tests {
         let interrupted = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
         std::fs::create_dir_all(interrupted.join("bin")).unwrap();
         std::fs::write(interrupted.join("bin").join("vp"), "partial").unwrap();
-        std::fs::write(interrupted.join("bin").join(".tmpA1b2C3"), "partial").unwrap();
         let extracting = AbsolutePathBuf::new(temp.path().join("1.3.0")).unwrap();
         std::fs::create_dir_all(extracting.join("bin")).unwrap();
 
