@@ -42,15 +42,9 @@ pub(super) async fn install(
         let version_dir = install_dir.join(target_version);
         let created = install::create_version_dir(&version_dir).await?;
 
-        let result = install_new_version(
-            opts,
-            platform_data,
-            &version_dir,
-            install_dir,
-            target_version,
-            current_version.is_some(),
-        )
-        .await;
+        let result =
+            install_new_version(opts, platform_data, &version_dir, install_dir, target_version)
+                .await;
 
         if result.is_err() {
             install::discard_failed_version_dir(&version_dir, created).await;
@@ -113,7 +107,6 @@ async fn install_new_version(
     version_dir: &AbsolutePathBuf,
     install_dir: &AbsolutePathBuf,
     version: &str,
-    has_previous: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !opts.quiet {
         print_info("extracting binary...");
@@ -140,9 +133,7 @@ async fn install_new_version(
     install::install_production_deps(version_dir, opts.registry.as_deref(), !opts.quiet, None)
         .await?;
 
-    let previous_version =
-        if has_previous { install::save_previous_version(install_dir).await? } else { None };
-    install::swap_current_link(install_dir, version).await?;
+    let previous_version = install::activate_version(install_dir, version).await?;
 
     // Cleanup with both new and previous versions protected (matches vp upgrade)
     let mut protected = vec![version];

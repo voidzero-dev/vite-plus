@@ -663,26 +663,39 @@ fn configure_pnpm_install(
     configure_pnpm_command(cmd, registry)
 }
 
-/// Save the current version before swapping, for rollback support.
-///
-/// Reads the `current` symlink target and writes the version to `.previous-version`.
-pub async fn save_previous_version(install_dir: &AbsolutePath) -> Result<Option<String>, Error> {
-    let version = read_current_version(install_dir).await;
+const PREVIOUS_VERSION_FILE: &str = ".previous-version";
 
-    if let Some(ref v) = version {
-        let prev_file = install_dir.join(".previous-version");
-        tokio::fs::write(&prev_file, v).await?;
-        tracing::debug!("Saved previous version: {}", v);
+/// Switch `current` under the installation lock and return the outgoing version
+/// for cleanup to protect. A failed switch must leave the rollback target intact.
+pub async fn activate_version(
+    install_dir: &AbsolutePath,
+    version: &str,
+) -> Result<Option<String>, Error> {
+    let Some(previous) = read_current_version(install_dir).await else {
+        swap_current_link(install_dir, version).await?;
+        return Ok(None);
+    };
+
+    let history = install_dir.join(PREVIOUS_VERSION_FILE);
+    let (pending, previous) = tokio::task::spawn_blocking(move || {
+        vp_shared::stage_file_durably(&history, previous.as_bytes()).map(|file| (file, previous))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+
+    swap_current_link(install_dir, version).await?;
+
+    // Returning an error after activation could make callers delete the active version.
+    if let Err(error) = pending.persist(install_dir.join(PREVIOUS_VERSION_FILE)) {
+        vp_shared::output::warn(&format!(
+            "Switched to {version}, but could not save {previous} as the previous version: {}",
+            error.error
+        ));
     }
-
-    Ok(version)
+    Ok(Some(previous))
 }
 
-/// Atomically swap the `current` symlink to point to a new version.
-///
-/// On Unix: creates a temp symlink then renames (atomic).
-/// On Windows: removes junction and creates a new one.
-pub async fn swap_current_link(install_dir: &AbsolutePath, version: &str) -> Result<(), Error> {
+async fn swap_current_link(install_dir: &AbsolutePath, version: &str) -> Result<(), Error> {
     let current_link = install_dir.join("current");
     let version_dir = install_dir.join(version);
 
@@ -1064,7 +1077,7 @@ fn versions_to_remove(
 
 /// Read the previous version from `.previous-version` file.
 pub async fn read_previous_version(install_dir: &AbsolutePath) -> Result<Option<String>, Error> {
-    let prev_file = install_dir.join(".previous-version");
+    let prev_file = install_dir.join(PREVIOUS_VERSION_FILE);
 
     if !tokio::fs::try_exists(&prev_file).await.unwrap_or(false) {
         return Ok(None);
@@ -1381,6 +1394,68 @@ mod tests {
         assert!(is_install_dir_for_version("0.1.23+force.1.2", "0.1.23"));
         assert!(!is_install_dir_for_version("0.1.230", "0.1.23"));
         assert!(!is_install_dir_for_version("0.1.24", "0.1.23"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_link_swap_preserves_rollback_history_for_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        std::fs::create_dir(dir.join("0.1.0")).unwrap();
+        std::fs::create_dir(dir.join("0.2.0")).unwrap();
+        assert_eq!(activate_version(&dir, "0.1.0").await.unwrap(), None);
+        assert_eq!(read_previous_version(&dir).await.unwrap(), None);
+        activate_version(&dir, "0.2.0").await.unwrap();
+
+        std::fs::create_dir(dir.join("current.new")).unwrap();
+        assert!(activate_version(&dir, "0.1.0").await.is_err());
+        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
+        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.1.0"));
+
+        std::fs::remove_dir(dir.join("current.new")).unwrap();
+        activate_version(&dir, "0.1.0").await.unwrap();
+        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.1.0"));
+        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.2.0"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_history_preparation_leaves_both_versions_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        std::fs::create_dir(dir.join("0.2.0")).unwrap();
+        std::fs::create_dir(dir.join("0.3.0")).unwrap();
+        std::os::unix::fs::symlink("0.2.0", dir.join("current")).unwrap();
+        std::fs::write(dir.join(PREVIOUS_VERSION_FILE), "0.1.0").unwrap();
+        let permissions = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if tempfile::NamedTempFile::new_in(&dir).is_ok() {
+            // Root can still create the temporary file.
+            std::fs::set_permissions(&dir, permissions).unwrap();
+            return;
+        }
+        let result = activate_version(&dir, "0.3.0").await;
+        std::fs::set_permissions(&dir, permissions).unwrap();
+        assert!(result.is_err());
+        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
+        assert_eq!(read_previous_version(&dir).await.unwrap().as_deref(), Some("0.1.0"));
+    }
+
+    #[tokio::test]
+    async fn failed_history_commit_keeps_the_new_version_active_and_protects_the_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        std::fs::create_dir(dir.join("0.1.0")).unwrap();
+        std::fs::create_dir(dir.join("0.2.0")).unwrap();
+        activate_version(&dir, "0.1.0").await.unwrap();
+        std::fs::create_dir(dir.join(PREVIOUS_VERSION_FILE)).unwrap();
+
+        let previous = activate_version(&dir, "0.2.0").await.unwrap();
+        assert_eq!(previous.as_deref(), Some("0.1.0"));
+        assert_eq!(read_current_version(&dir).await.as_deref(), Some("0.2.0"));
+        assert!(dir.join(PREVIOUS_VERSION_FILE).as_path().is_dir());
     }
 
     #[cfg(windows)]

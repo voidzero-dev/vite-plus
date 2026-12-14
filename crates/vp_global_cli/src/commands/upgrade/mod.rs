@@ -297,14 +297,8 @@ async fn install_platform_and_main(
         .or_else(|| resolved.node_version.as_deref().map(install::NodeVersion::Required));
     install::install_production_deps(version_dir, registry, !silent, node_version).await?;
 
-    // Save previous version for rollback
-    let previous_version = install::save_previous_version(install_dir).await?;
-    tracing::debug!("Previous version: {:?}", previous_version);
-
     install::clear_self_setup_marker(version_dir).await?;
-
-    // Swap current link — POINT OF NO RETURN
-    install::swap_current_link(install_dir, install_dir_name).await?;
+    let previous_version = install::activate_version(install_dir, install_dir_name).await?;
 
     // Post-swap operations: non-fatal (the update already succeeded)
     if let Err(e) = install::refresh_shims(install_dir).await {
@@ -455,11 +449,7 @@ async fn execute_rollback(
         output::info(&format!("switching from {} {} {}", current_version, output::ARROW, previous));
     }
 
-    // Save the current version as the new "previous" before swapping
-    install::save_previous_version(install_dir).await?;
-
-    // Swap to the previous version
-    install::swap_current_link(install_dir, &previous).await?;
+    install::activate_version(install_dir, &previous).await?;
 
     // Refresh shims
     install::refresh_shims(install_dir).await?;

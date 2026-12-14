@@ -320,7 +320,6 @@ async fn run(
         if deploy { Some(install::lock_install_dir(&dirs.data).await?) } else { None };
 
     // 1. Prepare the payload before activating it. Upgrade has already done this in the in-place case.
-    let previous_version = install::read_current_version(&dirs.data).await;
     // Homebrew saves preferences before network work so a retry does not ask again.
     let install_node_mode = if user_package.is_some() {
         let settings = if reuse_preferences {
@@ -336,8 +335,8 @@ async fn run(
         tokio::fs::create_dir_all(package.join("bin")).await?;
         package.to_absolute_path_buf()
     } else if deploy {
-        let name =
-            install::target_install_dir_name(install_version, previous_version.as_deref(), true);
+        let current = install::read_current_version(&dirs.data).await;
+        let name = install::target_install_dir_name(install_version, current.as_deref(), true);
         dirs.data.join(name)
     } else {
         AbsolutePathBuf::new(
@@ -464,26 +463,23 @@ async fn run(
     }
 
     // 2. Activate a standalone download; an upgrade hook must not overwrite rollback history.
-    if deploy {
-        install::save_previous_version(&dirs.data).await?;
+    let activated = if deploy {
         let name = version_dir
             .as_path()
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(Error::CliBinaryNotFound)?;
-        install::swap_current_link(&dirs.data, name).await?;
-    }
+        let previous = install::activate_version(&dirs.data, name).await?;
+        Some((name, previous))
+    } else {
+        None
+    };
 
     // 3. Run setup in this process. Spawning the unmarked binary here would reenter self-setup.
     tokio::fs::create_dir_all(&dirs.bin).await?;
     // Setup places each tool according to its effective management mode.
     setup::execute_for_binary(binary.as_path(), true, true, false).await?;
-    if deploy {
-        let name = version_dir
-            .as_path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::CliBinaryNotFound)?;
+    if let Some((name, previous_version)) = activated {
         let mut protected = vec![name];
         if let Some(previous) = previous_version.as_deref() {
             protected.push(previous);

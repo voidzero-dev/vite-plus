@@ -327,11 +327,9 @@ updated `<DATA>/current` link.
 
 ### Rollback Design
 
-Before switching `<DATA>/current`, [the installer](../crates/vp_setup/src/install.rs)
-records the active version directory in `<DATA>/.previous-version`.
-[`vp upgrade --rollback`](../crates/vp_global_cli/src/commands/upgrade/mod.rs)
-reads that record, verifies the target directory, saves the outgoing version,
-and switches `current` back to the recorded directory.
+[The installer](../crates/vp_setup/src/install.rs) writes the outgoing version to a temporary file before switching `<DATA>/current`. It replaces `<DATA>/.previous-version` only after the switch succeeds. If the switch fails, [`vp upgrade --rollback`](../crates/vp_global_cli/src/commands/upgrade/mod.rs) can retry the same target.
+
+If the switch succeeds but replacing the record fails, the installer warns the user and keeps the new version active. Cleanup still protects the outgoing version.
 
 ### Error Handling
 

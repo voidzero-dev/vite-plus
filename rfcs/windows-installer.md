@@ -289,12 +289,14 @@ result; binaries without self-setup support use the installer's legacy path.
 ┌─────────────────────────────────────────────────────────────┐
 │                     ACTIVATE              ◄── point of no    │
 │                                               return         │
-│  ┌─ save previous version ── .previous-version (rollback)    │
+│  ┌─ stage previous version ─ temporary file for rollback     │
 │  │                          (only if upgrading existing)     │
 │  │                                                          │
 │  ├─ swap current ────────── mklink /J current → {version}    │
 │  │                          (junction on Windows,            │
 │  │                           atomic symlink on Unix)         │
+│  │                                                          │
+│  ├─ save previous version ─ replace .previous-version        │
 │  │                                                          │
 │  └─ cleanup old versions ── keep last 3 by creation time     │
 │                              protects new + previous version │
@@ -338,8 +340,7 @@ Each phase maps to `vp_setup` library functions shared with `vp upgrade`:
 | Install           | `lockfile::prepare()` / `lockfile::restore()` | `vp_setup`     |
 | Install           | `install::write_release_age_overrides()`      | `vp_setup`     |
 | Install           | `install::install_production_deps()`          | `vp_setup`     |
-| Activate          | `install::save_previous_version()`            | `vp_setup`     |
-| Activate          | `install::swap_current_link()`                | `vp_setup`     |
+| Activate          | `install::activate_version()`                 | `vp_setup`     |
 | Activate          | `install::cleanup_old_versions()`             | `vp_setup`     |
 | Configure         | `install::refresh_shims()`                    | `vp_setup`     |
 | Configure         | `windows_path::add_to_user_path()`            | `vp_installer` |

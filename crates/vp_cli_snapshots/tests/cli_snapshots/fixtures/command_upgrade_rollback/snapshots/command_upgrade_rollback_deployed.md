@@ -46,11 +46,38 @@ rollback-a
 The rollback target must run in-place setup during the shim refresh
 
 
+## `vpt write-file home/rollback-a/target.txt rollback-a`
+
+
+## `vpt mkdir home/current.new`
+
+Block the link swap without breaking either installation
+
+
+## `VP_HOME=${workspace}/home vp upgrade --rollback --silent`
+
+**Exit code:** 1
+
+```
+error: I/O error: File exists (os error 17)
+```
+
+## `vpt print-file home/.previous-version`
+
+```
+rollback-a
+```
+
 ## `vpt stat-file home/current/bin/.vp-setup-complete --assert file`
 
 ```
 home/current/bin/.vp-setup-complete: file
 ```
+
+## `vpt rm -r home/current.new`
+
+Retry the same rollback after unblocking the link swap
+
 
 ## `VP_HOME=${workspace}/home vp upgrade --rollback`
 
@@ -61,6 +88,12 @@ A deadlock fails this step by timeout
 
 ```
 rollback-b
+```
+
+## `vpt print-file home/current/target.txt`
+
+```
+rollback-a
 ```
 
 ## `vpt stat-file home/rollback-a/bin/.vp-setup-complete --assert file`

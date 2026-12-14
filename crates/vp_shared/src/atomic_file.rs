@@ -20,10 +20,16 @@ pub fn replace_file(target: &AbsolutePath, content: impl Read) -> io::Result<()>
 /// rename, so it also survives a power loss. Use this for state that cannot
 /// be rebuilt, such as user configuration and installation records.
 pub fn replace_file_durably(target: &AbsolutePath, content: impl Read) -> io::Result<()> {
+    stage_file_durably(target, content)?.persist(target)?;
+    Ok(())
+}
+
+/// Prepare a synced replacement next to `target`. Persist it to commit the
+/// change, or drop it to leave the original file untouched.
+pub fn stage_file_durably(target: &AbsolutePath, content: impl Read) -> io::Result<NamedTempFile> {
     let temporary = write_temporary(target, content)?;
     temporary.as_file().sync_all()?;
-    temporary.persist(target)?;
-    Ok(())
+    Ok(temporary)
 }
 
 fn write_temporary(target: &AbsolutePath, mut content: impl Read) -> io::Result<NamedTempFile> {

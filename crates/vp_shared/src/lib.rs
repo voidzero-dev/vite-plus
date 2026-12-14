@@ -29,7 +29,7 @@ mod tls;
 mod tracing;
 
 pub use args::{restore_leading_arg_separator, restore_preview_separator};
-pub use atomic_file::{replace_file, replace_file_durably};
+pub use atomic_file::{replace_file, replace_file_durably, stage_file_durably};
 pub use dirs::{
     SHIM_POINTER_EXTENSION, SHIM_POINTER_HEADER, VP_BINARY_NAME, VpDirEnvError, VpDirs,
     VpDirsLayout, is_windows_trampoline, shim_pointer_file_name, validate_vp_dir_env,
