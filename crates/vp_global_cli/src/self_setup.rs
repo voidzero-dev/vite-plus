@@ -351,6 +351,13 @@ async fn run(
         version_dir.join("bin").join(VP_BINARY_NAME)
     };
     if deploy {
+        let created = install::create_version_dir(&version_dir).await?;
+        if let Err(error) =
+            install::generate_wrapper_package_json(&version_dir, install_version).await
+        {
+            install::discard_failed_version_dir(&version_dir, created).await;
+            return Err(error.into());
+        }
         tokio::fs::create_dir_all(version_dir.join("bin")).await?;
         install::clear_self_setup_marker(&version_dir).await?;
         if !same_file::is_same_file(source, binary.as_path()).unwrap_or(false) {
@@ -380,7 +387,8 @@ async fn run(
         if !skip_deps && (deploy || needs_deps) { runtime::resolve().await? } else { None };
     if needs_deps {
         output::info(&format!("installing vite-plus@{version}..."));
-        install::generate_wrapper_package_json(&version_dir, version).await?;
+        let wrapper_version = if deploy { install_version } else { version };
+        install::generate_wrapper_package_json(&version_dir, wrapper_version).await?;
         if !skip_deps {
             // Setup can discover an incomplete installation after the initial check.
             let tools = match system_tools {
