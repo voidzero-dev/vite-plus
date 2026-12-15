@@ -98,6 +98,7 @@ impl FieldMap {
     /// Project one request without discarding other fields from the analysis.
     /// A missing key is omitted. An unknown key requires runtime evaluation.
     #[must_use]
+    #[expect(clippy::disallowed_types)] // serde_json::Map requires String keys.
     pub fn select(&self, fields: &[&str]) -> Option<serde_json::Map<String, serde_json::Value>> {
         let mut object = serde_json::Map::new();
         for &field in fields {
