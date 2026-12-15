@@ -7,16 +7,12 @@ import type {
   ObjectMethodProperty,
   ObjectProperty,
 } from '@oxc-project/types';
-import {
-  isCancel,
-  log as promptLog,
-  select as promptSelect,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { findViteConfig } from '../../resolve-vite-config.ts';
+import { select as promptSelect } from '../../utils/cli-prompts.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { muted } from '../../utils/terminal.ts';
 import type { PropertyLookup } from '../ast-utils.ts';
 import { isString, lookupProperty, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
@@ -375,9 +371,6 @@ export async function confirmEsbuildMinifierMigration(
     initialValue: 'switch' as const,
     testId: 'esbuild-minify',
   });
-  if (isCancel(choice)) {
-    cancelAndExit();
-  }
   return choice === 'keep';
 }
 
