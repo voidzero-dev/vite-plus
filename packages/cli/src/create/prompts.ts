@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isCancel, log, select, text } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import validateNpmPackageName from 'validate-npm-package-name';
 
-import { cancelAndExit } from '../utils/prompts.ts';
+import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
 import { accent } from '../utils/terminal.ts';
 import { getRandomProjectName } from './random-name.ts';
 import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
@@ -18,7 +18,7 @@ export async function promptPackageNameAndTargetDir(
   let targetDir: string;
 
   if (interactive) {
-    const selected = await text({
+    packageName = await text({
       message: 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
@@ -33,10 +33,6 @@ export async function promptPackageNameAndTargetDir(
         return result?.errors?.[0] ?? result?.warnings?.[0] ?? 'Invalid package name';
       },
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
-    packageName = selected;
     targetDir = getProjectDirFromPackageName(packageName);
   } else {
     // --no-interactive: use default
@@ -62,9 +58,6 @@ export async function promptTargetDir(
       defaultValue: defaultTargetDir,
       validate: (value) => validateTargetDir(value ?? defaultTargetDir, options?.cwd).error,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
     targetDir = validateTargetDir(selected ?? defaultTargetDir, options?.cwd).directory;
   } else {
     targetDir = validateTargetDir(defaultTargetDir, options?.cwd).directory;
@@ -196,10 +189,6 @@ export async function checkProjectDirExists(
       },
     ],
   });
-
-  if (isCancel(overwrite)) {
-    cancelAndExit();
-  }
 
   switch (overwrite) {
     case 'yes':

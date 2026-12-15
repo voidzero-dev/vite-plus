@@ -3,17 +3,17 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { confirm, isCancel, log } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { ParseError } from 'jsonc-parser';
 import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
+import { confirm } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import { BASEURL_TSCONFIG_FIX_PACKAGE, createBaseUrlTsconfigFixArgs } from './constants.ts';
 import type { JsonObject, JsonValue } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import { hasOwnKey } from './object.ts';
-import { cancelAndExit } from './prompts.ts';
 
 function parseCompilerOptions(text: string): JsonObject | undefined {
   const parsed: unknown = parseJsonc(text);
@@ -135,7 +135,7 @@ export async function confirmBaseUrlFix(interactive: boolean): Promise<boolean> 
     BASEURL_TSCONFIG_FIX_PACKAGE,
     ...createBaseUrlTsconfigFixArgs('<tsconfig path>'),
   ].join(' ');
-  const confirmed = await confirm({
+  return await confirm({
     message:
       'Your tsconfig contains `baseUrl`, which prevents enabling type-aware linting.\n  ' +
       styleText(
@@ -146,10 +146,6 @@ export async function confirmBaseUrlFix(interactive: boolean): Promise<boolean> 
       styleText('gray', `Equivalent command: \`vp dlx ${command}\``),
     initialValue: true,
   });
-  if (isCancel(confirmed)) {
-    cancelAndExit();
-  }
-  return confirmed;
 }
 
 export async function fixBaseUrlInTsconfig(

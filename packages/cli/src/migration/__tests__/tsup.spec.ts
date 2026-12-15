@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { log as promptLog, confirm as promptConfirm } from '@voidzero-dev/vite-plus-prompts';
+import type { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { cancelAndExit } from '../../utils/prompts.ts';
+import type { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
 vi.mock('vite/package.json', () => ({
@@ -19,8 +19,6 @@ const { mockConfirm, mockInfo, mockWarn } = vi.hoisted(() => ({
 }));
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
-  confirm: mockConfirm,
-  isCancel: () => false,
   log: {
     info: mockInfo,
     success: vi.fn<typeof promptLog.success>(),
@@ -32,7 +30,8 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
   runCommandSilently: vi.fn<typeof runCommandSilently>(),
 }));
-vi.mock('../../utils/prompts.ts', () => ({
+vi.mock('../../utils/cli-prompts.ts', () => ({
+  confirm: mockConfirm,
   cancelAndExit: vi.fn<typeof cancelAndExit>(),
 }));
 

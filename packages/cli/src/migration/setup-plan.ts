@@ -1,10 +1,6 @@
 import { styleText } from 'node:util';
 
-import {
-  isCancel,
-  log as promptLog,
-  select as promptSelect,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import type { PackageManager } from '../types/index.ts';
 import type { WorkspacePackage } from '../types/index.ts';
@@ -13,9 +9,10 @@ import {
   detectExistingAgentTargetPaths,
   selectAgentTargetPaths,
 } from '../utils/agent.ts';
+import { select as promptSelect } from '../utils/cli-prompts.ts';
 import type { EditorId } from '../utils/editor.ts';
 import { detectEditorConflicts, isJsonLikeFile, selectEditor } from '../utils/editor.ts';
-import { cancelAndExit, promptGitHooks } from '../utils/prompts.ts';
+import { promptGitHooks } from '../utils/prompts.ts';
 import { log, muted } from '../utils/terminal.ts';
 import {
   confirmEslintMigration,
@@ -84,7 +81,6 @@ async function collectAgentInstructionPlan(
       : await selectAgentTargetPaths({
           interactive: options.interactive,
           agent: options.agent,
-          onCancel: () => cancelAndExit(),
         });
 
   const agentConflicts = await detectAgentConflicts({
@@ -107,9 +103,6 @@ async function collectAgentInstructionPlan(
         ],
         initialValue: 'skip' as const,
       });
-      if (isCancel(action)) {
-        cancelAndExit();
-      }
       agentConflictDecisions.set(conflict.targetPath, action);
     } else {
       agentConflictDecisions.set(conflict.targetPath, 'skip');
@@ -129,7 +122,6 @@ async function collectEditorConfigPlan(
   const selectedEditor = await selectEditor({
     interactive: options.interactive,
     editor: options.editor,
-    onCancel: () => cancelAndExit(),
   });
 
   const editorConflicts = detectEditorConflicts({
@@ -156,9 +148,6 @@ async function collectEditorConfigPlan(
         ],
         initialValue: 'skip' as const,
       });
-      if (isCancel(action)) {
-        cancelAndExit();
-      }
       editorConflictDecisions.set(conflict.fileName, action);
     } else {
       // Non-JSON files (e.g. JetBrains XML) can't be merged, so only skip them here.

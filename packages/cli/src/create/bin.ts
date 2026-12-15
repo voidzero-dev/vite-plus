@@ -6,9 +6,7 @@ import {
   isCancel,
   log as promptLog,
   multiselect,
-  select,
   spinner,
-  text,
 } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
@@ -51,6 +49,7 @@ import {
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
@@ -63,7 +62,6 @@ import { hasVitePlusDependency } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
-  cancelAndExit,
   defaultInteractive,
   downloadPackageManager,
   promptGitHooks,
@@ -427,16 +425,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   if (!selectedTemplateName) {
-    const template = await select({
+    selectedTemplateName = await select({
       message: '',
       options: getInitialTemplateOptions(isMonorepo, localTemplates),
     });
-
-    if (isCancel(template)) {
-      cancelAndExit();
-    }
-
-    selectedTemplateName = template;
   }
 
   // Resolve a `create.templates` entry: the picker value (and `vp create <name>`)
@@ -542,29 +534,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         initialValue: defaultParentDir,
       });
 
-      if (isCancel(selected)) {
-        cancelAndExit();
-      }
-
       if (selected !== 'other') {
         parentDir = selected;
       }
     }
 
     if (!parentDir) {
-      const customTargetDir = await text({
+      parentDir = await text({
         message: 'Where should the new package be added to the monorepo:',
         placeholder: 'e.g., packages/',
         validate: (value) => {
           return value ? formatTargetDir(value).error : 'Target directory is required';
         },
       });
-
-      if (isCancel(customTargetDir)) {
-        cancelAndExit();
-      }
-
-      parentDir = customTargetDir;
     }
 
     selectedParentDir = parentDir;
@@ -748,7 +730,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       const agentSelection = await selectAgentTargets({
         interactive: options.interactive,
         agent: options.agent,
-        onCancel: () => cancelAndExit(),
       });
       selectedAgentTargetPaths = agentSelection.targetPaths;
       shouldWriteCopilotSetupWorkflow = agentSelection.selectedAgents.some(
@@ -766,7 +747,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         (await selectEditors({
           interactive: options.interactive,
           editor: options.editor,
-          onCancel: () => cancelAndExit(),
         }));
     }
 
