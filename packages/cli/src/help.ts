@@ -1026,6 +1026,20 @@ const commandHelpDocs = {
             description: 'Do not run dependencies specified in `dependsOn` fields',
           },
           {
+            label: '--if-present',
+            description:
+              'Exit successfully without running anything when no selected package has the task',
+          },
+          {
+            label: '--no-bail',
+            description:
+              'Keep running other tasks after a task fails; tasks that depend on it still do not run',
+          },
+          {
+            label: '--bail',
+            description: 'Stop the run after the first task fails (default)',
+          },
+          {
             label: '-v, --verbose',
             description:
               'Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run',
