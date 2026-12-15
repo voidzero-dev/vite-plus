@@ -20,6 +20,8 @@ mod request;
 pub(crate) mod resolution;
 mod shim;
 mod spec;
+#[cfg(all(test, unix))]
+mod test_scripts;
 mod user_config;
 mod yarn_path;
 

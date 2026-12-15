@@ -150,14 +150,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn version_query_ignores_node_preloads() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like a `NODE_OPTIONS=--require` preload, the fake yarn prints before its version.
         let (_dir, dir) = temp_dir();
-        let yarn = dir.join("yarn");
-        fs::write(&yarn, "#!/bin/sh\n[ -n \"$NODE_OPTIONS\" ] && echo preload\necho 3.8.7\n")
-            .unwrap();
-        fs::set_permissions(&yarn, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-yarn-with-preload.sh", dir.join("yarn"));
         let manager =
             PackageManager::from_bin_prefix(PackageManagerType::Yarn, "2.4.2", dir.clone());
 
