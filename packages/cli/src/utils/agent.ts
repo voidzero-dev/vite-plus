@@ -3,8 +3,9 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log, multiselect, select } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
+import { multiselect, select } from './cli-prompts.ts';
 import { SETUP_VP_VERSION } from './constants.ts';
 import { rewriteDocumentationLinks } from './documentation.ts';
 import { errorCode } from './error.ts';
@@ -120,11 +121,9 @@ jobs:
 export async function selectAgentTargets({
   interactive,
   agent,
-  onCancel,
 }: {
   interactive: boolean;
   agent?: AgentSelection;
-  onCancel: () => void;
 }) {
   // Skip entirely if --no-agent is passed
   if (agent === false) {
@@ -147,11 +146,6 @@ export async function selectAgentTargets({
       required: false,
     });
 
-    if (isCancel(selectedAgentIds)) {
-      onCancel();
-      return { targetPaths: undefined, selectedAgents: [] };
-    }
-
     if (selectedAgentIds.length === 0) {
       return { targetPaths: undefined, selectedAgents: [] };
     }
@@ -172,13 +166,11 @@ export async function selectAgentTargets({
 export async function selectAgentTargetPaths({
   interactive,
   agent,
-  onCancel,
 }: {
   interactive: boolean;
   agent?: AgentSelection;
-  onCancel: () => void;
 }) {
-  const selection = await selectAgentTargets({ interactive, agent, onCancel });
+  const selection = await selectAgentTargets({ interactive, agent });
   return selection.targetPaths;
 }
 
@@ -495,7 +487,7 @@ export async function writeAgentInstructions({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await select({
+        conflictAction = await select({
           message:
             `Agent instructions already exist at ${targetPathToWrite}.\n  ` +
             styleText(
@@ -516,7 +508,6 @@ export async function writeAgentInstructions({
           ],
           initialValue: 'skip',
         });
-        conflictAction = isCancel(action) || action === 'skip' ? 'skip' : 'append';
       } else {
         conflictAction = 'skip';
       }
