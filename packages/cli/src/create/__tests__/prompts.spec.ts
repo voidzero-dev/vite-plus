@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { cancelAndExit as cancelAndExitImplementation } from '../../utils/prompts.ts';
+import type { cancelAndExit as cancelAndExitImplementation } from '../../utils/cli-prompts.ts';
 
 const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
   mockLogInfo: vi.fn<(message: string) => void>(),
@@ -17,13 +17,12 @@ const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
 }));
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
-  isCancel: () => false,
   log: { info: mockLogInfo },
-  select: mockSelect,
-  text: mockText,
 }));
 
-vi.mock('../../utils/prompts.ts', () => ({
+vi.mock('../../utils/cli-prompts.ts', () => ({
+  select: mockSelect,
+  text: mockText,
   cancelAndExit: vi.fn<typeof cancelAndExitImplementation>(() => {
     throw new Error('Operation cancelled');
   }),

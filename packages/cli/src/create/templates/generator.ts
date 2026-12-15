@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isCancel, log, text } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { createCatalogDependencyResolver, supportsCatalog } from '../../migration/migrator.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
+import { text } from '../../utils/cli-prompts.ts';
 import { isStringRecord, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { templatesDir } from '../../utils/path.ts';
@@ -25,15 +26,11 @@ export async function executeGeneratorScaffold(
   let description: string | undefined;
   if (templateInfo.interactive) {
     const defaultDescription = 'Generate new components for our monorepo';
-    const descPrompt = await text({
+    description = await text({
       message: 'Description:',
       placeholder: defaultDescription,
       defaultValue: defaultDescription,
     });
-
-    if (!isCancel(descPrompt)) {
-      description = descPrompt;
-    }
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
