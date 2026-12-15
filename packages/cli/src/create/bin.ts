@@ -576,9 +576,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   }
 
-  if (isDirectScaffoldTemplate && (!targetDir || targetDir === '.')) {
-    const fallbackName = `vite-plus-${bundled?.entryName ?? selectedTemplateName.split(':')[1]}`;
+  if (isDirectScaffoldTemplate) {
+    const entryName = bundled?.entryName ?? selectedTemplateName.split(':')[1];
+    const fallbackName = `vite-plus-${entryName}`;
     const scope = workspaceInfoOptional.monorepoScope;
+
     if (!targetDir) {
       const defaultPackageName = getRandomProjectName({ scope, fallbackName });
       const selected = await promptPackageNameAndTargetDir(defaultPackageName, {

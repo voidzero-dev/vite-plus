@@ -13,7 +13,11 @@ import { getProjectDirFromPackageName } from './utils.ts';
 export async function promptPackageNameAndTargetDir(
   defaultPackageName: string,
   { interactive, allowCurrentDir }: { interactive: boolean; allowCurrentDir: boolean },
-) {
+): Promise<{ packageName: string; targetDir: string }> {
+  function isCurrentDir(value: string): boolean {
+    return allowCurrentDir && value.trim() === '.';
+  }
+
   let packageName = defaultPackageName;
   if (interactive) {
     packageName = await text({
@@ -22,8 +26,8 @@ export async function promptPackageNameAndTargetDir(
         : 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
-      validate: (value) => {
-        if (!value || (allowCurrentDir && value.trim() === '.')) {
+      validate(value) {
+        if (!value || isCurrentDir(value)) {
           return undefined;
         }
         const result = validateNpmPackageName(value);
@@ -33,7 +37,7 @@ export async function promptPackageNameAndTargetDir(
         return result.errors?.[0] ?? result.warnings?.[0] ?? 'Invalid package name';
       },
     });
-    if (allowCurrentDir && packageName.trim() === '.') {
+    if (isCurrentDir(packageName)) {
       // As with --directory ., the caller derives the package name from cwd.
       return { packageName: '', targetDir: '.' };
     }
