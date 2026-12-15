@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
-import { styleText } from 'node:util';
+import { isDeepStrictEqual, styleText } from 'node:util';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import type { Edit, FormattingOptions, JSONPath, Node } from 'jsonc-parser';
+import type { Edit, FormattingOptions, JSONPath } from 'jsonc-parser';
 import {
   applyEdits,
   createScanner,
@@ -52,6 +52,8 @@ const VSCODE_EXTENSIONS = {
 // Languages that oxc-zed attaches the oxlint language server to, limited to the ones listed below.
 const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
 const ZED_FIX_ALL = 'source.fixAll.oxc';
+const ZED_FORMATTER = [{ language_server: { name: 'oxfmt' } }];
+const ZED_LEGACY_FORMATTER = [...ZED_FORMATTER, { code_action: ZED_FIX_ALL }];
 
 function zedLanguageSettings(fixAll: boolean): JsonObject {
   const settings: JsonObject = {
@@ -62,7 +64,7 @@ function zedLanguageSettings(fixAll: boolean): JsonObject {
     // Zed runs code actions before formatters, so Oxfmt formats the fixes.
     settings.code_actions_on_format = { [ZED_FIX_ALL]: true };
   }
-  settings.formatter = [{ language_server: { name: 'oxfmt' } }];
+  settings.formatter = ZED_FORMATTER;
   return settings;
 }
 
@@ -576,83 +578,74 @@ function mergeSettingsText(
   return currentText;
 }
 
-function isZedFixAll(item: Node): boolean {
-  return findNodeAtLocation(item, ['code_action'])?.value === ZED_FIX_ALL;
-}
-
-function isOxfmt(item: Node): boolean {
-  return findNodeAtLocation(item, ['language_server', 'name'])?.value === 'oxfmt';
-}
-
 function mergeZedSettings(
   text: string,
   existing: JsonObject,
   formattingOptions: FormattingOptions,
 ): string {
   const languages = { ...ZED_SETTINGS.languages };
-  const tree = parseTree(text, [], { allowTrailingComma: true });
-  const edits: Array<Edit> = [];
+  const configured = isObjectValue(existing.languages) ? existing.languages : {};
+  const legacy: Array<string> = [];
 
   for (const language of ZED_OXLINT_LANGUAGES) {
-    const settings = tree && findNodeAtLocation(tree, ['languages', language]);
-    const formatter = settings && findNodeAtLocation(settings, ['formatter']);
-    if (!settings || !formatter) {
+    const settings = configured[language];
+    if (!isObjectValue(settings) || settings.formatter === undefined) {
       continue;
     }
-    const items = formatter.type === 'array' ? (formatter.children ?? []) : [formatter];
-    if (!items.some(isZedFixAll)) {
-      continue;
-    }
-    // A custom formatter without Oxfmt already runs fix-all in the user's chosen order.
-    if (!items.some(isOxfmt)) {
+    // Older versions generated either Oxfmt alone or Oxfmt followed by fix-all.
+    if (isDeepStrictEqual(settings.formatter, ZED_LEGACY_FORMATTER)) {
+      legacy.push(language);
+    } else if (!isDeepStrictEqual(settings.formatter, ZED_FORMATTER)) {
+      // Adding a pre-format action can change the order of a custom formatter sequence.
       languages[language] = zedLanguageSettings(false);
-      continue;
     }
-    const actions = findNodeAtLocation(settings, ['code_actions_on_format']);
-    const enabled = actions && findNodeAtLocation(actions, [ZED_FIX_ALL]);
-    if ((actions && actions.type !== 'object') || (enabled && enabled.value !== true)) {
-      continue;
-    }
-
-    edits.push(...removeZedFixAllEntries(text, items));
   }
-  return mergeSettingsText(
-    applyEdits(text, edits),
+
+  const merged = mergeSettingsText(
+    text,
     existing,
     { ...ZED_SETTINGS, languages },
     formattingOptions,
   );
+  return legacy.length ? removeLegacyZedFixAll(merged, legacy) : merged;
 }
 
-// jsonc-parser's array deletion can consume adjacent comments or leave a stray
-// brace in compact arrays. Delete only the fix-all entries and their separators.
-function removeZedFixAllEntries(text: string, items: ReadonlyArray<Node>): Array<Edit> {
+// jsonc-parser's array deletion can consume comments or leave a stray brace
+// in compact arrays. Remove only the old second entry and its preceding comma.
+function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>): string {
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  if (!tree) {
+    return text;
+  }
   const edits: Array<Edit> = [];
   const scanner = createScanner(text, true);
-  let kept = false;
-  for (const [index, item] of items.entries()) {
-    if (!isZedFixAll(item)) {
-      kept = true;
+  for (const language of languages) {
+    const settings = findNodeAtLocation(tree, ['languages', language]);
+    if (
+      !settings ||
+      findNodeAtLocation(settings, ['code_actions_on_format', ZED_FIX_ALL])?.value !== true
+    ) {
       continue;
     }
-    // Leading entries own the following comma. Others own the preceding one.
-    const left = kept ? items[index - 1] : item;
-    scanner.setPosition(left.offset + left.length);
+    const items = findNodeAtLocation(settings, ['formatter'])?.children;
+    if (items?.length !== 2) {
+      continue;
+    }
+    const [oxfmt, fixAll] = items;
+    scanner.setPosition(oxfmt.offset + oxfmt.length);
     scanner.scan();
     const comma = scanner.getTokenOffset();
     if (text[comma] !== ',') {
       continue;
     }
-    if (kept && !text.slice(comma + 1, item.offset).trim()) {
-      edits.push({ offset: comma, length: item.offset + item.length - comma, content: '' });
-    } else {
-      edits.push(
-        { offset: item.offset, length: item.length, content: '' },
-        { offset: comma, length: 1, content: '' },
-      );
-    }
+    const between = text.slice(comma + 1, fixAll.offset);
+    edits.push({
+      offset: comma,
+      length: fixAll.offset + fixAll.length - comma,
+      content: between.trim() ? between : '',
+    });
   }
-  return edits;
+  return applyEdits(text, edits);
 }
 
 function resolveEditorId(editor: string): EditorId | undefined {
