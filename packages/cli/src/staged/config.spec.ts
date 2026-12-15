@@ -69,12 +69,14 @@ it('honors the static config opt-out for literal rules', async () => {
   expect(await resolveStagedConfig(dir)).toEqual({ '*': 'vp fmt' });
 });
 
-it('surfaces config errors even when the rules are literal', async () => {
+it('skips unrelated code for literal rules unless evaluation is forced', async () => {
   writeFileSync(
     path.join(dir, 'vite.config.mjs'),
     `throw new Error('invalid settings');
      export default { staged: { '*': 'vp fmt' } };`,
   );
+  expect(await resolveStagedConfig(dir)).toEqual({ '*': 'vp fmt' });
+  vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
   await expect(resolveStagedConfig(dir)).rejects.toThrow('invalid settings');
 });
 

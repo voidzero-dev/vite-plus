@@ -76,8 +76,12 @@ pub fn ensure_blocking_stdio() {
 #[napi]
 pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<String> {
     let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    if fields.is_empty() {
+        return path.as_path().is_file().then(|| "{}".to_owned());
+    }
     let fields: Vec<_> = fields.iter().map(String::as_str).collect();
-    vp_static_config::read_literal_config(&path, &fields).map(|config| config.to_string())
+    let config = vp_static_config::read_static_config(&path);
+    Some(serde_json::Value::Object(config.select(&fields)?).to_string())
 }
 
 /// Configuration options passed from JavaScript to Rust.

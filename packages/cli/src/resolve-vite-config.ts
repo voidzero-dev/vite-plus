@@ -28,7 +28,7 @@ export async function resolveConfigFields(
 ): Promise<string> {
   process.env.NODE_ENV = configNodeEnv();
   const { loadUserConfig } = await import('./load-user-config.ts');
-  // Rust calls this only after its own static read, which accepts every literal config this one does.
+  // Rust already tried the same field extractor.
   const result = await loadUserConfig({
     cwd,
     fields: configFields[command],

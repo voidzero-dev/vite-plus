@@ -8,14 +8,9 @@ Parses vite config files using [oxc_parser](https://crates.io/crates/oxc_parser)
 top-level fields whose values are pure JSON literals. This allows reading config like `run`
 without needing a Node.js runtime (NAPI).
 
-For tool metadata, `read_literal_config(path, fields)` parses the selected file once.
-It accepts a literal default export, optionally wrapped in `defineConfig` imported from
-`vite-plus`. Only literal `fmt`, `lint`, `staged`, `check`, `pack`, and `run` blocks and an optional
-empty `plugins` array qualify. Other options can require validation by Vite.
-Other imports, functions, spreads, and computed keys also require Vite.
-The result contains the requested fields in source order. It omits missing fields and
-preserves explicit `null` values. An empty selection returns `Some({})` after the same
-whole-file checks. `None` requests runtime resolution.
+The CLI and `loadUserConfig` use the same analysis. For example, in
+`{ ...base, fmt: {}, lint: getLint() }`, `fmt` is known, `lint` needs evaluation and
+`run` might come from `base`. Moving the spread to the end makes all three unknown.
 
 ## Supported patterns
 
@@ -32,6 +27,10 @@ export default defineConfig({ run: { cacheScripts: true } })
 module.exports = { run: { tasks: { build: { command: 'echo build' } } } };
 module.exports = defineConfig({ run: { cacheScripts: true } });
 ```
+
+The extractor also recognizes a factory with a single direct object return.
+It defers to JavaScript when later statements may mutate the export. It does
+not follow circular imports to detect mutations from another module.
 
 ## Config file resolution
 
@@ -68,4 +67,6 @@ The same map can still answer other requests independently.
   arrays, and objects composed of these)
 - Fields with dynamic values (function calls, variable references, spread operators,
   computed properties, template literals with expressions) are reported as `NonStatic`
+- Leaves values that cannot round-trip through JSON, such as negative zero,
+  sparse arrays and objects with a custom prototype, to JavaScript
 - Does not follow imports or evaluate expressions

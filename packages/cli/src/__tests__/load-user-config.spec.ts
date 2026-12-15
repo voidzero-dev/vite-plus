@@ -34,11 +34,67 @@ it('only discovers configs in cwd and distinguishes a missing explicit path', as
     config: { root: 'relative', fmt: {} },
   });
   for (const configFile of ['', 'missing.mjs', 'app']) {
-    await expect(loadUserConfig({ cwd: dir, configFile, fields: ['lint'] })).rejects.toMatchObject({
-      code: 'ERR_VP_CONFIG',
-      cause: expect.anything(),
-    });
+    for (const fields of [[], ['lint']] as const) {
+      await expect(loadUserConfig({ cwd: dir, configFile, fields })).rejects.toMatchObject({
+        code: 'ERR_VP_CONFIG',
+        cause: expect.anything(),
+      });
+    }
   }
+});
+
+it('skips evaluation for an empty selection but evaluates plugin and test settings', async () => {
+  vi.stubEnv('VP_SKIP_STATIC_CONFIG', undefined);
+  writeFileSync(file, `throw new Error('config ran'); export default { plugins: [], test: {} }`);
+  expect(await loadUserConfig({ configFile: file, fields: [] })).toStrictEqual({
+    path: file,
+    dependencies: [file],
+    config: {},
+  });
+  for (const fields of [['plugins'], ['test'], undefined] as const) {
+    await expect(loadUserConfig({ configFile: file, fields })).rejects.toThrow('config ran');
+  }
+});
+
+it('evaluates a config that calls back into its export after initialization', async () => {
+  const patch = path.join(dir, 'patch.mjs');
+  writeFileSync(
+    patch,
+    `
+    import config from './vite.config.mjs';
+    export function patch() { config.fmt.semi = true }
+  `,
+  );
+  writeFileSync(
+    file,
+    `
+    import { patch } from './patch.mjs';
+    export default { fmt: { semi: false } };
+    patch();
+  `,
+  );
+  const loaded = await loadUserConfig({ configFile: file, fields: ['fmt'] });
+  expect(loaded?.config).toStrictEqual({ fmt: { semi: true } });
+  expect(loaded?.dependencies).toContain(patch);
+});
+
+it('reads a mixed request from one evaluation and propagates evaluation errors', async () => {
+  const settings = path.join(dir, 'settings.mjs');
+  writeFileSync(settings, 'export const lint = { rules: {} }');
+  writeFileSync(
+    file,
+    `
+    import { lint } from './settings.mjs';
+    import { writeFileSync } from 'node:fs';
+    writeFileSync(new URL('./once', import.meta.url), 'once', { flag: 'wx' });
+    export default { fmt: { semi: false }, lint };
+  `,
+  );
+  const options = { configFile: file, fields: ['fmt', 'lint'] } as const;
+  const loaded = await loadUserConfig(options);
+  expect(loaded?.config).toStrictEqual({ fmt: { semi: false }, lint: { rules: {} } });
+  expect(loaded?.dependencies).toContain(settings);
+  await expect(loadUserConfig(options)).rejects.toMatchObject({ code: 'ERR_VP_CONFIG' });
 });
 
 it('reports the config and its transitive local imports for full and selected reads', async () => {
@@ -144,10 +200,10 @@ it('propagates config failures with the original cause', async () => {
 it('does not await unused plugin factories or leave rejected plugin promises unhandled', async () => {
   writeFileSync(
     file,
-    `export default { plugins: [
+    `const fmt = {}; export default { plugins: [
     Promise.resolve([Promise.reject(new Error('plugin rejected'))]),
     {then(){throw new Error('loaded a deferred plugin')}},
-  ], fmt: {} }`,
+  ], fmt }`,
   );
   expect((await loadUserConfig({ configFile: file, fields: ['fmt'] }))?.config).toEqual({
     fmt: {},
@@ -176,7 +232,8 @@ it('isolates concurrent reads and keeps cached plugin helpers usable by later bu
     `
     import plugins from 'shared-config';
     await globalThis.pause?.();
-    export default { plugins, fmt: { semi: false } };
+    const fmt = { semi: false };
+    export default { plugins, fmt };
   `,
   );
   await expect(

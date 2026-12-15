@@ -4,15 +4,13 @@
 //! top-level fields whose values are pure JSON literals. This allows reading
 //! config like `run` without needing a Node.js runtime.
 
-mod literal;
-
-pub use literal::read_literal_config;
 use oxc_allocator::Allocator;
 use oxc_ast::{
     StaticPropertyName,
     ast::{
-        AssignmentOperator, BindingPattern, Expression, ImportDeclarationSpecifier,
-        ImportOrExportKind, ObjectPropertyKind, Program, Statement, VariableDeclarationKind,
+        AssignmentOperator, BindingPattern, ExportDefaultDeclarationKind, Expression,
+        ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program, Statement,
+        VariableDeclarationKind,
     },
 };
 use oxc_parser::Parser;
@@ -205,13 +203,8 @@ fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
     extract_config_fields(&result.program)
 }
 
-/// Find the config object in a parsed program and extract its fields.
-///
-/// Searches for the config value in the following patterns (in order):
-/// 1. `export default defineConfig({ ... })` with `defineConfig` from a trusted package
-/// 2. `export default { ... }`
-/// 3. `module.exports = defineConfig({ ... })` with `defineConfig` from a trusted package
-/// 4. `module.exports = { ... }`, overwritable unless it is the last top-level statement
+/// Look for a default export or a CommonJS assignment. Both can export an
+/// object or a factory, with or without a trusted defineConfig wrapper.
 fn extract_config_fields(program: &Program<'_>) -> FieldMap {
     let has_trusted_define_config_binding = program.body.iter().any(|stmt| {
         is_trusted_define_config_import(stmt) || has_trusted_define_config_cjs_binding(stmt)
@@ -220,18 +213,27 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
     for (index, stmt) in program.body.iter().enumerate() {
         // ESM: export default ...
         if let Statement::ExportDefaultDeclaration(decl) = stmt {
-            let Some(expr) = decl.declaration.as_expression() else {
-                // export default class/function — not analyzable
-                return FieldMap::unanalyzable();
+            let mut fields = match &decl.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(func) => extract_function(func),
+                _ => {
+                    let Some(expr) = decl.declaration.as_expression() else {
+                        return FieldMap::unanalyzable();
+                    };
+                    if let Expression::Identifier(id) = expr.get_inner_expression() {
+                        return extract_exported_const(
+                            program,
+                            id.name.as_str(),
+                            has_trusted_define_config_binding,
+                        );
+                    }
+                    extract_config_from_expr(expr, has_trusted_define_config_binding)
+                }
             };
-            if let Expression::Identifier(id) = expr.get_inner_expression() {
-                return extract_exported_const(
-                    program,
-                    id.name.as_str(),
-                    has_trusted_define_config_binding,
-                );
-            }
-            return extract_config_from_expr(expr, has_trusted_define_config_binding);
+            // A later call can mutate the export through a circular import.
+            fields.overwritable = program.body[index + 1..].iter().any(|stmt| {
+                !matches!(stmt, Statement::EmptyStatement(_) | Statement::ImportDeclaration(_))
+            });
+            return fields;
         }
 
         // CJS: module.exports = ...
@@ -285,72 +287,46 @@ fn extract_exported_const(
     })
 }
 
-/// Extract the config object from an expression that is either:
-/// - `defineConfig({ ... })` → extract the object argument
-/// - `defineConfig(() => ({ ... }))` → extract from arrow function expression body
-/// - `defineConfig(() => { return { ... }; })` → extract from return statement
-/// - `defineConfig(function() { return { ... }; })` → extract from return statement
-/// - `{ ... }` → extract directly
-/// - anything else → not analyzable
+/// A trusted defineConfig preserves tool fields on both objects and factories.
 fn extract_config_from_expr(
     expr: &Expression<'_>,
     has_trusted_define_config_binding: bool,
 ) -> FieldMap {
-    // Unwrap parentheses and TypeScript-only wrappers (`satisfies`, `as`,
-    // `as const`, `!`) so a config authored as
-    // `export default { ... } satisfies UserConfig` is analyzed like the raw
-    // object it wraps, rather than being treated as unanalyzable.
-    let expr = expr.get_inner_expression();
-    match expr {
-        Expression::CallExpression(call) => {
-            if !call.callee.is_specific_id("defineConfig") {
-                return FieldMap::unanalyzable();
-            }
-            if !has_trusted_define_config_binding {
-                return FieldMap::unanalyzable();
-            }
-            let Some(first_arg) = call.arguments.first() else {
-                return FieldMap::unanalyzable();
-            };
-            let Some(first_arg_expr) = first_arg.as_expression() else {
-                return FieldMap::unanalyzable();
-            };
-            // Unwrap a TS wrapper on the argument too, e.g.
-            // `defineConfig({ ... } satisfies UserConfig)`.
-            match first_arg_expr.get_inner_expression() {
-                Expression::ObjectExpression(obj) => extract_object_fields(obj),
-                Expression::ArrowFunctionExpression(arrow) => {
-                    // As of oxc 0.143 an arrow body is an `ArrowFunctionBody`
-                    // enum: either a block body (`() => { ... }`) or a concise
-                    // expression body (`() => ({ ... })`).
-                    if let Some(body) = arrow.body.as_function_body() {
-                        extract_config_from_function_body(body)
-                    } else if let Some(expr) = arrow.body.as_expression() {
-                        if let Expression::ObjectExpression(obj) = expr.get_inner_expression() {
-                            extract_object_fields(obj)
-                        } else {
-                            FieldMap::unanalyzable()
-                        }
-                    } else {
-                        FieldMap::unanalyzable()
-                    }
-                }
-                Expression::FunctionExpression(func) => {
-                    let Some(body) = func.body.as_ref() else {
-                        return FieldMap::unanalyzable();
-                    };
-                    extract_config_from_function_body(body)
-                }
-                _ => FieldMap::unanalyzable(),
-            }
+    let mut expr = expr.get_inner_expression();
+    if let Expression::CallExpression(call) = expr {
+        if !has_trusted_define_config_binding || !call.callee.is_specific_id(DEFINE_CONFIG) {
+            return FieldMap::unanalyzable();
         }
+        let [arg] = call.arguments.as_slice() else { return FieldMap::unanalyzable() };
+        let Some(arg) = arg.as_expression() else { return FieldMap::unanalyzable() };
+        expr = arg.get_inner_expression();
+    }
+
+    match expr {
         Expression::ObjectExpression(obj) => extract_object_fields(obj),
+        Expression::ArrowFunctionExpression(arrow) => {
+            if let Some(body) = arrow.body.as_function_body() {
+                return extract_config_from_function_body(body);
+            }
+            if let Some(expr) = arrow.body.as_expression()
+                && let Expression::ObjectExpression(obj) = expr.get_inner_expression()
+            {
+                return extract_object_fields(obj);
+            }
+            FieldMap::unanalyzable()
+        }
+        Expression::FunctionExpression(func) => extract_function(func),
         _ => FieldMap::unanalyzable(),
     }
 }
 
-/// Extract the config object from the block body of a function passed to `defineConfig`.
-///
+fn extract_function(func: &oxc_ast::ast::Function<'_>) -> FieldMap {
+    if func.generator {
+        return FieldMap::unanalyzable();
+    }
+    func.body.as_deref().map_or_else(FieldMap::unanalyzable, extract_config_from_function_body)
+}
+
 /// Handles a block body with exactly one return: `() => { ... return { ... }; }`
 /// or `function() { return { ... }; }`. Concise arrow bodies (`() => ({ ... })`)
 /// are handled directly by the caller, since oxc represents them as an expression
@@ -560,18 +536,19 @@ fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
     FieldMap { map, open, overwritable: false, config_path: None }
 }
 
-/// Convert an f64 to a JSON value following `JSON.stringify` semantics.
-/// `NaN`, `Infinity`, `-Infinity` become `null`; `-0` becomes `0`.
-fn f64_to_json_number(value: f64) -> serde_json::Value {
+/// Selected fields must round-trip to JavaScript without changing their values.
+fn f64_to_json_number(value: f64) -> Option<serde_json::Value> {
+    if !value.is_finite() || (value == 0.0 && value.is_sign_negative()) {
+        return None;
+    }
     // fract() == 0.0 ensures the value is a whole number, so the cast is lossless.
     #[expect(clippy::cast_possible_truncation)]
     if value.fract() == 0.0
         && let Ok(i) = i64::try_from(value as i128)
     {
-        serde_json::Value::from(i)
+        Some(serde_json::Value::from(i))
     } else {
-        // From<f64> for Value: finite → Number, NaN/Infinity → Null
-        serde_json::Value::from(value)
+        Some(serde_json::Value::from(value))
     }
 }
 
@@ -588,7 +565,7 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
 
         Expression::BooleanLiteral(lit) => Some(serde_json::Value::Bool(lit.value)),
 
-        Expression::NumericLiteral(lit) => Some(f64_to_json_number(lit.value)),
+        Expression::NumericLiteral(lit) => f64_to_json_number(lit.value),
 
         // A lone-surrogate string is not UTF-8-representable, so it cannot be
         // stored in a JSON value — treat it as non-static.
@@ -606,7 +583,7 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
             if unary.operator == oxc_ast::ast::UnaryOperator::UnaryNegation
                 && let Expression::NumericLiteral(lit) = &unary.argument
             {
-                return Some(f64_to_json_number(-lit.value));
+                return f64_to_json_number(-lit.value);
             }
             None
         }
@@ -614,14 +591,8 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
         Expression::ArrayExpression(arr) => {
             let mut values = Vec::with_capacity(arr.elements.len());
             for elem in &arr.elements {
-                if elem.is_elision() {
-                    values.push(serde_json::Value::Null);
-                } else if elem.is_spread() {
-                    return None;
-                } else {
-                    let elem_expr = elem.as_expression()?;
-                    values.push(expr_to_json(elem_expr)?);
-                }
+                // Holes and spreads have no corresponding JSON element.
+                values.push(expr_to_json(elem.as_expression()?)?);
             }
             Some(serde_json::Value::Array(values))
         }
@@ -637,6 +608,10 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
                     return None;
                 };
                 let key = prop.key.static_name()?.into_cow_str()?;
+                // Even an escaped __proto__ may set the prototype instead of an own key.
+                if key == "__proto__" {
+                    return None;
+                }
                 let value = expr_to_json(&prop.value)?;
                 map.insert(key.into_owned(), value);
             }
@@ -1078,18 +1053,21 @@ mod tests {
     }
 
     #[test]
-    fn numeric_overflow_to_infinity_is_null() {
-        // 1e999 overflows f64 to Infinity; JSON.stringify(Infinity) === "null"
-        let result = parse("export default { a: 1e999, b: -1e999 }");
-        assert_json(&result, "a", serde_json::Value::Null);
-        assert_json(&result, "b", serde_json::Value::Null);
-    }
-
-    #[test]
-    fn negative_zero_is_zero() {
-        // JSON.stringify(-0) === "0"
-        let result = parse("export default { a: -0 }");
-        assert_json(&result, "a", serde_json::json!(0));
+    fn rejects_lossy_values_only_in_the_affected_field() {
+        for expr in [
+            "1e999",
+            "-1e999",
+            "-0",
+            "[,,]",
+            "undefined",
+            r"{ __prot\u006f__: {} }",
+            r#"{ "\u005f_proto__": {} }"#,
+        ] {
+            let config =
+                parse(&["export default { fmt: { value: ", expr, " }, lint: {} }"].concat());
+            assert_non_static(&config, "fmt");
+            assert_json(&config, "lint", serde_json::json!({}));
+        }
     }
 
     #[test]
@@ -1197,7 +1175,7 @@ mod tests {
 
     #[test]
     fn keeps_pure_template_literal() {
-        let result = parse("export default { a: `hello` }");
+        let result = parse(r"export default { a: `hel\u006co` }");
         assert_json(&result, "a", serde_json::json!("hello"));
     }
 
@@ -1433,6 +1411,27 @@ mod tests {
     }
 
     // ── defineConfig with function argument ────────────────────────────
+
+    #[test]
+    fn reads_bare_factories_with_a_single_object_return() {
+        for source in [
+            "export default () => ({ fmt: {}, lint: getLint() })",
+            "export default async function config() { return { fmt: {}, lint: getLint() } }",
+            "module.exports = function() { return { fmt: {}, lint: getLint() } }",
+        ] {
+            let config = parse(source);
+            assert_json(&config, "fmt", serde_json::json!({}));
+            assert_non_static(&config, "lint");
+            assert_eq!(config.get("run"), None);
+        }
+        for source in [
+            "export default function* config() { return { fmt: {} } }",
+            "export default () => { if (isCi) return {}; return { fmt: {} } }",
+            "import { defineConfig } from 'vite-plus'; export default defineConfig({ fmt: {} }, init())",
+        ] {
+            assert_non_static(&parse(source), "fmt");
+        }
+    }
 
     #[test]
     fn define_config_arrow_block_body() {
