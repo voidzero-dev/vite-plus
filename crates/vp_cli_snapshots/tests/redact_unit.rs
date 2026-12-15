@@ -268,11 +268,61 @@ fn omits_optional_rolldown_bundler_timings_block() {
     }
 }
 
+// Rolldown adds notes after the table when rows overlap or have no time, and
+// another headline when `closeBundle` outruns the build.
+#[test]
+fn omits_rolldown_bundler_timings_block_with_notes() {
+    let summary = "ℹ 2 files, total: 0.21 kB\n";
+    let done = "✔ Build complete in 1306ms\n";
+    let longer_header = concat!(
+        "[PLUGIN_TIMINGS] JavaScript callbacks ran for 7.4s, longer than the 7.1s build.\n",
+        "Hooks like `closeBundle` run after the build ends.\n",
+    );
+    for (header, rows, notes) in [
+        (
+            ROLLDOWN_TIMINGS_HEADER,
+            concat!(
+                "   1.3s     99%      2   650ms  1.3s  plugin tsdown:node-protocol · resolveId\n",
+                "   1.3s     99%      4  325ms  1.3s  plugin tsdown:deps · resolveId\n",
+                "   1.3s     99%      1   1.3s  1.3s  plugin rolldown-plugin-dts:fake-js · transform\n",
+            ),
+            "\nSome callbacks overlapped, so the rows add up to more than 1.3s.\n",
+        ),
+        (
+            ROLLDOWN_TIMINGS_HEADER,
+            concat!(
+                "  980ms     75%      1  980ms  980ms  plugin rolldown-plugin-dts:generate · buildStart\n",
+                "      -       -      3      -      -  plugin vite:css · transform\n",
+                "  … and 2 more callbacks over 1s\n",
+                "  … and 1 more callback without a time\n",
+            ),
+            concat!(
+                "\nA \"-\" means calls of that hook overlapped, so their times include other work.\n",
+                "To see how much CPU time that hook uses, run the build with `node --cpu-prof`.\n",
+            ),
+        ),
+        (
+            longer_header,
+            "   7.4s    100%      1   7.4s   7.4s  plugin vite-plus:report · closeBundle\n",
+            "",
+        ),
+    ] {
+        let block = format!(
+            "{header}\n  total  %build  calls    avg    max  callback\n{rows}{notes}\n{ROLLDOWN_TIMINGS_LEARN_MORE}\n"
+        );
+        let expected = redact_output(format!("{summary}{done}"), &[], true);
+        assert_eq!(redact_output(format!("{summary}{block}{done}"), &[], true), expected);
+    }
+}
+
 #[test]
 fn preserves_other_rolldown_diagnostics_and_incomplete_timing_blocks() {
     for input in [
         ROLLDOWN_TIMINGS_HEADER.to_owned(),
         format!("{ROLLDOWN_TIMINGS_HEADER}\n{ROLLDOWN_TIMINGS_LEARN_MORE}"),
+        format!(
+            "{ROLLDOWN_TIMINGS_HEADER}\n  total  %build  calls    avg    max  callback\n   1.3s     99%      1   1.3s   1.3s  plugin a · transform\n\nAn unknown note.\n\n{ROLLDOWN_TIMINGS_LEARN_MORE}"
+        ),
         "[PLUGIN_WARNING] plugin rolldown-plugin-dts: declaration output is missing\n".to_owned(),
     ] {
         assert_eq!(
