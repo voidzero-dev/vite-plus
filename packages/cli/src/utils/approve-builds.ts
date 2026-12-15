@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
-import { isCancel, log, multiselect } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { PackageManager } from '../types/index.ts';
+import { multiselect } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import type { JsonObject } from './json-value.ts';
 import { isObjectValue } from './json-value.ts';
@@ -607,7 +608,7 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
   if (autoApprove) {
     selected = targets;
   } else if (interactive) {
-    const answer = await multiselect<string>({
+    selected = await multiselect<string>({
       message:
         'These dependencies have build scripts (e.g. native builds) that were not run. ' +
         'Select which to approve and build:',
@@ -615,8 +616,6 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
       initialValues: [],
       required: false,
     });
-    // Cancelling or selecting nothing both mean "approve nothing" -> guidance.
-    selected = isCancel(answer) ? [] : answer;
   } else {
     selected = [];
   }
