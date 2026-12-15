@@ -300,7 +300,6 @@ test-log = { version = "0.2.21", features = ["trace"] }
 testing_macros = "3.0.0"
 thiserror = "2.0.21"
 tokio = { version = "1.52.3", default-features = false }
-tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-chrome = "0.7.2"
