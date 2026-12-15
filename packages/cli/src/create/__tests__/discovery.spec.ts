@@ -7,11 +7,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json-value.ts';
 import {
+  AmbiguousBinError,
   discoverTemplate,
   expandCreateShorthand,
   getDegitSource,
   inferParentDir,
   inferRemoteRepoName,
+  resolveLocalBinPath,
 } from '../discovery.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
@@ -223,6 +225,30 @@ function inferParentDirWorkspace(
 ): WorkspaceInfoOptional {
   return makeWorkspaceInfo('/workspace', { parentDirs, packages });
 }
+
+describe('resolveLocalBinPath', () => {
+  const dir = path.join(os.tmpdir(), 'gen');
+
+  it('picks the only bin, or the bin named after the package', () => {
+    expect(resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'bin/setup.js' })).toBe(
+      path.join(dir, 'bin/setup.js'),
+    );
+    expect(
+      resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'bin/setup.js', gen: 'bin/gen.js' }),
+    ).toBe(path.join(dir, 'bin/gen.js'));
+  });
+
+  it('throws an AmbiguousBinError for several bins without the package name', () => {
+    let error: unknown;
+    try {
+      resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'a.js', 'acme-migrate': 'b.js' });
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(AmbiguousBinError);
+    expect(error).toMatchObject({ binNames: ['acme-setup', 'acme-migrate'] });
+  });
+});
 
 describe('inferParentDir', () => {
   it('places a local generator next to itself, not in the apps parent', () => {

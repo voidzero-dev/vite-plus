@@ -78,6 +78,21 @@ function localTemplateDir(
 // A single bin (string, or a one-entry object) is unambiguous. For multiple
 // bin entries, prefer the one named after the package (scoped or unscoped) and
 // fail clearly otherwise, since a local generator is run directly by `node`.
+/** A template package with several bin entries, none named after the package. */
+export class AmbiguousBinError extends Error {
+  readonly binNames: Array<string>;
+
+  constructor(packageName: string, binNames: Array<string>) {
+    super(
+      `Local template package "${packageName}" defines multiple "bin" entries (${binNames.join(
+        ', ',
+      )}); add a "bin" entry named "${packageName}" so the template entry is unambiguous`,
+    );
+    this.name = 'AmbiguousBinError';
+    this.binNames = binNames;
+  }
+}
+
 export function resolveLocalBinPath(
   localPackagePath: string,
   packageName: string,
@@ -101,10 +116,9 @@ export function resolveLocalBinPath(
   if (preferred) {
     return path.join(localPackagePath, preferred);
   }
-  throw new Error(
-    `Local template package "${packageName}" defines multiple "bin" entries (${entries
-      .map(([name]) => name)
-      .join(', ')}); add a "bin" entry named "${packageName}" so the template entry is unambiguous`,
+  throw new AmbiguousBinError(
+    packageName,
+    entries.map(([name]) => name),
   );
 }
 

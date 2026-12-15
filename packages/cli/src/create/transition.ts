@@ -26,6 +26,7 @@ import { cancelAndExit, runViteFmt, runViteInstall } from '../utils/prompts.ts';
 import { accent, log, muted } from '../utils/terminal.ts';
 import { detectWorkspace, hasMemberPackages, isBingoTemplate } from '../utils/workspace.ts';
 import {
+  AmbiguousBinError,
   discoverTemplate,
   expandCreateShorthand,
   getDegitSource,
@@ -507,17 +508,38 @@ function isRealDirectoryPath(gitRoot: string, dir: string) {
   return true;
 }
 
+/**
+ * Show the diff through the pager from the git configuration. Ctrl-C in the
+ * pager stops git, and the review prompt returns.
+ */
 async function showDiff(gitRoot: string, before: string, after: string) {
   await runCommand({
     command: 'git',
-    args: ['--no-pager', 'diff', '--color=always', before, after],
+    args: ['diff', '--color=always', before, after],
     cwd: gitRoot,
     envs: process.env,
+    outliveSignals: true,
   });
 }
 
 function formatChanges(changes: Array<TreeChange>) {
   return changes.map((change) => `${change.status} ${change.path}`).join('\n');
+}
+
+/** The `git diff-tree --name-status --no-renames` statuses between two trees. */
+const CHANGE_KINDS = { A: 'added', M: 'modified', D: 'deleted', T: 'type changed' };
+
+/** The heading of the list of changed files, with the count of each kind of change. */
+export function changesHeading(changes: Array<TreeChange>) {
+  const heading = `${changes.length} ${changes.length === 1 ? 'file' : 'files'} changed`;
+  if (changes.length < 2) {
+    return heading;
+  }
+  const counts = Object.entries(CHANGE_KINDS).flatMap(([status, kind]) => {
+    const count = changes.filter((change) => change.status === status).length;
+    return count > 0 ? [`${count} ${kind}`] : [];
+  });
+  return `${heading} (${counts.join(', ')})`;
 }
 
 /** The changes to files outside the target directory, such as files at the workspace root. */
@@ -531,9 +553,7 @@ function reportChanges(
   targetLabel: string,
   changes: Array<TreeChange>,
 ) {
-  promptLog.step(
-    `${changes.length} ${changes.length === 1 ? 'file' : 'files'} changed\n${formatChanges(changes)}`,
-  );
+  promptLog.step(`${changesHeading(changes)}\n${formatChanges(changes)}`);
   const outside = changesOutside(gitRoot, targetDir, changes);
   if (outside.length > 0) {
     promptLog.warn(
@@ -1041,6 +1061,22 @@ async function resolveGenerator(
   ]);
 }
 
+/** The choices of the package picker at the root of a monorepo. */
+export function targetChoices(workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>) {
+  const rootDir = workspace.rootDir;
+  return [
+    // A workspace that lists `.` also returns the root among its packages.
+    ...workspace.packages
+      .filter((pkg) => !isSamePath(path.join(rootDir, pkg.path), rootDir))
+      .map((pkg) => ({
+        value: path.join(rootDir, pkg.path),
+        label: pkg.path,
+        hint: pkg.name,
+      })),
+    { value: rootDir, label: '.', hint: 'the workspace root package' },
+  ];
+}
+
 /** Pick the project to update: `--directory`, the package around the current directory, or a prompt. */
 async function resolveTarget(
   workspace: WorkspaceInfoOptional,
@@ -1097,14 +1133,7 @@ async function resolveTarget(
   }
   const selected = await select({
     message: 'Which package do you want to update?',
-    options: [
-      ...workspace.packages.map((pkg) => ({
-        value: path.join(rootDir, pkg.path),
-        label: pkg.path,
-        hint: pkg.name,
-      })),
-      { value: rootDir, label: '.', hint: 'the workspace root package' },
-    ],
+    options: targetChoices(workspace),
   });
   if (isCancel(selected)) {
     cancelAndExit();
@@ -1190,6 +1219,13 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
       'transition',
     );
   } catch (error) {
+    // The user of an installed generator cannot edit its package.json.
+    if (generator.installed && error instanceof AmbiguousBinError) {
+      fail(`Cannot choose a bin of ${generator.name}`, [
+        `The package has several bin entries (${error.binNames.join(', ')}), and none has the package name, so vp create cannot tell which one runs the generator.`,
+        'Update the dependency to a version that supports --transition, or ask the package maintainer to add a bin with the package name.',
+      ]);
+    }
     fail(errorMessage(error));
   }
   if (templateInfo.type !== TemplateType.bingo) {

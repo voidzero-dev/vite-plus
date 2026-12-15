@@ -329,6 +329,9 @@ vp create component --transition
 # Re-apply it to another package
 vp create component --transition --directory packages/button
 
+# Re-apply it to the workspace root package, from the root
+vp create component --transition --directory .
+
 # Run a generator by its path instead of its create.templates name
 vp create ./tools/component --transition
 
@@ -356,7 +359,7 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 
 1. Runs the generator in the package directory with `--mode transition`.
 2. Formats the changed files.
-3. Lists the changed files, and warns about changed files outside the target package. In interactive mode, it asks whether to keep them, show the diff, or restore the previous files. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
+3. Lists the changed files with the count of added, modified, and deleted files, and warns about changed files outside the target package. The generator has already written the files at this step. In interactive mode, `vp create` asks whether to keep them, show the diff, or restore the previous files. The diff opens in the pager from the git configuration, such as `core.pager` or `GIT_PAGER`, and the prompt returns when you quit the pager. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
 4. Installs dependencies when a `package.json` changed. Gated build scripts of the target's direct dependencies get the same prompt and guidance as in a [new project](#dependency-build-scripts), and `--approve-builds` approves them. When the install fails, `vp create` keeps the changes and exits with 1.
 
 When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
@@ -382,6 +385,8 @@ Update a generator before you re-apply it:
 4. Add a `prepare()` that infers the options from the existing files. Add each file that it reads to `EXISTING_FILES` in `bin/index.ts`.
 
 A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript, for example with `vp pack bin/index.ts`. `vp create` stops with an error when an installed generator has a TypeScript `bin`, and leaves such generators out of the picker.
+
+`vp create` also stops when an installed generator has several `bin` entries and none has the package name, because it cannot tell which one runs the generator. Update the dependency to a version that supports `--transition`. A generator from `vp create vite:generator` has one `bin`.
 
 ## Organization Templates
 

@@ -281,7 +281,7 @@ VITE+ - The Unified Toolchain for the Web
 rogue-generator: could not finish the template
 ■ The generator exited with code 1
 ● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
-◇ 2 files changed
+◇ 2 files changed (1 added, 1 modified)
   A src/partial.ts
   M tsconfig.json
 › Keep these changes?
@@ -301,7 +301,7 @@ VITE+ - The Unified Toolchain for the Web
 rogue-generator: could not finish the template
 ■ The generator exited with code 1
 ● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
-◇ 2 files changed
+◇ 2 files changed (1 added, 1 modified)
   A src/partial.ts
   M tsconfig.json
 ◇ Keep these changes?
@@ -329,7 +329,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Re-applying @acme/rogue-generator@1.0.0 to .
 ● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
-◇ 2 files changed
+◇ 2 files changed (2 modified)
   M .gitignore
   M tsconfig.json
 › Keep these changes?
@@ -348,7 +348,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Re-applying @acme/rogue-generator@1.0.0 to .
 ● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
-◇ 2 files changed
+◇ 2 files changed (2 modified)
   M .gitignore
   M tsconfig.json
 › Keep these changes?
@@ -367,7 +367,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Re-applying @acme/rogue-generator@1.0.0 to .
 ● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
-◇ 2 files changed
+◇ 2 files changed (2 modified)
   M .gitignore
   M tsconfig.json
 › Keep these changes?
@@ -384,7 +384,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Re-applying @acme/rogue-generator@1.0.0 to .
 ● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --unignore --skip-requests --mode transition
-◇ 2 files changed
+◇ 2 files changed (2 modified)
   M .gitignore
   M tsconfig.json
 ◇ Keep these changes?

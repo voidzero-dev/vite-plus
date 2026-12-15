@@ -11,6 +11,9 @@ names the repository of `@acme/template`.
 ## `vpt cp -r generators/acme-generator node_modules/@acme/generator`
 
 
+## `vpt cp -r generators/acme-multi-bin-generator node_modules/@acme/multi-bin-generator`
+
+
 ## `vpt cp -r generators/acme-rogue-generator node_modules/@acme/rogue-generator`
 
 
@@ -209,6 +212,19 @@ a TypeScript bin under node_modules fails before it runs
 No files changed
 ```
 
+## `vp create @acme/multi-bin-generator --transition --no-interactive`
+
+an installed generator with several bins and none named after the package fails with a version hint
+
+**Exit code:** 1
+
+```
+■ Cannot choose a bin of @acme/multi-bin-generator@0.0.11
+● The package has several bin entries (acme-setup, acme-migrate), and none has the package name, so vp create cannot tell which one runs the generator.
+● Update the dependency to a version that supports --transition, or ask the package maintainer to add a bin with the package name.
+No files changed
+```
+
 ## `vp create @acme/template --transition --no-interactive`
 
 a generator from the project's own repository fails before it runs: Bingo's CLI would delete every file
@@ -298,7 +314,7 @@ the generator un-ignores an existing .env.local, then fails: the restore leaves 
 rogue-generator: could not finish the template
 ■ The generator exited with code 1
 ● If the generator reports Unknown option '--mode', it predates --transition. Update it as described in https://viteplus.dev/guide/create#re-apply-a-generator
-◇ 2 files changed
+◇ 2 files changed (1 added, 1 modified)
   M .gitignore
   A src/partial.ts
 ◇ Restored the previous files in .
@@ -376,7 +392,7 @@ a warning lists the changes outside the target package
 ```
 ◇ Re-applying @acme/rogue-generator@1.0.0 to packages/app
 ● Running: node <workspace>/node_modules/@acme/rogue-generator/bin/index.mjs --outside --skip-requests --mode transition
-◇ 2 files changed
+◇ 2 files changed (2 added)
   A .editorconfig
   A packages/app/tsconfig.json
 ▲ The generator changed files outside packages/app:

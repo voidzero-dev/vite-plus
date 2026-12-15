@@ -60,7 +60,7 @@ vp create [TEMPLATE] --transition [--directory <DIR>] [--allow-dirty] [--approve
 | `--approve-builds` | Approve the gated build scripts of the target's direct dependencies after the install, as setup. |
 | `TEMPLATE_OPTIONS` | Passed to the generator unchanged. `--mode`, `--directory`, and `--remote` are reserved.         |
 
-Without `--directory`, the target is the package that contains cwd. At the root of a monorepo, interactive mode asks for the package, and non-interactive mode fails with a hint to pass `--directory`. `--directory .` selects the root package. A workspace file without packages, such as a `pnpm-workspace.yaml` that holds only `allowBuilds`, does not make a monorepo: pnpm writes that file in a single-package project. A transition never creates the target, so `--directory` resolves like `cd` and skips the package-name checks of setup mode. The target cannot be the generator package: `cd tools/base && vp create base --transition` fails, because a transition updates a project that the generator created. The target must be in the git repository of the workspace, and no symlink may lead to it: the snapshots cannot record a submodule, a nested repository, or a linked checkout.
+Without `--directory`, the target is the package that contains cwd. At the root of a monorepo, interactive mode asks for the package, and non-interactive mode fails with a hint to pass `--directory`. The picker lists the root package once, also when the workspace patterns include `.`. `--directory .` selects the root package. A workspace file without packages, such as a `pnpm-workspace.yaml` that holds only `allowBuilds`, does not make a monorepo: pnpm writes that file in a single-package project. A transition never creates the target, so `--directory` resolves like `cd` and skips the package-name checks of setup mode. The target cannot be the generator package: `cd tools/base && vp create base --transition` fails, because a transition updates a project that the generator created. The target must be in the git repository of the workspace, and no symlink may lead to it: the snapshots cannot record a submodule, a nested repository, or a linked checkout.
 
 Transition resolves the target before the generator, so an installed generator resolves from the target package.
 
@@ -95,6 +95,8 @@ No files changed
 
 An installed generator needs a JavaScript `bin`. Node.js does not strip TypeScript types under `node_modules`, so the starter's `bin/index.ts` fails there with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. Transition checks the real path of the `bin` and stops before the run, with a hint to publish a JavaScript `bin`. The picker and the list of names leave these generators out.
 
+An installed generator with several `bin` entries and none named after the package also stops before the run. A local template gets the hint to add a `bin` with the package name, but the user of an installed package cannot edit its `package.json`, so the hint asks for a dependency version that supports `--transition`.
+
 ### Why a Flag
 
 - `vp create` already resolves templates, passes template options, and integrates output. A flag reuses that path.
@@ -112,8 +114,8 @@ An installed generator needs a JavaScript `bin`. Node.js does not strip TypeScri
 6. Put the index back. Fail if the generator moved HEAD.
 7. If the generator exits with a non-zero code, print the changed files and restore them. Interactive mode asks first, with the restore choice selected.
 8. Format the changed files with `vp fmt`.
-9. Record a second snapshot and print the files that differ from the first. Warn about changed files outside the target package.
-10. Interactive only: ask whether to keep the changes.
+9. Record a second snapshot and print the files that differ from the first, with the count of each kind of change. Warn about changed files outside the target package.
+10. Interactive only: ask whether to keep the changes. `Show the diff` runs `git diff` through the pager from the git configuration, then asks again. `vp` ignores Ctrl-C while the pager runs, so the prompt still returns.
 11. Run `vp install` when a `package.json` changed, then handle the gated build scripts of the target's direct dependencies as setup does. A failed install keeps the changes and exits with 1, so a CI job stops there.
 
 Interactive output:
@@ -122,7 +124,7 @@ Interactive output:
 $ vp create base --transition --directory packages/web
 ◇ Re-applying base (./tools/base) to packages/web
 ● Running: node /work/acme/tools/base/bin/index.ts --skip-requests --mode transition
-◇ 3 files changed
+◇ 3 files changed (1 added, 2 modified)
   M packages/web/package.json
   M packages/web/tsconfig.json
   A packages/web/.vscode/extensions.json

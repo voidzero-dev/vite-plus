@@ -5,7 +5,9 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { discoverWorkspacePackages } from '../../utils/workspace.ts';
 import {
+  changesHeading,
   changesOutside,
   checkTargetRepository,
   findInstalledPackage,
@@ -17,6 +19,7 @@ import {
   resolveInstalledGenerator,
   restoreChanges,
   snapshotRun,
+  targetChoices,
   withGitConfig,
 } from '../transition.ts';
 
@@ -303,6 +306,49 @@ describe('changesOutside', () => {
       { status: 'M', path: '.editorconfig' },
     ]);
     expect(changesOutside(gitRoot, gitRoot, changes)).toEqual([]);
+  });
+});
+
+describe('changesHeading', () => {
+  it('counts the changes of each kind when more than one file changed', () => {
+    expect(changesHeading([{ status: 'M', path: 'tsconfig.json' }])).toBe('1 file changed');
+    expect(
+      changesHeading([
+        { status: 'M', path: 'a' },
+        { status: 'A', path: 'b' },
+        { status: 'D', path: 'c' },
+        { status: 'M', path: 'd' },
+        { status: 'T', path: 'e' },
+      ]),
+    ).toBe('5 files changed (1 added, 2 modified, 1 deleted, 1 type changed)');
+    expect(
+      changesHeading([
+        { status: 'M', path: 'a' },
+        { status: 'M', path: 'b' },
+      ]),
+    ).toBe('2 files changed (2 modified)');
+  });
+});
+
+describe('targetChoices', () => {
+  it.each([
+    ['.', ['.', 'packages/*']],
+    ['./', ['./', 'packages/*']],
+    ['no root pattern', ['packages/*']],
+  ])('lists the workspace root once with %s', (_, patterns) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-targets-'));
+    writePackage(root, { name: 'repo' });
+    writePackage(path.join(root, 'packages/web'), { name: 'web' });
+    const choices = targetChoices({
+      rootDir: root,
+      packages: discoverWorkspacePackages(patterns, root),
+    });
+    expect(choices).toEqual([
+      { value: path.join(root, 'packages/web'), label: 'packages/web', hint: 'web' },
+      { value: root, label: '.', hint: 'the workspace root package' },
+    ]);
+    // The root choice updates the same package as `--directory .`.
+    expect(choices[1].value).toBe(path.resolve(root, '.'));
   });
 });
 

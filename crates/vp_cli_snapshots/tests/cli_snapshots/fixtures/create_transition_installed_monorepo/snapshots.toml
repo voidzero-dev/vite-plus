@@ -5,7 +5,8 @@ comment = """
 At the root of a pnpm workspace, the package picker selects the target before
 the generator lookup, so the transition runs the copy that the target installs.
 The root installs `@acme/generator@1.0.0`, and `packages/web` installs
-`@acme/generator@2.0.0` and `@acme/web-generator`.
+`@acme/generator@2.0.0` and `@acme/web-generator`. The workspace also lists
+`.`, and the picker shows the root package once.
 """
 steps = [
   { argv = ["vpt", "mkdir", "-p", "node_modules/@acme"], snapshot = false },
