@@ -68,12 +68,15 @@ name = "create_cancel_dependency_types"
 vp = "local"
 steps = [
   { argv = ["vpt", "write-file", "apps/shared/package.json", '{"name":"shared"}'], snapshot = false },
-  { argv = ["vp", "create", "vite:generator", "--directory", "tools/my-generator", "--no-agent", "--no-editor"], interactions = [
+  { argv = ["vp", "create", "vite:generator", "--directory", "generators/my-generator", "--no-agent", "--no-editor"], interactions = [
     { "expect-milestone" = "text:text:" },
     { "write-key" = "enter" },
     { "expect-milestone" = "multiselect:dependency-types:0:0" },
     { "write-key" = "ctrl-c" },
   ] },
+  { argv = ["vpt", "stat-file", "generators/my-generator/package.json", "--assert", "file"] },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
 
 [[case]]
@@ -101,6 +104,7 @@ steps = [
     { "write-key" = "ctrl-c" },
   ] },
   { argv = ["vpt", "print-file", "tools/my-generator/package.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
 
 [[case]]
@@ -115,6 +119,7 @@ steps = [
     { "write-key" = "ctrl-c" },
   ] },
   { argv = ["vpt", "print-file", "AGENTS.md"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
 
 [[case]]
@@ -123,10 +128,12 @@ vp = "local"
 comment = "Enter with no dependency types selected still finishes scaffolding."
 steps = [
   { argv = ["vpt", "write-file", "apps/shared/package.json", '{"name":"shared"}'], snapshot = false },
-  { argv = ["vp", "create", "vite:generator", "--directory", "tools/my-generator", "--no-agent", "--no-editor"], interactions = [
+  { argv = ["vp", "create", "vite:generator", "--directory", "generators/my-generator", "--no-agent", "--no-editor"], interactions = [
     { "expect-milestone" = "text:text:" },
     { "write-key" = "enter" },
     { "expect-milestone" = "multiselect:dependency-types:0:0" },
     { "write-key" = "enter" },
   ] },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]

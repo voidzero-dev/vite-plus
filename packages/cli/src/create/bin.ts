@@ -1242,44 +1242,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await resolveProjectSetup(fullPath);
   }
 
-  // Register a scaffolded generator in `create.templates` so it appears in the
-  // `vp create` picker (and resolves by name) without a manual config edit.
-  if (selectedTemplateName === BuiltinTemplate.generator && isMonorepo) {
-    updateCreateProgress('Registering generator');
-    pauseCreateProgress();
-    // Register by a relative `./path` to the generator's directory: it is
-    // explicit and survives a package rename, unlike resolving by name.
-    const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
-    let generatorName = packageName;
-    try {
-      // Inside the try: the generator is already scaffolded; a registration
-      // failure (an unreadable package.json or root config) must not abort
-      // the create or clobber config. Warn and point at the manual edit.
-      const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
-        name?: string;
-        description?: string;
-      };
-      generatorName = generatorPkg.name ?? packageName;
-      if (generatorName) {
-        updatedRootConfig = await registerLocalTemplate(
-          workspaceInfo.rootDir,
-          {
-            name: generatorName,
-            description: generatorPkg.description || `Run the ${generatorName} generator`,
-            template: generatorTemplatePath,
-          },
-          compactOutput,
-        );
-      }
-    } catch (error) {
-      promptLog.warn(
-        `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
-          `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
-      );
-    }
-    resumeCreateProgress();
-  }
-
   if (!staging) {
     await writeAgentGuidance(isMonorepo ? workspaceInfo.rootDir : fullPath);
     // Editor configs a `create-xxx` CLI generated are merged without asking per file.
@@ -1418,6 +1380,42 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+
+    // Register only after the workspace includes the generator. Cancelling an
+    // earlier prompt can leave its files outside the workspace patterns.
+    if (selectedTemplateName === BuiltinTemplate.generator) {
+      updateCreateProgress('Registering generator');
+      pauseCreateProgress();
+      // A relative path still works if the package is renamed.
+      const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
+      let generatorName = packageName;
+      try {
+        // A registration failure should leave the scaffold and existing config intact.
+        const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
+          name?: string;
+          description?: string;
+        };
+        generatorName = generatorPkg.name ?? packageName;
+        if (generatorName) {
+          updatedRootConfig = await registerLocalTemplate(
+            workspaceInfo.rootDir,
+            {
+              name: generatorName,
+              description: generatorPkg.description || `Run the ${generatorName} generator`,
+              template: generatorTemplatePath,
+            },
+            compactOutput,
+          );
+        }
+      } catch (error) {
+        promptLog.warn(
+          `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
+            `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
+        );
+      }
+      resumeCreateProgress();
+    }
+
     let templateBuildPolicy: TemplateBuildPolicy | undefined;
     if (
       !isDirectScaffoldTemplate &&

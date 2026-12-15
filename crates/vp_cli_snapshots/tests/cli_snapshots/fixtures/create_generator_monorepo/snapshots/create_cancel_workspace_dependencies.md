@@ -194,3 +194,15 @@ Operation cancelled
   }
 }
 ```
+
+## `vpt print-file vite.config.ts`
+
+```
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  create: {
+    defaultTemplate: '@acme',
+  },
+});
+```
