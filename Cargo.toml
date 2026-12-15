@@ -56,6 +56,7 @@ cargo = { level = "warn", priority = -1 }
 cargo_common_metadata = "allow"
 # Allow lints that currently fire across the workspace (vite-plus + rolldown).
 # Re-enable selectively as code is cleaned up.
+assert_is_empty = "allow"
 assertions_on_constants = "allow"
 assigning_clones = "allow"
 bool_to_int_with_if = "allow"
@@ -68,6 +69,7 @@ cast_precision_loss = "allow"
 cast_sign_loss = "allow"
 collapsible_if = "allow"
 default_trait_access = "allow"
+deprecated_attributes_without_since = "allow"
 derivable_impls = "allow"
 doc_link_with_quotes = "allow"
 doc_markdown = "allow"
@@ -81,10 +83,12 @@ fn_params_excessive_bools = "allow"
 format_push_string = "allow"
 future_not_send = "allow"
 if_not_else = "allow"
+ifs_as_logical_ops = "allow"
 ignore_without_reason = "allow"
 implicit_clone = "allow"
 implicit_hasher = "allow"
 items_after_statements = "allow"
+items_after_test_module = "allow"
 iter_with_drain = "allow"
 let_and_return = "allow"
 literal_string_with_formatting_args = "allow"
@@ -137,8 +141,10 @@ too_many_arguments = "allow"
 too_many_lines = "allow"
 trailing_empty_array = "allow"
 trivially_copy_pass_by_ref = "allow"
+try_from_instead_of_from_str = "allow"
 type_complexity = "allow"
 uninlined_format_args = "allow"
+unnecessary_box_pin = "allow"
 unnecessary_struct_initialization = "allow"
 unnecessary_wraps = "allow"
 unnested_or_patterns = "allow"
@@ -193,7 +199,7 @@ event-listener = "5.4.2"
 fast-glob = "1.1.0"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
-fspy = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
+fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
 futures = "0.3.32"
 futures-util = "0.3.34"
 glob = "0.3.4"
@@ -229,6 +235,9 @@ mimalloc-safe = "0.1.71"
 mime = "0.3.17"
 napi = { version = "3.12.2", default-features = false, features = [
   "async",
+  # Resolve N-API functions from the host process at load time, so test
+  # binaries and Windows builds link without Node's import library.
+  "dyn-symbols",
   "error_anyhow",
   "anyhow",
   "tracing",
@@ -297,7 +306,6 @@ test-log = { version = "0.2.21", features = ["trace"] }
 testing_macros = "3.0.0"
 thiserror = "2.0.21"
 tokio = { version = "1.52.3", default-features = false }
-tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-chrome = "0.7.2"
@@ -319,16 +327,16 @@ vp_setup = { path = "crates/vp_setup" }
 vp_shared = { path = "crates/vp_shared" }
 vp_static_config = { path = "crates/vp_static_config" }
 vp_toolchain = { path = "crates/vp_toolchain" }
-vt = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
-vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", rev = "ddfa02ff8ea7eaf535b215db7f3e1b622201943f" }
+vt = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"
@@ -442,6 +450,13 @@ string_wizard = { path = "./rolldown/crates/string_wizard", features = ["serde"]
 #
 # To use: Ensure vite-task is cloned at ../vite-task relative to vite-plus.
 # Comment out this section before committing.
+#
+# A vite-task source checkout still has the Cargo artifact dependencies that
+# its `prebuilt-*` tags remove (fspy's preloads, vt's Node addon), so it
+# needs nightly Cargo's bindeps: set `CARGO_UNSTABLE_BINDEPS=true` or pass
+# `-Z bindeps` to cargo. On Linux, fspy also builds its preload for a
+# bare-metal target: `rustup target add x86_64-unknown-none` (or
+# `aarch64-unknown-none-softfloat` on arm64).
 # =============================================================================
 # [patch."https://github.com/voidzero-dev/vite-task.git"]
 # fspy = { path = "../vite-task/crates/fspy" }

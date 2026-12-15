@@ -239,8 +239,8 @@ mod tests {
         let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.contains(&"-c".to_string()));
-        assert!(command.args.contains(&"--package".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "-c"));
+        assert!(command.args.iter().any(|arg| arg == "--package"));
     }
 
     #[test]
@@ -250,7 +250,7 @@ mod tests {
         let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.contains(&"--silent".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--silent"));
     }
 
     #[test]
@@ -300,9 +300,9 @@ mod tests {
         let command = expect_run(resolve(&npm("11.0.0"), options).outcome);
 
         assert_eq!(command.program, "npm");
-        assert!(command.args.contains(&"--loglevel".to_string()));
-        assert!(command.args.contains(&"silent".to_string()));
-        assert!(command.args.contains(&"--yes".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--loglevel"));
+        assert!(command.args.iter().any(|arg| arg == "silent"));
+        assert!(command.args.iter().any(|arg| arg == "--yes"));
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod tests {
         let command = expect_run(resolve(&yarn("4.0.0"), options).outcome);
 
         assert_eq!(command.program, "yarn");
-        assert!(command.args.contains(&"--quiet".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--quiet"));
     }
 
     #[test]

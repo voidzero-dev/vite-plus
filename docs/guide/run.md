@@ -383,8 +383,8 @@ vp run --dry-run -r build
 
 `--json` prints JSON instead of text, for scripts and agents:
 
-- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved, and runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt/schemas/task-graph.json).
-- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt/schemas/run-plan.json).
+- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved and its `source`: `config` for a task in `run.tasks`, or `script` for a `package.json` script. It runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/1b582d695c883b73b6839ec7c93482ac51ec8299/crates/vt/schemas/task-graph.json).
+- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/1b582d695c883b73b6839ec7c93482ac51ec8299/crates/vt/schemas/run-plan.json).
 
 Add `-v` or `-vv` for more detail:
 
@@ -450,6 +450,18 @@ This is useful when tasks are independent and you want maximum throughput. You c
 ```bash
 vp run -r --parallel --concurrency-limit 4 dev
 ```
+
+## Failures
+
+By default, a failing task stops the run: `vp run` kills the tasks that are still running and starts no new ones. Pass `--no-bail` to keep running the other tasks instead:
+
+```bash
+vp run -r --no-bail test
+```
+
+With `--no-bail`, tasks that depend on a failed task don't run, tasks that succeed are cached, and `vp run` still exits with a non-zero status once the other tasks finish.
+
+To keep running after failures without the flag, set `VP_RUN_BAIL=false` or [`run.bail: false`](/config/run#run-bail) in the workspace root's `vite.config.ts`. Pass `--bail` to stop at the first failure again. The flags take priority over `VP_RUN_BAIL`, which takes priority over `run.bail`.
 
 ## Additional Arguments
 
