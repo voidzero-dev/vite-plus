@@ -138,7 +138,7 @@ workflows:
 The CircleCI orb differs from the GitHub Action in a few ways:
 
 - The orb requires Node.js to start the setup runtime. Use a Node.js image, as shown above, or otherwise provide Node.js in the job. Use `node-version` or `node-version-file` to select a managed project runtime with `vp env use`.
-- With `cache: true`, `restore_cache` and `save_cache` cache package-manager data. Use `setup-vp` `v1.23.1` or later to keep cache files outside the checkout so `vp check` can run without changes to `.gitignore`.
+- With `cache: true`, `restore_cache` and `save_cache` cache package-manager data.
 - Use a Linux or macOS executor on CircleCI Cloud with Bash and either `curl` or `wget`.
 
 For advanced configuration and the complete parameter reference, see the [`setup-vp` CircleCI documentation](https://github.com/voidzero-dev/setup-vp#circleci).
