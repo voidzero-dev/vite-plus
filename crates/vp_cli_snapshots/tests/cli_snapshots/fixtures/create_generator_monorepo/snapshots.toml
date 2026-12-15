@@ -15,6 +15,10 @@ steps = [
   { argv = ["vp", "create", "vite:generator", "--no-interactive", "--directory", "tools/my-generator"], comment = "scaffold a generator; auto-registers it in create.templates", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "create.templates entry appended, existing defaultTemplate preserved", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tools/my-generator/package.json"], comment = "generator package (bingo dependency is the run hint; no marker keyword)", continue-on-failure = true },
+  # A generator that passes transition mode to Bingo's CLI, and a project with
+  # the repository that its template names.
+  { argv = ["vpt", "cp", "-r", "generators/cli-generator", "tools/cli-generator"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "projects/legacy-app", "tools/legacy-app"], snapshot = false },
   { argv = ["vp", "install"], comment = "install workspace deps so the generator's bin can import bingo", snapshot = false, continue-on-failure = true },
   { argv = ["vp", "exec", "node", "assert_noninteractive.mjs"], snapshot = false, comment = "assert missing arguments fail without prompts, existing files survive, and both modes generate files" },
   { argv = ["vp", "create", "my-generator", "--no-interactive", "--", "--name", "demo-pkg"], comment = "missing directory fails without entering Bingo prompts", continue-on-failure = true },
@@ -23,6 +27,27 @@ steps = [
   { argv = ["vp", "create", "my-generator", "--no-interactive", "--", "--name", "demo-pkg", "--directory", "demo-pkg", "--offline"], comment = "resolve via the registered create.templates entry", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tools/demo-pkg/package.json"], comment = "generated next to the generator under tools/, not the apps/ parent", continue-on-failure = true },
   { argv = ["vpt", "print-file", "tools/demo-pkg/src/index.ts"], continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--no-interactive", "--", "--mode", "transition", "--directory", "demo-pkg", "--offline"], comment = "setup rejects a forwarded --mode transition, which would update tools/demo-pkg without the checks of --transition", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env.local\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "tools/legacy-app/.env.local", "SECRET=1\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["git", "tag", "v1"], snapshot = false },
+  { argv = ["vp", "create", "./tools/cli-generator", "--transition", "--no-interactive", "--directory", "tools/legacy-app", "--", "--offline"], comment = "the template names the repository of tools/legacy-app: --transition stops Bingo's CLI before it deletes the files", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], comment = "no files changed", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "tools/legacy-app/.env.local"], comment = "the ignored file is still there", continue-on-failure = true },
+  { argv = ["git", "tag", "--list"], comment = "and so is the tag", continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "the generated project is up to date with its generator", continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive"], comment = "at the monorepo root, non-interactive mode asks for --directory instead of updating the root package", continue-on-failure = true },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/my-generator"], comment = "the generator package itself is not a target", continue-on-failure = true },
+  { argv = ["vpt", "replace-file-content", "tools/demo-pkg/tsconfig.json", '"strict": true', '"strict": false'], snapshot = false },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "uncommitted changes stop the transition before the generator runs", continue-on-failure = true },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "loosen strict"], snapshot = false },
+  { argv = ["vp", "create", "my-generator", "--transition", "--no-interactive", "--directory", "tools/demo-pkg"], comment = "the transition writes the files from produce() again", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], comment = "only tsconfig.json changed; produce() keeps the package.json fields, and src/ comes from setup()", continue-on-failure = true },
+  { argv = ["vpt", "replace-file-content", "tools/demo-pkg/tsconfig.json", '"declaration": true', '"declaration": false'], snapshot = false },
+  { argv = ["vp", "create", "./tools/my-generator", "--transition", "--no-interactive", "--allow-dirty", "--directory", "tools/demo-pkg"], comment = "a path selects the generator; --allow-dirty still reports a dirty file that the generator writes again", continue-on-failure = true },
 ]
 
 [[case]]

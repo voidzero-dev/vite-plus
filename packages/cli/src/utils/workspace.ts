@@ -114,6 +114,22 @@ export async function detectWorkspace(rootDir: string): Promise<WorkspaceInfoOpt
   return result;
 }
 
+/**
+ * Whether the workspace lists member packages. pnpm writes settings such as
+ * `allowBuilds` to pnpm-workspace.yaml in a single-package project too, and
+ * such a file lists no packages.
+ */
+export function hasMemberPackages(
+  workspace: Pick<WorkspaceInfoOptional, 'isMonorepo' | 'workspacePatterns'>,
+): boolean {
+  return (
+    workspace.isMonorepo &&
+    workspace.workspacePatterns.some(
+      (pattern) => pattern !== '.' && pattern !== './' && !pattern.startsWith('!'),
+    )
+  );
+}
+
 // Check if a package should run as a Bingo template (https://www.create.bingo/).
 // This is an execution hint only: a Bingo template runs through its bin entry
 // with `--skip-requests` appended. Whether a package is offered as a template

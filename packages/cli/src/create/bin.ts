@@ -37,11 +37,7 @@ import {
   writeCopilotSetupWorkflow,
 } from '../utils/agent.ts';
 import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
-import {
-  approveBuilds,
-  detectGatedBuilds,
-  resolveApproveBuildTargets,
-} from '../utils/approve-builds.ts';
+import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
@@ -57,7 +53,6 @@ import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
   defaultInteractive,
-  downloadPackageManager,
   promptGitHooks,
   resolveGitInit,
   runViteFmt,
@@ -103,6 +98,7 @@ import {
   removeStandalonePnpmConfig,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
+import { runTransition } from './transition.ts';
 import {
   deriveDefaultPackageName,
   detectLauncherPackageManager,
@@ -112,6 +108,7 @@ import {
   formatLocalVpCommand,
   formatTargetDir,
   shouldConfigureEditorsForCreate,
+  withDownloadedPackageManager,
 } from './utils.ts';
 
 const listTemplatesMessage = renderCliDoc({
@@ -176,6 +173,10 @@ export interface Options {
    * non-interactive runs that need a ready-to-use project.
    */
   approveBuilds?: boolean;
+  /** Re-apply a Bingo generator to an existing project (`--transition`). */
+  transition: boolean;
+  /** Allow `--transition` with uncommitted changes. */
+  allowDirty: boolean;
 }
 
 function parseArgs() {
@@ -195,6 +196,8 @@ function parseArgs() {
       hooks: parsed.hooks,
       packageManager: parsed.packageManager,
       approveBuilds: parsed.approveBuilds ?? false,
+      transition: parsed.transition ?? false,
+      allowDirty: parsed.allowDirty ?? false,
     } satisfies Options,
     templateArgs: parsed.templateArgs,
   };
@@ -284,6 +287,19 @@ async function main() {
   // #region Prepare Stage
   if (options.interactive) {
     intro(vitePlusHeader());
+  }
+
+  if (options.transition) {
+    await runTransition({
+      templateName,
+      templateArgs,
+      directory: options.directory,
+      interactive: options.interactive,
+      allowDirty: options.allowDirty,
+      approveBuilds: options.approveBuilds === true,
+      verbose: options.verbose,
+    });
+    return;
   }
 
   // check --directory option is valid
@@ -639,41 +655,20 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const selectedPackageManager =
     chosenPackageManager ??
     (await selectPackageManager(options.interactive, compactOutput, workspaceInfoOptional.rootDir));
-  const packageManagerVersion =
-    packageManagerOverride?.version ??
-    (selectedPackageManager === detectedPackageManager
-      ? workspaceInfoOptional.packageManagerVersion
-      : 'latest');
   const shouldSilencePackageManagerInstallLog =
     compactOutput || (isMonorepo && workspaceInfoOptional.packageManager !== undefined);
   // ensure the package manager is installed by vite-plus
-  const downloadResult = await downloadPackageManager(
+  const workspaceInfo = await withDownloadedPackageManager(
+    workspaceInfoOptional,
     selectedPackageManager,
-    packageManagerVersion,
-    options.interactive,
-    shouldSilencePackageManagerInstallLog,
-    workspaceInfoOptional.rootDir,
-    packageManagerOverride?.expectedHash ?? undefined,
-    fallbackToNpm,
+    packageManagerOverride,
+    {
+      interactive: options.interactive,
+      silent: shouldSilencePackageManagerInstallLog,
+      fallbackToNpm,
+    },
   );
-  const packageManager = downloadResult.name;
-  if (!isPackageManager(packageManager)) {
-    throw new Error(`Unsupported package manager: ${packageManager}`);
-  }
-  let resolvedPackageManagerOverride: string | undefined;
-  if (packageManagerOverride) {
-    resolvedPackageManagerOverride = `${packageManager}@${downloadResult.version}`;
-    if (packageManagerOverride.expectedHash) {
-      resolvedPackageManagerOverride += `+${packageManagerOverride.expectedHash}`;
-    }
-  }
-  const workspaceInfo: WorkspaceInfo = {
-    ...workspaceInfoOptional,
-    packageManager,
-    packageManagerVersion: downloadResult.version,
-    downloadPackageManager: downloadResult,
-    packageManagerOverride: resolvedPackageManagerOverride,
-  };
+  const { packageManager, packageManagerOverride: resolvedPackageManagerOverride } = workspaceInfo;
   const installOptions = {
     silent: compactOutput,
     packageManager,
@@ -800,50 +795,30 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // re-report them; carry them forward so detection still sees them.
   let migratePendingBuilds: Array<string> = [];
 
-  const handleIgnoredBuilds = async (
+  const handleIgnoredBuilds = (
     projectPath: string,
     installCwd: string,
     summary: CommandRunSummary | undefined,
     templateBuildPolicy?: TemplateBuildPolicy,
-  ) => {
-    if (summary?.status !== 'installed') {
-      return;
-    }
-    const reportedBuilds = [
-      ...new Set([...(summary.pendingBuilds ?? []), ...migratePendingBuilds]),
-    ];
-    const pendingBuilds = await detectGatedBuilds(
-      installCwd,
-      workspaceInfo.packageManager,
-      reportedBuilds,
-    );
-    const targets = resolveApproveBuildTargets(
-      projectPath,
-      pendingBuilds,
-      workspaceInfo.packageManager,
+  ) =>
+    approveInstallBuilds({
+      summary,
+      extraBuilds: migratePendingBuilds,
       templateBuildPolicy,
-    );
-    if (targets.length === 0) {
-      return;
-    }
-    pauseCreateProgress();
-    const approved = await approveBuilds({
       cwd: installCwd,
       projectDir: projectPath,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      targets,
       interactive: options.interactive,
       autoApprove: options.approveBuilds === true,
       silent: compactOutput,
+      wrapPrompt: async (approve) => {
+        pauseCreateProgress();
+        const approved = await approve();
+        resumeCreateProgress();
+        return approved;
+      },
     });
-    resumeCreateProgress();
-    // A failed build under non-interactive `--approve-builds` should surface a
-    // non-zero exit so CI notices, even though the project is still scaffolded.
-    if (!approved && !options.interactive && options.approveBuilds === true) {
-      process.exitCode = 1;
-    }
-  };
 
   // Outside an existing monorepo, builtin and bundled templates can be
   // scaffolded around the files of a non-empty directory. The template and
@@ -1049,15 +1024,21 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   updateCreateProgress('Scaffolding project');
 
   // Discover template
-  const templateInfo = discoverTemplate(
-    selectedTemplateName,
-    selectedTemplateArgs,
-    workspaceInfo,
-    options.interactive,
-    bundled?.bundledLocalPath,
-    skipShorthandExpansion,
-    isLocalTemplate,
-  );
+  let templateInfo: ReturnType<typeof discoverTemplate>;
+  try {
+    templateInfo = discoverTemplate(
+      selectedTemplateName,
+      selectedTemplateArgs,
+      workspaceInfo,
+      options.interactive,
+      bundled?.bundledLocalPath,
+      skipShorthandExpansion,
+      isLocalTemplate,
+    );
+  } catch (error) {
+    promptLog.error(errorMessage(error));
+    cancelAndExit('Failed to generate code', 1);
+  }
 
   if (selectedParentDir) {
     templateInfo.parentDir = selectedParentDir;

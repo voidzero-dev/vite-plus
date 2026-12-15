@@ -12,6 +12,15 @@ use std::{borrow::Cow, sync::LazyLock};
 static UUID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap()
 });
+// `vp create --transition` prints the git tree of the files before the run in
+// its undo command. The tree id changes with every file in the case.
+static GIT_RESTORE_SOURCE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(--source=)[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap());
+// After a generator moves HEAD, it prints the commit to reset to. The commit
+// id changes with the commit time of the case.
+static GIT_RESET_SOFT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(git reset --soft )[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap()
+});
 // One optional space covers units printed apart from the number, as in
 // Vite's dev banner (`ready in 123 ms`).
 static DURATION_RE: LazyLock<regex::Regex> =
@@ -305,9 +314,10 @@ static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .unwrap()
 });
 // pnpm's install progress lines (`Progress: resolved 1, ...`, `Packages: +1`)
-// appear and interleave nondeterministically under a PTY; strip them.
+// appear and interleave nondeterministically under a PTY; strip them. A failed
+// install that `vp create` reports indents the progress line.
 static PNPM_PROGRESS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)^(Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
+    regex::Regex::new(r"(?m)^(?:[ \t]*Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
 });
 // Successful registry requests can emit a warning solely because of network
 // latency. Keep request errors and other warnings in the snapshot.
@@ -616,6 +626,10 @@ pub fn redact_output(
 
     // Redact UUIDs to "<uuid>"
     output = UUID_RE.replace_all(&output, "<uuid>").into_owned();
+
+    // Redact the git tree id in `git restore --source=<id>` to "<tree>".
+    output = GIT_RESTORE_SOURCE_RE.replace_all(&output, "${1}<tree>").into_owned();
+    output = GIT_RESET_SOFT_RE.replace_all(&output, "${1}<commit>").into_owned();
 
     // Redact durations like "0ns", "123ms" or "1.23s" to "<duration>".
     // Runs before version redaction so "1.23s" never half-matches as a version.
