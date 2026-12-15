@@ -781,6 +781,15 @@ async function pinUpstreamCommits(
   console.log('Done!');
 }
 
+// The source of an unreleased commit still has the version of the last release.
+function describeCommit(name: string, repo: string, packageDir: string, sha: string): string {
+  const { version } = readJsonObject(path.join(ROOT, packageDir, 'package.json'));
+  if (typeof version !== 'string') {
+    throw new Error(`Missing version in ${packageDir}`);
+  }
+  return `- ${name} [\`${sha.slice(0, 7)}\`](${repo}/commit/${sha}) ([changes since v${version}](${repo}/compare/v${version}...${sha}))`;
+}
+
 function writeNightlyPullRequestBody(
   commit: string,
   viteCommit: string,
@@ -789,14 +798,6 @@ function writeNightlyPullRequestBody(
   if (!META_DIR) {
     return;
   }
-  // The source of an unreleased commit still has the version of the last release.
-  const describeCommit = (name: string, repo: string, packageDir: string, sha: string): string => {
-    const { version } = readJsonObject(path.join(ROOT, packageDir, 'package.json'));
-    if (typeof version !== 'string') {
-      throw new Error(`Missing version in ${packageDir}`);
-    }
-    return `- ${name} [\`${sha.slice(0, 7)}\`](${repo}/commit/${sha}) ([changes since v${version}](${repo}/compare/v${version}...${sha}))`;
-  };
   const changed = [...changes.entries()].filter(([, change]) => change.old !== change.new);
   fs.writeFileSync(
     path.join(META_DIR, 'pr-body.md'),
