@@ -245,16 +245,6 @@ Explicitly run the task in the workspace root package:
 vp run -w build
 ```
 
-## Missing Tasks
-
-When the package has no task or script with the given name, `vp run` fails with `Task "<task>" not found`. Pass `--if-present` to exit successfully without running anything instead, like `pnpm run --if-present`:
-
-```bash
-vp run --if-present lint
-```
-
-With `-r` or `--filter`, `vp run` already skips packages without the task; `--if-present` covers the case where none of the selected packages has it. It also works with `package#task` and in a `vp run` inside a task's command. A task that exists and fails still fails, and so does a `package#task` that names a package that doesn't exist.
-
 ## Compound Commands
 
 Commands joined with `&&` are split into independent sub-tasks, unless they also use other shell syntax. Each sub-task is cached separately when [caching is enabled](/guide/cache#when-is-caching-enabled). This works for both `vite.config.ts` tasks and `package.json` scripts:
