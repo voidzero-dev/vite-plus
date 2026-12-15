@@ -38,7 +38,7 @@ The GitHub Action sets up Vite+, the required Node.js version, and the package m
 
 `setup-vp` runs `vp install` by default. If you set `run-install: false`, make sure to add a `vp install` step before running other commands. With `cache: true`, `setup-vp` handles dependency caching for you automatically.
 
-When a lockfile change restores an older pnpm store, `setup-vp` removes unused packages before it saves the new cache. Set `cache-prune: false` to keep them. See [Prune the pnpm store](https://github.com/voidzero-dev/setup-vp#prune-the-pnpm-store) for the requirements.
+When GitHub Actions restores an older pnpm store after a lockfile change, `setup-vp` can remove unused packages before saving the new cache. This requires pnpm `12.16.0` or later and a full, unfiltered install from a store outside the project. Set `cache-prune: false` to skip pruning. See [Prune the pnpm store](https://github.com/voidzero-dev/setup-vp#prune-the-pnpm-store) for all requirements.
 
 ::: tip
 `setup-vp` caches package-manager data. To reuse Vite Task results across CI runs, see [GitHub Actions Cache](/guide/github-actions-cache) or [Remote Caching](/guide/remote-caching).
@@ -124,7 +124,7 @@ jobs:
       - checkout
       - setup-vp/setup:
           setup-ref: <setup-vp-version>
-          node-version: '24'
+          node-version: 24.x
           cache: true
       - run: vp check
       - run: vp test
@@ -138,7 +138,7 @@ workflows:
 The CircleCI orb differs from the GitHub Action in a few ways:
 
 - The orb requires Node.js to start the setup runtime. Use a Node.js image, as shown above, or otherwise provide Node.js in the job. Use `node-version` or `node-version-file` to select a managed project runtime with `vp env use`.
-- With `cache: true`, `restore_cache` and `save_cache` cache package-manager data.
+- With `cache: true`, `restore_cache` and `save_cache` cache package-manager data. Use `setup-vp` `v1.23.1` or later to keep cache files outside the checkout so `vp check` can run without changes to `.gitignore`.
 - Use a Linux or macOS executor on CircleCI Cloud with Bash and either `curl` or `wget`.
 
 For advanced configuration and the complete parameter reference, see the [`setup-vp` CircleCI documentation](https://github.com/voidzero-dev/setup-vp#circleci).
