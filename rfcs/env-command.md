@@ -1240,6 +1240,8 @@ vp update -g
 vp remove -g typescript
 ```
 
+`vp update -g` resolves each package against the version specification recorded at install time (`versionSpec` in the package metadata, `latest` when absent) and installs the resolved version exactly. Without `--latest` or an explicit specification, the update skips releases that are deprecated or whose `engines.node` excludes the Node.js version the update uses. It installs the newest qualifying release above the installed one, or keeps the installed version and prints a warning with the reason. `--latest` and an explicit specification such as `typescript@6` install the requested release, with a warning when its `engines.node` excludes that Node.js version.
+
 ### Binary Conflict Handling
 
 When two packages provide the same binary name (e.g., both `eslint` and `eslint-v9` provide an `eslint` binary), vite-plus uses a **Volta-style hard fail** approach:
