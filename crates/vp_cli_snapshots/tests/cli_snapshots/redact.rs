@@ -46,13 +46,14 @@ static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(||
 });
 // Rolldown prints this advisory when JavaScript callbacks take most of the
 // measured build time, as the declaration plugin's compiler startup can on a
-// loaded runner. Remove the complete known block, not other diagnostics.
+// loaded runner. Match only the first and last lines of the block, so a change
+// to its table or notes needs no new rule. A line that starts with `[` stops
+// the match, which keeps other Rolldown diagnostics.
 static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(concat!(
-        r"(?m)^\[PLUGIN_TIMINGS\] JavaScript callbacks ran for <duration> of the <duration> build \(\d+%\)\.\n",
-        r"\n[ \t]*total[ \t]+%build[^\n]*\n",
-        r"(?:[ \t]*<duration>[^\n]*\n)+",
-        r"\nLearn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
+        r"(?m)^\[PLUGIN_TIMINGS\] [^\n]*\n",
+        r"(?:(?:[^\[\n][^\n]*)?\n)*?",
+        r"Learn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
     ))
     .unwrap()
 });
