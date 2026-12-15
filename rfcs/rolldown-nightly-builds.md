@@ -181,7 +181,7 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 
 ## Rollout
 
-1. Merge the workflow. GitHub runs `schedule` and `workflow_dispatch` only for workflows on the default branch.
+1. Merge the workflow. GitHub runs `schedule` and `workflow_dispatch` only for workflows on the default branch. A pull request that changes the workflow runs the `resolve` and `build` jobs, so a reviewer can check the patch before the merge.
 2. Start a manual run and check the pull request, the preview, and the issue handling.
 3. Point the first external suite at `nightly/rolldown`.
 
