@@ -11,6 +11,7 @@ import {
   findNodeAtLocation,
   parse as parseJsonc,
   parseTree,
+  visit,
 } from 'jsonc-parser';
 
 import { PackageManager } from '../types/package.ts';
@@ -326,6 +327,13 @@ export function detectEditorConflicts({
   return conflicts;
 }
 
+export function editorMergeDescription(editorId: EditorId | undefined, label = 'editor'): string {
+  if (editorId === 'zed') {
+    return 'Merge adds missing settings and moves the old default Oxlint action before Oxfmt unless disabled. Custom formatter sequences stay unchanged.';
+  }
+  return `Vite+ adds ${label} settings for the built-in linter and formatter. Merge adds new keys without overwriting existing ones.`;
+}
+
 export async function writeEditorConfigs({
   projectRoot,
   editorId,
@@ -404,7 +412,7 @@ async function writeEditorConfig({
             styleText(
               'gray',
               jsonFormat
-                ? `Vite+ adds ${editorConfig.label} settings for the built-in linter and formatter. Merge adds new keys without overwriting existing ones.`
+                ? editorMergeDescription(editorId, editorConfig.label)
                 : `Vite+ adds ${editorConfig.label} settings for the built-in linter and formatter. Overwrite replaces the existing file with the generated config.`,
             ),
           options: [
@@ -585,18 +593,22 @@ function mergeZedSettings(
 ): string {
   const languages = { ...ZED_SETTINGS.languages };
   const configured = isObjectValue(existing.languages) ? existing.languages : {};
+  const actions = existing.code_actions_on_format;
+  const fixesDisabled = isObjectValue(actions) && actions[ZED_FIX_ALL] === false;
   const legacy: Array<string> = [];
 
   for (const language of ZED_OXLINT_LANGUAGES) {
     const settings = configured[language];
-    if (!isObjectValue(settings) || settings.formatter === undefined) {
-      continue;
-    }
+    const formatter = isObjectValue(settings) ? settings.formatter : undefined;
     // Older versions generated either Oxfmt alone or Oxfmt followed by fix-all.
-    if (isDeepStrictEqual(settings.formatter, ZED_LEGACY_FORMATTER)) {
+    const isLegacy = isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
+    if (isLegacy) {
       legacy.push(language);
-    } else if (!isDeepStrictEqual(settings.formatter, ZED_FORMATTER)) {
-      // Adding a pre-format action can change the order of a custom formatter sequence.
+    }
+    const isCustom =
+      formatter !== undefined && !isLegacy && !isDeepStrictEqual(formatter, ZED_FORMATTER);
+    if (fixesDisabled || isCustom) {
+      // A language default would override a project opt-out or change a custom sequence.
       languages[language] = zedLanguageSettings(false);
     }
   }
@@ -607,12 +619,12 @@ function mergeZedSettings(
     { ...ZED_SETTINGS, languages },
     formattingOptions,
   );
-  return legacy.length ? removeLegacyZedFixAll(merged, legacy) : merged;
+  return legacy.length ? removeLegacyZedFixAll(merged, legacy, formattingOptions.eol) : merged;
 }
 
 // jsonc-parser's array deletion can consume comments or leave a stray brace
 // in compact arrays. Remove only the old second entry and its preceding comma.
-function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>): string {
+function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>, eol = '\n'): string {
   const tree = parseTree(text, [], { allowTrailingComma: true });
   if (!tree) {
     return text;
@@ -621,10 +633,11 @@ function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>): 
   const scanner = createScanner(text, true);
   for (const language of languages) {
     const settings = findNodeAtLocation(tree, ['languages', language]);
-    if (
-      !settings ||
-      findNodeAtLocation(settings, ['code_actions_on_format', ZED_FIX_ALL])?.value !== true
-    ) {
+    if (!settings) {
+      continue;
+    }
+    const action = findNodeAtLocation(settings, ['code_actions_on_format', ZED_FIX_ALL]);
+    if (action?.value !== true || !action.parent) {
       continue;
     }
     const items = findNodeAtLocation(settings, ['formatter'])?.children;
@@ -637,6 +650,20 @@ function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>): 
     const comma = scanner.getTokenOffset();
     if (text[comma] !== ',') {
       continue;
+    }
+    // Move comments inside the old action to the new key, including line comments.
+    const entry = text.slice(fixAll.offset, fixAll.offset + fixAll.length);
+    const comments: Array<string> = [];
+    visit(entry, {
+      onComment(offset, length) {
+        comments.push(entry.slice(offset, offset + length));
+      },
+    });
+    if (comments.length) {
+      const offset = action.parent.offset;
+      const line = text.slice(text.lastIndexOf('\n', offset - 1) + 1, offset);
+      const separator = eol + (line.match(/^[\t ]*/)?.[0] ?? '');
+      edits.push({ offset, length: 0, content: comments.join(separator) + separator });
     }
     const between = text.slice(comma + 1, fixAll.offset);
     edits.push({

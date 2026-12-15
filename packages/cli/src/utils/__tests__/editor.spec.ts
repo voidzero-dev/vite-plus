@@ -206,6 +206,26 @@ describe('writeEditorConfigs', () => {
     }
   });
 
+  it('explains the Zed fix-all move before merging editor settings', async () => {
+    const projectRoot = createTempDir();
+    const settings = path.join(projectRoot, '.zed', 'settings.json');
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, '{}');
+    const select = vi.spyOn(prompts, 'select').mockResolvedValue('skip');
+
+    await writeEditorConfigs({ projectRoot, editorId: 'zed', interactive: true, silent: true });
+
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /old default Oxlint action before Oxfmt.*Custom formatter sequences stay unchanged/,
+        ),
+        initialValue: 'skip',
+      }),
+    );
+    expect(fs.readFileSync(settings, 'utf8')).toBe('{}');
+  });
+
   it('stops on cancellation instead of skipping a conflicting editor file', async () => {
     const projectRoot = createTempDir();
     const settings = path.join(projectRoot, '.vscode', 'settings.json');
@@ -524,6 +544,10 @@ describe('writeEditorConfigs', () => {
     );
   });
 
+  const oxfmt = { language_server: { name: 'oxfmt' } };
+  const fixAll = { code_action: 'source.fixAll.oxc' };
+  const fixAllPath = ['code_actions_on_format', 'source.fixAll.oxc'];
+
   it('writes zed settings that use the lint and formatter config from vite.config.ts', async () => {
     const projectRoot = createTempDir();
 
@@ -544,14 +568,44 @@ describe('writeEditorConfigs', () => {
     expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
 
-    const fixAll = ['code_actions_on_format', 'source.fixAll.oxc'];
-    const formatter = [{ language_server: { name: 'oxfmt' } }];
     for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
-      expect(settings).toHaveProperty(['languages', language, ...fixAll], true);
-      expect(settings).toHaveProperty(['languages', language, 'formatter'], formatter);
+      expect(settings).toHaveProperty(['languages', language, ...fixAllPath], true);
+      expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
     }
     expect(settings).not.toHaveProperty(['languages', 'CSS', 'code_actions_on_format']);
-    expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], formatter);
+    expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], [oxfmt]);
+  });
+
+  it('respects a project-wide Zed fix-all opt-out and explicit language overrides', async () => {
+    const projectRoot = createTempDir();
+    const file = path.join(projectRoot, '.zed', 'settings.json');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        code_actions_on_format: { 'source.fixAll.oxc': false },
+        languages: {
+          TypeScript: { formatter: [oxfmt] },
+          JavaScript: {
+            code_actions_on_format: { 'source.fixAll.oxc': true },
+            formatter: [oxfmt, fixAll],
+          },
+          JSX: { formatter: [oxfmt, fixAll] },
+        },
+      }),
+    );
+
+    await writeEditorConfigs({ projectRoot, editorId: 'zed', interactive: false, silent: true });
+
+    const settings = readJsonFile(file);
+    expect(settings).toHaveProperty(fixAllPath, false);
+    for (const language of ['TypeScript', 'JSX', 'TSX', 'Vue.js']) {
+      expect(settings).not.toHaveProperty(['languages', language, ...fixAllPath]);
+    }
+    expect(settings).toHaveProperty(['languages', 'TypeScript', 'formatter'], [oxfmt]);
+    expect(settings).toHaveProperty(['languages', 'JavaScript', ...fixAllPath], true);
+    expect(settings).toHaveProperty(['languages', 'JavaScript', 'formatter'], [oxfmt]);
+    expect(settings).toHaveProperty(['languages', 'JSX', 'formatter'], [oxfmt, fixAll]);
   });
 
   it('migrates a compact legacy Zed formatter once and keeps valid JSON', async () => {
@@ -596,7 +650,10 @@ describe('writeEditorConfigs', () => {
       "formatter": [
         { "language_server": { "name": "oxfmt" } } /* keep, including comma */,
         // keep this comment
-        { "code_action": "source.fixAll.oxc" },
+        {
+          // run once on save
+          /* team note */ "code_action": "source.fixAll.oxc"
+        },
       ],
       "code_actions_on_format": { "source.organizeImports": true }
     },
@@ -615,7 +672,8 @@ describe('writeEditorConfigs', () => {
 `,
     );
 
-    await writeEditorConfigs({ projectRoot, editorId: 'zed', interactive: false, silent: true });
+    const options = { projectRoot, editorId: 'zed', interactive: false, silent: true } as const;
+    await writeEditorConfigs(options);
 
     const result = fs.readFileSync(file, 'utf8');
     const errors: Array<ParseError> = [];
@@ -623,25 +681,23 @@ describe('writeEditorConfigs', () => {
     expect(errors).toEqual([]);
     expect(result).toContain('/* keep, including comma */');
     expect(result).toContain('// keep this comment');
-    const oxfmt = { language_server: { name: 'oxfmt' } };
-    const fixAll = ['code_actions_on_format', 'source.fixAll.oxc'];
+    expect(result).toMatch(
+      /\/\/ run once on save\s*\/\* team note \*\/\s*"source\.fixAll\.oxc": true/,
+    );
     for (const language of ['JavaScript', 'JSX']) {
-      expect(settings).toHaveProperty(['languages', language, ...fixAll], true);
+      expect(settings).toHaveProperty(['languages', language, ...fixAllPath], true);
       expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
     }
     expect(settings).toHaveProperty(
       ['languages', 'JavaScript', 'code_actions_on_format', 'source.organizeImports'],
       true,
     );
-    expect(settings).toHaveProperty(['languages', 'TypeScript', ...fixAll], false);
-    expect(settings).toHaveProperty(
-      ['languages', 'TypeScript', 'formatter'],
-      [oxfmt, { code_action: 'source.fixAll.oxc' }],
-    );
+    expect(settings).toHaveProperty(['languages', 'TypeScript', ...fixAllPath], false);
+    expect(settings).toHaveProperty(['languages', 'TypeScript', 'formatter'], [oxfmt, fixAll]);
+    await writeEditorConfigs(options);
+    expect(fs.readFileSync(file, 'utf8')).toBe(result);
   });
 
-  const oxfmt = { language_server: { name: 'oxfmt' } };
-  const fixAll = { code_action: 'source.fixAll.oxc' };
   const organize = { code_action: 'source.organizeImports' };
 
   it.each([

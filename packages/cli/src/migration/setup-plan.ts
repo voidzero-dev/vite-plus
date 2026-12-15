@@ -11,7 +11,12 @@ import {
 } from '../utils/agent.ts';
 import { select as promptSelect } from '../utils/cli-prompts.ts';
 import type { EditorId } from '../utils/editor.ts';
-import { detectEditorConflicts, isJsonLikeFile, selectEditor } from '../utils/editor.ts';
+import {
+  detectEditorConflicts,
+  editorMergeDescription,
+  isJsonLikeFile,
+  selectEditor,
+} from '../utils/editor.ts';
 import { promptGitHooks } from '../utils/prompts.ts';
 import { log, muted } from '../utils/terminal.ts';
 import {
@@ -134,10 +139,7 @@ async function collectEditorConfigPlan(
       const action = await promptSelect({
         message:
           `${conflict.displayPath} already exists.\n  ` +
-          styleText(
-            'gray',
-            'Vite+ adds editor settings for the built-in linter and formatter. Merge adds new keys without overwriting existing ones.',
-          ),
+          styleText('gray', editorMergeDescription(selectedEditor)),
         options: [
           {
             label: 'Merge',

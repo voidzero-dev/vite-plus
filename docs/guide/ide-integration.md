@@ -52,7 +52,9 @@ For the best Zed experience with Vite+, install the [oxc-zed](https://github.com
 
 When you create or migrate a project, Vite+ prompts you to choose whether you want the editor config written for Zed.
 
-To update older Vite+ settings, run `vp migrate --editor zed` and choose **Merge**. If the `formatter` array lists only Oxfmt or Oxfmt followed by `source.fixAll.oxc`, Vite+ uses `code_actions_on_format` to run Oxlint once before Oxfmt. It respects an explicit `false` for this action.
+To update older Vite+ settings, run `vp migrate --editor zed` and choose **Merge**. If the `formatter` array lists only Oxfmt or Oxfmt followed by `source.fixAll.oxc`, Vite+ uses `code_actions_on_format` to run Oxlint once before Oxfmt.
+
+If you disable `source.fixAll.oxc` in the project's `code_actions_on_format`, Merge respects that setting unless a language explicitly enables it. When the pre-format action is disabled, Merge leaves the `formatter` array intact. Any Oxlint action in that array still runs in its original position.
 
 Vite+ leaves custom formatter sequences unchanged. If yours runs `source.fixAll.oxc` after Oxfmt, move it before Oxfmt so the formatter includes the fixes.
 
