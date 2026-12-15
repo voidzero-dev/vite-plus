@@ -3,22 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
 
 import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { isJsonObject, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { detectConfigs } from '../detector.ts';
@@ -1009,7 +1005,7 @@ export function warnLegacyEslintConfig(legacyConfigFile: string) {
 
 export async function confirmEslintMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate ESLint rules to Oxlint using @oxlint/migrate?\n  ' +
         styleText(
@@ -1018,10 +1014,6 @@ export async function confirmEslintMigration(interactive: boolean): Promise<bool
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }

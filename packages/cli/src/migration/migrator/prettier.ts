@@ -2,18 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { hasConfigKey, removeConfigKey, rewritePrettier } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
 import {
@@ -324,7 +320,7 @@ export function warnPackageLevelPrettier() {
 
 export async function confirmPrettierMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate Prettier to Oxfmt?\n  ' +
         styleText(
@@ -333,10 +329,6 @@ export async function confirmPrettierMigration(interactive: boolean): Promise<bo
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   promptLog.info('Prettier configuration detected. Auto-migrating to Oxfmt...');
   return true;

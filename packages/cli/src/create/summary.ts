@@ -10,6 +10,23 @@ export function getNextCommand(dir: string, command: string) {
   return `cd ${formatPathArgument(dir)} && ${command}`;
 }
 
+/**
+ * Print how the install went. A failed install sets exit code 1, so a CI job
+ * does not continue with dependencies that are not installed.
+ */
+export function logInstallResult(installSummary: CommandRunSummary | undefined) {
+  if (installSummary?.status === 'installed') {
+    log(
+      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(
+        installSummary.durationMs,
+      )}`,
+    );
+  } else if (installSummary?.status === 'failed') {
+    log(`${styleText('red', '✗')} Dependencies were not installed`);
+    process.exitCode = 1;
+  }
+}
+
 function formatPathArgument(file: string) {
   const argument = file.startsWith('-') ? `./${file}` : file;
   return /^[A-Za-z0-9_@./\\-]+$/.test(argument) ? argument : JSON.stringify(argument);
@@ -77,17 +94,8 @@ export function showCreateSummary(options: {
   log(
     `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
   );
-  if (installSummary?.status === 'installed') {
-    log(
-      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(
-        installSummary.durationMs,
-      )}`,
-    );
-  }
-  if (installFailed) {
-    log(`${styleText('red', '✗')} Dependencies were not installed`);
-    process.exitCode = 1;
-  } else if (fmtSummary?.status === 'failed') {
+  logInstallResult(installSummary);
+  if (!installFailed && fmtSummary?.status === 'failed') {
     log(`${styleText('yellow', '!')} Code was not formatted`);
   }
   if (gitInitialized) {

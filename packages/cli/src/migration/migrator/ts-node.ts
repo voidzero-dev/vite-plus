@@ -3,15 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { ResolverFactory } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
+import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { parseSource } from '../ast-utils.ts';
 import type {
   ScriptRunnerCommandRewrite,
@@ -222,7 +218,7 @@ export function migrateTsNodeToVpx(
 
 export async function confirmTsNodeMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate ts-node scripts to Vite+?\n  ' +
         styleText(
@@ -231,10 +227,6 @@ export async function confirmTsNodeMigration(interactive: boolean): Promise<bool
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   promptLog.info('ts-node scripts detected. Auto-migrating supported commands to Vite+...');
   return true;

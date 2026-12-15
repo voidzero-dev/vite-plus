@@ -7,11 +7,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json-value.ts';
 import {
+  AmbiguousBinError,
   discoverTemplate,
   expandCreateShorthand,
   getDegitSource,
   inferParentDir,
   inferRemoteRepoName,
+  localTemplateInfo,
+  resolveLocalBinPath,
 } from '../discovery.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
@@ -65,6 +68,60 @@ describe('discoverTemplate', () => {
       true,
     );
     expect(nonInteractive.envs.VP_CREATE_INTERACTIVE).toBe('0');
+  });
+
+  it('passes the Bingo mode explicitly', () => {
+    const workspaceInfo = createWorkspaceWithPackage({
+      name: 'my-template',
+      dependencies: { bingo: '^0.9.3' },
+      bin: './bin/index.ts',
+    });
+    const discover = (interactive: boolean, mode?: 'setup' | 'transition') =>
+      localTemplateInfo(
+        'my-template',
+        path.join(rootDir, 'tools/my-template'),
+        [],
+        workspaceInfo,
+        interactive,
+        mode,
+      ).args.slice(1);
+
+    // Bingo's CLI switches to transition mode in a directory that contains
+    // `.git` unless the mode is set.
+    expect(discover(true)).toEqual(['--skip-requests', '--mode', 'setup']);
+    // Starters scaffolded before transition support reject `--mode` on their
+    // non-interactive path, which always runs setup.
+    expect(discover(false)).toEqual(['--skip-requests']);
+    expect(discover(true, 'transition')).toEqual(['--skip-requests', '--mode', 'transition']);
+    expect(discover(false, 'transition')).toEqual(['--skip-requests', '--mode', 'transition']);
+  });
+
+  it('rejects a forwarded --mode transition in setup mode', () => {
+    const workspaceInfo = createWorkspaceWithPackage({
+      name: 'my-template',
+      dependencies: { bingo: '^0.9.3' },
+      bin: './bin/index.ts',
+    });
+    const discover = (templateArgs: Array<string>, interactive: boolean) =>
+      discoverTemplate(
+        'my-template',
+        templateArgs,
+        workspaceInfo,
+        interactive,
+        undefined,
+        undefined,
+        true,
+      );
+
+    // The starter would update an existing directory without the git checks
+    // and the review of `vp create --transition`.
+    for (const interactive of [true, false]) {
+      expect(() => discover(['--mode', 'transition', '--directory', 'demo'], interactive)).toThrow(
+        /vp create my-template --transition/,
+      );
+      expect(() => discover(['--mode=transition'], interactive)).toThrow(/--transition/);
+    }
+    expect(discover(['--mode', 'setup'], false).args).toContain('--mode');
   });
 
   it('runs a local template referenced by a relative path', () => {
@@ -167,6 +224,30 @@ function inferParentDirWorkspace(
 ): WorkspaceInfoOptional {
   return makeWorkspaceInfo('/workspace', { parentDirs, packages });
 }
+
+describe('resolveLocalBinPath', () => {
+  const dir = path.join(os.tmpdir(), 'gen');
+
+  it('picks the only bin, or the bin named after the package', () => {
+    expect(resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'bin/setup.js' })).toBe(
+      path.join(dir, 'bin/setup.js'),
+    );
+    expect(
+      resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'bin/setup.js', gen: 'bin/gen.js' }),
+    ).toBe(path.join(dir, 'bin/gen.js'));
+  });
+
+  it('throws an AmbiguousBinError for several bins without the package name', () => {
+    let error: unknown;
+    try {
+      resolveLocalBinPath(dir, '@acme/gen', { 'acme-setup': 'a.js', 'acme-migrate': 'b.js' });
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(AmbiguousBinError);
+    expect(error).toMatchObject({ binNames: ['acme-setup', 'acme-migrate'] });
+  });
+});
 
 describe('inferParentDir', () => {
   it('places a local generator next to itself, not in the apps parent', () => {

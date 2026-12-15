@@ -1,16 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
-import { isCancel, select } from '@voidzero-dev/vite-plus-prompts';
-
+import { select } from '../utils/cli-prompts.ts';
 import type { OrgManifest, OrgTemplateEntry } from './org-manifest.ts';
 import { filterManifestForContext } from './org-manifest.ts';
 
-export const ORG_PICKER_CANCEL = Symbol('org-picker-cancel');
 export const ORG_PICKER_BUILTIN_ESCAPE = Symbol('org-picker-builtin-escape');
 
 export type OrgPickerResult =
   | { kind: 'entry'; entry: OrgTemplateEntry }
-  | typeof ORG_PICKER_CANCEL
   | typeof ORG_PICKER_BUILTIN_ESCAPE;
 
 const ESCAPE_HATCH = Symbol('builtin-escape');
@@ -22,8 +19,7 @@ const ESCAPE_HATCH = Symbol('builtin-escape');
  * Context-filters entries with `monorepo: true` when running inside an
  * existing monorepo, mirroring `initial-template-options.ts:9-31`.
  *
- * Returns `ORG_PICKER_BUILTIN_ESCAPE` when the escape hatch is selected,
- * or `ORG_PICKER_CANCEL` when the user hits Ctrl-C.
+ * Returns `ORG_PICKER_BUILTIN_ESCAPE` when the escape hatch is selected.
  */
 export async function pickOrgTemplate(
   manifest: OrgManifest,
@@ -58,17 +54,11 @@ export async function pickOrgTemplate(
     options,
   });
 
-  if (isCancel(picked)) {
-    return ORG_PICKER_CANCEL;
-  }
   const found = lookup.get(picked);
   if (found === ESCAPE_HATCH) {
     return ORG_PICKER_BUILTIN_ESCAPE;
   }
   if (!found) {
-    // Unreachable: every option's `value` was just registered in `lookup`
-    // a few lines above. Throw rather than masquerade as a cancel — a
-    // missing entry would mean a real internal bug.
     throw new Error(`org-picker: select returned an unregistered value: ${picked}`);
   }
   return { kind: 'entry', entry: found };
