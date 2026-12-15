@@ -16,11 +16,18 @@ pub(crate) fn link_fixture(name: &str, link: impl AsRef<Path>) {
 
 /// A command that runs `script` through `/bin/sh`, for a script that the code
 /// under test wrote. `sh` only reads the script, so `ETXTBSY` cannot occur.
-/// The script must still be executable, as a direct run requires.
+/// A direct run needs the executable bits and the `#!/bin/sh` line, so the
+/// function checks both.
 pub(crate) fn sh_command(script: impl AsRef<Path>) -> Command {
     let script = script.as_ref();
     let mode = std::fs::metadata(script).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0o111, "{} is not executable", script.display());
+    let content = std::fs::read(script).unwrap();
+    assert!(
+        content.starts_with(b"#!/bin/sh\n"),
+        "{} does not start with #!/bin/sh",
+        script.display()
+    );
     let mut command = Command::new("/bin/sh");
     command.arg(script);
     command
