@@ -163,6 +163,20 @@ test('branding preserves aligned dependencies and unrelated changes across repea
   }
 });
 
+test("branding keeps the runtime chunk fix of Vite's rolldown-canary branch", () => {
+  const { root } = createUpstreamFixture();
+  const dtsConfigFile = join(root, 'vite/packages/vite/rolldown.dts.config.ts');
+  try {
+    write(dtsConfigFile, upstreamDtsConfig.replace('[name].d.ts', '[name].js'));
+    brandVite(root);
+    const dtsConfig = readFileSync(dtsConfigFile, 'utf8');
+    expect(dtsConfig).toContain("    chunkFileNames: 'chunks/[name].js',\n");
+    expect(dtsConfig).not.toContain('chunkFileNames(chunk)');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('branding validates both config patches before writing config.ts', () => {
   const source = upstreamSources['config.ts'].replace('defaultNodeEnv', 'changedUpstreamParameter');
   const { root, nodeDir } = createUpstreamFixture(source);

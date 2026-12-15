@@ -40,8 +40,12 @@ type LatestTagOptions = {
 const upstreamNames = ['rolldown', 'vite', 'oxc-node'] as const;
 // `preview` marks a Rolldown commit without an npm release. The download-rolldown-binaries
 // action then takes the binding from pkg.pr.new. Only nightly builds set it
-// (rfcs/rolldown-nightly-builds.md).
-type UpstreamVersions = Record<(typeof upstreamNames)[number], { hash: string; preview?: boolean }>;
+// (rfcs/rolldown-nightly-builds.md). They also set `canary`, the Vite commits that
+// packages/tools/src/merge-vite-canary.ts adds to the pinned Vite source.
+type UpstreamVersions = Record<
+  (typeof upstreamNames)[number],
+  { hash: string; preview?: boolean; canary?: string }
+>;
 
 type PnpmWorkspaceVersions = {
   vitest: string;
@@ -282,6 +286,7 @@ async function updateUpstreamVersions(): Promise<void> {
   ]);
   data.rolldown.hash = rolldown.sha;
   delete data.rolldown.preview;
+  delete data.vite.canary;
   data.vite.hash = vite.sha;
   recordChange('rolldown', oldRolldownHash, rolldown.sha, rolldown.tag);
   recordChange('vite', oldViteHash, vite.sha, vite.tag);
@@ -742,12 +747,15 @@ function installAndSync(typescriptDistTags?: Readonly<Record<string, string>>): 
 }
 
 // ============ Rolldown nightly ============
-// Pins an unreleased Rolldown commit for .github/workflows/rolldown-nightly.yml. Only the
-// packages that must move with Rolldown change, so a failure points at Rolldown. Every
-// other dependency keeps its version from main.
-async function pinRolldownCommit(commit: string): Promise<void> {
-  const [vite, oxcNodeCommit, tsdownVersion, lightningcssVersion] = await Promise.all([
-    getLatestTag('vitejs', 'vite', { stableOnly: true }),
+// Pins unreleased Rolldown and Vite commits for .github/workflows/rolldown-nightly.yml. Only
+// the packages that must move with them change, so a failure points at Rolldown or Vite.
+// Every other dependency keeps its version from main.
+async function pinUpstreamCommits(
+  commit: string,
+  viteCommit: string,
+  viteCanary: string | undefined,
+): Promise<void> {
+  const [oxcNodeCommit, tsdownVersion, lightningcssVersion] = await Promise.all([
     // oxc-node compiles against Rolldown's Oxc crates. Its main branch follows an Oxc
     // upgrade within hours, but its releases can be weeks apart.
     getMainCommit('oxc-project', 'oxc-node'),
@@ -757,35 +765,56 @@ async function pinRolldownCommit(commit: string): Promise<void> {
 
   const data = readUpstreamVersions();
   recordChange('rolldown', data.rolldown.hash, commit);
-  recordChange('vite', data.vite.hash, vite.sha, vite.tag);
+  recordChange('vite', data.vite.hash, viteCommit);
   recordChange('oxc-node', data['oxc-node'].hash, oxcNodeCommit);
   data.rolldown.hash = commit;
   data.rolldown.preview = true;
-  data.vite.hash = vite.sha;
+  data.vite.hash = viteCommit;
+  data.vite.canary = viteCanary;
   data['oxc-node'].hash = oxcNodeCommit;
   writeUpstreamVersions(data);
   updatePnpmWorkspace({ tsdown: tsdownVersion, lightningcss: lightningcssVersion });
 
   installAndSync();
-  writeNightlyPullRequestBody(commit);
+  writeNightlyPullRequestBody(commit, viteCommit, viteCanary);
 
   console.log('Done!');
 }
 
-function writeNightlyPullRequestBody(commit: string): void {
+function writeNightlyPullRequestBody(
+  commit: string,
+  viteCommit: string,
+  viteCanary: string | undefined,
+): void {
   if (!META_DIR) {
     return;
   }
-  const { version } = readJsonObject(path.join(ROOT, 'rolldown/packages/rolldown/package.json'));
-  if (typeof version !== 'string') {
-    throw new Error('Missing version in the pinned Rolldown package');
-  }
+  // The source of an unreleased commit still has the version of the last release.
+  const describeCommit = (name: string, repo: string, packageDir: string, sha: string): string => {
+    const { version } = readJsonObject(path.join(ROOT, packageDir, 'package.json'));
+    if (typeof version !== 'string') {
+      throw new Error(`Missing version in ${packageDir}`);
+    }
+    return `- ${name} [\`${sha.slice(0, 7)}\`](${repo}/commit/${sha}) ([changes since v${version}](${repo}/compare/v${version}...${sha}))`;
+  };
   const changed = [...changes.entries()].filter(([, change]) => change.old !== change.new);
-  const repo = 'https://github.com/rolldown/rolldown';
   fs.writeFileSync(
     path.join(META_DIR, 'pr-body.md'),
     [
-      `Builds Vite+ against the unreleased Rolldown commit [\`${commit.slice(0, 7)}\`](${repo}/commit/${commit}) ([changes since v${version}](${repo}/compare/v${version}...${commit})).`,
+      'Builds Vite+ against these upstream commits:',
+      '',
+      describeCommit(
+        'Rolldown',
+        'https://github.com/rolldown/rolldown',
+        'rolldown/packages/rolldown',
+        commit,
+      ),
+      describeCommit('Vite', 'https://github.com/vitejs/vite', 'vite/packages/vite', viteCommit),
+      ...(viteCanary
+        ? [
+            `- The [changes](https://github.com/vitejs/vite/compare/${viteCanary.replace('..', '...')}) that Vite keeps on \`rolldown-canary\` for the next Rolldown`,
+          ]
+        : []),
       '',
       '**Do not merge.** The Rolldown Nightly workflow replaces the commit on this branch. See [the RFC](https://github.com/voidzero-dev/vite-plus/blob/main/rfcs/rolldown-nightly-builds.md).',
       '',
@@ -800,15 +829,24 @@ function writeNightlyPullRequestBody(commit: string): void {
   );
 }
 
-const rolldownCommitIndex = process.argv.indexOf('--rolldown-commit');
+function readCommitOption(name: string): string {
+  const commit = process.argv[process.argv.indexOf(name) + 1] ?? '';
+  if (!isFullSha(commit)) {
+    throw new Error(`${name} requires a full commit SHA`);
+  }
+  return commit;
+}
+
 if (process.argv.includes('--sync-bundled-deps')) {
   syncBundledDependencies();
-} else if (rolldownCommitIndex >= 0) {
-  const commit = process.argv[rolldownCommitIndex + 1] ?? '';
-  if (!isFullSha(commit)) {
-    throw new Error('--rolldown-commit requires a full commit SHA');
-  }
-  await pinRolldownCommit(commit);
+} else if (process.argv.includes('--rolldown-commit')) {
+  await pinUpstreamCommits(
+    readCommitOption('--rolldown-commit'),
+    readCommitOption('--vite-commit'),
+    process.argv.includes('--vite-canary')
+      ? process.argv[process.argv.indexOf('--vite-canary') + 1]
+      : undefined,
+  );
 } else {
   await upgradeDependencies();
 }
