@@ -2,18 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { cancelAndExit as cancelAndExitImplementation } from '../../utils/cli-prompts.ts';
+import type { cancelAndExit, select, text } from '../../utils/cli-prompts.ts';
 
 const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
   mockLogInfo: vi.fn<(message: string) => void>(),
-  mockSelect:
-    vi.fn<(options: { options: Array<{ label: string; value: string }> }) => Promise<string>>(),
-  mockText:
-    vi.fn<
-      (options: { validate?: (value: string | undefined) => string | undefined }) => Promise<string>
-    >(),
+  mockSelect: vi.fn<typeof select<string>>(),
+  mockText: vi.fn<typeof text>(),
 }));
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
@@ -23,7 +19,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 vi.mock('../../utils/cli-prompts.ts', () => ({
   select: mockSelect,
   text: mockText,
-  cancelAndExit: vi.fn<typeof cancelAndExitImplementation>(() => {
+  cancelAndExit: vi.fn<typeof cancelAndExit>(() => {
     throw new Error('Operation cancelled');
   }),
 }));
@@ -32,10 +28,21 @@ vi.mock('../../utils/terminal.ts', () => ({
   accent: (value: string) => value,
 }));
 
-const { checkProjectDirExists, isTargetDirAvailable, promptTargetDir, suggestAvailableTargetDir } =
-  await import('../prompts.ts');
+const {
+  checkProjectDirExists,
+  isTargetDirAvailable,
+  promptPackageNameAndTargetDir,
+  promptTargetDir,
+  suggestAvailableTargetDir,
+} = await import('../prompts.ts');
 
 const tempDirs: Array<string> = [];
+
+beforeEach(() => {
+  mockLogInfo.mockReset();
+  mockSelect.mockReset();
+  mockText.mockReset();
+});
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -49,11 +56,56 @@ function makeTempDir() {
   return dir;
 }
 
-describe('target directory helpers', () => {
-  beforeEach(() => {
-    mockSelect.mockReset();
+describe('package name prompt', () => {
+  it('offers "." to use the current directory outside a monorepo', async () => {
+    mockText.mockResolvedValue('.');
+
+    await expect(
+      promptPackageNameAndTargetDir('my-app', { interactive: true, allowCurrentDir: true }),
+    ).resolves.toEqual({ packageName: '', targetDir: '.' });
+    const { message, validate } = mockText.mock.calls[0][0];
+    expect(message).toContain('"."');
+    assert(typeof validate === 'function');
+    expect(validate('.')).toBeUndefined();
   });
 
+  it('requires a package name inside a monorepo and uses the unscoped directory', async () => {
+    mockText.mockResolvedValue('@scope/my-app');
+
+    await expect(
+      promptPackageNameAndTargetDir('suggestion', { interactive: true, allowCurrentDir: false }),
+    ).resolves.toEqual({ packageName: '@scope/my-app', targetDir: 'my-app' });
+    const { message, validate } = mockText.mock.calls[0][0];
+    expect(message).toBe('Package name:');
+    assert(typeof validate === 'function');
+    expect(validate('.')).toBeTypeOf('string');
+  });
+
+  it.each([true, false])(
+    'accepts the suggested name on Enter and rejects invalid names (allowCurrentDir: %s)',
+    async (allowCurrentDir) => {
+      mockText.mockImplementation(({ defaultValue }) => Promise.resolve(defaultValue ?? ''));
+
+      await expect(
+        promptPackageNameAndTargetDir('suggestion', { interactive: true, allowCurrentDir }),
+      ).resolves.toEqual({ packageName: 'suggestion', targetDir: 'suggestion' });
+      const { validate } = mockText.mock.calls[0][0];
+      assert(typeof validate === 'function');
+      expect(validate('')).toBeUndefined();
+      expect(validate('..')).toBeTypeOf('string');
+      expect(validate('Invalid Name')).toBeTypeOf('string');
+    },
+  );
+
+  it('uses the default subdirectory without prompting in non-interactive mode', async () => {
+    await expect(
+      promptPackageNameAndTargetDir('my-app', { interactive: false, allowCurrentDir: true }),
+    ).resolves.toEqual({ packageName: 'my-app', targetDir: 'my-app' });
+    expect(mockText).not.toHaveBeenCalled();
+  });
+});
+
+describe('target directory helpers', () => {
   it('reports missing directories as available', () => {
     const cwd = makeTempDir();
     expect(isTargetDirAvailable(path.join(cwd, 'new-project'))).toBe(true);
@@ -87,20 +139,18 @@ describe('target directory helpers', () => {
 
   it('rejects ".." path segments but accepts directory names that contain two dots', async () => {
     const cwd = makeTempDir();
-    let validate: ((value: string | undefined) => string | undefined) | undefined;
-    mockText.mockImplementation((options) => {
-      validate = options.validate;
-      return Promise.resolve('my..lib');
-    });
+    mockText.mockResolvedValue('my..lib');
 
     await expect(promptTargetDir('my-project', true, { cwd })).resolves.toBe('my..lib');
 
+    const { validate } = mockText.mock.calls[0][0];
+    assert(typeof validate === 'function');
     const parentError = 'Relative path contains ".." which is not allowed';
-    expect(validate?.('my..lib')).toBeUndefined();
-    expect(validate?.('foo/my..lib')).toBeUndefined();
-    expect(validate?.('..')).toBe(parentError);
-    expect(validate?.('../my-project')).toBe(parentError);
-    expect(validate?.('foo/../../my-project')).toBe(parentError);
+    expect(validate('my..lib')).toBeUndefined();
+    expect(validate('foo/my..lib')).toBeUndefined();
+    expect(validate('..')).toBe(parentError);
+    expect(validate('../my-project')).toBe(parentError);
+    expect(validate('foo/../../my-project')).toBe(parentError);
   });
 
   it('suggests a different target directory when the default already exists', () => {
@@ -327,11 +377,6 @@ function makeTarget(files: Record<string, string>) {
 }
 
 describe('keeping existing files', () => {
-  beforeEach(() => {
-    mockLogInfo.mockReset();
-    mockSelect.mockReset();
-  });
-
   it('keeps files without asking when --keep-existing is passed', async () => {
     const targetDir = makeTarget({ 'README.md': 'mine' });
 
