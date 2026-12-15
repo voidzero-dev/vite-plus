@@ -20,7 +20,7 @@ pub(crate) use execution::resolve_and_capture_output;
 pub use resolver::SubcommandResolver;
 pub use types::{
     BoxedResolverFn, CliOptions, InProcessCommand, Outcome, ResolveCommandResult,
-    StaticConfigPublisher, SynthesizableSubcommand, ToolchainArgs, ViteConfigResolverFn,
+    SynthesizableSubcommand, ToolchainArgs, ViteConfigResolverFn,
 };
 pub(crate) use types::{CapturedCommandOutput, EnvMap};
 use vp_app_target::AppTarget;
@@ -296,6 +296,7 @@ fn vp_untracked_env_vars() -> Vec<Str> {
         env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY,
         env_vars::VP_NODE_VERSION,
         env_vars::VP_SKIP_STATIC_CONFIG,
+        env_vars::VP_CONFIG_SNAPSHOT_DIR,
         env_vars::VP_PACKAGE_MANAGER,
         env_vars::VP_NPM_VERSION,
         env_vars::VP_PNPM_VERSION,

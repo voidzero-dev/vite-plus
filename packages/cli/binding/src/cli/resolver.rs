@@ -20,7 +20,7 @@ use vt_str::Str;
 use super::{
     help::should_prepend_vitest_run,
     types::{
-        CliOptions, EnvMap, ResolvedSubcommand, ResolvedUniversalViteConfig, StaticConfigPublisher,
+        CliOptions, EnvMap, ResolvedSubcommand, ResolvedUniversalViteConfig,
         SynthesizableSubcommand, ViteConfigResolverFn,
     },
 };
@@ -63,14 +63,9 @@ impl SubcommandResolver {
 
     /// Read the workspace root's check settings without applying Vite plugins.
     pub(crate) async fn resolve_check_config(&self) -> anyhow::Result<ResolvedUniversalViteConfig> {
-        let options = self.cli_options()?;
-        resolve_vite_config_fields(
-            &self.workspace_path,
-            &["check", "lint", "fmt"],
-            &options.resolve_check_config,
-            options.publish_static_check_config.as_ref(),
-        )
-        .await
+        let resolve_fn = &self.cli_options()?.resolve_check_config;
+        resolve_vite_config_fields(&self.workspace_path, &["check", "lint", "fmt"], resolve_fn)
+            .await
     }
 
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
@@ -340,31 +335,24 @@ impl PackageCli {
     }
 }
 
-/// Resolve `fields` of the Vite config in `dir`. Static extraction answers when
-/// it accounts for every field, and `resolve_fn` loads the config in JavaScript
-/// otherwise or when `VP_SKIP_STATIC_CONFIG=1`. Fields not listed may be absent
-/// from the result.
+/// With a shared snapshot, let loadUserConfig consult it before calling the
+/// same static extractor. Keep packages without a config on the Rust path.
 pub(super) async fn resolve_vite_config_fields(
     dir: &AbsolutePath,
     fields: &[&str],
     resolve_fn: &ViteConfigResolverFn,
-    publish: Option<&StaticConfigPublisher>,
 ) -> anyhow::Result<ResolvedUniversalViteConfig> {
-    if !vp_shared::EnvConfig::get().skip_static_config
+    if env::var_os(vp_shared::env_vars::VP_CONFIG_SNAPSHOT_DIR).is_some_and(|dir| !dir.is_empty()) {
+        if !vp_static_config::has_config_file(dir) {
+            return Ok(ResolvedUniversalViteConfig::default());
+        }
+    } else if !vp_shared::EnvConfig::get().skip_static_config
         && let Some(config) = static_vite_config_fields(dir, fields)
     {
         tracing::debug!("Using statically extracted {fields:?} for {}", dir.as_path().display());
-        if let Some(publish) = publish
-            && config.get("configFile").is_some()
-        {
-            publish(config.to_string()).await?;
-        }
-        return Ok(serde_json::from_value(config)?);
+        return Ok(config);
     }
-    tracing::debug!(
-        "{fields:?} not statically read for {}, falling back to NAPI",
-        dir.as_path().display()
-    );
+    tracing::debug!("Loading {fields:?} for {} through loadUserConfig", dir.as_path().display());
     let dir = dir
         .as_path()
         .to_str()
@@ -377,13 +365,17 @@ pub(super) async fn resolve_vite_config_fields(
 
 /// The listed fields as the JS resolver would report them, or `None` when any
 /// of them needs JavaScript.
-fn static_vite_config_fields(dir: &AbsolutePath, fields: &[&str]) -> Option<serde_json::Value> {
+fn static_vite_config_fields(
+    dir: &AbsolutePath,
+    fields: &[&str],
+) -> Option<ResolvedUniversalViteConfig> {
     let config = vp_static_config::resolve_static_config(dir);
     let mut object = config.select(fields)?;
     if let Some(path) = config.config_path() {
         object.insert("configFile".to_owned(), path.as_path().display().to_string().into());
     }
-    Some(serde_json::Value::Object(object))
+    // The JS result goes through the same deserialization, so `null` reads as `None` in both.
+    serde_json::from_value(serde_json::Value::Object(object)).ok()
 }
 
 /// Create a negative glob entry to exclude a pattern from cache fingerprinting.
@@ -532,7 +524,6 @@ pub(super) mod tests {
             doc: tool_resolver(),
             toolchain_manifest_path: String::new(),
             vite_plus_package_path: String::new(),
-            publish_static_check_config: None,
             resolve_check_config: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("check config loading is not expected") })
             }),

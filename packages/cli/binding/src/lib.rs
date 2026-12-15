@@ -43,8 +43,7 @@ use napi_derive::napi;
 use vt_path::current_dir;
 
 use crate::cli::{
-    BoxedResolverFn, CliOptions as ViteTaskCliOptions, ResolveCommandResult, StaticConfigPublisher,
-    ViteConfigResolverFn,
+    BoxedResolverFn, CliOptions as ViteTaskCliOptions, ResolveCommandResult, ViteConfigResolverFn,
 };
 
 /// Module initialization - sets up tracing and panic hook
@@ -85,6 +84,39 @@ pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<S
     Some(serde_json::Value::Object(config.select(&fields)?).to_string())
 }
 
+#[napi(object, object_from_js = false)]
+pub struct StaticConfigSnapshot {
+    pub covered: Vec<String>,
+    pub config_json: String,
+}
+
+/// Extract all known fields in one pass. A missing field is covered only
+/// when the export cannot supply it through a spread or computed key.
+#[napi]
+pub fn read_static_config_snapshot(
+    config_file: String,
+    fields: Vec<String>,
+) -> Option<StaticConfigSnapshot> {
+    let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    let map = vp_static_config::read_static_config(&path);
+    let mut config = serde_json::Map::new();
+    let mut covered = Vec::new();
+    for field in fields {
+        match map.get(&field) {
+            Some(vp_static_config::FieldValue::NonStatic) => continue,
+            Some(vp_static_config::FieldValue::Json(value)) => {
+                config.insert(field.clone(), value);
+            }
+            None => {}
+        }
+        covered.push(field);
+    }
+    Some(StaticConfigSnapshot {
+        covered,
+        config_json: serde_json::Value::Object(config).to_string(),
+    })
+}
+
 /// Configuration options passed from JavaScript to Rust.
 #[napi(object, object_to_js = false)]
 pub struct CliOptions {
@@ -113,11 +145,9 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     /// Root directory of this vite-plus package.
     pub vite_plus_package_path: String,
-    /// Read dynamic check settings without running Vite plugin hooks.
+    /// Read check settings without running Vite plugin hooks.
     pub resolve_check_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
-    /// Publish the fields extracted by Rust before starting check tools.
-    pub publish_static_check_config: Option<Arc<ThreadsafeFunction<String, ()>>>,
-    /// Resolve dynamic task settings through Vite.
+    /// Read task settings without running Vite plugin hooks.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
 
@@ -301,15 +331,6 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             toolchain_manifest_path,
             vite_plus_package_path,
             resolve_check_config: create_vite_config_resolver(resolve_check_config_tsf),
-            publish_static_check_config: options.publish_static_check_config.map(|publish| {
-                Box::new(move |json| {
-                    let publish = publish.clone();
-                    Box::pin(async move {
-                        publish.call_async(Ok(json)).await.map_err(|e| anyhow::anyhow!("{e}"))
-                    })
-                        as std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>>>>
-                }) as StaticConfigPublisher
-            }),
             resolve_universal_vite_config: create_vite_config_resolver(
                 resolve_universal_vite_config_tsf,
             ),

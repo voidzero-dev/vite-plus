@@ -278,8 +278,7 @@ impl UserConfigLoader for VitePlusConfigLoader {
         package_path: &AbsolutePath,
     ) -> anyhow::Result<Option<UserRunConfig>> {
         // The task graph reads an absent config as the default, so `None` covers both.
-        let config =
-            resolve_vite_config_fields(package_path, &["run"], &self.resolve_fn, None).await?;
+        let config = resolve_vite_config_fields(package_path, &["run"], &self.resolve_fn).await?;
         Ok(config.run.map(serde_json::from_value).transpose()?)
     }
 }

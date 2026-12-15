@@ -4211,11 +4211,9 @@ export interface CliOptions {
   toolchainManifestPath: string;
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
-  /** Read dynamic check settings without running Vite plugin hooks. */
+  /** Read check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
-  /** Publish the fields extracted by Rust before starting check tools. */
-  publishStaticCheckConfig?: (err: Error | null, arg: string) => void;
-  /** Resolve dynamic task settings through Vite. */
+  /** Read task settings without running Vite plugin hooks. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
 
@@ -4584,6 +4582,15 @@ export interface PathAccess {
 /** Return a JSON object containing the requested fields, or null for runtime resolution. */
 export declare function readLiteralConfig(configFile: string, fields: Array<string>): string | null;
 
+/**
+ * Extract all known fields in one pass. A missing field is covered only
+ * when the export cannot supply it through a spread or computed key.
+ */
+export declare function readStaticConfigSnapshot(
+  configFile: string,
+  fields: Array<string>,
+): StaticConfigSnapshot | null;
+
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
 
@@ -4814,6 +4821,11 @@ export interface StagedArgs {
   revert?: boolean;
   stash?: boolean;
   verbose?: boolean;
+}
+
+export interface StaticConfigSnapshot {
+  covered: Array<string>;
+  configJson: string;
 }
 
 /** Result of moving task cache settings under `cache` */

@@ -3,13 +3,11 @@ import path from 'node:path';
 import { types } from 'node:util';
 
 import { readLiteralConfig } from '../binding/index.js';
-import { publishConfigSnapshot, readConfigSnapshot, snapshotFields } from './config-snapshot.ts';
+import { configSnapshots, toolFields } from './config-snapshot.ts';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
-
-const staticFields = new Set<keyof UserConfig>(['check', 'lint', 'fmt', 'run', 'pack', 'staged']);
 
 export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserConfig> {
   /** Directory for config discovery and relative paths. Defaults to process.cwd(). */
@@ -81,24 +79,20 @@ export async function loadUserConfig(
     if (configFile === '') {
       throw new Error('Config file path must not be empty.');
     }
-    if (fields) {
-      const snapshot = readConfigSnapshot(file, cwd, fields, configEnv);
-      if (snapshot) {
-        return { ...snapshot, config: selectFields(snapshot.config, fields) };
+    const selected = fields?.every((field) => toolFields.has(field));
+    const skipStatic = skipStaticExtraction || process.env.VP_SKIP_STATIC_CONFIG === '1';
+    const dir = process.env.VP_CONFIG_SNAPSHOT_DIR;
+    const snapshots =
+      dir && selected && fields?.length ? configSnapshots(dir, file, cwd, configEnv) : undefined;
+    if (snapshots && fields) {
+      const hit = snapshots.lookup(fields, skipStatic);
+      if (hit) {
+        return { ...hit, config: selectFields(hit.config, fields) };
       }
-    }
-    // defineConfig injects internal plugins. Read the actual export if a caller
-    // asks for plugins or the full config, even when the source is literal.
-    if (
-      !skipStaticExtraction &&
-      fields?.every((field) => staticFields.has(field)) &&
-      process.env.VP_SKIP_STATIC_CONFIG !== '1'
-    ) {
-      const json = readLiteralConfig(file, snapshotFields(fields));
+    } else if (selected && fields && !skipStatic) {
+      const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
-        const result = { path: file, dependencies: [file], config: parseJsonObject(json) };
-        publishConfigSnapshot(cwd, result, configEnv);
-        return { ...result, config: selectFields(result.config, fields) };
+        return { path: file, dependencies: [file], config: parseJsonObject(json) };
       }
     }
 
@@ -126,9 +120,9 @@ export async function loadUserConfig(
     }
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    const result = { path: file, dependencies: [...dependencies], config };
-    publishConfigSnapshot(cwd, result, configEnv);
-    return { ...result, config: selectFields(config, fields) };
+    const paths = [...dependencies];
+    snapshots?.publishRuntime(config, paths);
+    return { path: file, dependencies: paths, config: selectFields(config, fields) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause: error });

@@ -1134,6 +1134,7 @@ module.exports.parseLiteralCommands = nativeBinding.parseLiteralCommands;
 module.exports.parseMigrateArgs = nativeBinding.parseMigrateArgs;
 module.exports.parseStagedArgs = nativeBinding.parseStagedArgs;
 module.exports.readLiteralConfig = nativeBinding.readLiteralConfig;
+module.exports.readStaticConfigSnapshot = nativeBinding.readStaticConfigSnapshot;
 module.exports.readStaticLintConfig = nativeBinding.readStaticLintConfig;
 module.exports.removeConfigKey = nativeBinding.removeConfigKey;
 module.exports.resolveNpmAuthorization = nativeBinding.resolveNpmAuthorization;
