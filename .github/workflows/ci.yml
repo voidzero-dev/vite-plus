@@ -161,7 +161,7 @@ jobs:
 
       - run: cargo check --all-targets --all-features
         env:
-          RUSTFLAGS: '-D warnings --cfg tokio_unstable' # also update .cargo/config.toml
+          RUSTFLAGS: '-D warnings'
 
       - run: just test
 
@@ -206,7 +206,6 @@ jobs:
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
-          cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
           cargo check --workspace --exclude rolldown --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
@@ -308,9 +307,7 @@ jobs:
       # build-dep since voidzero-dev/vite-task#344) can't link against a
       # static musl libc. vite+ ships as a NAPI module that links musl libc
       # dynamically anyway, so matching here is correct.
-      # Must mirror `.cargo/config.toml` rustflags — RUSTFLAGS env overrides
-      # both [build] and [target.*] levels.
-      RUSTFLAGS: --cfg tokio_unstable -C target-feature=-crt-static
+      RUSTFLAGS: -C target-feature=-crt-static
     steps:
       - name: Install Alpine dependencies
         shell: sh {0}
