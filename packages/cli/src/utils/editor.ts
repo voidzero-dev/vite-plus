@@ -4,12 +4,18 @@ import path from 'node:path';
 import { styleText } from 'node:util';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import type { FormattingOptions, JSONPath } from 'jsonc-parser';
-import { parse as parseJsonc } from 'jsonc-parser';
+import type { Edit, FormattingOptions, JSONPath, Node } from 'jsonc-parser';
+import {
+  applyEdits,
+  createScanner,
+  findNodeAtLocation,
+  parse as parseJsonc,
+  parseTree,
+} from 'jsonc-parser';
 
 import { PackageManager } from '../types/package.ts';
 import { multiselect, select } from './cli-prompts.ts';
-import type { JsonObject, JsonValue } from './json-value.ts';
+import type { JsonObject } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import {
   appendMissingJsoncArrayItems,
@@ -45,6 +51,20 @@ const VSCODE_EXTENSIONS = {
 
 // Languages that oxc-zed attaches the oxlint language server to, limited to the ones listed below.
 const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+const ZED_FIX_ALL = 'source.fixAll.oxc';
+
+function zedLanguageSettings(fixAll: boolean): JsonObject {
+  const settings: JsonObject = {
+    format_on_save: 'on',
+    prettier: { allowed: false },
+  };
+  if (fixAll) {
+    // Zed runs code actions before formatters, so Oxfmt formats the fixes.
+    settings.code_actions_on_format = { [ZED_FIX_ALL]: true };
+  }
+  settings.formatter = [{ language_server: { name: 'oxfmt' } }];
+  return settings;
+}
 
 const ZED_SETTINGS = {
   lsp: {
@@ -84,18 +104,7 @@ const ZED_SETTINGS = {
       'TSX',
       'Vue.js',
       'YAML',
-    ].map((language) => [
-      language,
-      {
-        format_on_save: 'on',
-        prettier: { allowed: false },
-        // Zed runs these before the formatter, so oxfmt formats the fixed code
-        ...(ZED_OXLINT_LANGUAGES.has(language)
-          ? { code_actions_on_format: { 'source.fixAll.oxc': true } }
-          : {}),
-        formatter: [{ language_server: { name: 'oxfmt' } }],
-      },
-    ]),
+    ].map((language) => [language, zedLanguageSettings(ZED_OXLINT_LANGUAGES.has(language))]),
   ),
 } satisfies JsonObject;
 
@@ -489,7 +498,7 @@ function normalizeEditorSelection(editorId: EditorSelection): Array<EditorId> {
  * Merge incoming settings into an existing editor JSON/JSONC file by patching the
  * original text with `jsonc-parser` instead of re-serializing a merged object.
  * This preserves comments, key order, trailing commas, and untouched formatting.
- * Existing values always win; only missing keys/branches are inserted.
+ * Preserve existing values except for the legacy Zed fix-all entry moved before Oxfmt.
  */
 function mergeAndWriteEditorConfig(
   filePath: string,
@@ -516,11 +525,10 @@ function mergeAndWriteEditorConfig(
       Array.isArray(recommendations) ? recommendations : [],
       formattingOptions,
     );
+  } else if (editorId === 'zed') {
+    newText = mergeZedSettings(originalText, existing, formattingOptions);
   } else {
     newText = mergeSettingsText(originalText, existing, incoming, formattingOptions);
-    if (editorId === 'zed') {
-      newText = removeDuplicateZedFixAll(newText, formattingOptions);
-    }
   }
 
   // Do not rewrite when the merge produced no changes (keeps the operation idempotent).
@@ -568,45 +576,83 @@ function mergeSettingsText(
   return currentText;
 }
 
-/**
- * Remove fix-all from the Zed `formatter` array where `code_actions_on_format` already
- * runs it, so Zed does not run it again after oxfmt (v1.10.0 put fix-all in the JavaScript formatter).
- * Other formatter entries are kept.
- */
-function removeDuplicateZedFixAll(
+function isZedFixAll(item: Node): boolean {
+  return findNodeAtLocation(item, ['code_action'])?.value === ZED_FIX_ALL;
+}
+
+function isOxfmt(item: Node): boolean {
+  return findNodeAtLocation(item, ['language_server', 'name'])?.value === 'oxfmt';
+}
+
+function mergeZedSettings(
   text: string,
+  existing: JsonObject,
   formattingOptions: FormattingOptions,
 ): string {
-  const asObject = (value: unknown) => (isJsonObject(value) ? value : undefined);
-  const isFixAll = (item: JsonValue) =>
-    isObjectValue(item) && item.code_action === 'source.fixAll.oxc';
-  const languages = asObject(asObject(parseJsonc(text))?.languages);
+  const languages = { ...ZED_SETTINGS.languages };
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  const edits: Array<Edit> = [];
 
-  let currentText = text;
   for (const language of ZED_OXLINT_LANGUAGES) {
-    const settings = asObject(languages?.[language]);
-    const formatter = settings?.formatter;
-    // Keep a fix-all-only formatter, since an empty array would disable formatting
-    if (
-      asObject(settings?.code_actions_on_format)?.['source.fixAll.oxc'] !== true ||
-      !Array.isArray(formatter) ||
-      formatter.every(isFixAll)
-    ) {
+    const settings = tree && findNodeAtLocation(tree, ['languages', language]);
+    const formatter = settings && findNodeAtLocation(settings, ['formatter']);
+    if (!settings || !formatter) {
       continue;
     }
-    // Remove from the end so earlier indexes stay valid
-    for (let index = formatter.length - 1; index >= 0; index--) {
-      if (isFixAll(formatter[index])) {
-        currentText = applyJsoncEdit(
-          currentText,
-          ['languages', language, 'formatter', index],
-          undefined,
-          { formattingOptions },
-        );
-      }
+    const items = formatter.type === 'array' ? (formatter.children ?? []) : [formatter];
+    if (!items.some(isZedFixAll)) {
+      continue;
+    }
+    // A custom formatter without Oxfmt already runs fix-all in the user's chosen order.
+    if (!items.some(isOxfmt)) {
+      languages[language] = zedLanguageSettings(false);
+      continue;
+    }
+    const actions = findNodeAtLocation(settings, ['code_actions_on_format']);
+    const enabled = actions && findNodeAtLocation(actions, [ZED_FIX_ALL]);
+    if ((actions && actions.type !== 'object') || (enabled && enabled.value !== true)) {
+      continue;
+    }
+
+    edits.push(...removeZedFixAllEntries(text, items));
+  }
+  return mergeSettingsText(
+    applyEdits(text, edits),
+    existing,
+    { ...ZED_SETTINGS, languages },
+    formattingOptions,
+  );
+}
+
+// jsonc-parser's array deletion can consume adjacent comments or leave a stray
+// brace in compact arrays. Delete only the fix-all entries and their separators.
+function removeZedFixAllEntries(text: string, items: ReadonlyArray<Node>): Array<Edit> {
+  const edits: Array<Edit> = [];
+  const scanner = createScanner(text, true);
+  let kept = false;
+  for (const [index, item] of items.entries()) {
+    if (!isZedFixAll(item)) {
+      kept = true;
+      continue;
+    }
+    // Leading entries own the following comma. Others own the preceding one.
+    const left = kept ? items[index - 1] : item;
+    scanner.setPosition(left.offset + left.length);
+    scanner.scan();
+    const comma = scanner.getTokenOffset();
+    if (text[comma] !== ',') {
+      continue;
+    }
+    if (kept && !text.slice(comma + 1, item.offset).trim()) {
+      edits.push({ offset: comma, length: item.offset + item.length - comma, content: '' });
+    } else {
+      edits.push(
+        { offset: item.offset, length: item.length, content: '' },
+        { offset: comma, length: 1, content: '' },
+      );
     }
   }
-  return currentText;
+  return edits;
 }
 
 function resolveEditorId(editor: string): EditorId | undefined {

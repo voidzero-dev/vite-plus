@@ -5,6 +5,7 @@ import path from 'node:path';
 
 // oxlint-disable-next-line import/no-namespace -- The spies replace individual exports on the prompt module.
 import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import type { ParseError } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -553,6 +554,36 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], formatter);
   });
 
+  it('migrates a compact legacy Zed formatter once and keeps valid JSON', async () => {
+    const projectRoot = createTempDir();
+    const file = path.join(projectRoot, '.zed', 'settings.json');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(
+      file,
+      `{
+  "languages": {
+    "JavaScript": {
+      "formatter": [{"language_server":{"name":"oxfmt"}},{"code_action":"source.fixAll.oxc"}],
+      "format_on_save": "on"
+    }
+  }
+}
+`,
+    );
+
+    const options = { projectRoot, editorId: 'zed', interactive: false, silent: true } as const;
+    await writeEditorConfigs(options);
+    const first = fs.readFileSync(file, 'utf8');
+    expect(readJsonFile(file)).toHaveProperty(['languages', 'JavaScript'], {
+      format_on_save: 'on',
+      prettier: { allowed: false },
+      code_actions_on_format: { 'source.fixAll.oxc': true },
+      formatter: [{ language_server: { name: 'oxfmt' } }],
+    });
+    await writeEditorConfigs(options);
+    expect(fs.readFileSync(file, 'utf8')).toBe(first);
+  });
+
   it('removes the duplicate Zed fix-all formatter entry when merging', async () => {
     const projectRoot = createTempDir();
 
@@ -567,8 +598,16 @@ describe('writeEditorConfigs', () => {
       "formatter": [
         { "language_server": { "name": "oxfmt" } },
         { "code_action": "source.fixAll.oxc" },
+        // keep imports sorted
         { "code_action": "source.organizeImports" },
-        { "code_action": "source.fixAll.oxc" }
+        { "code_action": "source.fixAll.oxc" },
+      ]
+    },
+    "JSX": {
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [
+        { "code_action": "source.fixAll.oxc" } /* keep, including comma */,
+        { "language_server": { "name": "oxfmt" } }
       ]
     },
     "TypeScript": {
@@ -580,6 +619,9 @@ describe('writeEditorConfigs', () => {
     },
     "TSX": {
       "formatter": [{ "code_action": "source.fixAll.oxc" }]
+    },
+    "Vue.js": {
+      "formatter": { "code_action": "source.fixAll.oxc" }
     }
   }
 }
@@ -596,13 +638,21 @@ describe('writeEditorConfigs', () => {
 
     const resultText = fs.readFileSync(path.join(zedDir, 'settings.json'), 'utf8');
     expect(resultText).toContain('// keep this comment');
-
-    const settings = asSettings(parseJsonc(resultText));
+    expect(resultText).toContain('// keep imports sorted');
+    expect(resultText).toContain('/* keep, including comma */');
+    const errors: Array<ParseError> = [];
+    const settings = asSettings(parseJsonc(resultText, errors, { allowTrailingComma: true }));
+    expect(errors).toEqual([]);
     const fixAll = ['code_actions_on_format', 'source.fixAll.oxc'];
     expect(settings).toHaveProperty(['languages', 'JavaScript', ...fixAll], true);
     expect(settings).toHaveProperty(
       ['languages', 'JavaScript', 'formatter'],
       [{ language_server: { name: 'oxfmt' } }, { code_action: 'source.organizeImports' }],
+    );
+    expect(settings).toHaveProperty(['languages', 'JSX', ...fixAll], true);
+    expect(settings).toHaveProperty(
+      ['languages', 'JSX', 'formatter'],
+      [{ language_server: { name: 'oxfmt' } }],
     );
     // An explicit `false` keeps the formatter entry as the only fix-all
     expect(settings).toHaveProperty(['languages', 'TypeScript', ...fixAll], false);
@@ -610,11 +660,16 @@ describe('writeEditorConfigs', () => {
       ['languages', 'TypeScript', 'formatter'],
       [{ language_server: { name: 'oxfmt' } }, { code_action: 'source.fixAll.oxc' }],
     );
-    // A fix-all-only formatter is kept, since an empty array would disable formatting
+    // Custom formatters already run fix-all. Do not add a second invocation.
+    expect(settings).not.toHaveProperty(['languages', 'TSX', ...fixAll]);
     expect(settings).toHaveProperty(
       ['languages', 'TSX', 'formatter'],
       [{ code_action: 'source.fixAll.oxc' }],
     );
+    expect(settings).not.toHaveProperty(['languages', 'Vue.js', ...fixAll]);
+    expect(settings).toHaveProperty(['languages', 'Vue.js', 'formatter'], {
+      code_action: 'source.fixAll.oxc',
+    });
   });
 
   it('writes multiple editor configs in one call', async () => {
