@@ -314,9 +314,10 @@ static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .unwrap()
 });
 // pnpm's install progress lines (`Progress: resolved 1, ...`, `Packages: +1`)
-// appear and interleave nondeterministically under a PTY; strip them.
+// appear and interleave nondeterministically under a PTY; strip them. A failed
+// install that `vp create` reports indents the progress line.
 static PNPM_PROGRESS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)^(Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
+    regex::Regex::new(r"(?m)^(?:[ \t]*Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
 });
 // Successful registry requests can emit a warning solely because of network
 // latency. Keep request errors and other warnings in the snapshot.

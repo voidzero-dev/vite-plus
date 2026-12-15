@@ -356,6 +356,17 @@ fn masks_vitest_api_port_but_preserves_other_localhost_urls() {
 }
 
 #[test]
+fn drops_pnpm_progress_lines_from_indented_install_errors() {
+    // `vp create` indents the output of a failed install. pnpm prints its
+    // progress line there only when the reporter ticks before the error.
+    let input = "  This error happened while installing a direct dependency of <workspace>\n  Progress: resolved 0, reused 1, downloaded 0, added 0\n■\n".to_owned();
+    assert_eq!(
+        redact_output(input, &[], true),
+        "  This error happened while installing a direct dependency of <workspace>\n■\n"
+    );
+}
+
+#[test]
 fn masks_bare_version_block_only_for_version_probe_steps() {
     // `npm --version` / `npx --version` print a bare semver alone in the
     // step's code fence; the runner masks it via the probe-scoped helper.
