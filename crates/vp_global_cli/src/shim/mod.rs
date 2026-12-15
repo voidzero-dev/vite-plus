@@ -126,11 +126,7 @@ fn is_potential_package_binary(tool: &str) -> bool {
     }
 
     let shim_path = configured_bin.join(tool);
-    if std::fs::symlink_metadata(&shim_path).is_ok() {
-        return true;
-    }
-
-    false
+    std::fs::symlink_metadata(&shim_path).is_ok()
 }
 
 /// Environment variable used for shim tool detection via shell wrapper scripts.

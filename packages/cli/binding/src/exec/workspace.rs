@@ -392,17 +392,17 @@ mod tests {
         });
         let app_a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "app-a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/app-a").unwrap(),
+            path: "packages/app-a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/app-a"),
         });
         let app_b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "app-b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/app-b").unwrap(),
+            path: "packages/app-b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/app-b"),
         });
         let lib_c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "lib-c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/lib-c").unwrap(),
+            path: "packages/lib-c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/lib-c"),
         });
 
@@ -462,17 +462,17 @@ mod tests {
         });
         let pkg_a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-a").unwrap(),
+            path: "packages/pkg-a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-a"),
         });
         let pkg_b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-b").unwrap(),
+            path: "packages/pkg-b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-b"),
         });
         let pkg_c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-c").unwrap(),
+            path: "packages/pkg-c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-c"),
         });
 
@@ -506,17 +506,17 @@ mod tests {
         });
         let a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/a").unwrap(),
+            path: "packages/a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/a"),
         });
         let b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/b").unwrap(),
+            path: "packages/b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/b"),
         });
         let aa = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "aa".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/aa").unwrap(),
+            path: "packages/aa".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/aa"),
         });
 
@@ -554,17 +554,17 @@ mod tests {
         // (not insertion order) determines the final position.
         let c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/c").unwrap(),
+            path: "packages/c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/c"),
         });
         let a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/a").unwrap(),
+            path: "packages/a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/a"),
         });
         let b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/b").unwrap(),
+            path: "packages/b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/b"),
         });
 

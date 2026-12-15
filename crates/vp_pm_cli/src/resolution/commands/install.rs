@@ -1069,7 +1069,7 @@ mod tests {
                 .outcome,
         );
 
-        assert!(command.args.contains(&"--ignore-scripts".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--ignore-scripts"));
     }
 
     #[test]
@@ -1079,8 +1079,8 @@ mod tests {
                 .outcome,
         );
 
-        assert!(command.args.contains(&"--omit".to_string()));
-        assert!(command.args.contains(&"optional".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--omit"));
+        assert!(command.args.iter().any(|arg| arg == "optional"));
     }
 
     #[test]
@@ -1089,7 +1089,7 @@ mod tests {
             resolve(&bun("1.3.11"), InstallArgs { prod: true, ..Default::default() }).outcome,
         );
 
-        assert!(command.args.contains(&"--production".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--production"));
     }
 
     #[test]
