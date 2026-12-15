@@ -2,7 +2,8 @@
 # CLI, exits with status 3 on an older Node.js. The registry marks 1.0.2 as
 # deprecated. On any runner, npm's own resolution of a range or bare name falls
 # back to 1.0.1, while the registry lookup that decides the update reports a
-# newer version.
+# newer version. The `latest` tag of vp-test-deprecated-latest names its
+# deprecated 1.1.0.
 
 [[case]]
 name = "command_update_global_newest_supported"
@@ -84,6 +85,32 @@ steps = [
 ]
 after = [
   { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_deprecated"
+vp = "global"
+comment = "An update to a version range installs the newest version in the range and names its deprecation."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@~1.0.0"], comment = "should update to the deprecated 1.0.2 and print the deprecation message", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.2", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_latest_deprecated"
+vp = "global"
+comment = "`vp update -g --latest` installs the release the `latest` tag names and names its deprecation."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-deprecated-latest@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-deprecated-latest"], comment = "should update to the deprecated 1.1.0 and print the deprecation message", continue-on-failure = true },
+  { argv = ["vp-test-deprecated-latest"], comment = "should run 1.1.0", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-deprecated-latest"], continue-on-failure = true },
 ]
 
 [[case]]

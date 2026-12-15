@@ -24,8 +24,9 @@ use crate::{
             package_metadata::{PackageMetadata, is_legacy_install_id, is_nested_install_id},
         },
         global::{
-            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, exact_version_spec, is_local_package_spec,
-            parse_package_spec, unsupported_node_message, update_version_spec, version_satisfies,
+            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, deprecation_message, exact_version_spec,
+            is_local_package_spec, parse_package_spec, unsupported_node_message,
+            update_version_spec, version_satisfies,
         },
     },
     error::Error,
@@ -33,6 +34,8 @@ use crate::{
 
 struct Package<'a> {
     spec: &'a str,
+    /// Warning that the target version is deprecated.
+    deprecation: Option<String>,
     install: Option<InstalledPackage>,
 }
 
@@ -136,11 +139,14 @@ pub struct InstallTarget {
     /// name prefers releases whose `engines` fit the current Node.js, so it
     /// can pick another version than the caller resolved.
     pub version: Option<String>,
+    /// Registry deprecation message of `version`. npm prints its own warning
+    /// only in output that stays hidden on success.
+    pub deprecated: Option<String>,
 }
 
 impl From<String> for InstallTarget {
     fn from(spec: String) -> Self {
-        Self { spec, version: None }
+        Self { spec, version: None, deprecated: None }
     }
 }
 
@@ -161,7 +167,7 @@ pub async fn install(
     let mut packages = IndexMap::<String, Package>::new();
     // Specs npm installs, by package name.
     let mut install_specs = IndexMap::<String, String>::new();
-    for InstallTarget { spec: package_spec, version } in targets {
+    for InstallTarget { spec: package_spec, version, deprecated } in targets {
         let package_name = match parse_package_spec(package_spec) {
             Ok((package_name, _)) => package_name,
             Err(error) => return Err((Some(package_spec.clone()), Box::new(error))),
@@ -180,8 +186,12 @@ pub async fn install(
             Some(version) => exact_version_spec(&package_name, package_spec, version),
             None => package_spec.clone(),
         };
+        let deprecation = version
+            .as_deref()
+            .zip(deprecated.as_deref())
+            .map(|(version, message)| deprecation_message(&package_name, version, message));
         install_specs.insert(package_name.clone(), install_spec);
-        packages.insert(package_name, Package { spec: package_spec, install: None });
+        packages.insert(package_name, Package { spec: package_spec, deprecation, install: None });
     }
     if packages.is_empty() {
         return Ok(());
@@ -289,7 +299,9 @@ pub async fn install(
     drop(progress);
 
     // 5. Finalize installed packages.
-    for (index, (package_name, Package { spec, install })) in packages.into_iter().enumerate() {
+    for (index, (package_name, Package { spec, deprecation, install })) in
+        packages.into_iter().enumerate()
+    {
         let lock_file = install_locks.remove(&package_name);
         let Some(InstalledPackage {
             installed_version,
@@ -538,6 +550,9 @@ pub async fn install(
                 &package_name,
                 installed_version.as_deref().unwrap_or("unknown"),
             ));
+        }
+        if let Some(deprecation) = deprecation {
+            output::warn(&deprecation);
         }
         if index + 1 < packages_count {
             output::raw("");

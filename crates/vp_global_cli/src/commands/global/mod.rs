@@ -52,11 +52,7 @@ impl Release {
             ));
         }
         let message = self.deprecated.as_deref()?;
-        Some(format!(
-            "{package_name}@{} is deprecated: {}",
-            self.version,
-            message.lines().next().unwrap_or(message)
-        ))
+        Some(deprecation_message(package_name, &self.version, message))
     }
 }
 
@@ -253,6 +249,12 @@ pub(crate) fn unsupported_node_message(
         "Node.js {node_version} does not satisfy the engines.node constraint '{node_engine}' \
          of {package_name}@{version}"
     )
+}
+
+/// Warning for a deprecated package version, with the first line of the
+/// registry's deprecation message.
+pub(crate) fn deprecation_message(package_name: &str, version: &str, message: &str) -> String {
+    format!("{package_name}@{version} is deprecated: {}", message.lines().next().unwrap_or(message))
 }
 
 /// Return true for package specs that refer to local filesystem content.

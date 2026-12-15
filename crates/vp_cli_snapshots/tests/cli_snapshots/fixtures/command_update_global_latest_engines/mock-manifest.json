@@ -94,5 +94,40 @@
         }
       }
     }
+  },
+  "vp-test-deprecated-latest": {
+    "name": "vp-test-deprecated-latest",
+    "dist-tags": {
+      "latest": "1.1.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vp-test-deprecated-latest",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-deprecated-latest": "cli.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-deprecated-latest/-/vp-test-deprecated-latest-1.0.0.tgz",
+          "integrity": "sha512-zTcugP1agASP5uLyD8eKURHA+tkCS2Y0KaATjC9+wtOhUtBEgLNTdSy1EVxCzgTpuDTI1NgLmdYrDJvCTJr80w=="
+        }
+      },
+      "1.1.0": {
+        "name": "vp-test-deprecated-latest",
+        "version": "1.1.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-deprecated-latest": "cli.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-deprecated-latest/-/vp-test-deprecated-latest-1.1.0.tgz",
+          "integrity": "sha512-YSUf3TL47LKiE4JvZ18dhOEjJvaDn6mfxkjkUipGoyY9wt0x89JNu8onlQpnKGGkMbxjJ7ttEWCRV+FWT6cnfA=="
+        },
+        "deprecated": "Accidentally published; use 1.0.0"
+      }
+    }
   }
 }

@@ -998,6 +998,7 @@ async fn managed_update(
             to_update.push(InstallTarget {
                 spec: package.spec,
                 version: Some(package.wanted_release.version),
+                deprecated: package.wanted_release.deprecated,
             });
         }
     }
@@ -1023,6 +1024,7 @@ async fn managed_update(
                 to_update.push(InstallTarget {
                     spec: package.spec,
                     version: Some(release.version.clone()),
+                    deprecated: None,
                 });
             }
             // No newer release fits, so the installed one stays.
@@ -1054,7 +1056,7 @@ async fn managed_update(
             let version = (!failed_specs.contains(package.spec.as_str())
                 && js_semver::Version::parse(&package.version).is_ok())
             .then_some(package.version);
-            InstallTarget { spec: package.spec, version }
+            InstallTarget { spec: package.spec, version, deprecated: None }
         }));
     }
 

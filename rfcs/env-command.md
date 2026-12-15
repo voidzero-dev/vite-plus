@@ -1240,7 +1240,7 @@ vp update -g
 vp remove -g typescript
 ```
 
-`vp update -g` resolves each package against the version specification recorded at install time (`versionSpec` in the package metadata, `latest` when absent) and installs the resolved version exactly. Without `--latest` or an explicit specification, the update skips releases that are deprecated or whose `engines.node` excludes the Node.js version the update uses. It installs the newest qualifying release above the installed one, or keeps the installed version and prints a warning with the reason. `--latest` and an explicit specification such as `typescript@6` install the requested release, with a warning when its `engines.node` excludes that Node.js version.
+`vp update -g` resolves each package against the version specification recorded at install time (`versionSpec` in the package metadata, `latest` when absent) and installs the resolved version exactly. A routine update (no `--latest`, no explicit specification) installs the resolved release when it is not deprecated and its `engines.node` accepts the Node.js version the update uses. Otherwise, the update picks the newest qualifying release above the installed version and up to the resolved one. If no candidate qualifies, it keeps the installed version and prints a warning with the reason. Because a routine update follows the recorded tag or range, it installs an older release when a publisher moves the tag back. `--latest` and an explicit specification such as `typescript@6` install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.
 
 ### Binary Conflict Handling
 
