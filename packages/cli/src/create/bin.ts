@@ -1,13 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  intro,
-  isCancel,
-  log as promptLog,
-  multiselect,
-  spinner,
-} from '@voidzero-dev/vite-plus-prompts';
+import { intro, log as promptLog, spinner } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
@@ -49,7 +43,7 @@ import {
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
-import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
+import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
@@ -1248,44 +1242,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await resolveProjectSetup(fullPath);
   }
 
-  // Register a scaffolded generator in `create.templates` so it appears in the
-  // `vp create` picker (and resolves by name) without a manual config edit.
-  if (selectedTemplateName === BuiltinTemplate.generator && isMonorepo) {
-    updateCreateProgress('Registering generator');
-    pauseCreateProgress();
-    // Register by a relative `./path` to the generator's directory: it is
-    // explicit and survives a package rename, unlike resolving by name.
-    const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
-    let generatorName = packageName;
-    try {
-      // Inside the try: the generator is already scaffolded; a registration
-      // failure (an unreadable package.json or root config) must not abort
-      // the create or clobber config. Warn and point at the manual edit.
-      const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
-        name?: string;
-        description?: string;
-      };
-      generatorName = generatorPkg.name ?? packageName;
-      if (generatorName) {
-        updatedRootConfig = await registerLocalTemplate(
-          workspaceInfo.rootDir,
-          {
-            name: generatorName,
-            description: generatorPkg.description || `Run the ${generatorName} generator`,
-            template: generatorTemplatePath,
-          },
-          compactOutput,
-        );
-      }
-    } catch (error) {
-      promptLog.warn(
-        `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
-          `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
-      );
-    }
-    resumeCreateProgress();
-  }
-
   if (!staging) {
     await writeAgentGuidance(isMonorepo ? workspaceInfo.rootDir : fullPath);
     // Editor configs a `create-xxx` CLI generated are merged without asking per file.
@@ -1386,61 +1342,80 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       );
       resumeCreateProgress();
     }
-    if (dependencyCandidates.length > 0) {
-      if (options.interactive) {
-        pauseCreateProgress();
-        const selectedDepTypeOptions = await multiselect({
-          testId: 'dependency-types',
-          message: `Add workspace dependencies to ${accent(projectDir)}?`,
-          options: [
-            {
-              value: DependencyType.dependencies,
-            },
-            {
-              value: DependencyType.devDependencies,
-            },
-            {
-              value: DependencyType.peerDependencies,
-            },
-            {
-              value: DependencyType.optionalDependencies,
-            },
-          ],
+    if (options.interactive && dependencyCandidates.length > 0) {
+      pauseCreateProgress();
+      const selectedDepTypes = await multiselect({
+        testId: 'dependency-types',
+        message: `Add workspace dependencies to ${accent(projectDir)}?`,
+        options: [
+          { value: DependencyType.dependencies },
+          { value: DependencyType.devDependencies },
+          { value: DependencyType.peerDependencies },
+          { value: DependencyType.optionalDependencies },
+        ],
+        required: false,
+      });
+
+      // Cancelling a later prompt should leave earlier selections out of package.json too.
+      const dependencies = new Map<DependencyType, Array<string>>();
+      for (const type of selectedDepTypes) {
+        const selected = await multiselect({
+          testId: 'workspace-dependencies',
+          message: `Which packages should be added as ${type} to ${success(projectDir)}?`,
+          options: dependencyCandidates.map((pkg) => ({
+            value: pkg.name,
+            label: pkg.path,
+          })),
           required: false,
         });
-
-        let selectedDepTypes: Array<DependencyType> = [];
-        if (!isCancel(selectedDepTypeOptions)) {
-          selectedDepTypes = selectedDepTypeOptions;
+        if (selected.length > 0) {
+          dependencies.set(type, selected);
         }
-
-        for (const selectedDepType of selectedDepTypes) {
-          const selected = await multiselect({
-            testId: 'workspace-dependencies',
-            message: `Which packages should be added as ${selectedDepType} to ${success(
-              projectDir,
-            )}?`,
-            options: dependencyCandidates.map((pkg) => ({
-              value: pkg.name,
-              label: pkg.path,
-            })),
-            required: false,
-          });
-          let selectedDeps: Array<string> = [];
-          if (!isCancel(selected)) {
-            selectedDeps = selected;
-          }
-
-          if (selectedDeps.length > 0) {
-            // FIXME: should use `vp add` command instead
-            updatePackageJsonWithDeps(workspaceInfo, projectDir, selectedDeps, selectedDepType);
-          }
-        }
-        resumeCreateProgress();
       }
+      for (const [type, selected] of dependencies) {
+        // FIXME: should use `vp add` command instead
+        updatePackageJsonWithDeps(workspaceInfo, projectDir, selected, type);
+      }
+      resumeCreateProgress();
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+
+    // Register only after the workspace includes the generator. Cancelling an
+    // earlier prompt can leave its files outside the workspace patterns.
+    if (selectedTemplateName === BuiltinTemplate.generator) {
+      updateCreateProgress('Registering generator');
+      pauseCreateProgress();
+      // A relative path still works if the package is renamed.
+      const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
+      let generatorName = packageName;
+      try {
+        // A registration failure should leave the scaffold and existing config intact.
+        const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
+          name?: string;
+          description?: string;
+        };
+        generatorName = generatorPkg.name ?? packageName;
+        if (generatorName) {
+          updatedRootConfig = await registerLocalTemplate(
+            workspaceInfo.rootDir,
+            {
+              name: generatorName,
+              description: generatorPkg.description || `Run the ${generatorName} generator`,
+              template: generatorTemplatePath,
+            },
+            compactOutput,
+          );
+        }
+      } catch (error) {
+        promptLog.warn(
+          `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
+            `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
+        );
+      }
+      resumeCreateProgress();
+    }
+
     let templateBuildPolicy: TemplateBuildPolicy | undefined;
     if (
       !isDirectScaffoldTemplate &&

@@ -3,9 +3,9 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log, select as selectConflict } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
-import { multiselect } from './cli-prompts.ts';
+import { multiselect, select } from './cli-prompts.ts';
 import { SETUP_VP_VERSION } from './constants.ts';
 import { rewriteDocumentationLinks } from './documentation.ts';
 import { errorCode } from './error.ts';
@@ -487,7 +487,7 @@ export async function writeAgentInstructions({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await selectConflict({
+        conflictAction = await select({
           message:
             `Agent instructions already exist at ${targetPathToWrite}.\n  ` +
             styleText(
@@ -508,7 +508,6 @@ export async function writeAgentInstructions({
           ],
           initialValue: 'skip',
         });
-        conflictAction = isCancel(action) || action === 'skip' ? 'skip' : 'append';
       } else {
         conflictAction = 'skip';
       }

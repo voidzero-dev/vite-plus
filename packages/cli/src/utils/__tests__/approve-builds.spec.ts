@@ -466,3 +466,36 @@ describe('addYarnBuiltDependenciesMeta', () => {
     expect(pkg.dependenciesMeta).toEqual({ 'core-js': { built: true } });
   });
 });
+
+describe('approveBuilds', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const options = {
+    cwd: '/workspace',
+    projectDir: '/workspace',
+    packageManager: PackageManager.pnpm,
+    targets: ['example'],
+    interactive: true,
+    autoApprove: false,
+  };
+
+  it('exits when the build prompt is cancelled', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue(prompts.CANCEL_SYMBOL);
+    vi.spyOn(prompts, 'cancel').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    await expect(approveBuilds(options)).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('keeps the approval guidance when confirming an empty selection', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue([]);
+    vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+    await expect(approveBuilds(options)).resolves.toBe(true);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('vp pm approve-builds'));
+  });
+});

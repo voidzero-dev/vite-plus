@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log, select as selectConflict } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { FormattingOptions, JSONPath } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
@@ -386,7 +386,7 @@ async function writeEditorConfig({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await selectConflict({
+        conflictAction = await select({
           message:
             `${displayPath} already exists.\n  ` +
             styleText(
@@ -411,7 +411,6 @@ async function writeEditorConfig({
           ],
           initialValue: 'skip',
         });
-        conflictAction = isCancel(action) || action === 'skip' ? 'skip' : 'merge';
       } else {
         // Non-interactive: merge JSON safely, skip non-JSON to avoid destructive overwrite.
         conflictAction = jsonFormat ? 'merge' : 'skip';
