@@ -51,3 +51,89 @@ steps = [
   ] },
   { argv = ["vpt", "print-file", "tools/my-generator/package.json"] },
 ]
+
+[[case]]
+name = "create_cancel_generator_description"
+vp = "local"
+steps = [
+  { argv = ["vp", "create", "vite:generator", "--directory", "tools/my-generator", "--no-agent", "--no-editor"], interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["vpt", "stat-file", "tools/my-generator", "--assert", "missing"] },
+]
+
+[[case]]
+name = "create_cancel_dependency_types"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "apps/shared/package.json", '{"name":"shared"}'], snapshot = false },
+  { argv = ["vp", "create", "vite:generator", "--directory", "generators/my-generator", "--no-agent", "--no-editor"], interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:dependency-types:0:0" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["vpt", "stat-file", "generators/my-generator/package.json", "--assert", "file"] },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "create_cancel_workspace_dependencies"
+vp = "local"
+comment = "Cancelling the second package selection also discards the first selection."
+steps = [
+  { argv = ["vpt", "write-file", "apps/shared/package.json", '{"name":"shared"}'], snapshot = false },
+  { argv = ["vp", "create", "vite:generator", "--directory", "tools/my-generator", "--no-agent", "--no-editor"], interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:dependency-types:0:0" },
+    { "write-key" = "space" },
+    { "expect-milestone" = "multiselect:dependency-types:0:1" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "multiselect:dependency-types:1:1" },
+    { "write-key" = "space" },
+    { "expect-milestone" = "multiselect:dependency-types:1:2" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:workspace-dependencies:0:0" },
+    { "write-key" = "space" },
+    { "expect-milestone" = "multiselect:workspace-dependencies:0:1" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:workspace-dependencies:0:0" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["vpt", "print-file", "tools/my-generator/package.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "create_cancel_agent_conflict"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "AGENTS.md", "Existing instructions"], snapshot = false },
+  { argv = ["vp", "create", "vite:generator", "--directory", "tools/my-generator", "--no-editor"], interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:1" },
+    { "write-key" = "ctrl-c" },
+  ] },
+  { argv = ["vpt", "print-file", "AGENTS.md"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "create_empty_dependency_types"
+vp = "local"
+comment = "Enter with no dependency types selected still finishes scaffolding."
+steps = [
+  { argv = ["vpt", "write-file", "apps/shared/package.json", '{"name":"shared"}'], snapshot = false },
+  { argv = ["vp", "create", "vite:generator", "--directory", "generators/my-generator", "--no-agent", "--no-editor"], interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:dependency-types:0:0" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]

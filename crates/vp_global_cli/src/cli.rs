@@ -18,7 +18,7 @@ use crate::{
     commands::{
         self,
         env::{config::resolve_version, package_metadata::PackageMetadata},
-        global,
+        global::{self, install::InstallTarget},
     },
     error::Error,
     help,
@@ -805,8 +805,9 @@ async fn managed_install(
     ignore_scripts: bool,
     concurrency: Option<usize>,
 ) -> Result<ExitStatus, Error> {
+    let targets = packages.iter().cloned().map(InstallTarget::from).collect::<Vec<_>>();
     if let Err((package_name, error)) = global::install::install(
-        packages,
+        &targets,
         global::install::InstallOptions {
             node_version: node,
             force,
@@ -850,6 +851,8 @@ fn display_node_version(version: &str) -> String {
 struct NodeMismatchPackage {
     name: String,
     spec: String,
+    /// Installed registry version, which a reinstall keeps.
+    version: String,
     installed_node: String,
 }
 
@@ -861,7 +864,7 @@ async fn managed_update(
     ignore_node_mismatch: bool,
 ) -> Result<ExitStatus, Error> {
     let concurrency = concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY);
-    let mut to_update: Vec<String> = Vec::new();
+    let mut to_update: Vec<InstallTarget> = Vec::new();
     let mut node_mismatches: Vec<NodeMismatchPackage> = Vec::new();
     // Recorded version-spec changes this update implies: `--latest` clears
     // specs, an explicit `pkg@spec` argument replaces the stored one.
@@ -893,6 +896,7 @@ async fn managed_update(
                 node_mismatches.push(NodeMismatchPackage {
                     name: metadata.name.clone(),
                     spec: if latest { metadata.latest_spec() } else { metadata.update_spec() },
+                    version: metadata.version.clone(),
                     installed_node: metadata.platform.node.clone(),
                 });
             }
@@ -906,7 +910,7 @@ async fn managed_update(
         for package in packages {
             // Always update local packages
             if global::is_local_package_spec(package) {
-                to_update.push(package.clone());
+                to_update.push(package.clone().into());
                 continue;
             }
 
@@ -941,12 +945,13 @@ async fn managed_update(
                     node_mismatches.push(NodeMismatchPackage {
                         name: package_name,
                         spec,
+                        version: metadata.version,
                         installed_node: metadata.platform.node,
                     });
                 }
                 managed_specs.push(package.clone());
             } else {
-                to_update.push(package.clone());
+                to_update.push(package.clone().into());
             }
         }
 
@@ -973,19 +978,71 @@ async fn managed_update(
     }
     // Skipped lookups make the update incomplete; keep going but exit
     // nonzero so scripts can tell.
-    let incomplete = !report.failures.is_empty();
-    to_update.extend(
-        report
-            .outdated
-            .into_iter()
-            // A newer `latest` alone (e.g. a version-pinned package) is not
-            // updatable; only a newer wanted version is.
-            .filter(|package| package.wanted != package.current)
-            .map(|package| package.spec),
-    );
+    let mut incomplete = !report.failures.is_empty();
+    // Updates install the version they select, so npm cannot resolve the
+    // spec a second time to another version (issue #3876).
+    let mut held_back = Vec::new();
+    for package in report.outdated {
+        // A newer `latest` alone (e.g. a version-pinned package) is not
+        // updatable; only a newer wanted version is.
+        if package.wanted == package.current {
+            continue;
+        }
+        // A routine update installs the newest release that supports the
+        // Node.js version and is not deprecated.
+        if package.follows_recorded_spec
+            && !package.wanted_release.fits_routine_update(&current_node_version)
+        {
+            held_back.push(package);
+        } else {
+            to_update.push(InstallTarget {
+                spec: package.spec,
+                version: Some(package.wanted_release.version),
+                deprecated: package.wanted_release.deprecated,
+            });
+        }
+    }
 
-    let outdated_specs = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
+    let releases = global::update_releases(&held_back, concurrency * 3).await?;
+    let mut kept_any = false;
+    for (package, releases) in held_back.into_iter().zip(releases) {
+        let releases = match releases {
+            Ok(releases) => releases,
+            Err(error) => {
+                output::warn(&format!("{error}; skipping"));
+                incomplete = true;
+                continue;
+            }
+        };
+        let reason = package
+            .wanted_release
+            .skip_reason(&package.name, &current_node_version)
+            .unwrap_or_default();
+        match global::newest_fitting_release(&releases, &current_node_version) {
+            Some(release) => {
+                output::info(&format!("Selected {} {}: {reason}", package.name, release.version));
+                to_update.push(InstallTarget {
+                    spec: package.spec,
+                    version: Some(release.version.clone()),
+                    deprecated: None,
+                });
+            }
+            // No newer release fits, so the installed one stays.
+            None => {
+                output::warn(&format!(
+                    "Kept {} {}: {reason}",
+                    package.name, package.current_version
+                ));
+                kept_any = true;
+            }
+        }
+    }
+
+    let outdated_specs =
+        to_update.iter().map(|target| target.spec.as_str()).collect::<HashSet<_>>();
     node_mismatches.retain(|package| !outdated_specs.contains(package.spec.as_str()));
+    let failed_specs =
+        report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
 
     if should_reinstall_node_mismatches(
         &node_mismatches,
@@ -993,13 +1050,18 @@ async fn managed_update(
         reinstall_node_mismatch,
         ignore_node_mismatch,
     ) {
-        to_update.extend(node_mismatches.into_iter().map(|package| package.spec));
+        // A package that is not outdated reinstalls the version already
+        // installed. Without a registry answer, npm resolves the spec.
+        to_update.extend(node_mismatches.into_iter().map(|package| {
+            let version = (!failed_specs.contains(package.spec.as_str())
+                && js_semver::Version::parse(&package.version).is_ok())
+            .then_some(package.version);
+            InstallTarget { spec: package.spec, version, deprecated: None }
+        }));
     }
 
     // Installs save the new spec only after they succeed.
-    let to_update_set = to_update.iter().map(String::as_str).collect::<HashSet<_>>();
-    let failed_specs =
-        report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
+    let to_update_set = to_update.iter().map(|target| target.spec.as_str()).collect::<HashSet<_>>();
     for (package_name, new_spec, query_spec) in &spec_rewrites {
         if failed_specs.contains(query_spec.as_str()) || to_update_set.contains(query_spec.as_str())
         {
@@ -1014,7 +1076,9 @@ async fn managed_update(
     }
 
     if to_update.is_empty() {
-        vp_shared::output::raw("All global packages are up to date.");
+        if !kept_any {
+            vp_shared::output::raw("All global packages are up to date.");
+        }
         return Ok(if incomplete { exit_status(1) } else { ExitStatus::default() });
     }
 

@@ -3,11 +3,12 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log, multiselect, select } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { FormattingOptions, JSONPath } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
 import { PackageManager } from '../types/package.ts';
+import { multiselect, select } from './cli-prompts.ts';
 import type { JsonObject } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import {
@@ -177,11 +178,9 @@ type EditorSelection = EditorId | ReadonlyArray<EditorId> | undefined;
 export async function selectEditor({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
 }): Promise<EditorId | undefined> {
   // Skip entirely if --no-editor is passed
   if (editor === false) {
@@ -210,11 +209,6 @@ export async function selectEditor({
       initialValue: 'vscode',
     });
 
-    if (isCancel(selectedEditor)) {
-      onCancel();
-      return undefined;
-    }
-
     if (selectedEditor === null) {
       return undefined;
     }
@@ -231,11 +225,9 @@ export async function selectEditor({
 export async function selectEditors({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
 }): Promise<Array<EditorId> | undefined> {
   if (editor === false) {
     return undefined;
@@ -257,11 +249,6 @@ export async function selectEditors({
       initialValues: ['vscode'],
       required: false,
     });
-
-    if (isCancel(selectedEditors)) {
-      onCancel();
-      return undefined;
-    }
 
     return selectedEditors.length === 0 ? undefined : resolveEditorIds(selectedEditors);
   }
@@ -399,7 +386,7 @@ async function writeEditorConfig({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await select({
+        conflictAction = await select({
           message:
             `${displayPath} already exists.\n  ` +
             styleText(
@@ -424,7 +411,6 @@ async function writeEditorConfig({
           ],
           initialValue: 'skip',
         });
-        conflictAction = isCancel(action) || action === 'skip' ? 'skip' : 'merge';
       } else {
         // Non-interactive: merge JSON safely, skip non-JSON to avoid destructive overwrite.
         conflictAction = jsonFormat ? 'merge' : 'skip';

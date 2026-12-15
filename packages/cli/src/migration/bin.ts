@@ -3,8 +3,6 @@ import path from 'node:path';
 import { isDeepStrictEqual, styleText } from 'node:util';
 
 import {
-  confirm as promptConfirm,
-  isCancel,
   log as promptLog,
   outro as promptOutro,
   spinner as promptSpinner,
@@ -16,6 +14,7 @@ import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../
 import { PackageManager } from '../types/index.ts';
 import { writeAgentInstructions } from '../utils/agent.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, SETUP_VP_VERSION, VITE_PLUS_VERSION } from '../utils/constants.ts';
 import { writeEditorConfigs } from '../utils/editor.ts';
 import {
@@ -26,7 +25,6 @@ import {
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
-  cancelAndExit,
   defaultInteractive,
   downloadPackageManager,
   runViteInstall,
@@ -144,14 +142,10 @@ async function confirmNodeVersionFileMigration(
 
   const message = confirmMessageByFile[detection.file];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message,
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -160,7 +154,7 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
   const frameworkNames: Record<Framework, string> = { vue: 'Vue', astro: 'Astro' };
   const name = frameworkNames[framework];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         `Add TypeScript shim for ${name} component files (*.${framework})?\n  ` +
         styleText(
@@ -169,10 +163,6 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -192,9 +182,6 @@ async function confirmRenovatePreset(
     initialValue: true,
     testId: 'renovate',
   });
-  if (isCancel(confirmed)) {
-    cancelAndExit();
-  }
   return confirmed ? configPath : undefined;
 }
 
@@ -226,9 +213,6 @@ async function confirmYarnNodeModulesMode(
       message: 'Switch this project to Yarn node-modules mode and continue?',
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
     if (!confirmed) {
       cancelAndExit('Migration cancelled. Vite+ requires Yarn node-modules mode.');
     }

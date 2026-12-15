@@ -163,6 +163,13 @@ export function detectMigrationWarnings(
   );
 }
 
+// https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
+export function detectOxlintConfig(projectPath: string): string | undefined {
+  return ['.oxlintrc.json', '.oxlintrc.jsonc'].find((config) =>
+    fs.existsSync(path.join(projectPath, config)),
+  );
+}
+
 export function detectConfigs(projectPath: string): ConfigFiles {
   const configs: ConfigFiles = {};
 
@@ -221,14 +228,9 @@ export function detectConfigs(projectPath: string): ConfigFiles {
     }
   }
 
-  // Check for oxlint configs
-  // https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
-  const oxlintConfigs = ['.oxlintrc.json', '.oxlintrc.jsonc'];
-  for (const config of oxlintConfigs) {
-    if (fs.existsSync(path.join(projectPath, config))) {
-      configs.oxlintConfig = config;
-      break;
-    }
+  const oxlintConfig = detectOxlintConfig(projectPath);
+  if (oxlintConfig) {
+    configs.oxlintConfig = oxlintConfig;
   }
 
   // Check for oxfmt configs

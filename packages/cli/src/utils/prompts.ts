@@ -1,4 +1,4 @@
-import { cancel, confirm, isCancel, log, select } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import type { DownloadPackageManagerResult } from '../../binding/index.js';
 import {
@@ -7,6 +7,7 @@ import {
 } from '../../binding/index.js';
 import { PackageManager } from '../types/index.ts';
 import { isPnpmIgnoredBuildsError, parseInstallGatedBuilds } from './approve-builds.ts';
+import { cancelAndExit, confirm, select } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
@@ -23,11 +24,6 @@ export interface CommandRunSummary {
    * See {@link runViteInstall}.
    */
   pendingBuilds?: Array<string>;
-}
-
-export function cancelAndExit(message = 'Operation cancelled', exitCode = 0): never {
-  cancel(message);
-  process.exit(exitCode);
 }
 
 // npm comes before yarn: it ships with Node.js, while a yarn on PATH is often Yarn Classic.
@@ -53,7 +49,7 @@ export async function selectPackageManager(interactive?: boolean, silent = false
   }
 
   if (interactive) {
-    const selected = await select({
+    return await select({
       message: 'Which package manager would you like to use?',
       options: [
         PackageManager.pnpm,
@@ -67,12 +63,6 @@ export async function selectPackageManager(interactive?: boolean, silent = false
       ),
       initialValue: defaultPackageManager,
     });
-
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
-
-    return selected;
   } else {
     if (!silent) {
       log.info(
@@ -259,17 +249,12 @@ export async function promptGitHooks(options: {
     return true;
   }
   if (options.interactive) {
-    const selected = await confirm({
+    return await confirm({
       message:
         options.message ??
         'Set up pre-commit hooks to run formatting, linting, and type checking with auto-fixes?',
       initialValue: true,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-      return false;
-    }
-    return selected;
   }
   return true; // non-interactive default
 }
@@ -285,15 +270,10 @@ export async function promptGitInit(options: {
     return true;
   }
   if (options.interactive) {
-    const selected = await confirm({
+    return await confirm({
       message: 'Initialize a git repository?',
       initialValue: true,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-      return false;
-    }
-    return selected;
   }
   return false; // non-interactive default
 }
