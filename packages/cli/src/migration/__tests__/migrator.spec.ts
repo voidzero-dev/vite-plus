@@ -11232,7 +11232,7 @@ describe('collectMigrationSetupPlan ESLint gating', () => {
   );
 });
 
-describe('collectMigrationSetupPlan non-interactive editor conflicts', () => {
+describe('collectMigrationSetupPlan editor conflicts', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -11241,7 +11241,33 @@ describe('collectMigrationSetupPlan non-interactive editor conflicts', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('explains the Zed fix-all move before planning a merge', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.zed'));
+    fs.writeFileSync(path.join(tmpDir, '.zed', 'settings.json'), '{}');
+    const prompts = await import('@voidzero-dev/vite-plus-prompts');
+    const select = vi.spyOn(prompts, 'select').mockResolvedValue('merge');
+
+    const plan = await collectMigrationSetupPlan(
+      tmpDir,
+      PackageManager.pnpm,
+      { interactive: true, hooks: false, agent: false, editor: 'zed' },
+      undefined,
+      false,
+    );
+
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /old default Oxlint action before Oxfmt.*Custom formatter sequences stay unchanged/,
+        ),
+        initialValue: 'skip',
+      }),
+    );
+    expect(plan.editorConflictDecisions.get('settings.json')).toBe('merge');
   });
 
   it('skips (never overwrites) existing non-JSON jetbrains files, only merges JSON-like ones', async () => {

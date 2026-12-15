@@ -1,13 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  forwardSignalsTo,
+  outliveSignalsWith,
   runCommand,
   runCommandCapturingStdout,
   runCommandSilently,
 } from '../command.ts';
 
 describe('command runners', () => {
+  // Windows has no POSIX signals to send to a process.
+  it.skipIf(process.platform === 'win32')(
+    'outlives SIGTERM with outliveSignals and passes it on to the child',
+    async () => {
+      const listeners = process.listenerCount('SIGTERM');
+      const running = runCommand({
+        command: process.execPath,
+        args: ['-e', 'setInterval(() => {}, 1000)'],
+        cwd: process.cwd(),
+        envs: process.env,
+        outliveSignals: true,
+      });
+      process.kill(process.pid, 'SIGTERM');
+      // 128 + SIGTERM (15): the child stopped on the forwarded signal.
+      await expect(running).resolves.toEqual({ exitCode: 143 });
+      expect(process.listenerCount('SIGTERM')).toBe(listeners);
+    },
+  );
+
   it('resolves with the child output when no timeout is set', async () => {
     const result = await runCommandSilently({
       command: process.execPath,
@@ -85,12 +104,12 @@ function signalListenerCounts(): Array<number> {
   return (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
 }
 
-describe('forwardSignalsTo', () => {
+describe('outliveSignalsWith', () => {
   it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
     const before = signalListenerCounts();
     const child = { kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => true) };
 
-    const stop = forwardSignalsTo(child);
+    const stop = outliveSignalsWith(child);
     process.emit('SIGINT', 'SIGINT');
     process.emit('SIGTERM', 'SIGTERM');
     process.emit('SIGHUP', 'SIGHUP');

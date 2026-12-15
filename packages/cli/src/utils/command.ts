@@ -14,13 +14,21 @@ export interface RunCommandOptions {
    * config worker executing a blocking plugin factory) hangs the caller forever.
    */
   timeoutMs?: number;
-  /**
-   * Stay alive until the child exits: ignore SIGINT, which a terminal sends to
-   * the whole process group, and pass SIGTERM and SIGHUP on to the child.
-   * Without it, a supervisor that signals only this process orphans the child.
-   */
-  forwardSignals?: boolean;
 }
+
+/** Options of the runners that keep the child attached to the terminal. */
+export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
+  /**
+   * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
+   * child runs, so the caller can clean up after the child exits. The terminal
+   * sends Ctrl-C to the child too; SIGTERM and SIGHUP pass on to the child.
+   */
+  outliveSignals?: boolean;
+}
+
+const FORWARDED_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
+// A SIGINT listener stops Node.js from exiting on Ctrl-C.
+function ignoreInterrupt() {}
 
 export interface ExecutionResult {
   exitCode: number;
@@ -109,37 +117,37 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
-const ignoreSignal = () => {};
-
-/** Install the `forwardSignals` handlers for `child`. Returns the function that removes them. */
-export function forwardSignalsTo(child: Pick<ChildProcess, 'kill'>): () => void {
+/** Install the `outliveSignals` handlers for `child`. Returns the function that removes them. */
+export function outliveSignalsWith(child: Pick<ChildProcess, 'kill'>): () => void {
   const forward = (signal: NodeJS.Signals) => {
     child.kill(signal);
   };
-  process.on('SIGINT', ignoreSignal);
-  process.on('SIGTERM', forward);
-  process.on('SIGHUP', forward);
+  process.on('SIGINT', ignoreInterrupt);
+  for (const signal of FORWARDED_SIGNALS) {
+    process.on(signal, forward);
+  }
   return () => {
-    process.off('SIGINT', ignoreSignal);
-    process.off('SIGTERM', forward);
-    process.off('SIGHUP', forward);
+    process.off('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.off(signal, forward);
+    }
   };
 }
 
-export async function runCommand(options: RunCommandOptions): Promise<ExecutionResult> {
+export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
     stdio: 'inherit',
     cwd: options.cwd,
     env: options.envs,
   });
-  const stopForwarding = options.forwardSignals ? forwardSignalsTo(child) : undefined;
+  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
-      stopForwarding?.();
+      stopOutliving?.();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
-      stopForwarding?.();
+      stopOutliving?.();
       reject(err);
     });
   });
@@ -150,26 +158,55 @@ export async function runCommand(options: RunCommandOptions): Promise<ExecutionR
  * prompt (for example, a secret-manager sign-in) and report errors live.
  */
 export async function runCommandCapturingStdout(
-  options: RunCommandOptions,
+  options: RunInteractiveCommandOptions,
 ): Promise<ExecutionResult & { stdout: Buffer }> {
   const child = spawn(options.command, options.args, {
     stdio: ['inherit', 'pipe', 'inherit'],
     cwd: options.cwd,
     env: options.envs,
   });
-  const stopForwarding = options.forwardSignals ? forwardSignalsTo(child) : undefined;
+  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise((resolve, reject) => {
     const stdout: Array<Buffer> = [];
     child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
     });
     child.on('close', (code, signal) => {
-      stopForwarding?.();
+      stopOutliving?.();
       resolve({ exitCode: exitCodeFromClose(code, signal), stdout: Buffer.concat(stdout) });
     });
     child.on('error', (err) => {
-      stopForwarding?.();
+      stopOutliving?.();
       reject(err);
     });
   });
+}
+
+// Keep each argument list of a command that takes many paths, such as
+// `vp fmt <...paths>` or `git restore -- <...paths>`, well under the OS
+// command-line limit. A large monorepo can change thousands of files, so the
+// path list is split into batches to avoid a spawn failure. The limit differs
+// sharply by platform: ARG_MAX is ~256KB on macOS, but Windows CreateProcess
+// caps the whole joined command line at 32,767 characters (shared with the
+// node path and CLI entry).
+const MAX_PATH_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
+
+export function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
+  const chunks: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let currentBytes = 0;
+  for (const filePath of paths) {
+    const bytes = Buffer.byteLength(filePath) + 1; // +1 for the argument separator
+    if (current.length > 0 && currentBytes + bytes > MAX_PATH_ARG_BYTES) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(filePath);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
 }

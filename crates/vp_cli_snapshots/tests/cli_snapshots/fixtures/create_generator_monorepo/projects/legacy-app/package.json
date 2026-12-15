@@ -1,0 +1,6 @@
+{
+  "name": "legacy-app",
+  "version": "1.0.0",
+  "private": true,
+  "repository": "github:acme/acme-app"
+}

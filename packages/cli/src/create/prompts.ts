@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isCancel, log, select, text } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import validateNpmPackageName from 'validate-npm-package-name';
 
-import { cancelAndExit } from '../utils/prompts.ts';
+import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
 import { accent } from '../utils/terminal.ts';
 import { getRandomProjectName } from './random-name.ts';
 import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
@@ -12,40 +12,40 @@ import { getProjectDirFromPackageName } from './utils.ts';
 
 export async function promptPackageNameAndTargetDir(
   defaultPackageName: string,
-  interactive?: boolean,
-) {
-  let packageName: string;
-  let targetDir: string;
+  { interactive, allowCurrentDir }: { interactive: boolean; allowCurrentDir: boolean },
+): Promise<{ packageName: string; targetDir: string }> {
+  function isCurrentDir(value: string): boolean {
+    return allowCurrentDir && value.trim() === '.';
+  }
 
+  let packageName = defaultPackageName;
   if (interactive) {
-    const selected = await text({
-      message: 'Package name:',
+    packageName = await text({
+      message: allowCurrentDir
+        ? 'Package name (or "." for the current directory):'
+        : 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
-      validate: (value) => {
-        if (value === null || value === undefined || value.length === 0) {
+      validate(value) {
+        if (!value || isCurrentDir(value)) {
           return undefined;
         }
-        const result = value ? validateNpmPackageName(value) : null;
-        if (result?.validForNewPackages) {
+        const result = validateNpmPackageName(value);
+        if (result.validForNewPackages) {
           return undefined;
         }
-        return result?.errors?.[0] ?? result?.warnings?.[0] ?? 'Invalid package name';
+        return result.errors?.[0] ?? result.warnings?.[0] ?? 'Invalid package name';
       },
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
+    if (isCurrentDir(packageName)) {
+      // As with --directory ., the caller derives the package name from cwd.
+      return { packageName: '', targetDir: '.' };
     }
-    packageName = selected;
-    targetDir = getProjectDirFromPackageName(packageName);
   } else {
-    // --no-interactive: use default
-    packageName = defaultPackageName;
-    targetDir = getProjectDirFromPackageName(packageName);
     log.info(`Using default package name: ${accent(packageName)}`);
   }
 
-  return { packageName, targetDir };
+  return { packageName, targetDir: getProjectDirFromPackageName(packageName) };
 }
 
 export async function promptTargetDir(
@@ -62,9 +62,6 @@ export async function promptTargetDir(
       defaultValue: defaultTargetDir,
       validate: (value) => validateTargetDir(value ?? defaultTargetDir, options?.cwd).error,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
     targetDir = validateTargetDir(selected ?? defaultTargetDir, options?.cwd).directory;
   } else {
     targetDir = validateTargetDir(defaultTargetDir, options?.cwd).directory;
@@ -196,10 +193,6 @@ export async function checkProjectDirExists(
       },
     ],
   });
-
-  if (isCancel(overwrite)) {
-    cancelAndExit();
-  }
 
   switch (overwrite) {
     case 'yes':

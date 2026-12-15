@@ -11,11 +11,7 @@ import type {
   Program,
   Span,
 } from '@oxc-project/types';
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { addConfigProperty, parseConfig, propertyValues, walk } from '../../dotenv/config-edit.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
@@ -25,10 +21,10 @@ import {
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { isString, parseSource, propertyName } from '../ast-utils.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -792,7 +788,7 @@ export function migrateVarlockToVitePlus(
 
 export async function confirmVarlockMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate the varlock setup to Vite+?\n  ' +
         styleText(
@@ -801,10 +797,6 @@ export async function confirmVarlockMigration(interactive: boolean): Promise<boo
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   promptLog.info('varlock Vite integration detected. Auto-migrating to Vite+...');
   return true;
