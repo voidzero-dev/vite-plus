@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft. The first implementation ([PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704)) covers local Bingo generators, by `create.templates` name or by path, and generators installed from npm, by package name. See [Delivery Plan](#delivery-plan).
+Implemented in [PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704) for local Bingo generators, by `create.templates` name or by path, and for generators installed from npm, by package name. The user guide is [Re-apply a generator](../docs/guide/create.md#re-apply-a-generator). The [Delivery Plan](#delivery-plan) lists the later steps.
 
 ## Summary
 
@@ -79,7 +79,7 @@ An installed generator runs at the version in the lockfile. A version in the nam
 Other forms:
 
 - `vp create ./tools/base --transition` runs the generator at that path, relative to cwd, without an entry.
-- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators and the Bingo generators that the target or the root `package.json` depends on, except those with a TypeScript `bin`. Non-interactive mode fails and lists those names.
+- Without a name, interactive mode shows a picker over the entries that resolve to local Bingo generators and the Bingo generators that the target or the root `package.json` depends on. The picker leaves out installed generators with a TypeScript `bin`, and those that an entry already names or points to. Non-interactive mode fails and lists those names.
 - An org template name (`@acme:base`) fails with a hint to pass the npm package that the entry runs. An org entry can be hidden inside a monorepo (`monorepo: true`) or bundled in the manifest tarball, so mapping it to an installed package needs its own design.
 - Transition reads `create.templates` in standalone projects as well as monorepos.
 - `create.defaultTemplate` does not apply, because it names the template for new packages.
@@ -95,7 +95,7 @@ No files changed
 
 An installed generator needs a JavaScript `bin`. Node.js does not strip TypeScript types under `node_modules`, so the starter's `bin/index.ts` fails there with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. Transition checks the real path of the `bin` and stops before the run, with a hint to publish a JavaScript `bin`. The picker and the list of names leave these generators out.
 
-An installed generator with several `bin` entries and none named after the package also stops before the run. A local template gets the hint to add a `bin` with the package name, but the user of an installed package cannot edit its `package.json`, so the hint asks for a dependency version that supports `--transition`.
+An installed generator with several `bin` entries and none named after the package also stops before the run. A local template gets the hint to add a `bin` with the package name. The user of an installed package cannot edit its `package.json`, so its hint asks for a dependency version that supports `--transition`, or for a `bin` with the package name from the package maintainer.
 
 ### Why a Flag
 
@@ -116,7 +116,7 @@ An installed generator with several `bin` entries and none named after the packa
 8. Format the changed files with `vp fmt`.
 9. Record a second snapshot and print the files that differ from the first, with the count of each kind of change. Warn about changed files outside the target package.
 10. Interactive only: ask whether to keep the changes. `Show the diff` runs `git diff` through the pager from the git configuration, then asks again. `vp` ignores Ctrl-C while the pager runs, so the prompt still returns.
-11. Run `vp install` when a `package.json` changed, then handle the gated build scripts of the target's direct dependencies as setup does. A failed install keeps the changes and exits with 1, so a CI job stops there.
+11. Run `vp install` when a `package.json` changed, then handle the gated build scripts of the target's direct dependencies as setup does. In CI, the install passes `--no-frozen-lockfile`, because the generator can change the dependencies. A failed install keeps the changes and exits with 1, so a CI job stops there.
 
 Interactive output:
 
@@ -220,7 +220,7 @@ Transition repeats the steps that integrate template output and skips one-time d
 
 | Setup step                                           | Transition                                                                                   |
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Package manager prompt                               | Skipped. The project's package manager applies.                                              |
+| Package manager prompt                               | Skipped. See [Package Manager](#package-manager).                                            |
 | Target directory prompts, `checkProjectDirExists`    | Replaced by `--directory`, the package around cwd, or a package picker, then the git checks. |
 | Agent instructions, editor configs                   | Skipped. The template may own these files.                                                   |
 | `create.templates` registration                      | Skipped.                                                                                     |
@@ -229,6 +229,17 @@ Transition repeats the steps that integrate template output and skips one-time d
 | Format                                               | Changed files only, before the summary.                                                      |
 | Install                                              | Only when a `package.json` changed.                                                          |
 | Git init, hooks                                      | Skipped.                                                                                     |
+
+### Package Manager
+
+Transition puts one package manager on the `PATH` of the generator and runs the install with it. It picks the first of:
+
+1. `VP_PACKAGE_MANAGER`.
+2. The package manager of the project.
+3. The package manager that launched `vp`, from `npm_config_user_agent`.
+4. pnpm. Only this default changes to npm when pnpm is not available.
+
+The version comes from `VP_PACKAGE_MANAGER` when it names one, then from the project when the project uses the same package manager. Otherwise it is `latest`. `--package-manager` conflicts with `--transition`, because a transition keeps the package manager of the project.
 
 ## Generator Contract
 
@@ -270,11 +281,11 @@ Options come from, in order: arguments after `--`, then `prepare()` inference fr
 
 ## Delivery Plan
 
-1. Explicit mode, starter transition support, and `vp create --transition` for local generators and for generators installed from npm (this RFC's first implementation).
+1. Done in [PR #3704](https://github.com/voidzero-dev/vite-plus/pull/3704): explicit mode, starter transition support, and `vp create --transition` for local generators and for generators installed from npm.
 2. npm package names in `create.templates` entries: through `vp dlx` for setup, and through the installed package for transition. This also fixes `docs/config/create.md`, which documents npm names that `discoverTemplate` rejects today. Org template names (`@acme:base`) for transition belong to the same step.
 3. Re-run `rewriteMonorepoProject` for monorepo package targets, gated by a test that a second transition reports no changes.
 4. `--dry-run` through `produceTemplate` for generators that opt in.
-5. A shared generator runner. Each generator copies about 140 lines of argument and mode handling from the starter's `bin/index.ts`, and declares each option twice: in the `parseArgs` table and in the zod schema. An option that the table omits fails with `Unknown option`. A helper such as `runGenerator(template)` from `vite-plus` can derive the command-line options from the schema and pass Bingo's refinements and config files, which the starter's transition path does not pass today. Generators then get fixes through a `vite-plus` update instead of a copy. The helper adds a public API, so its name and location need a decision.
+5. A shared generator runner. Each generator copies the starter's `bin/index.ts`, 168 lines of argument and mode handling, and declares each option twice: in the `parseArgs` table and in the zod schema. An option that the table omits fails with `Unknown option`. A helper such as `runGenerator(template)` from `vite-plus` can derive the command-line options from the schema and pass Bingo's refinements and config files, which the starter's transition path does not pass today. Generators then get fixes through a `vite-plus` update instead of a copy. The helper adds a public API, so its name and location need a decision.
 6. A transition test in the starter: `src/template.test.ts` calls `produceTemplate(template, { mode: 'transition', options })` and checks which files a transition writes. The test shows template authors the `produce()` / `setup()` split.
 7. Template author docs for Bingo's `transition()` hook, `previously` for renamed and deleted files, and options passed after `--`, which `vp create` does not store between runs.
 8. A record of the generator and options that created each package. Without it, any generator applies to any package, and a maintainer runs one command for each package. With the record, `--all` or repeated `--directory` can update every package that a generator created. The location of the record (the package's `package.json` or `create.templates`) is open. The record also answers Open Question 2 and removes the limit in [Options Between Runs](#options-between-runs).
