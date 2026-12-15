@@ -245,15 +245,15 @@ Explicitly run the task in the workspace root package:
 vp run -w build
 ```
 
-### Missing Tasks (`--if-present`)
+## Missing Tasks
 
-When no selected package has the task, `vp run` fails with `Task "<task>" not found`. Pass `--if-present` to exit successfully without running anything instead, like `pnpm run --if-present`:
+When the package has no task or script with the given name, `vp run` fails with `Task "<task>" not found`. Pass `--if-present` to exit successfully without running anything instead, like `pnpm run --if-present`:
 
 ```bash
-vp run -r --if-present lint
+vp run --if-present lint
 ```
 
-`--if-present` also works with `--filter`, with `package#task`, and in a `vp run` inside a task's command. A task that exists and fails still fails, and so does a `package#task` that names a package that doesn't exist.
+With `-r` or `--filter`, `vp run` already skips packages without the task; `--if-present` covers the case where none of the selected packages has it. It also works with `package#task` and in a `vp run` inside a task's command. A task that exists and fails still fails, and so does a `package#task` that names a package that doesn't exist.
 
 ## Compound Commands
 
@@ -469,7 +469,7 @@ By default, a failing task stops the run: `vp run` kills the tasks that are stil
 vp run -r --no-bail test
 ```
 
-With `--no-bail`, tasks that depend on a failed task don't run, tasks that succeed are cached, and `vp run` still exits with a non-zero status once the other tasks finish. `--no-bail` also applies to each [nested `vp run`](#nested-vp-run) in the commands of the tasks it runs.
+With `--no-bail`, tasks that depend on a failed task don't run, tasks that succeed are cached, and `vp run` still exits with a non-zero status once the other tasks finish.
 
 To keep running after failures without the flag, set `VP_RUN_BAIL=false` or [`run.bail: false`](/config/run#run-bail) in the workspace root's `vite.config.ts`. Pass `--bail` to stop at the first failure again. The flags take priority over `VP_RUN_BAIL`, which takes priority over `run.bail`.
 
