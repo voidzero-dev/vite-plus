@@ -1,41 +1,41 @@
 ---
 name: bump-vite-task
-description: Bump vite-task git dependency to the stable-rust tag of the latest main commit. Use when you need to update the vite-task git-dependency crates (vt, fspy, vt_pty_terminal_test, and friends; the authoritative set lives in Cargo.toml) in vite-plus.
+description: Bump vite-task git dependency to the prebuilt tag of the latest main commit. Use when you need to update the vite-task git-dependency crates (vt, fspy, vt_pty_terminal_test, and friends; the authoritative set lives in Cargo.toml) in vite-plus.
 allowed-tools: Read, Grep, Glob, Edit, Bash, Agent, WebFetch
 ---
 
 # Bump vite-task to Latest Main
 
-Update the vite-task git dependency in `Cargo.toml` to the `stable-rust-<commit>` tag of the latest commit on the vite-task main branch, fix any breaking changes, and create a PR.
+Update the vite-task git dependency in `Cargo.toml` to the `prebuilt-<commit>` tag of the latest commit on the vite-task main branch, fix any breaking changes, and create a PR.
 
-vite-task's `fspy` and `vt` build prebuilt files through Cargo artifact dependencies, which need nightly Cargo's `-Z bindeps`. A `stable-rust-<commit>` tag points at a commit on top of `<commit>` without them, whose build scripts download those files from the tag's GitHub Release, so vite-plus depends on vite-task by tag rather than by `rev`.
+vite-task's `fspy` and `vt` build prebuilt files through Cargo artifact dependencies, which need nightly Cargo's `-Z bindeps`. A `prebuilt-<commit>` tag points at a commit on top of `<commit>` without them, whose build scripts download those files from the tag's GitHub Release, so vite-plus depends on vite-task by tag rather than by `rev`.
 
 ## Steps
 
 ### 1. Get current and target commits
 
-- Read `Cargo.toml` and find the current `tag = "stable-rust-<old-hash>"` for any vite-task git dependency; enumerate the full set with `grep 'voidzero-dev/vite-task' Cargo.toml` instead of trusting a hardcoded list. They all share the same tag. (Before the first tag bump, they share a `rev = "<old-hash>"` instead.)
+- Read `Cargo.toml` and find the current `tag = "prebuilt-<old-hash>"` for any vite-task git dependency; enumerate the full set with `grep 'voidzero-dev/vite-task' Cargo.toml` instead of trusting a hardcoded list. They all share the same tag.
 - Get the latest commit hash on vite-task's main branch:
   ```bash
   git ls-remote https://github.com/voidzero-dev/vite-task.git refs/heads/main
   ```
 
-### 2. Make the target commit usable with stable Rust
+### 2. Make sure the target commit has a prebuilt tag
 
 - Check whether the tag exists:
   ```bash
-  git ls-remote https://github.com/voidzero-dev/vite-task.git refs/tags/stable-rust-<new-hash>
+  git ls-remote https://github.com/voidzero-dev/vite-task.git refs/tags/prebuilt-<new-hash>
   ```
-- If it prints nothing, trigger vite-task's `Stable Rust tag` workflow from its main branch (it needs write access to vite-task) and watch the run it prints until it passes (about 10 minutes):
+- If it prints nothing, trigger vite-task's `Prebuilt tag` workflow (`.github/workflows/prebuilt.yml`) from its main branch (it needs write access to vite-task) and watch the run it prints until it passes (about 10 minutes):
   ```bash
-  gh workflow run stable-rust.yml --repo voidzero-dev/vite-task --ref main -f commit=<new-hash>
+  gh workflow run prebuilt.yml --repo voidzero-dev/vite-task --ref main -f commit=<new-hash>
   gh run watch <run-id> --repo voidzero-dev/vite-task --exit-status
   ```
-- The run builds the prebuilt files, checks them with stable Rust on every supported target, pushes the tag, and publishes its GitHub Release. If it fails, report the failing job instead of bumping; a failed run can leave a draft Release that must be deleted before a rerun.
+- The run builds the prebuilt files, checks them with stable Rust on every supported target, pushes the tag, and publishes its GitHub Release. If it fails, report the failing job instead of bumping; a failed run can leave a draft Release that must be deleted before a rerun. The workflow rejects commits older than `a83ab014`, which can't be tagged.
 
 ### 3. Update Cargo.toml
 
-- Replace the version of **every** vite-task git dependency in `Cargo.toml` with `tag = "stable-rust-<new-hash>"` (replacing `rev = "<old-hash>"` on the first tag bump). The set of crates sharing the vite-task tag changes over time; the grep from step 1 is the authoritative list, so update every entry it returns.
+- Replace the version of **every** vite-task git dependency in `Cargo.toml` with `tag = "prebuilt-<new-hash>"`. The set of crates sharing the vite-task tag changes over time; the grep from step 1 is the authoritative list, so update every entry it returns.
 - The commented `[patch."https://github.com/voidzero-dev/vite-task.git"]` section near the bottom of `Cargo.toml` mirrors the same crates for local vite-task development; keep it in sync when crates are added or removed (a plain tag bump does not touch it).
 
 ### 4. Ensure upstream dependencies are cloned

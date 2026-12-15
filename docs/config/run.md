@@ -335,7 +335,7 @@ tasks: {
 
 Do not put a variable in `untrackedEnv` if its value changes the task result. If a cache-reporting tool covers the variable through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking), leave it out of both `env` and `untrackedEnv`.
 
-Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/dafd3c41f809d860243680df0c90c52b65c767c5/crates/vt_graph/src/config/mod.rs#L473) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
+Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/a83ab014b071353291dc0a12105fe3b0b37d74c2/crates/vt_graph/src/config/mod.rs#L473) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
 
 The defaults do not include platform, container, or credential variables such as `GITHUB_*`, `VERCEL_*`, `NEXT_*`, `DOCKER_*`, or `*_TOKEN`. Add each one that a task reads to `env` if its value changes the task result, or to `untrackedEnv` if it does not.
 

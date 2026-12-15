@@ -393,8 +393,8 @@ vp run --dry-run -r build
 
 `--json` prints JSON instead of text, for scripts and agents:
 
-- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved, and runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/dafd3c41f809d860243680df0c90c52b65c767c5/crates/vt/schemas/task-graph.json).
-- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/dafd3c41f809d860243680df0c90c52b65c767c5/crates/vt/schemas/run-plan.json).
+- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved, and runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/a83ab014b071353291dc0a12105fe3b0b37d74c2/crates/vt/schemas/task-graph.json).
+- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/a83ab014b071353291dc0a12105fe3b0b37d74c2/crates/vt/schemas/run-plan.json).
 
 Add `-v` or `-vv` for more detail:
 

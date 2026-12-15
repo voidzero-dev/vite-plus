@@ -193,7 +193,7 @@ event-listener = "5.4.2"
 fast-glob = "1.1.0"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
-fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
+fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
 futures = "0.3.32"
 futures-util = "0.3.34"
 glob = "0.3.4"
@@ -321,16 +321,16 @@ vp_setup = { path = "crates/vp_setup" }
 vp_shared = { path = "crates/vp_shared" }
 vp_static_config = { path = "crates/vp_static_config" }
 vp_toolchain = { path = "crates/vp_toolchain" }
-vt = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
-vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "stable-rust-dafd3c41f809d860243680df0c90c52b65c767c5" }
+vt = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
+vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-a83ab014b071353291dc0a12105fe3b0b37d74c2" }
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"
@@ -446,7 +446,7 @@ string_wizard = { path = "./rolldown/crates/string_wizard", features = ["serde"]
 # Comment out this section before committing.
 #
 # A vite-task source checkout still has the Cargo artifact dependencies that
-# its `stable-rust-*` tags remove (fspy's preloads, vt's Node addon), so it
+# its `prebuilt-*` tags remove (fspy's preloads, vt's Node addon), so it
 # needs nightly Cargo's bindeps: set `CARGO_UNSTABLE_BINDEPS=true` or pass
 # `-Z bindeps` to cargo. On Linux, fspy also builds its preload for a
 # bare-metal target: `rustup target add x86_64-unknown-none` (or
