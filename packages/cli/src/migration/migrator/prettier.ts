@@ -20,6 +20,7 @@ import {
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
+  removeMigratedConfigFile,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   warnMigration,
@@ -270,36 +271,8 @@ function deletePrettierConfigFiles(
   report?: MigrationReport,
   silent = false,
 ): void {
-  // Delete detected prettier config file (like deleteEslintConfigFiles uses detectConfigs)
-  const configs = detectConfigs(basePath);
-  if (configs.prettierConfig && configs.prettierConfig !== PRETTIER_PACKAGE_JSON_CONFIG) {
-    const configPath = path.join(basePath, configs.prettierConfig);
-    if (fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
-    }
-  }
-  // Also clean up any stale prettier config files that detectConfigs didn't pick
-  // (prettier only uses one config, but users may have leftover files)
   for (const file of PRETTIER_CONFIG_FILES) {
-    if (file === configs.prettierConfig) {
-      continue; // already handled above
-    }
-    const configPath = path.join(basePath, file);
-    if (fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
-    }
+    removeMigratedConfigFile(path.join(basePath, file), report, silent);
   }
   // Remove "prettier" key from package.json if present
   editJsonFile<{ prettier?: unknown }>(path.join(basePath, 'package.json'), (pkg) => {

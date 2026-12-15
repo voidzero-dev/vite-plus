@@ -24,6 +24,7 @@ import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   readPackageJsonIfExists,
+  removeMigratedConfigFile,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   rewriteScriptMap,
@@ -349,16 +350,7 @@ function deleteEslintConfigFiles(basePath: string, report?: MigrationReport, sil
   const configs = detectConfigs(basePath);
   for (const file of [configs.eslintConfig, configs.eslintLegacyConfig]) {
     if (file) {
-      const configPath = path.join(basePath, file);
-      if (fs.existsSync(configPath)) {
-        fs.unlinkSync(configPath);
-        if (report) {
-          report.removedConfigCount++;
-        }
-        if (!silent) {
-          promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-        }
-      }
+      removeMigratedConfigFile(path.join(basePath, file), report, silent);
     }
   }
 }

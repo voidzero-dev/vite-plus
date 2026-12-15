@@ -538,6 +538,7 @@ describe('tsup migration', () => {
     expect(fs.readFileSync(path.join(projectPath, 'tsup.config.ts'), 'utf8')).toBe(
       originalRootConfig,
     );
+    expect(report.removedConfigCount).toBe(0);
     expect(fs.existsSync(path.join(projectPath, 'tsdown.config.ts'))).toBe(true);
     expect(readJsonFile(path.join(projectPath, 'package.json')).devDependencies).toMatchObject({
       tsup: '^8.5.0',
