@@ -1175,7 +1175,7 @@ mod tests {
 
     #[test]
     fn keeps_pure_template_literal() {
-        let result = parse(r"export default { a: `hel\u006co` }");
+        let result = parse(r"export default { a: `he\u006clo` }");
         assert_json(&result, "a", serde_json::json!("hello"));
     }
 
