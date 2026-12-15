@@ -13,6 +13,7 @@ import {
   getDegitSource,
   inferParentDir,
   inferRemoteRepoName,
+  localTemplateInfo,
   resolveLocalBinPath,
 } from '../discovery.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
@@ -76,14 +77,12 @@ describe('discoverTemplate', () => {
       bin: './bin/index.ts',
     });
     const discover = (interactive: boolean, mode?: 'setup' | 'transition') =>
-      discoverTemplate(
+      localTemplateInfo(
         'my-template',
+        path.join(rootDir, 'tools/my-template'),
         [],
         workspaceInfo,
         interactive,
-        undefined,
-        undefined,
-        true,
         mode,
       ).args.slice(1);
 

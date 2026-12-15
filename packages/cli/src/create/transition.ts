@@ -7,20 +7,16 @@ import { styleText } from 'node:util';
 import { isCancel, log as promptLog, select as rawSelect } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride } from '../../binding/index.js';
-import { chunkPathsByArgLength } from '../migration/format.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
-import {
-  approveBuilds,
-  detectGatedBuilds,
-  resolveApproveBuildTargets,
-} from '../utils/approve-builds.ts';
+import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { cancelAndExit, select } from '../utils/cli-prompts.ts';
-import { runCommand, runCommandSilently } from '../utils/command.ts';
+import { chunkPathsByArgLength, runCommand, runCommandSilently } from '../utils/command.ts';
 import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { readJsonFile } from '../utils/json.ts';
+import { splitPackageSpecifier } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { runViteFmt, runViteInstall } from '../utils/prompts.ts';
@@ -28,16 +24,17 @@ import { accent, log, muted } from '../utils/terminal.ts';
 import { detectWorkspace, hasMemberPackages, isBingoTemplate } from '../utils/workspace.ts';
 import {
   AmbiguousBinError,
-  discoverTemplate,
   expandCreateShorthand,
   getDegitSource,
+  localTemplateDir,
+  localTemplateInfo,
   resolveLocalBinPath,
 } from './discovery.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
 import { CreateConfigSchemaError, isRelativePath, parseOrgScopedSpec } from './org-manifest.ts';
 import { getConfiguredCreate } from './org-resolve.ts';
 import { logInstallResult } from './summary.ts';
-import { TemplateType } from './templates/types.ts';
+import type { TemplateInfo } from './templates/types.ts';
 import { detectLauncherPackageManager, withDownloadedPackageManager } from './utils.ts';
 
 export interface TransitionOptions {
@@ -54,8 +51,6 @@ export interface TransitionOptions {
 export interface GitStatusEntry {
   code: string;
   path: string;
-  /** The source path of a rename or copy. */
-  originalPath?: string;
 }
 
 /** One file that differs between two tree snapshots, with a path relative to the git root. */
@@ -108,7 +103,7 @@ export function parseGitStatus(output: string): Array<GitStatusEntry> {
     const entry: GitStatusEntry = { code: field.slice(0, 2), path: field.slice(3) };
     // `-z` prints the source path of a rename or copy as the next field.
     if (entry.code[0] === 'R' || entry.code[0] === 'C') {
-      entry.originalPath = fields[++index];
+      index++;
     }
     entries.push(entry);
   }
@@ -287,12 +282,15 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
     // `node_modules/`, with a trailing slash. It also lists an untracked
     // directory that holds only ignored files, and the files in it.
     const recordFailed = 'Could not record the files before the transition';
-    const ignoredOutput = await gitOrFail(
-      gitRoot,
-      ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
-      recordFailed,
-    );
-    await gitOrFail(gitRoot, ['add', '--all', '--', ':/'], recordFailed, { envs });
+    // The listing reads the real index, and `git add` writes the temporary one.
+    const [ignoredOutput] = await Promise.all([
+      gitOrFail(
+        gitRoot,
+        ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
+        recordFailed,
+      ),
+      gitOrFail(gitRoot, ['add', '--all', '--', ':/'], recordFailed, { envs }),
+    ]);
     const ignored = dropUnignoredDirectories(gitRoot, ignoredOutput.split('\0').filter(Boolean));
     const isIgnoredBefore = (file: string) =>
       ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
@@ -387,21 +385,22 @@ function createPushBlockingHooksDir() {
  * setting makes `git status` and `git commit` fail for the generator, so
  * Bingo stops before it deletes files or commits.
  */
-const BLOCK_GIT_STATUS_CONFIG = ['status.showUntrackedFiles', 'vp-create-transition'] as const;
+const BLOCK_GIT_STATUS_CONFIG = { 'status.showUntrackedFiles': 'vp-create-transition' };
 
-/** Add a git config entry through `GIT_CONFIG_COUNT`, which applies to every git command a child runs. */
+/** Add git config entries through `GIT_CONFIG_COUNT`, which applies to every git command a child runs. */
 export function withGitConfig(
   envs: NodeJS.ProcessEnv,
-  key: string,
-  value: string,
+  config: Record<string, string>,
 ): NodeJS.ProcessEnv {
-  const count = Number.parseInt(envs.GIT_CONFIG_COUNT ?? '0', 10) || 0;
-  return {
-    ...envs,
-    GIT_CONFIG_COUNT: String(count + 1),
-    [`GIT_CONFIG_KEY_${count}`]: key,
-    [`GIT_CONFIG_VALUE_${count}`]: value,
-  };
+  const result = { ...envs };
+  let count = Number.parseInt(envs.GIT_CONFIG_COUNT ?? '0', 10) || 0;
+  for (const [key, value] of Object.entries(config)) {
+    result[`GIT_CONFIG_KEY_${count}`] = key;
+    result[`GIT_CONFIG_VALUE_${count}`] = value;
+    count++;
+  }
+  result.GIT_CONFIG_COUNT = String(count);
+  return result;
 }
 
 type LineEnding = 'lf' | 'crlf';
@@ -665,13 +664,8 @@ function isBingoPackageDir(dir: string) {
 
 /** The directory of a local package that depends on `bingo`, for a `create.templates` specifier. */
 function localBingoGeneratorDir(workspace: WorkspaceInfoOptional, specifier: string) {
-  let dir: string | undefined;
-  if (isRelativePath(specifier)) {
-    dir = path.resolve(workspace.rootDir, specifier);
-  } else {
-    const workspacePackage = workspace.packages.find((pkg) => pkg.name === specifier);
-    dir = workspacePackage ? path.join(workspace.rootDir, workspacePackage.path) : undefined;
-  }
+  const relativeDir = localTemplateDir(workspace, specifier);
+  const dir = relativeDir === undefined ? undefined : path.join(workspace.rootDir, relativeDir);
   return dir !== undefined && isBingoPackageDir(dir) ? dir : undefined;
 }
 
@@ -698,7 +692,7 @@ interface GeneratorChoice {
   name: string;
   description?: string;
   /** The package directory of an installed generator. */
-  dir?: string;
+  dir: string;
 }
 
 interface ResolvedGenerator {
@@ -709,14 +703,23 @@ interface ResolvedGenerator {
   /** The package directory of the generator. */
   dir: string;
   installed?: boolean;
-  /** True for an installed generator with a bin that Node.js cannot run. */
-  typeScriptBin?: boolean;
 }
 
 // An npm package name without a version, such as `create-foo` or `@scope/foo`.
 const PACKAGE_NAME_PATTERN = /^(?:@[^\s/:@]+\/)?[^\s/:@]+$/;
-// The same name with a version or tag, such as `@scope/foo@1.2.0`.
-const VERSIONED_PACKAGE_PATTERN = /^((?:@[^\s/:@]+\/)?[^\s/:@]+)@\S+$/;
+
+/** The first directory from `startDir` up to `stopDir` that holds `file`. */
+function findUp(startDir: string, stopDir: string, file: string) {
+  for (let dir = startDir; isInside(stopDir, dir); dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, file))) {
+      return dir;
+    }
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  return undefined;
+}
 
 /** Find `node_modules/<name>` in each start directory and its parents, up to the workspace root. */
 export function findInstalledPackage(
@@ -724,46 +727,58 @@ export function findInstalledPackage(
   startDirs: Array<string>,
   name: string,
 ): string | undefined {
+  const packageFile = path.join('node_modules', name, 'package.json');
   for (const startDir of startDirs) {
-    let dir = startDir;
-    while (isInside(rootDir, dir)) {
-      const packageDir = path.join(dir, 'node_modules', name);
-      if (fs.existsSync(path.join(packageDir, 'package.json'))) {
-        return packageDir;
-      }
-      const parent = path.dirname(dir);
-      if (parent === dir) {
-        break;
-      }
-      dir = parent;
+    const dir = findUp(startDir, rootDir, packageFile);
+    if (dir !== undefined) {
+      return path.join(dir, 'node_modules', name);
     }
   }
   return undefined;
 }
 
-/**
- * True when the bin of a generator package is a TypeScript file under
- * node_modules, where Node.js does not strip types.
- */
-function hasTypeScriptBin(dir: string, pkg: PackageManifest) {
-  let binPath: string | undefined;
-  try {
-    binPath = resolveLocalBinPath(dir, pkg.name ?? path.basename(dir), pkg.bin);
-  } catch {
-    return false;
-  }
-  return isTypeScriptBinInNodeModules(binPath);
+/** The path of the bin that runs a generator package. */
+function generatorBinPath(dir: string, pkg: PackageManifest | undefined) {
+  return resolveLocalBinPath(dir, pkg?.name ?? path.basename(dir), pkg?.bin);
 }
 
+/**
+ * True when a bin is a TypeScript file under node_modules, where Node.js does
+ * not strip types.
+ */
 function isTypeScriptBinInNodeModules(binPath: string | undefined) {
   return binPath !== undefined && /\.[cm]?ts$/.test(binPath) && isInNodeModules(binPath);
 }
 
-function failTypeScriptBin(name: string): never {
-  fail(`${name} has a TypeScript bin in node_modules`, [
-    'Node.js does not strip types from files under node_modules, so it cannot run this bin.',
-    'Publish the generator with a JavaScript bin, for example one built with vp pack.',
-  ]);
+function hasTypeScriptBin(dir: string, pkg: PackageManifest) {
+  try {
+    return isTypeScriptBinInNodeModules(generatorBinPath(dir, pkg));
+  } catch {
+    return false;
+  }
+}
+
+/** Stop before the run when Node.js cannot run the bin of the generator, or the bin is ambiguous. */
+function checkGeneratorBin(generator: ResolvedGenerator) {
+  let binPath: string | undefined;
+  try {
+    binPath = generatorBinPath(generator.dir, readPackageManifest(generator.dir));
+  } catch (error) {
+    // The user of an installed generator cannot edit its package.json.
+    if (generator.installed && error instanceof AmbiguousBinError) {
+      fail(`Cannot choose a bin of ${generator.name}`, [
+        `The package has several bin entries (${error.binNames.join(', ')}), and none has the package name, so vp create cannot tell which one runs the generator.`,
+        'Update the dependency to a version that supports --transition, or ask the package maintainer to add a bin with the package name.',
+      ]);
+    }
+    fail(errorMessage(error));
+  }
+  if (isTypeScriptBinInNodeModules(binPath)) {
+    fail(`${generator.name} has a TypeScript bin in node_modules`, [
+      'Node.js does not strip types from files under node_modules, so it cannot run this bin.',
+      'Publish the generator with a JavaScript bin, for example one built with vp pack.',
+    ]);
+  }
 }
 
 /**
@@ -819,16 +834,12 @@ export function resolveInstalledGenerator(
       notGenerator ??= candidate;
       continue;
     }
-    const resolved: ResolvedGenerator = {
+    return {
       name: pkg.version ? `${candidate}@${pkg.version}` : candidate,
       specifier: `./${relativeLabel(rootDir, dir)}`,
       dir,
       installed: true,
     };
-    if (hasTypeScriptBin(dir, pkg)) {
-      resolved.typeScriptBin = true;
-    }
-    return resolved;
   }
   return notGenerator ? { notGenerator } : undefined;
 }
@@ -889,34 +900,20 @@ export async function checkTargetRepository(
 // Use the project's package manager to run the generator and install.
 function resolveWorkspaceInfo(workspace: WorkspaceInfoOptional, options: TransitionOptions) {
   const override = getPackageManagerOverride();
-  const packageManager =
+  const chosen =
     (isPackageManager(override?.name) ? override.name : undefined) ??
     workspace.packageManager ??
-    detectLauncherPackageManager() ??
-    PackageManager.pnpm;
-  const version =
-    override?.version ??
-    (packageManager === workspace.packageManager ? workspace.packageManagerVersion : 'latest');
-  return withDownloadedPackageManager(workspace, packageManager, version, override, {
+    detectLauncherPackageManager();
+  return withDownloadedPackageManager(workspace, chosen ?? PackageManager.pnpm, override, {
     interactive: options.interactive,
     silent: !options.verbose,
-    fallbackToNpm: workspace.packageManager === undefined,
+    // Only Vite+'s own default may become npm when pnpm is unavailable.
+    fallbackToNpm: chosen === undefined,
   });
 }
 
 function findPackageRoot(startDir: string, stopDir: string) {
-  let dir = startDir;
-  while (isInside(stopDir, dir)) {
-    if (fs.existsSync(path.join(dir, 'package.json'))) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
-  }
-  return undefined;
+  return findUp(startDir, stopDir, 'package.json');
 }
 
 function relativeLabel(rootDir: string, dir: string) {
@@ -954,7 +951,7 @@ async function resolveGenerator(
   const registered = [...registeredDirs.keys()];
   // Skip installed packages that a create.templates entry already names or
   // points to. Only the picker and the error messages list them.
-  const dirs = new Set<string | undefined>(registeredDirs.values());
+  const dirs = new Set(registeredDirs.values());
   const installedChoices = () =>
     installedGenerators(workspace.rootDir, targetDir).filter(
       (pkg) => !templates.some((entry) => entry.name === pkg.name) && !dirs.has(pkg.dir),
@@ -1008,7 +1005,7 @@ async function resolveGenerator(
     unsupportedTemplate(name);
   }
   if (entry) {
-    const dir = localBingoGeneratorDir(workspace, specifier);
+    const dir = registeredDirs.get(entry);
     if (!dir) {
       unsupportedTemplate(name);
     }
@@ -1029,11 +1026,11 @@ async function resolveGenerator(
       )}`,
     ]);
   }
-  const versioned = VERSIONED_PACKAGE_PATTERN.exec(name);
-  if (versioned) {
-    fail(`--transition runs the installed version of ${versioned[1]}`, [
+  const versioned = splitPackageSpecifier(name);
+  if (versioned.version && PACKAGE_NAME_PATTERN.test(versioned.name)) {
+    fail(`--transition runs the installed version of ${versioned.name}`, [
       `Install that version with ${accent(`vp add -D ${name}`)}, then run ${accent(
-        `vp create ${versioned[1]} --transition`,
+        `vp create ${versioned.name} --transition`,
       )}`,
     ]);
   }
@@ -1041,9 +1038,6 @@ async function resolveGenerator(
   const resolved = resolveInstalledGenerator(workspace.rootDir, [targetDir, cwd], name);
   if (resolved && 'notGenerator' in resolved) {
     fail(`${resolved.notGenerator} is not a Bingo generator`, [GENERATOR_HINT]);
-  }
-  if (resolved?.typeScriptBin) {
-    failTypeScriptBin(resolved.name);
   }
   if (resolved) {
     return resolved;
@@ -1065,7 +1059,7 @@ export function targetChoices(workspace: Pick<WorkspaceInfoOptional, 'rootDir' |
   return [
     // A workspace that lists `.` also returns the root among its packages.
     ...workspace.packages
-      .filter((pkg) => !isSamePath(path.join(rootDir, pkg.path), rootDir))
+      .filter((pkg) => path.resolve(rootDir, pkg.path) !== path.resolve(rootDir))
       .map((pkg) => ({
         value: path.join(rootDir, pkg.path),
         label: pkg.path,
@@ -1177,6 +1171,7 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
     ]);
   }
   const generator = await resolveGenerator(workspace, options, cwd, targetDir);
+  checkGeneratorBin(generator);
   if (isSamePath(targetDir, generator.dir)) {
     fail(`${targetLabel} is the generator package`, [
       '--transition updates a project that the generator created, not the generator itself.',
@@ -1200,33 +1195,18 @@ export async function runTransition(options: TransitionOptions): Promise<void> {
   }
 
   const workspaceInfo = await resolveWorkspaceInfo(workspace, options);
-  let templateInfo;
+  let templateInfo: TemplateInfo;
   try {
-    templateInfo = discoverTemplate(
+    templateInfo = localTemplateInfo(
       generator.specifier,
+      generator.dir,
       options.templateArgs,
       workspaceInfo,
       options.interactive,
-      undefined,
-      true,
-      true,
       'transition',
     );
   } catch (error) {
-    // The user of an installed generator cannot edit its package.json.
-    if (generator.installed && error instanceof AmbiguousBinError) {
-      fail(`Cannot choose a bin of ${generator.name}`, [
-        `The package has several bin entries (${error.binNames.join(', ')}), and none has the package name, so vp create cannot tell which one runs the generator.`,
-        'Update the dependency to a version that supports --transition, or ask the package maintainer to add a bin with the package name.',
-      ]);
-    }
     fail(errorMessage(error));
-  }
-  if (templateInfo.type !== TemplateType.bingo) {
-    unsupportedTemplate(generator.name);
-  }
-  if (isTypeScriptBinInNodeModules(templateInfo.args[0])) {
-    failTypeScriptBin(generator.name);
   }
 
   const name = accent(generator.name);
@@ -1272,7 +1252,7 @@ interface ApplyGeneratorContext {
   dirty: boolean;
   lineEndings: Map<string, LineEnding>;
   snapshot: RunSnapshot;
-  templateInfo: ReturnType<typeof discoverTemplate>;
+  templateInfo: TemplateInfo;
   workspaceInfo: WorkspaceInfo;
 }
 
@@ -1290,10 +1270,10 @@ async function applyGenerator(context: ApplyGeneratorContext) {
       command: templateInfo.command,
       args: templateInfo.args,
       cwd: targetDir,
-      envs: withGitConfig(
-        withGitConfig(templateInfo.envs, 'core.hooksPath', hooksDir),
+      envs: withGitConfig(templateInfo.envs, {
+        'core.hooksPath': hooksDir,
         ...BLOCK_GIT_STATUS_CONFIG,
-      ),
+      }),
       // Ctrl-C stops the generator, and the restore below still runs.
       outliveSignals: true,
     }));
@@ -1304,9 +1284,12 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   }
 
   const headMoved = (await gitHead(gitRoot)) !== headBefore;
-  let { after, changes } = await snapshot.compare();
+  let comparison = await snapshot.compare();
   // List the changes, then keep or restore them. Returns true when they stay.
-  const reviewOrRestore = async (initialValue: 'keep' | 'restore') => {
+  const reviewOrRestore = async (
+    { after, changes }: { after: string; changes: Array<TreeChange> },
+    initialValue: 'keep' | 'restore',
+  ) => {
     reportChanges(gitRoot, targetDir, targetLabel, changes);
     const choice = options.interactive
       ? await reviewChanges(gitRoot, before, after, changes, lineEndings, initialValue)
@@ -1334,29 +1317,31 @@ async function applyGenerator(context: ApplyGeneratorContext) {
       `If the generator reports ${accent("Unknown option '--mode'")}, it predates --transition. Update it as described in ${GUIDE_URL}`,
     );
     // Bingo's CLI stops before it changes a file when it cannot run git status.
-    if (changes.length === 0 && context.targetRepository) {
+    if (comparison.changes.length === 0 && context.targetRepository) {
       promptLog.info(
         `If Bingo reports that it clears all files of a repository cloned from ${context.targetRepository}, the template names that repository in about.repository. --transition stopped Bingo before it deleted files. Re-apply such a template through Bingo's runTemplate API, as generators from vp create vite:generator do.`,
       );
     }
   }
   if (headMoved || exitCode !== 0) {
-    if (changes.length === 0) {
+    if (comparison.changes.length === 0) {
       cancelAndExit('Transition failed', 1);
     }
     // The generator stopped before it finished, so restore unless the user
     // keeps the files to inspect them.
-    if (await reviewOrRestore('restore')) {
+    if (await reviewOrRestore(comparison, 'restore')) {
       // After HEAD moved, `git stash` would compare the files with the new
       // commit, not with the files before the run.
-      log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty || headMoved, before, changes)}`);
+      log(
+        `${styleText('blue', '→')} Undo: ${undoCommand(dirty || headMoved, before, comparison.changes)}`,
+      );
     }
     cancelAndExit('Transition failed', 1);
   }
 
   // Format generated files like a new project, so an unchanged template
   // reports no changes on the next run.
-  const formatPaths = changes.flatMap((change) => {
+  const formatPaths = comparison.changes.flatMap((change) => {
     const filePath = path.join(gitRoot, change.path);
     return change.status !== 'D' && isInside(rootDir, filePath) && fs.existsSync(filePath)
       ? [displayRelative(filePath, rootDir)]
@@ -1373,9 +1358,10 @@ async function applyGenerator(context: ApplyGeneratorContext) {
         },
       );
     }
-    ({ after, changes } = await snapshot.compare());
+    comparison = await snapshot.compare();
   }
 
+  const { changes } = comparison;
   if (changes.length === 0) {
     promptLog.step(`No changes: ${accent(targetLabel)} matches ${name}`);
     promptLog.info(
@@ -1384,7 +1370,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     return;
   }
 
-  if (!(await reviewOrRestore('keep'))) {
+  if (!(await reviewOrRestore(comparison, 'keep'))) {
     return;
   }
 
@@ -1400,52 +1386,21 @@ async function applyGenerator(context: ApplyGeneratorContext) {
         packageManagerOverride: workspaceInfo.packageManagerOverride,
       },
     );
-    await handlePendingBuilds(options, workspaceInfo, rootDir, targetDir, installSummary);
+    // Approve the build scripts that the install skipped, as for a new project.
+    await approveInstallBuilds({
+      summary: installSummary,
+      cwd: rootDir,
+      projectDir: targetDir,
+      packageManager: workspaceInfo.packageManager,
+      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
+      interactive: options.interactive,
+      autoApprove: options.approveBuilds,
+      silent: !options.verbose,
+    });
   }
 
   log(`${styleText('magenta', '◇')} Re-applied ${name} to ${accent(targetLabel)}`);
   logInstallResult(installSummary);
   log(`${styleText('blue', '→')} Review: ${accent('git status --short && git diff')}`);
   log(`${styleText('blue', '→')} Undo: ${undoCommand(dirty, before, changes)}`);
-}
-
-/**
- * After the install, report the build scripts of direct dependencies that the
- * package manager did not run, and approve them as `vp create` does for a new
- * project: with `--approve-builds`, or through a prompt.
- */
-async function handlePendingBuilds(
-  options: TransitionOptions,
-  workspaceInfo: WorkspaceInfo,
-  rootDir: string,
-  targetDir: string,
-  summary: CommandRunSummary | undefined,
-) {
-  if (summary?.status !== 'installed') {
-    return;
-  }
-  const pendingBuilds = await detectGatedBuilds(
-    rootDir,
-    workspaceInfo.packageManager,
-    summary.pendingBuilds,
-  );
-  const targets = resolveApproveBuildTargets(
-    targetDir,
-    pendingBuilds,
-    workspaceInfo.packageManager,
-  );
-  const approved = await approveBuilds({
-    cwd: rootDir,
-    projectDir: targetDir,
-    packageManager: workspaceInfo.packageManager,
-    packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-    targets,
-    interactive: options.interactive,
-    autoApprove: options.approveBuilds,
-    silent: !options.verbose,
-  });
-  // A failed build under non-interactive `--approve-builds` exits non-zero.
-  if (!approved && !options.interactive && options.approveBuilds) {
-    process.exitCode = 1;
-  }
 }

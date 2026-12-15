@@ -118,7 +118,7 @@ describe('parseGitStatus', () => {
       { code: ' M', path: 'package.json' },
       { code: '??', path: '.vscode/extensions.json' },
       { code: ' D', path: 'old config.json' },
-      { code: 'R ', path: 'tsconfig.base.json', originalPath: 'tsconfig.json' },
+      { code: 'R ', path: 'tsconfig.base.json' },
     ]);
   });
 
@@ -153,7 +153,7 @@ describe('parseTreeChanges', () => {
 
 describe('withGitConfig', () => {
   it('appends to git config entries from the environment', () => {
-    expect(withGitConfig({ PATH: '/bin' }, 'core.hooksPath', '/tmp/hooks')).toEqual({
+    expect(withGitConfig({ PATH: '/bin' }, { 'core.hooksPath': '/tmp/hooks' })).toEqual({
       PATH: '/bin',
       GIT_CONFIG_COUNT: '1',
       GIT_CONFIG_KEY_0: 'core.hooksPath',
@@ -162,14 +162,15 @@ describe('withGitConfig', () => {
     expect(
       withGitConfig(
         { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'test' },
-        'core.hooksPath',
-        '/tmp/hooks',
+        { 'core.hooksPath': '/tmp/hooks', 'status.showUntrackedFiles': 'no' },
       ),
     ).toMatchObject({
-      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_COUNT: '3',
       GIT_CONFIG_KEY_0: 'user.name',
       GIT_CONFIG_KEY_1: 'core.hooksPath',
       GIT_CONFIG_VALUE_1: '/tmp/hooks',
+      GIT_CONFIG_KEY_2: 'status.showUntrackedFiles',
+      GIT_CONFIG_VALUE_2: 'no',
     });
   });
 });
@@ -255,7 +256,7 @@ describe('installed generators', () => {
       // The name resolves, so the transition can explain why the bin cannot run.
       expect(resolveInstalledGenerator(root, [root], 'ts-gen')).toMatchObject({
         name: 'ts-gen@1.2.0',
-        typeScriptBin: true,
+        installed: true,
       });
       expect(resolveInstalledGenerator(root, [web, root], 'local-gen')).toMatchObject({
         specifier: './packages/web/node_modules/local-gen',

@@ -37,11 +37,7 @@ import {
   writeCopilotSetupWorkflow,
 } from '../utils/agent.ts';
 import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
-import {
-  approveBuilds,
-  detectGatedBuilds,
-  resolveApproveBuildTargets,
-} from '../utils/approve-builds.ts';
+import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
@@ -659,18 +655,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const selectedPackageManager =
     chosenPackageManager ??
     (await selectPackageManager(options.interactive, compactOutput, workspaceInfoOptional.rootDir));
-  const packageManagerVersion =
-    packageManagerOverride?.version ??
-    (selectedPackageManager === detectedPackageManager
-      ? workspaceInfoOptional.packageManagerVersion
-      : 'latest');
   const shouldSilencePackageManagerInstallLog =
     compactOutput || (isMonorepo && workspaceInfoOptional.packageManager !== undefined);
   // ensure the package manager is installed by vite-plus
   const workspaceInfo = await withDownloadedPackageManager(
     workspaceInfoOptional,
     selectedPackageManager,
-    packageManagerVersion,
     packageManagerOverride,
     {
       interactive: options.interactive,
@@ -805,50 +795,30 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // re-report them; carry them forward so detection still sees them.
   let migratePendingBuilds: Array<string> = [];
 
-  const handleIgnoredBuilds = async (
+  const handleIgnoredBuilds = (
     projectPath: string,
     installCwd: string,
     summary: CommandRunSummary | undefined,
     templateBuildPolicy?: TemplateBuildPolicy,
-  ) => {
-    if (summary?.status !== 'installed') {
-      return;
-    }
-    const reportedBuilds = [
-      ...new Set([...(summary.pendingBuilds ?? []), ...migratePendingBuilds]),
-    ];
-    const pendingBuilds = await detectGatedBuilds(
-      installCwd,
-      workspaceInfo.packageManager,
-      reportedBuilds,
-    );
-    const targets = resolveApproveBuildTargets(
-      projectPath,
-      pendingBuilds,
-      workspaceInfo.packageManager,
+  ) =>
+    approveInstallBuilds({
+      summary,
+      extraBuilds: migratePendingBuilds,
       templateBuildPolicy,
-    );
-    if (targets.length === 0) {
-      return;
-    }
-    pauseCreateProgress();
-    const approved = await approveBuilds({
       cwd: installCwd,
       projectDir: projectPath,
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-      targets,
       interactive: options.interactive,
       autoApprove: options.approveBuilds === true,
       silent: compactOutput,
+      wrapPrompt: async (approve) => {
+        pauseCreateProgress();
+        const approved = await approve();
+        resumeCreateProgress();
+        return approved;
+      },
     });
-    resumeCreateProgress();
-    // A failed build under non-interactive `--approve-builds` should surface a
-    // non-zero exit so CI notices, even though the project is still scaffolded.
-    if (!approved && !options.interactive && options.approveBuilds === true) {
-      process.exitCode = 1;
-    }
-  };
 
   // Outside an existing monorepo, builtin and bundled templates can be
   // scaffolded around the files of a non-empty directory. The template and

@@ -460,16 +460,20 @@ export function deriveDefaultPackageName(
 
 /**
  * Download the package manager that `vp create` runs, and return the
- * workspace with it. Under a `VP_PACKAGE_MANAGER` override, the result names
- * the downloaded version and the expected hash for the project.
+ * workspace with it. The version comes from the override, then from the
+ * project when it uses the same package manager, else `latest`. Under a
+ * `VP_PACKAGE_MANAGER` override, the result names the downloaded version and
+ * the expected hash for the project.
  */
 export async function withDownloadedPackageManager(
   workspace: WorkspaceInfoOptional,
   packageManager: PackageManager,
-  version: string,
   override: PackageManagerOverride | null,
   options: { interactive: boolean; silent: boolean; fallbackToNpm: boolean },
 ): Promise<WorkspaceInfo> {
+  const version =
+    override?.version ??
+    (packageManager === workspace.packageManager ? workspace.packageManagerVersion : 'latest');
   const download = await downloadPackageManager(
     packageManager,
     version,

@@ -9,6 +9,7 @@ import { getVpCommand, runCommandSilently } from './command.ts';
 import type { JsonObject } from './json-value.ts';
 import { isObjectValue } from './json-value.ts';
 import { readJsonFile, writeJsonFile } from './json.ts';
+import type { CommandRunSummary } from './prompts.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
 
@@ -646,4 +647,47 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
     interactive,
     silent,
   );
+}
+
+export interface InstallBuildsOptions extends Omit<ApproveBuildsOptions, 'targets'> {
+  /** The result of the install. Only a finished install has builds to approve. */
+  summary: CommandRunSummary | undefined;
+  /** Gated builds that an earlier install reported, such as a migration pre-install. */
+  extraBuilds?: Array<string>;
+  templateBuildPolicy?: TemplateBuildPolicy;
+  /** Wraps the approval, for example to pause a progress display while it prompts. */
+  wrapPrompt?: (approve: () => Promise<boolean>) => Promise<boolean>;
+}
+
+/**
+ * After a `vp create` install, find the gated build scripts of direct
+ * dependencies and approve them as {@link approveBuilds} does. A failed build
+ * under non-interactive `--approve-builds` sets exit code 1 so CI notices,
+ * although the project files stay.
+ */
+export async function approveInstallBuilds(options: InstallBuildsOptions): Promise<void> {
+  const { summary, extraBuilds = [], templateBuildPolicy, wrapPrompt, ...approveOptions } = options;
+  if (summary?.status !== 'installed') {
+    return;
+  }
+  const reportedBuilds = [...new Set([...(summary.pendingBuilds ?? []), ...extraBuilds])];
+  const pendingBuilds = await detectGatedBuilds(
+    options.cwd,
+    options.packageManager,
+    reportedBuilds,
+  );
+  const targets = resolveApproveBuildTargets(
+    options.projectDir,
+    pendingBuilds,
+    options.packageManager,
+    templateBuildPolicy,
+  );
+  if (targets.length === 0) {
+    return;
+  }
+  const approve = () => approveBuilds({ ...approveOptions, targets });
+  const approved = await (wrapPrompt ? wrapPrompt(approve) : approve());
+  if (!approved && !options.interactive && options.autoApprove) {
+    process.exitCode = 1;
+  }
 }

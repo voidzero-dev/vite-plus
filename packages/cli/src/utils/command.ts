@@ -146,3 +146,32 @@ export async function runCommand(options: RunInteractiveCommandOptions): Promise
     });
   });
 }
+
+// Keep each argument list of a command that takes many paths, such as
+// `vp fmt <...paths>` or `git restore -- <...paths>`, well under the OS
+// command-line limit. A large monorepo can change thousands of files, so the
+// path list is split into batches to avoid a spawn failure. The limit differs
+// sharply by platform: ARG_MAX is ~256KB on macOS, but Windows CreateProcess
+// caps the whole joined command line at 32,767 characters (shared with the
+// node path and CLI entry).
+const MAX_PATH_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
+
+export function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
+  const chunks: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let currentBytes = 0;
+  for (const filePath of paths) {
+    const bytes = Buffer.byteLength(filePath) + 1; // +1 for the argument separator
+    if (current.length > 0 && currentBytes + bytes > MAX_PATH_ARG_BYTES) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(filePath);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
