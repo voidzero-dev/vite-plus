@@ -18,6 +18,7 @@ import {
   replaceCargoCrateVersion,
   syncCargoRolldownDependencies,
 } from './cargo-toml.ts';
+import { mergeViteCanary } from './merge-vite-canary.ts';
 import type { PackageManifest as PackageJson } from './package-manifest.ts';
 import { dependencyFields, readPackageManifest } from './package-manifest.ts';
 import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
@@ -1019,6 +1020,7 @@ export async function syncRemote() {
   for (const [dir, { repo, branch, hash }] of upstreamRepos) {
     cloneOrResetRepo(repo, join(rootDir, dir), branch, hash);
   }
+  mergeViteCanary(rootDir);
 
   // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
   syncCargoWithRolldown(rootDir);
