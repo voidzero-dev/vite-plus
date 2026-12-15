@@ -4,7 +4,7 @@ import os, { constants } from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log as promptLog, select } from '@voidzero-dev/vite-plus-prompts';
+import { isCancel, log as promptLog, select as rawSelect } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride } from '../../binding/index.js';
 import { chunkPathsByArgLength } from '../migration/format.ts';
@@ -16,13 +16,14 @@ import {
   detectGatedBuilds,
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
+import { cancelAndExit, select } from '../utils/cli-prompts.ts';
 import { runCommand, runCommandSilently } from '../utils/command.ts';
 import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { readJsonFile } from '../utils/json.ts';
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
-import { cancelAndExit, runViteFmt, runViteInstall } from '../utils/prompts.ts';
+import { runViteFmt, runViteInstall } from '../utils/prompts.ts';
 import { accent, log, muted } from '../utils/terminal.ts';
 import { detectWorkspace, hasMemberPackages, isBingoTemplate } from '../utils/workspace.ts';
 import {
@@ -575,7 +576,8 @@ async function reviewChanges(
   initialValue: 'keep' | 'restore',
 ): Promise<'keep' | 'restore'> {
   while (true) {
-    const choice = await select({
+    // A cancel here restores the previous files before it exits.
+    const choice = await rawSelect({
       message: 'Keep these changes?',
       options: [
         { value: 'keep', label: 'Yes' },
@@ -980,14 +982,10 @@ async function resolveGenerator(
         ],
       );
     }
-    const selected = await select({
+    name = await select({
       message: 'Which generator do you want to re-apply?',
       options: choices,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
-    name = selected;
   }
 
   // A path runs the generator in that directory, relative to the current directory.
@@ -1131,14 +1129,10 @@ async function resolveTarget(
       `Pass ${accent('--directory .')} to update the workspace root package.`,
     ]);
   }
-  const selected = await select({
+  return await select({
     message: 'Which package do you want to update?',
     options: targetChoices(workspace),
   });
-  if (isCancel(selected)) {
-    cancelAndExit();
-  }
-  return selected;
 }
 
 /** Re-apply a Bingo generator to an existing project: `vp create <template> --transition`. */
