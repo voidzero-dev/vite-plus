@@ -271,34 +271,45 @@ fn origin_fingerprint(origin: &str) -> String {
     format!("sha256.{}", hex::encode(Sha256::digest(origin.as_bytes())))
 }
 
-/// Publish a freshly downloaded install into `install_dir`. Call this holding the
-/// install lock, with the install staged at `target_dir_tmp/<bin_name>`.
-///
-/// A complete install is never replaced: a pinned directory binds its verified
-/// content, and an unpinned one is already current, so if another process
-/// published it first, reuse it and drop the staged copy. Only a partial leftover
-/// from an interrupted install, which no caller uses, is cleared before the staged
-/// copy is moved into place. Replacing only `install_dir` leaves sibling installs
-/// of the same version (other keys, or the unpinned install) untouched.
+/// Return `None` for a cache hit. Otherwise hold the version lock through publication.
+async fn lock_for_install(
+    manager_dir: &AbsolutePath,
+    version: &str,
+    install_dir: &AbsolutePath,
+    bin_name: &str,
+) -> Result<Option<File>, Error> {
+    if is_package_manager_install_complete(install_dir, bin_name)? {
+        return Ok(None);
+    }
+
+    tokio::fs::create_dir_all(manager_dir).await?;
+    let lock_path = manager_dir.join(format!("{version}.lock"));
+    tracing::debug!("Acquiring lock file: {lock_path:?}");
+    let lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
+    tracing::debug!("Lock acquired: {lock_path:?}");
+
+    // A peer may have installed this exact pin and origin while we waited.
+    if is_package_manager_install_complete(install_dir, bin_name)? {
+        return Ok(None);
+    }
+    Ok(Some(lock))
+}
+
+/// Publish the staged install while holding the version lock. Replace only the
+/// incomplete install, leaving other pins of the same version untouched.
 async fn publish_install(
-    install_dir: AbsolutePathBuf,
+    install_dir: &AbsolutePath,
     target_dir_tmp: &Path,
     bin_name: &str,
-    package_name: Str,
-    version: Str,
-) -> Result<(AbsolutePathBuf, Str, Str), Error> {
-    if is_package_manager_install_complete(&install_dir, bin_name)? {
-        tracing::debug!("{bin_name} install already complete after lock, reuse it");
-        return Ok((install_dir, package_name, version));
-    }
+) -> Result<(), Error> {
     // Create the install's parent now, so a failed install never leaves an empty
     // version directory behind. The staged copy is moved in as the final step.
     if let Some(parent) = install_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    remove_dir_all_force(&install_dir).await?;
+    remove_dir_all_force(install_dir).await?;
     tokio::fs::rename(target_dir_tmp.join(bin_name), install_dir.as_path()).await?;
-    Ok((install_dir, package_name, version))
+    Ok(())
 }
 
 /// Path of the Yarn CLI inside `@yarnpkg/cli-dist`, relative to the package root.
@@ -1959,11 +1970,11 @@ async fn download_package_manager_inner(
     let install_dir =
         package_manager_install_dir(package_manager_type, &version, cache_key.as_deref());
 
-    // A complete install holds the content for this pin (or the current unpinned
-    // install); reuse it.
-    if is_package_manager_install_complete(&install_dir, &bin_name)? {
+    let manager_dir = version_dir.parent().expect("a version directory has a parent");
+    let Some(_lock) = lock_for_install(manager_dir, &version, &install_dir, &bin_name).await?
+    else {
         return Ok((install_dir, package_name, version));
-    }
+    };
 
     // A pin covers the executed files and takes precedence, so a pinned install
     // never fetches package metadata. Without a pin, the registry's
@@ -1982,14 +1993,7 @@ async fn download_package_manager_inner(
         ),
     };
 
-    // Stage the download in a temp directory beside the version directory, not
-    // inside it. A reader that scans the version directory for key subdirectories
-    // then never sees the half-written staging copy. Only create the manager
-    // directory now, so a failed install leaves no empty version directory; the
-    // version directory is created when the staged copy is published.
-    // <DATA>/package_manager/pnpm/{tmp_name}
-    let manager_dir = version_dir.parent().expect("a version directory has a parent");
-    tokio::fs::create_dir_all(manager_dir).await?;
+    // Stage beside the version directory so cache readers never see a partial install.
     // Keep the TempDir guard alive so a failure path cleans up the temp dir.
     let tmp_dir = tempfile::tempdir_in(manager_dir)?;
     let target_dir_tmp = tmp_dir.path().to_path_buf();
@@ -2038,18 +2042,8 @@ async fn download_package_manager_inner(
     let tmp_bin_dir = AbsolutePath::new(&target_dir_tmp).unwrap().join(&bin_name).join("bin");
     create_shim_files(package_manager_type, &tmp_bin_dir).await?;
 
-    // Use a file-based lock to ensure atomicity of remove + rename operations
-    // This prevents DirectoryNotEmpty error when multiple processes/threads
-    // try to install the same package manager version concurrently.
-    // The lock is automatically skipped on NFS filesystems where locking is unreliable.
-    let lock_path = manager_dir.join(format!("{version}.lock"));
-    tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
-    tracing::debug!("Lock acquired: {:?}", lock_path);
-
-    // Publish the staged install, or reuse the directory if another process won
-    // the race and filled it first.
-    publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version).await
+    publish_install(&install_dir, &target_dir_tmp, &bin_name).await?;
+    Ok((install_dir, package_name, version))
 }
 
 /// Name the artifact that a `packageManager` hash covers in an integrity
@@ -2147,11 +2141,10 @@ async fn download_native_package_manager(
     let install_dir =
         package_manager_install_dir(package_manager_type, version, cache_key.as_deref());
 
-    // A complete install holds the content for this pin and origin (or the current
-    // unpinned install); reuse it.
-    if is_package_manager_install_complete(&install_dir, &bin_name)? {
+    let manager_dir = version_dir.parent().expect("a version directory has a parent");
+    let Some(_lock) = lock_for_install(manager_dir, version, &install_dir, &bin_name).await? else {
         return Ok((install_dir, package_name, version.clone()));
-    }
+    };
 
     let platform_hash = verify_pin_and_fetch_platform_integrity(
         package_manager_type,
@@ -2161,13 +2154,6 @@ async fn download_native_package_manager(
         npm_config,
     )
     .await?;
-
-    // Stage the download in a temp directory beside the version directory, not
-    // inside it, so a reader scanning key subdirectories never sees the staging
-    // copy. Only create the manager directory now, so a failed install leaves no
-    // empty version directory; the version directory is created at publish time.
-    let manager_dir = version_dir.parent().expect("a version directory has a parent");
-    tokio::fs::create_dir_all(manager_dir).await?;
 
     // Download the platform-specific package directly
     let platform_tgz_url = npm_config.package_tgz_url(&platform_package_name, version);
@@ -2234,13 +2220,8 @@ async fn download_native_package_manager(
         _ => create_bun_shim_files(tmp_bin_dir).await?,
     }
 
-    // Acquire lock for atomic rename
-    let lock_path = manager_dir.join(format!("{version}.lock"));
-    tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
-    tracing::debug!("Lock acquired: {:?}", lock_path);
-
-    publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version.clone()).await
+    publish_install(&install_dir, &target_dir_tmp, &bin_name).await?;
+    Ok((install_dir, package_name, version.clone()))
 }
 
 /// Platform package that holds the native binary of bun or pnpm >= 12.
@@ -5711,7 +5692,7 @@ mod tests {
                     .map(|path| (*path, b"mock executable".as_slice()))
                     .collect::<Vec<_>>(),
             );
-            mount_package(&server, package, version, tarball);
+            let tarball = mount_package(&server, package, version, tarball);
             let runtime =
                 tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(EnvConfig::with_vars_async(
@@ -5735,12 +5716,13 @@ mod tests {
                         drop(held);
                         Instant::now()
                     };
-                    let install = async {
+                    let install = || async {
                         download_package_manager(kind, version, None).await.unwrap();
                         Instant::now()
                     };
-                    let (installed_at, released_at) = tokio::join!(install, release);
-                    assert!(installed_at >= released_at, "{kind} published without the lock");
+                    let (first, second, released_at) = tokio::join!(install(), install(), release);
+                    assert!(first.min(second) >= released_at, "{kind} published without the lock");
+                    tarball.assert_hits(1);
                 },
             ));
         }
