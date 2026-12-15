@@ -6,14 +6,11 @@ WORKSPACE_DIR = { value = "rolldown", relative = true }
 # keeps that setup out of the developer's shell profiles.
 VP_SELF_SETUP_NO_MODIFY_PATH = "1"
 
-[build]
-rustflags = ["--cfg", "tokio_unstable"] # also update .github/workflows/ci.yml
-
 # Increase stack size on Windows to avoid stack overflow
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=/STACK:8388608"]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
 [target.'cfg(all(windows, target_env = "gnu"))']
-rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=-Wl,--stack,8388608"]
+rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]
 
 [net]
 git-fetch-with-cli = true #  use git CLI to authenticate for vite-task git dependencies
