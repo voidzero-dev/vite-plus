@@ -612,7 +612,7 @@ impl CaseHome {
                 .join("vp-shim.exe");
             if !shim.is_file() {
                 return Err(format!(
-                    "The global vp trampoline template does not exist at {}. Run `node packages/tools/src/build-trampoline.ts`.",
+                    "The global vp trampoline template does not exist at {}. Run `cargo build -p vp_trampoline`.",
                     shim.display()
                 ));
             }

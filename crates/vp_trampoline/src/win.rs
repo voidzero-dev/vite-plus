@@ -1,10 +1,8 @@
 //! Raw Win32 trampoline implementation.
 //!
-//! The `#![no_main]` entry point calls this module directly.
-//! Thus, the CRT startup and the Rust `std` runtime do not initialize.
+//! `main` calls this module on Windows.
 //! This module uses KERNEL32 calls for all operating-system operations.
 //! These operations include file I/O, environment setup, and process control.
-//! `Vec` uses the Windows process heap and does not need runtime initialization.
 
 use core::{ffi::c_void, ptr};
 
@@ -135,15 +133,6 @@ unsafe extern "system" {
         used_default: *mut i32,
     ) -> i32;
     fn ExitProcess(exit_code: u32) -> !;
-}
-
-// Current nightly toolchains register TLS cleanup through C `atexit`.
-// The CRT implementation would add its startup code to this no_main binary.
-// ExitProcess does not run TLS destructors.
-// Thus, this process uses a successful no-op implementation.
-#[unsafe(no_mangle)]
-pub extern "C" fn atexit(_f: Option<unsafe extern "C" fn()>) -> i32 {
-    0
 }
 
 /// NUL-terminated UTF-16 literal (compile-time, ASCII input only).
