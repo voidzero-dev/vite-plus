@@ -147,7 +147,13 @@ For advanced configuration and the complete parameter reference, see the [`setup
 
 You can use `vp` directly in your Worker's build, deploy, and preview commands. If your project defines a `build` script or task, set **Build command** to [`vp run build`](/guide/run#built-in-commands-vs-scripts) under [**Settings > Build**](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#build-settings).
 
-For example, if your `build` script is `tsc -b && vp build`, `vp run build` runs both steps. [`vp build`](/guide/build) runs Vite's production build directly and skips `tsc -b`.
+For example, if your `build` script is `vp check && vp test run && vp build`, `vp run build` runs all three steps. [`vp build`](/guide/build) runs only the Vite production build.
+
+Cloudflare installs dependencies automatically before the build. To use [`vp install`](/guide/package-management/install) instead, [disable the automatic install](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/#skip-dependency-install) by setting the build variable `SKIP_DEPENDENCY_INSTALL` to `1`. If your project has a committed lockfile, use this **Build command**.
+
+```bash
+vp install --frozen-lockfile && vp run build
+```
 
 ## Automatic Version Updates
 
