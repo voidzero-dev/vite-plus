@@ -69,11 +69,6 @@
       "automerge": false
     },
     {
-      "description": "Keep the Rust nightly equal to the vite-task toolchain: the vite-task crates build with it.",
-      "matchManagers": ["rust-toolchain"],
-      "enabled": false
-    },
-    {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
       "matchFileNames": [".node-version"],
       "enabled": false
