@@ -4,9 +4,10 @@ import path from 'node:path';
 import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
-import { BASEURL_TSCONFIG_WARNING, VITE_CONFIG_FILES, VITE_PLUS_NAME } from './utils/constants.ts';
+import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
 import { hasOwnKey } from './utils/object.ts';
 import { warnMsg } from './utils/terminal.ts';
+import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 interface InitCommandSpec {
   configKey: 'lint' | 'fmt';
@@ -102,18 +103,8 @@ function resolveGeneratedConfigPath(
   return null;
 }
 
-function findViteConfigPath(projectPath: string): string | null {
-  for (const filename of VITE_CONFIG_FILES) {
-    const fullPath = path.join(projectPath, filename);
-    if (fs.existsSync(fullPath)) {
-      return fullPath;
-    }
-  }
-  return null;
-}
-
 function ensureViteConfigPath(projectPath: string): string {
-  const existing = findViteConfigPath(projectPath);
+  const existing = findViteConfig(projectPath);
   if (existing) {
     return existing;
   }
@@ -169,7 +160,7 @@ export function inspectInitCommand(
     return { handled: false };
   }
 
-  const viteConfigPath = findViteConfigPath(projectPath);
+  const viteConfigPath = findViteConfig(projectPath);
   if (!viteConfigPath) {
     return {
       handled: true,
