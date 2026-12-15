@@ -207,6 +207,8 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 
   Existing `.node-version` and top-level `packageManager` fields keep being updated for compatibility. An existing `.nvmrc` is updated when it is the effective Node source in the current directory. Its comments and other non-version content are preserved. Otherwise Vite+ writes the matching `devEngines` entry.
 
+  Vite+ asks for confirmation before changing an existing pin when stdin is a terminal. With non-terminal stdin or `--force`, it updates the pin without reading a reply.
+
   Use `--target node-version`, `--target nvmrc`, `--target dev-engines`, or `--target package-manager` to choose the pin source explicitly. This does not change the project directory. Package-manager output shows the file path relative to the current working directory and the field that was updated, or the target before an existing overwrite prompt. Pinning in a child directory does not modify an inherited `.nvmrc`.
 
 - `vp env unpin` (alias for `vp env pin --unpin`) removes both effective pins by default. Append a selector to remove one. Node.js removal uses the current directory. Package-manager removal uses the workspace root manifest, or the current project manifest outside a workspace. `--target` selects the pin source within that scope. The output identifies the removed package-manager field, or the fields checked when no matching pin is found. Lower-priority declarations are not deleted.
@@ -222,7 +224,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env current` shows the current resolved environment
 - `vp env doctor` runs environment diagnostics. Append `node` to focus on Node.js, `pm` for all package managers, or `npm`, `pnpm`, `yarn`, or `bun` for a specific package manager.
 - `vp env which` shows which tool path will be used
-- `vp env list` shows separate Node.js, npm, pnpm, Yarn, and Bun sections; selectors narrow output
+- `vp env list` shows all locally managed versions, including Node.js and pnpm downloads from [global CLI setup](/guide/global-cli#install). Use a selector such as `vp env list node` to narrow the output.
 - `vp env list-remote` fetches Node.js and all four PM registries concurrently; selectors narrow network work. `--lts` implicitly selects Node.js.
 
 ## Project Setup
@@ -304,19 +306,23 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 }
 ```
 
-`list --json` and `list-remote --json` group the component arrays:
+`list --json` and `list-remote --json` group versions by component. This example shows `vp env list --json` after a fresh installation.
 
 ```json
 {
-  "node": [],
+  "node": [{ "version": "24.24.0", "current": false, "default": false }],
   "package_managers": {
+    "bun": [],
     "npm": [],
-    "pnpm": [],
-    "yarn": [],
-    "bun": []
+    "pnpm": [{ "version": "10.34.10", "current": false, "default": false }],
+    "yarn": []
   }
 }
 ```
+
+In `vp env list --json`, `current` marks the version Vite+ would select in managed mode. In [system-first mode](#environment-modes), run `vp env current --json` to see whether Vite+ uses a different version from `PATH`. The `default` flag marks the configured default. The list does not record how each version was installed.
+
+To check whether the selected tools are installed, read `node.installed` and `package_manager.installed` in `vp env current --json`. If no package manager is selected, the output omits `package_manager`. Use `vp env current pnpm --json` to check the `pnpm` shim directly.
 
 Selectors omit unselected top-level fields or PM families. Registry listing is all-or-error: Vite+ prints no partial human or JSON result when any selected registry request fails.
 

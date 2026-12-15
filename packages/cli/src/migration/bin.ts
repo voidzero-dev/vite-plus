@@ -3,8 +3,6 @@ import path from 'node:path';
 import { isDeepStrictEqual, styleText } from 'node:util';
 
 import {
-  confirm as promptConfirm,
-  isCancel,
   log as promptLog,
   outro as promptOutro,
   spinner as promptSpinner,
@@ -16,6 +14,7 @@ import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../
 import { PackageManager } from '../types/index.ts';
 import { writeAgentInstructions } from '../utils/agent.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, SETUP_VP_VERSION, VITE_PLUS_VERSION } from '../utils/constants.ts';
 import { writeEditorConfigs } from '../utils/editor.ts';
 import {
@@ -26,7 +25,6 @@ import {
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
-  cancelAndExit,
   defaultInteractive,
   downloadPackageManager,
   runViteInstall,
@@ -65,6 +63,7 @@ import {
   checkVitestVersion,
   checkViteVersion,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectToolchainVersionChanges,
   confirmEsbuildMinifierMigration,
@@ -93,6 +92,7 @@ import {
   hasFrameworkShim,
   detectLegacyGitHooksMigrationCandidate,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   installGitHooks,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
@@ -142,14 +142,10 @@ async function confirmNodeVersionFileMigration(
 
   const message = confirmMessageByFile[detection.file];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message,
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -158,7 +154,7 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
   const frameworkNames: Record<Framework, string> = { vue: 'Vue', astro: 'Astro' };
   const name = frameworkNames[framework];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         `Add TypeScript shim for ${name} component files (*.${framework})?\n  ` +
         styleText(
@@ -167,10 +163,6 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -190,9 +182,6 @@ async function confirmRenovatePreset(
     initialValue: true,
     testId: 'renovate',
   });
-  if (isCancel(confirmed)) {
-    cancelAndExit();
-  }
   return confirmed ? configPath : undefined;
 }
 
@@ -224,9 +213,6 @@ async function confirmYarnNodeModulesMode(
       message: 'Switch this project to Yarn node-modules mode and continue?',
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
     if (!confirmed) {
       cancelAndExit('Migration cancelled. Vite+ requires Yarn node-modules mode.');
     }
@@ -684,6 +670,12 @@ function showMigrationSummary(options: {
       );
     }
     log(`${styleText('gray', '•')} ${parts.join(', ')}`);
+  }
+  if (report.preservedLintStagedConfig) {
+    const { configPath, viteConfigPath } = report.preservedLintStagedConfig;
+    log(
+      `${styleText('gray', '•')} Kept ${displayRelative(configPath)} because ${displayRelative(viteConfigPath)} imports it, and \`vp staged\` uses the copy in \`staged\`.`,
+    );
   }
   if (report.preservedUpstreamVitestImportFileCount > 0) {
     log(
@@ -1419,6 +1411,24 @@ async function main() {
       didMigrate = true;
     }
 
+    function updateRouteTreeIgnores(): void {
+      if (!fullSetup || !workspaceInfoOptional.isMonorepo) {
+        return;
+      }
+      const { rootDir, packages } = workspaceInfoOptional;
+      const dependencies = collectProjectDependencyNames(rootDir, packages);
+      if (ignoreTanStackRouteTrees(workspaceInfoOptional, dependencies, true, report)) {
+        didMigrate = true;
+      }
+    }
+
+    // Route trees can be the only pending change. A baseUrl repair already
+    // prevents the early return and can create root or package lint settings.
+    const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
+    if (!hasBaseUrl) {
+      updateRouteTreeIgnores();
+    }
+
     // finalizeCore has finished; stop the spinner before the interactive setup
     // prompts below (collectMigrationSetupPlan / framework shims, in --full mode)
     // so they don't render on top of the still-running progress line.
@@ -1510,30 +1520,28 @@ async function main() {
       needsInstall = true;
     }
 
-    let fixBaseUrl = false;
-    if (fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional)) {
+    if (hasBaseUrl) {
       // Interactive only: stop the "Configuring package manager" spinner so it
       // does not animate beneath the confirm prompt; the next progress update
       // restarts it. Non-interactive shows no prompt, so its output is unchanged.
       if (options.interactive) {
         clearMigrationProgress();
       }
-      fixBaseUrl = await confirmBaseUrlFix(options.interactive);
-    }
-
-    // Check if tsconfig baseUrl migration is needed
-    const fixedBaseUrlProjectPaths = await fixBaseUrlForWorkspace(
-      workspaceInfoOptional,
-      fixBaseUrl,
-      updateMigrationProgress,
-      report,
-    );
-    if (fixedBaseUrlProjectPaths.length > 0) {
-      updateMigrationProgress('Updating lint defaults');
-      for (const projectPath of fixedBaseUrlProjectPaths) {
-        injectLintTypeCheckDefaults(projectPath, true, report);
+      const fixBaseUrl = await confirmBaseUrlFix(options.interactive);
+      const fixedProjects = await fixBaseUrlForWorkspace(
+        workspaceInfoOptional,
+        fixBaseUrl,
+        updateMigrationProgress,
+        report,
+      );
+      if (fixedProjects.length > 0) {
+        updateMigrationProgress('Updating lint defaults');
+        for (const projectPath of fixedProjects) {
+          injectLintTypeCheckDefaults(projectPath, true, report);
+        }
+        didMigrate = true;
       }
-      didMigrate = true;
+      updateRouteTreeIgnores();
     }
     clearMigrationProgress();
 

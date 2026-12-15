@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// oxlint-disable-next-line import/no-namespace -- The spies replace individual exports on the prompt module.
+import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
 import {
   addYarnBuiltDependenciesMeta,
+  approveBuilds,
   collectDirectDependencyNames,
   filterToDirectDependencies,
   isPnpmIgnoredBuildsError,
@@ -20,6 +23,7 @@ import {
   stripPackageVersion,
 } from '../approve-builds.ts';
 import type { JsonObject } from '../json-value.ts';
+import { accent } from '../terminal.ts';
 
 describe('isPnpmIgnoredBuildsError', () => {
   it('detects the pnpm >= 11 hard-error token', () => {
@@ -360,6 +364,18 @@ describe('resolveApproveBuildTargets', () => {
     expect(resolveApproveBuildTargets(dir, ['better-sqlite3'], undefined)).toEqual([]);
   });
 
+  it('includes template-declared dependencies that pnpm reports as pending', () => {
+    writePkg({ dependencies: { 'better-sqlite3': '^11.0.0' } });
+    expect(
+      resolveApproveBuildTargets(
+        dir,
+        ['better-sqlite3', 'workerd', 'esbuild', 'workerd'],
+        PackageManager.pnpm,
+        { allowed: new Set(['workerd', 'lightningcss']), denied: new Set() },
+      ),
+    ).toEqual(['better-sqlite3', 'workerd']);
+  });
+
   it('returns [] when there are no pending builds', () => {
     writePkg({ dependencies: { 'better-sqlite3': '^11.0.0' } });
     expect(resolveApproveBuildTargets(dir, undefined, PackageManager.pnpm)).toEqual([]);
@@ -368,6 +384,51 @@ describe('resolveApproveBuildTargets', () => {
 
   it('returns [] when the project package.json is missing', () => {
     expect(resolveApproveBuildTargets(dir, ['better-sqlite3'], PackageManager.pnpm)).toEqual([]);
+  });
+});
+
+describe('approveBuilds', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      context: 'with --approve-builds',
+      interactive: false,
+      autoApprove: true,
+      success: false,
+      messageEnd: '.',
+    },
+    {
+      context: 'after selecting a build',
+      interactive: true,
+      autoApprove: false,
+      success: true,
+      messageEnd: `, or re-create with ${accent('--approve-builds')}.`,
+    },
+  ])('prints pnpm 10 manual approval guidance $context', async (testCase) => {
+    const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue(['workerd']);
+
+    await expect(
+      approveBuilds({
+        cwd: '/workspace',
+        projectDir: '/workspace/apps/web',
+        packageManager: PackageManager.pnpm,
+        packageManagerVersion: '10.34.10',
+        targets: ['workerd'],
+        interactive: testCase.interactive,
+        autoApprove: testCase.autoApprove,
+      }),
+    ).resolves.toBe(testCase.success);
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      `Build scripts were not run for: ${accent('workerd')}.`,
+    );
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      `These dependencies may not work until built. Run ${accent('vp pm approve-builds')} in ` +
+        `the project to approve them${testCase.messageEnd}`,
+    );
   });
 });
 
@@ -403,5 +464,38 @@ describe('addYarnBuiltDependenciesMeta', () => {
     const pkg: JsonObject = { dependenciesMeta: 'nope' };
     addYarnBuiltDependenciesMeta(pkg, ['core-js']);
     expect(pkg.dependenciesMeta).toEqual({ 'core-js': { built: true } });
+  });
+});
+
+describe('approveBuilds', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const options = {
+    cwd: '/workspace',
+    projectDir: '/workspace',
+    packageManager: PackageManager.pnpm,
+    targets: ['example'],
+    interactive: true,
+    autoApprove: false,
+  };
+
+  it('exits when the build prompt is cancelled', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue(prompts.CANCEL_SYMBOL);
+    vi.spyOn(prompts, 'cancel').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    await expect(approveBuilds(options)).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('keeps the approval guidance when confirming an empty selection', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue([]);
+    vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+    await expect(approveBuilds(options)).resolves.toBe(true);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('vp pm approve-builds'));
   });
 });

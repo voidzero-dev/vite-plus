@@ -49,7 +49,7 @@ export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.0-beta';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
-export const SETUP_VP_VERSION = 'v1.21.2';
+export const SETUP_VP_VERSION = 'v1.23.1';
 
 export const TSDOWN_MIGRATION_SKILL_URL =
   'https://github.com/rolldown/tsdown/blob/main/skills/tsdown-migrate/SKILL.md';

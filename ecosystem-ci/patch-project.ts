@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -121,21 +121,6 @@ if (project === 'rollipop') {
 }
 
 if (project === 'vinext') {
-  // Apply the Oxlint 1.96 loop fix before linting so the four switch directives
-  // keep their line numbers. The patch also covers the two React context
-  // declarations and the redundant escape that fail vinext's strict check.
-  // Vite 8.4.1 requires options on transform and load (vitejs/vite#24257).
-  // Drop the hook patch once vinext's tests pass those options.
-  execFileSync(
-    'git',
-    [
-      'apply',
-      join(import.meta.dirname, 'vinext-oxlint.patch'),
-      join(import.meta.dirname, 'vinext-vite-hooks.patch'),
-    ],
-    { cwd: repoRoot, stdio: 'inherit' },
-  );
-
   // vinext sets `minimumReleaseAge` (24h) which blocks fresh upstream upgrades
   // (e.g. oxc 0.129.0 published <24h ago). Disable it for the ecosystem run so
   // upgrade-deps PRs can install transitive deps that were just published.
@@ -146,36 +131,6 @@ if (project === 'vinext') {
     throw new Error(`vinext patch: \`minimumReleaseAge:\` not found in ${workspacePath}`);
   }
   await writeFile(workspacePath, patched, 'utf8');
-
-  // vinext uses standalone `void` expressions to mark intentional reads.
-  // tsrs5 removes `void` during autofix, then no-unused-expressions flags the reads.
-  const viteConfigPath = join(repoRoot, 'vite.config.ts');
-  const viteConfig = await readFile(viteConfigPath, 'utf8');
-  const lintRule = '      "typescript/consistent-type-definitions": ["error", "type"],';
-  if (!viteConfig.includes(lintRule)) {
-    throw new Error(`vinext patch: expected TypeScript lint rule in ${viteConfigPath}`);
-  }
-  await writeFile(
-    viteConfigPath,
-    viteConfig.replace(
-      lintRule,
-      `${lintRule}\n      "typescript/no-meaningless-void-operator": "off",`,
-    ),
-    'utf8',
-  );
-
-  // oxlint 1.77 applies `.gitignore` to explicitly passed paths too
-  // (oxc-project/oxc#25133). vinext's prefer-shared-utils rule test symlinks a
-  // temp fixture directory into the repo and lints those files by path, and
-  // `.gitignore` covers the link name, so oxlint now reports "No files found to
-  // lint". Drop the ignore entry so the rule test keeps linting its fixtures.
-  const gitignorePath = join(repoRoot, '.gitignore');
-  const gitignore = await readFile(gitignorePath, 'utf8');
-  const patchedGitignore = gitignore.replace(/^__lint_rule_fixtures__-\*$\n?/m, '');
-  if (patchedGitignore === gitignore) {
-    throw new Error(`vinext patch: \`__lint_rule_fixtures__-*\` not found in ${gitignorePath}`);
-  }
-  await writeFile(gitignorePath, patchedGitignore, 'utf8');
 }
 
 if (project === 'dify') {

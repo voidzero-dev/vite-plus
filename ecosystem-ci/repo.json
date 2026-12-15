@@ -80,7 +80,7 @@
   "vinext": {
     "repository": "https://github.com/cloudflare/vinext.git",
     "branch": "main",
-    "hash": "b0f179fdbe53143c60edbd892e596d3d69607381",
+    "hash": "535ddd7d066349191613aa6c29f0a0c52a563278",
     "forceFreshMigration": true
   },
   "videojs-v10": {

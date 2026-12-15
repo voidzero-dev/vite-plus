@@ -1,19 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  intro,
-  isCancel,
-  log as promptLog,
-  multiselect,
-  select,
-  spinner,
-  text,
-} from '@voidzero-dev/vite-plus-prompts';
+import { intro, log as promptLog, spinner } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
 import {
   addFrameworkShim,
+  collectProjectDependencyNames,
   createCatalogDependencyResolver,
   detectEslintProject,
   detectFramework,
@@ -21,6 +14,7 @@ import {
   detectTsupProject,
   hasFrameworkShim,
   injectCreateDefaultTemplate,
+  ignoreTanStackRouteTrees,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
@@ -42,12 +36,14 @@ import {
   writeAgentInstructions,
   writeCopilotSetupWorkflow,
 } from '../utils/agent.ts';
+import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import {
   approveBuilds,
   detectGatedBuilds,
   resolveApproveBuildTargets,
 } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
@@ -60,7 +56,6 @@ import { hasVitePlusDependency } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
-  cancelAndExit,
   defaultInteractive,
   downloadPackageManager,
   promptGitHooks,
@@ -105,6 +100,7 @@ import {
   executeBundledTemplate,
   executeMonorepoTemplate,
   executeRemoteTemplate,
+  removeStandalonePnpmConfig,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 import {
@@ -337,9 +333,7 @@ async function main() {
   let shouldSetupHooks = false;
   let bundled: Extract<OrgResolution, { kind: 'bundled' }> | undefined;
   let skipShorthandExpansion = false;
-  // Root config path written by generator auto-registration, formatted as part
-  // of the monorepo format pass below rather than in a separate step.
-  let registeredConfigPath: string | undefined;
+  let updatedRootConfig: string | undefined;
   const installArgs = process.env.CI ? ['--no-frozen-lockfile'] : undefined;
 
   // Local templates declared in `create.templates` are only offered inside a
@@ -425,16 +419,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   if (!selectedTemplateName) {
-    const template = await select({
+    selectedTemplateName = await select({
       message: '',
       options: getInitialTemplateOptions(isMonorepo, localTemplates),
     });
-
-    if (isCancel(template)) {
-      cancelAndExit();
-    }
-
-    selectedTemplateName = template;
   }
 
   // Resolve a `create.templates` entry: the picker value (and `vp create <name>`)
@@ -540,29 +528,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         initialValue: defaultParentDir,
       });
 
-      if (isCancel(selected)) {
-        cancelAndExit();
-      }
-
       if (selected !== 'other') {
         parentDir = selected;
       }
     }
 
     if (!parentDir) {
-      const customTargetDir = await text({
+      parentDir = await text({
         message: 'Where should the new package be added to the monorepo:',
         placeholder: 'e.g., packages/',
         validate: (value) => {
           return value ? formatTargetDir(value).error : 'Target directory is required';
         },
       });
-
-      if (isCancel(customTargetDir)) {
-        cancelAndExit();
-      }
-
-      parentDir = customTargetDir;
     }
 
     selectedParentDir = parentDir;
@@ -746,7 +724,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       const agentSelection = await selectAgentTargets({
         interactive: options.interactive,
         agent: options.agent,
-        onCancel: () => cancelAndExit(),
       });
       selectedAgentTargetPaths = agentSelection.targetPaths;
       shouldWriteCopilotSetupWorkflow = agentSelection.selectedAgents.some(
@@ -764,7 +741,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         (await selectEditors({
           interactive: options.interactive,
           editor: options.editor,
-          onCancel: () => cancelAndExit(),
         }));
     }
 
@@ -826,10 +802,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   };
 
   // After a successful install, surface gated build scripts (native builds like
-  // better-sqlite3 the template added as a direct dependency) that the package
-  // manager blocked, and let the user approve them. `projectPath` is the created package
-  // whose direct deps decide what is worth prompting for; `installCwd` is where
-  // the package manager (and `node_modules`) lives.
+  // better-sqlite3 the template added as a direct dependency, or builds a
+  // third-party template approved in its discarded standalone pnpm config) that
+  // the package manager blocked, and let the user approve them. `projectPath` is
+  // the created package whose direct deps decide what is worth prompting for;
+  // `installCwd` is where the package manager (and `node_modules`) lives.
   // Gated builds reported by the ESLint/Prettier migration pre-install. yarn
   // only emits YN0004 on the first install, so the later main install won't
   // re-report them; carry them forward so detection still sees them.
@@ -839,6 +816,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     projectPath: string,
     installCwd: string,
     summary: CommandRunSummary | undefined,
+    templateBuildPolicy?: TemplateBuildPolicy,
   ) => {
     if (summary?.status !== 'installed') {
       return;
@@ -855,6 +833,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       projectPath,
       pendingBuilds,
       workspaceInfo.packageManager,
+      templateBuildPolicy,
     );
     if (targets.length === 0) {
       return;
@@ -1263,44 +1242,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     await resolveProjectSetup(fullPath);
   }
 
-  // Register a scaffolded generator in `create.templates` so it appears in the
-  // `vp create` picker (and resolves by name) without a manual config edit.
-  if (selectedTemplateName === BuiltinTemplate.generator && isMonorepo) {
-    updateCreateProgress('Registering generator');
-    pauseCreateProgress();
-    // Register by a relative `./path` to the generator's directory: it is
-    // explicit and survives a package rename, unlike resolving by name.
-    const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
-    let generatorName = packageName;
-    try {
-      // Inside the try: the generator is already scaffolded; a registration
-      // failure (an unreadable package.json or root config) must not abort
-      // the create or clobber config. Warn and point at the manual edit.
-      const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
-        name?: string;
-        description?: string;
-      };
-      generatorName = generatorPkg.name ?? packageName;
-      if (generatorName) {
-        registeredConfigPath = await registerLocalTemplate(
-          workspaceInfo.rootDir,
-          {
-            name: generatorName,
-            description: generatorPkg.description || `Run the ${generatorName} generator`,
-            template: generatorTemplatePath,
-          },
-          compactOutput,
-        );
-      }
-    } catch (error) {
-      promptLog.warn(
-        `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
-          `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
-      );
-    }
-    resumeCreateProgress();
-  }
-
   if (!staging) {
     await writeAgentGuidance(isMonorepo ? workspaceInfo.rootDir : fullPath);
     // Editor configs a `create-xxx` CLI generated are merged without asking per file.
@@ -1401,103 +1342,126 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       );
       resumeCreateProgress();
     }
-    if (dependencyCandidates.length > 0) {
-      if (options.interactive) {
-        pauseCreateProgress();
-        const selectedDepTypeOptions = await multiselect({
-          testId: 'dependency-types',
-          message: `Add workspace dependencies to ${accent(projectDir)}?`,
-          options: [
-            {
-              value: DependencyType.dependencies,
-            },
-            {
-              value: DependencyType.devDependencies,
-            },
-            {
-              value: DependencyType.peerDependencies,
-            },
-            {
-              value: DependencyType.optionalDependencies,
-            },
-          ],
+    if (options.interactive && dependencyCandidates.length > 0) {
+      pauseCreateProgress();
+      const selectedDepTypes = await multiselect({
+        testId: 'dependency-types',
+        message: `Add workspace dependencies to ${accent(projectDir)}?`,
+        options: [
+          { value: DependencyType.dependencies },
+          { value: DependencyType.devDependencies },
+          { value: DependencyType.peerDependencies },
+          { value: DependencyType.optionalDependencies },
+        ],
+        required: false,
+      });
+
+      // Cancelling a later prompt should leave earlier selections out of package.json too.
+      const dependencies = new Map<DependencyType, Array<string>>();
+      for (const type of selectedDepTypes) {
+        const selected = await multiselect({
+          testId: 'workspace-dependencies',
+          message: `Which packages should be added as ${type} to ${success(projectDir)}?`,
+          options: dependencyCandidates.map((pkg) => ({
+            value: pkg.name,
+            label: pkg.path,
+          })),
           required: false,
         });
-
-        let selectedDepTypes: Array<DependencyType> = [];
-        if (!isCancel(selectedDepTypeOptions)) {
-          selectedDepTypes = selectedDepTypeOptions;
+        if (selected.length > 0) {
+          dependencies.set(type, selected);
         }
-
-        for (const selectedDepType of selectedDepTypes) {
-          const selected = await multiselect({
-            testId: 'workspace-dependencies',
-            message: `Which packages should be added as ${selectedDepType} to ${success(
-              projectDir,
-            )}?`,
-            options: dependencyCandidates.map((pkg) => ({
-              value: pkg.name,
-              label: pkg.path,
-            })),
-            required: false,
-          });
-          let selectedDeps: Array<string> = [];
-          if (!isCancel(selected)) {
-            selectedDeps = selected;
-          }
-
-          if (selectedDeps.length > 0) {
-            // FIXME: should use `vp add` command instead
-            updatePackageJsonWithDeps(workspaceInfo, projectDir, selectedDeps, selectedDepType);
-          }
-        }
-        resumeCreateProgress();
       }
+      for (const [type, selected] of dependencies) {
+        // FIXME: should use `vp add` command instead
+        updatePackageJsonWithDeps(workspaceInfo, projectDir, selected, type);
+      }
+      resumeCreateProgress();
     }
 
     updateWorkspaceConfig(projectDir, workspaceInfo);
+
+    // Register only after the workspace includes the generator. Cancelling an
+    // earlier prompt can leave its files outside the workspace patterns.
+    if (selectedTemplateName === BuiltinTemplate.generator) {
+      updateCreateProgress('Registering generator');
+      pauseCreateProgress();
+      // A relative path still works if the package is renamed.
+      const generatorTemplatePath = `./${projectDir.split(path.sep).join('/')}`;
+      let generatorName = packageName;
+      try {
+        // A registration failure should leave the scaffold and existing config intact.
+        const generatorPkg = readJsonFile(path.join(fullPath, 'package.json')) as {
+          name?: string;
+          description?: string;
+        };
+        generatorName = generatorPkg.name ?? packageName;
+        if (generatorName) {
+          updatedRootConfig = await registerLocalTemplate(
+            workspaceInfo.rootDir,
+            {
+              name: generatorName,
+              description: generatorPkg.description || `Run the ${generatorName} generator`,
+              template: generatorTemplatePath,
+            },
+            compactOutput,
+          );
+        }
+      } catch (error) {
+        promptLog.warn(
+          `Could not register the generator in create.templates (${errorMessage(error)}).\n` +
+            `Add it by hand: { name: '${generatorName || path.basename(projectDir)}', template: '${generatorTemplatePath}' }`,
+        );
+      }
+      resumeCreateProgress();
+    }
+
+    let templateBuildPolicy: TemplateBuildPolicy | undefined;
+    if (
+      !isDirectScaffoldTemplate &&
+      workspaceInfo.packageManager === PackageManager.pnpm &&
+      projectDir !== '.'
+    ) {
+      templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
+    }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
     updateCreateProgress('Integrating into monorepo');
+    const { rootDir, packageManagerVersion: resolvedVersion } = workspaceInfo;
     const skipStagedMigration = shouldSkipStagedMigrationForHooks(
       fullPath,
       shouldSetupHooks,
-      workspaceInfo.packageManager,
+      packageManager,
     );
-    const supportCatalog = workspaceSupportsCatalog(
-      workspaceInfo.rootDir,
-      workspaceInfo.packageManager,
-      workspaceInfo.packageManagerVersion,
-    );
-    rewriteMonorepoProject(fullPath, workspaceInfo.packageManager, {
+    const supportCatalog = workspaceSupportsCatalog(rootDir, packageManager, resolvedVersion);
+    const workspacePatterns = [...workspaceInfo.workspacePatterns, projectDir];
+    rewriteMonorepoProject(fullPath, packageManager, {
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       skipStagedMigration,
       silent: compactOutput,
       catalogDependencyResolver: createCatalogDependencyResolver(
-        workspaceInfo.rootDir,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
+        rootDir,
+        packageManager,
+        resolvedVersion,
       ),
       workspaceContext: {
-        rootDir: workspaceInfo.rootDir,
-        packages: discoverWorkspacePackages(
-          [...workspaceInfo.workspacePatterns, projectDir],
-          workspaceInfo.rootDir,
-        ),
+        rootDir,
+        packages: discoverWorkspacePackages(workspacePatterns, rootDir),
       },
       supportCatalog,
     });
+    updatedRootConfig =
+      ignoreTanStackRouteTrees(
+        { rootDir, workspacePatterns },
+        collectProjectDependencyNames(fullPath),
+        compactOutput,
+      ) ?? updatedRootConfig;
     if (isApplicationTemplate) {
       widenTsconfigInclude(fullPath);
     }
     if (supportCatalog) {
-      ensureCreateCatalogEntries(
-        workspaceInfo.rootDir,
-        fullPath,
-        workspaceInfo.packageManager,
-        workspaceInfo.packageManagerVersion,
-      );
+      ensureCreateCatalogEntries(rootDir, fullPath, packageManager, resolvedVersion);
     }
     for (const framework of detectFramework(fullPath)) {
       if (!hasFrameworkShim(fullPath, framework)) {
@@ -1506,20 +1470,19 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     updateCreateProgress('Installing dependencies');
     installSummary = await runViteInstall(
-      workspaceInfo.rootDir,
+      rootDir,
       options.interactive,
       installArgs,
       installOptions,
     );
-    await handleIgnoredBuilds(fullPath, workspaceInfo.rootDir, installSummary);
-    // Also format the root config when generator registration rewrote it (the
-    // merge writes a JSON-style block), so no separate format step is needed.
-    formatPaths = registeredConfigPath
-      ? [projectDir, path.relative(workspaceInfo.rootDir, registeredConfigPath)]
+    await handleIgnoredBuilds(fullPath, rootDir, installSummary, templateBuildPolicy);
+    // Generator registration and route tree ignores can also change the root config.
+    formatPaths = updatedRootConfig
+      ? [projectDir, path.relative(rootDir, updatedRootConfig)]
       : [projectDir];
-    fmtSummary = await formatProject(workspaceInfo.rootDir, installSummary, formatPaths);
+    fmtSummary = await formatProject(rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
-    installDir = displayRelative(workspaceInfo.rootDir, cwd);
+    installDir = displayRelative(rootDir, cwd);
     // No git setup here: `resolveGitInit` always returns false inside an
     // existing monorepo (the package shares the monorepo's repository).
   } else {

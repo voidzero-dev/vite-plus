@@ -6,35 +6,17 @@ Implemented
 
 ## Background
 
-Vite+ currently has no built-in way to uninstall itself. Users must manually delete `~/.vite-plus/` and hunt through shell profiles (`.zshrc`, `.bashrc`, `.profile`, `config.fish`, etc.) to remove the sourcing lines added by `install.sh`. This is error-prone and leaves artifacts behind.
-
-A native `vp implode` command cleanly removes all Vite+ artifacts from the system in a single step.
-
-### What the Install Script Writes
-
-The `install.sh` script adds the following block to shell profiles:
-
-```
-<blank line>
-# Vite+ bin (https://viteplus.dev)
-. "$HOME/.vite-plus/env"
-```
-
-For fish shell:
-
-```
-<blank line>
-# Vite+ bin (https://viteplus.dev)
-source "$HOME/.vite-plus/env.fish"
-```
-
-On Windows, `install.ps1` adds `~/.vite-plus/bin` to the User PATH environment variable.
+An installation can span several directories and shell profiles. `vp implode`
+uses [`VpDirs`](./directory-layout.md#category-mapping) to find the installation
+and checks which files Vite+ owns before removing them. Shell profiles can
+source scripts in `<CONFIG>`, and the Windows user `PATH` can include both
+`<BIN>` and `<DATA>/fallback-bin`.
 
 ## Goals
 
 1. Provide a single command to completely remove Vite+ from the system
 2. Clean up shell profiles (remove sourcing lines and associated comments)
-3. Remove the `~/.vite-plus/` directory and all its contents
+3. Remove verified Vite+ files while preserving unrelated files in shared directories
 4. Handle Windows-specific cleanup (User PATH, locked binary)
 5. Require explicit confirmation to prevent accidental uninstalls
 
@@ -45,6 +27,10 @@ On Windows, `install.ps1` adds `~/.vite-plus/bin` to the User PATH environment v
 3. Removing project-level `vite-plus` npm dependencies
 
 ## User Stories
+
+The following examples illustrate a single-root installation with
+`VP_HOME=/home/user/.vite-plus`. A split installation can list several
+directories and separate shim locations.
 
 ### Story 1: Interactive Uninstall
 
@@ -122,51 +108,35 @@ Options:
 
 ### Implementation Flow
 
-```
-┌───────────────────────────────────────────────┐
-│                vp implode                     │
-├───────────────────────────────────────────────┤
-│  1. Resolve ~/.vite-plus via get_vite_plus_home│
-│  2. Scan shell profiles for Vite+ lines       │
-│  3. Confirmation prompt (unless --yes)        │
-│  4. Clean shell profiles                      │
-│  5. Remove Windows PATH entry (Windows only)  │
-│  6. Remove ~/.vite-plus/ directory            │
-│  7. Print success message                     │
-└───────────────────────────────────────────────┘
-```
+#### Step 1: Resolve and validate removal targets
 
-#### Step 1: Resolve Home Directory
+The [command](../crates/vp_global_cli/src/commands/implode.rs) considers
+`<DATA>`, `<CACHE>`, `<CONFIG>`, and `<STATE>`. Some roots can coincide or
+contain one another. If none exist, the command exits successfully.
 
-Use `vp_shared::get_vite_plus_home()` to determine the install directory. If it doesn't exist, print "not installed" and exit 0.
+Before changing profiles, `PATH`, or files, the command rejects filesystem
+roots, the user home, and its ancestors. It checks ownership and builds a
+removal plan even with `--yes`. It refuses to proceed if it cannot identify
+any managed directories or shims.
 
 #### Step 2: Scan Shell Profiles
 
-Check the following files for Vite+ sourcing lines:
-
-| Shell | Files                                        |
-| ----- | -------------------------------------------- |
-| zsh   | `~/.zshenv`, `~/.zshrc`                      |
-| bash  | `~/.bash_profile`, `~/.bashrc`, `~/.profile` |
-| fish  | `~/.config/fish/config.fish`                 |
-
-**POSIX detection pattern**: Lines containing `.vite-plus/env"` (trailing quote avoids matching `env.fish`).
-
-**Fish detection pattern**: Lines containing `.vite-plus/env.fish`.
+Vite+ matches the source lines for the resolved `<CONFIG>` scripts in each
+supported shell profile. It keeps the affected contents for cleanup.
 
 #### Step 3: Confirmation
 
 Unless `--yes` is passed:
 
 - If stdin is not a TTY, return an error asking for `--yes`
-- Display what will be removed (directory path + affected shell profiles)
+- List directories, shims and affected shell profiles, including any roots to preserve
 - Require the user to type `uninstall` to confirm (similar to `rustup self uninstall`)
 
 #### Step 4: Shell Profile Cleanup
 
 For each affected file, remove:
 
-1. The sourcing line (`. "$HOME/.vite-plus/env"` or `source ... env.fish`)
+1. The sourcing line for the shell’s script in `<CONFIG>`
 2. The comment line above it (`# Vite+ bin (https://viteplus.dev)`)
 3. The blank line before the comment (added by the install script)
 
@@ -174,22 +144,18 @@ Shell profile cleanup is non-fatal — if a file can't be written, a warning is 
 
 #### Step 5: Windows PATH Cleanup
 
-On Windows, run PowerShell to remove `.vite-plus\bin` from the User PATH environment variable:
+On Windows, remove the resolved `<BIN>` and `<DATA>/fallback-bin` entries from
+the user `PATH` unless `VP_SELF_SETUP_NO_MODIFY_PATH=1`.
 
-```powershell
-[Environment]::SetEnvironmentVariable('Path',
-  ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' |
-  Where-Object { $_ -ne '<bin_path>' }) -join ';', 'User')
-```
+#### Step 6: Remove verified files
 
-#### Step 6: Remove Directory
+Remove verified shims from both shim locations and delete the directories
+and `current` link identified in the plan. A separately resolved `<BIN>` can
+contain unrelated executables, so the command preserves that directory.
+Windows can defer deletion of locked files until the running CLI exits.
 
-**Unix**: `std::fs::remove_dir_all` works even while the binary is running (Unix doesn't delete open files until all file descriptors are closed).
-
-**Windows**: The running `vp.exe` is always locked by the OS. Strategy:
-
-1. Rename `~/.vite-plus` to `~/.vite-plus.removing-<pid>` so the original path is immediately free for reinstall
-2. Spawn a detached `cmd.exe` process that retries `rmdir /S /Q` up to 10 times with 1-second pauses (via `timeout /T 1 /NOBREAK`), exiting as soon as the directory is gone
+See [bin ownership](./directory-layout.md#bin-ownership-invariant) for the
+distinction between shared and application-owned paths.
 
 ### File Structure
 
@@ -205,15 +171,15 @@ crates/vp_global_cli/
 
 ### Error Handling
 
-| Error                        | Behavior                      |
-| ---------------------------- | ----------------------------- |
-| Home dir not found           | Print "not installed", exit 0 |
-| Home dir doesn't exist       | Print "not installed", exit 0 |
-| Can't determine user home    | Return error                  |
-| Shell profile write failure  | Warn and continue             |
-| Windows PATH cleanup failure | Warn and continue             |
-| Directory removal failure    | Return error                  |
-| Non-TTY without --yes        | Return error with suggestion  |
+| Error                             | Behavior                             |
+| --------------------------------- | ------------------------------------ |
+| No installation directories exist | Report absence and exit 0            |
+| Protected deletion target         | Refuse removal before making changes |
+| Can't determine user home         | Return error                         |
+| Shell profile write failure       | Warn and continue                    |
+| Windows PATH cleanup failure      | Warn and continue                    |
+| Directory removal failure         | Return error                         |
+| Non-TTY without --yes             | Return error with suggestion         |
 
 ## Testing Strategy
 
@@ -232,29 +198,17 @@ crates/vp_global_cli/
 Implode tests run in `.github/workflows/ci.yml` alongside the upgrade tests, across all platforms (bash on all, powershell and cmd on Windows):
 
 1. Run `vp implode --yes`
-2. Verify `~/.vite-plus/` is removed
+2. Verify removal of the managed paths in the isolated test installation
 3. Reinstall via `pnpm bootstrap-cli:ci`
 4. Verify reinstallation works (`vp --version`)
 
 ### Manual Testing
 
-```bash
-# Build and install
-pnpm bootstrap-cli
-
-# Test interactive confirmation (cancel)
-vp implode
-
-# Test full uninstall
-vp implode --yes
-
-# Verify cleanup
-ls ~/.vite-plus      # should not exist
-grep vite-plus ~/.zshenv ~/.zshrc ~/.bashrc  # should find nothing
-
-# Verify vp is gone
-which vp             # should not be found (after terminal restart)
-```
+Use the [isolated CLI installation procedure](../CONTRIBUTING.md#isolated-cli-installation).
+Inside the same subshell, cancel one interactive uninstall, then run
+`vp implode --yes`. Verify that the managed files were removed and any
+unrelated files in a shared bin directory remain. Use isolated shell profiles
+for profile cleanup tests.
 
 ## References
 

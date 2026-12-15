@@ -254,7 +254,7 @@ pub enum Commands {
         check: bool,
 
         /// Revert to the previously active version
-        #[arg(long)]
+        #[arg(long, conflicts_with = "check")]
         rollback: bool,
 
         /// Force reinstall even if already on the target version
@@ -1109,32 +1109,22 @@ pub fn raw_subcommand(argv: &[String]) -> Option<&str> {
 
 /// Run the CLI command.
 pub async fn run_command(
-    cwd: AbsolutePathBuf,
-    args: Args,
-    raw_subcommand: Option<&str>,
-    explicit_chdir: bool,
-) -> Result<ExitStatus, Error> {
-    run_command_with_options(cwd, args, RenderOptions::default(), raw_subcommand, explicit_chdir)
-        .await
-}
-
-/// Run the CLI command with rendering options.
-pub async fn run_command_with_options(
     mut cwd: AbsolutePathBuf,
     args: Args,
     render_options: RenderOptions,
     raw_subcommand: Option<&str>,
-    explicit_chdir: bool,
+    mut invocation_dir: Option<AbsolutePathBuf>,
 ) -> Result<ExitStatus, Error> {
     // Apply the global `-C <dir>` flag before anything reads cwd. main
     // normally consumes a leading `-C` pre-parse; this covers orderings that
     // reach clap (e.g. a second `-C`), with identical semantics: the shared
     // helper changes the process cwd, and delegated children receive PWD from
     // the resolved cwd at spawn time.
-    let explicit_chdir = explicit_chdir || args.chdir.is_some();
     if let Some(dir) = &args.chdir {
-        cwd =
+        let target =
             crate::apply_chdir(&cwd, dir).map_err(|message| Error::UserMessage(message.into()))?;
+        invocation_dir.get_or_insert(cwd);
+        cwd = target;
     }
 
     // Version reporting runs in Rust even before Homebrew installs the JS package.
@@ -1186,12 +1176,12 @@ pub async fn run_command_with_options(
         // Category C: Local CLI Delegation (forwarded to the local vite-plus CLI)
         Commands::Dev { args } => {
             maybe_print_runtime_header("dev", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "dev", &args, raw_subcommand, explicit_chdir).await
+            commands::delegate::execute_app(cwd, "dev", &args, raw_subcommand, invocation_dir).await
         }
 
         Commands::Build { args } => {
             maybe_print_runtime_header("build", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "build", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "build", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1225,7 +1215,7 @@ pub async fn run_command_with_options(
 
         Commands::Pack { args } => {
             maybe_print_runtime_header("pack", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "pack", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "pack", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1241,7 +1231,7 @@ pub async fn run_command_with_options(
 
         Commands::Preview { args } => {
             maybe_print_runtime_header("preview", &args, render_options.show_header);
-            commands::delegate::execute_app(cwd, "preview", &args, raw_subcommand, explicit_chdir)
+            commands::delegate::execute_app(cwd, "preview", &args, raw_subcommand, invocation_dir)
                 .await
         }
 
@@ -1505,6 +1495,14 @@ mod tests {
     fn raw_subcommand_is_none_without_a_subcommand() {
         assert_eq!(raw_subcommand(&argv(&["vp"])), None);
         assert_eq!(raw_subcommand(&argv(&["vp", "--version"])), None);
+    }
+
+    #[test]
+    fn upgrade_check_conflicts_with_rollback() {
+        for [first, second] in [["--check", "--rollback"], ["--rollback", "--check"]] {
+            let err = try_parse_args_from(argv(&["vp", "upgrade", first, second])).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
     }
 
     #[test]

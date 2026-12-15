@@ -92,24 +92,30 @@ If a caller provides a default package manager type (used internally by some cod
 
 Package-manager commands provide pnpm as the default, including outside a project, without prompting or creating a manifest. Without a caller-provided default, Rust detection returns an error when no manager is recognized.
 
-`vp create` and `vp migrate` retain their TypeScript package-manager selector when no manager is detected. In non-interactive mode, it defaults to pnpm.
+When project detection finds no package manager, `vp create` and `vp migrate` can use the shared TypeScript selector described below.
 
-## CLI Flag: `--package-manager`
+## Package Manager Selection for `vp create`
 
-The `vp create` command supports a `--package-manager` flag for explicitly specifying the package manager:
+`vp create` uses the first matching source in this order:
+
+1. The `VP_PACKAGE_MANAGER` environment override (for example, `pnpm@10.6.1`).
+2. The package manager detected for an existing monorepo.
+3. The `--package-manager` flag.
+4. The package manager detected in the current directory or an ancestor outside a monorepo.
+5. The launcher identified by the first name in `npm_config_user_agent` (for example, `npm` for `npm create vite-plus`).
+6. The shared interactive prompt or non-interactive default.
+
+For example, this command selects Bun even if a parent directory has a standalone pnpm project. Inside an existing pnpm monorepo, it keeps pnpm. An explicit `VP_PACKAGE_MANAGER` takes precedence in both cases.
 
 ```bash
-vp create vite:monorepo --no-interactive --package-manager bun
+vp create vite:library --no-interactive --package-manager bun
 ```
 
-**Resolution priority for `vp create`**:
+The shared selector prefers the first available manager in the order **pnpm, npm, Yarn, Bun**. Without a global installation, only managers on `PATH` are available. A global installation can also allow Vite+ to download managers. If none are available, selection fails.
 
-1. Any package manager detected for an existing monorepo (from manifest fields, workspace files, lockfiles, or package-manager configuration)
-2. `--package-manager` CLI flag
-3. Package manager detected from a non-monorepo ancestor
-4. Interactive prompt / auto-default (pnpm)
+In interactive mode, the prompt highlights the preferred manager and disables unavailable choices. In non-interactive mode, the selector uses the preferred manager automatically.
 
-This ensures monorepo consistency while allowing standalone projects to override ambient detection explicitly.
+If the non-interactive default is missing or cannot run, `vp create` retries with npm. This retry only applies to the automatic default. For example, if you pass `--package-manager pnpm` and pnpm is unavailable, the command fails.
 
 ## Non-Mutating Resolution
 
@@ -160,7 +166,7 @@ Vite+ hashes the artifact when it downloads it, then stores the verified install
 
 A complete keyed directory is never replaced, so a verified install stays stable while a command runs it. An install with no pin has no integrity reference, so it stays on the shared `<version>/` directory outside the verified namespace, with no key segment; a pinned request never reuses it.
 
-Vite+ does not read the CLI again on every command. The trust boundary is write access to `$VP_HOME`, which also holds the `vp` binary, the generated shims, and the managed Node.js runtime.
+Vite+ does not read the CLI again on every command. This assumes that only trusted users can write to the [data directory](./directory-layout.md#category-mapping) containing the verified install.
 
 An integrity failure stops the command that needs the package manager, including `vp run` and `vp exec`. Those commands otherwise continue when the managed package manager is missing, for example with no network or an unknown version. A swallowed integrity failure would surface later as "command not found".
 
@@ -214,16 +220,18 @@ Each package manager has specific files that trigger cache invalidation when cha
 - **Function**: `ensure_package_manager_bin()` — resolve the executable, shared with the global shim
 - **Function**: `install_cache_key()` — derive a pinned install's content-key directory from the pin and, for a platform-binary manager, the registry origin
 - **Enum**: `PackageManagerType` — `Pnpm`, `Yarn`, `Npm`, `Bun`
+- **File**: `crates/vp_pm_cli/src/local_cli.rs` — `is_available_for_local_cli()` and `provide_for_local_cli()` check availability and supply the selected manager
 
 ### TypeScript (CLI integration)
 
 - **File**: `packages/cli/src/utils/workspace.ts` — `detectWorkspace()` wraps NAPI binding
 - **File**: `packages/cli/src/utils/prompts.ts` — `selectPackageManager()` for create/migrate prompts and the non-interactive default
-- **File**: `packages/cli/src/create/bin.ts` — `--package-manager` flag handling
+- **File**: `packages/cli/src/create/bin.ts` — selection priority and eligibility for the npm retry
+- **File**: `packages/cli/src/create/utils.ts` — `detectLauncherPackageManager()` reads the launcher name
 
 ### NAPI binding (bridge)
 
-- **File**: `packages/cli/binding/src/package_manager.rs` — `detectWorkspace()` exports to JS
+- **File**: `packages/cli/binding/src/package_manager.rs` — exports `detectWorkspace()`, `getPackageManagerOverride()`, `availablePackageManagers()`, and `downloadPackageManager()` (including the npm retry)
 
 ## Future Enhancements
 
