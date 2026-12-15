@@ -33,6 +33,10 @@ env:
 
 jobs:
   detect-changes:
+    # rolldown-nightly.yml builds and tests these branches, and nobody merges them.
+    if: >-
+      !startsWith(github.head_ref, 'nightly/rolldown') ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
