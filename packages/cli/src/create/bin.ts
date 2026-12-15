@@ -576,44 +576,23 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   }
 
-  const directScaffoldFallbackName = bundled
-    ? `vite-plus-${bundled.entryName}`
-    : selectedTemplateName === BuiltinTemplate.monorepo
-      ? 'vite-plus-monorepo'
-      : `vite-plus-${selectedTemplateName.split(':')[1]}`;
-
   if (isDirectScaffoldTemplate && (!targetDir || targetDir === '.')) {
+    const fallbackName = `vite-plus-${bundled?.entryName ?? selectedTemplateName.split(':')[1]}`;
+    const scope = workspaceInfoOptional.monorepoScope;
     if (!targetDir) {
-      const defaultPackageName =
-        selectedTemplateName === BuiltinTemplate.monorepo
-          ? getRandomProjectName({ fallbackName: 'vite-plus-monorepo' })
-          : getRandomProjectName({
-              scope: workspaceInfoOptional.monorepoScope,
-              fallbackName: directScaffoldFallbackName,
-            });
-      // "." is offered only outside a monorepo, where it means the same as `--directory .`
-      const selected = await promptPackageNameAndTargetDir(
-        defaultPackageName,
-        options.interactive,
-        !isMonorepo,
-      );
-      if (selected.useCurrentDir) {
-        targetDir = '.';
-      } else {
-        packageName = selected.packageName;
-        targetDir =
-          selectedParentDir && selectedTemplateName !== BuiltinTemplate.monorepo
-            ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
-            : selected.targetDir;
-      }
+      const defaultPackageName = getRandomProjectName({ scope, fallbackName });
+      const selected = await promptPackageNameAndTargetDir(defaultPackageName, {
+        interactive: options.interactive,
+        allowCurrentDir: !isMonorepo,
+      });
+      packageName = selected.packageName;
+      targetDir = selectedParentDir
+        ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
+        : selected.targetDir;
     }
+
     if (targetDir === '.') {
-      // Current directory (`--directory .` or "." at the prompt): derive the package name from cwd
-      packageName = deriveDefaultPackageName(
-        cwd,
-        workspaceInfoOptional.monorepoScope,
-        directScaffoldFallbackName,
-      );
+      packageName = deriveDefaultPackageName(cwd, scope, fallbackName);
       if (isMonorepo) {
         if (!cwdRelativeToRoot) {
           // At monorepo root: scaffolding here would overwrite the entire workspace
@@ -1194,18 +1173,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       }),
     ));
   } else if (templateInfo.type === TemplateType.builtin) {
-    // prompt for package name if not provided
-    if (!targetDir) {
-      const defaultPackageName = getRandomProjectName({
-        scope: workspaceInfo.monorepoScope,
-        fallbackName: `vite-plus-${templateInfo.command.split(':')[1]}`,
-      });
-      const selected = await promptPackageNameAndTargetDir(defaultPackageName, options.interactive);
-      packageName = selected.packageName;
-      targetDir = templateInfo.parentDir
-        ? path.join(templateInfo.parentDir, selected.targetDir).split(path.sep).join('/')
-        : selected.targetDir;
-    }
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Generating project');
     // The generator prompts for a description before writing files.

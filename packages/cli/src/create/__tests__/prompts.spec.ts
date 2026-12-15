@@ -13,7 +13,8 @@ const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
   mockText:
     vi.fn<
       (options: {
-        message?: string;
+        message: string;
+        defaultValue?: string;
         validate?: (value: string | undefined) => string | undefined;
       }) => Promise<string>
     >(),
@@ -62,70 +63,48 @@ describe('package name prompt', () => {
     mockText.mockReset();
   });
 
-  it('offers "." for the current directory when allowed', async () => {
-    let message: string | undefined;
-    let validate: ((value: string | undefined) => string | undefined) | undefined;
-    mockText.mockImplementation((options) => {
-      message = options.message;
-      validate = options.validate;
-      return Promise.resolve('.');
-    });
+  it('offers "." to use the current directory outside a monorepo', async () => {
+    mockText.mockResolvedValue('.');
 
-    await expect(promptPackageNameAndTargetDir('random-name', true, true)).resolves.toEqual({
-      useCurrentDir: true,
-    });
+    await expect(
+      promptPackageNameAndTargetDir('my-app', { interactive: true, allowCurrentDir: true }),
+    ).resolves.toEqual({ packageName: '', targetDir: '.' });
+    const { message, validate } = mockText.mock.calls[0][0];
     expect(message).toContain('"."');
     expect(validate?.('.')).toBeUndefined();
   });
 
-  it('rejects "." with the plain message when the current directory is not allowed', async () => {
-    let message: string | undefined;
-    let validate: ((value: string | undefined) => string | undefined) | undefined;
-    mockText.mockImplementation((options) => {
-      message = options.message;
-      validate = options.validate;
-      return Promise.resolve('random-name');
-    });
+  it('requires a package name inside a monorepo and uses the unscoped directory', async () => {
+    mockText.mockResolvedValue('@scope/my-app');
 
-    await expect(promptPackageNameAndTargetDir('random-name', true, false)).resolves.toEqual({
-      useCurrentDir: false,
-      packageName: 'random-name',
-      targetDir: 'random-name',
-    });
+    await expect(
+      promptPackageNameAndTargetDir('suggestion', { interactive: true, allowCurrentDir: false }),
+    ).resolves.toEqual({ packageName: '@scope/my-app', targetDir: 'my-app' });
+    const { message, validate } = mockText.mock.calls[0][0];
     expect(message).toBe('Package name:');
     expect(validate?.('.')).toBeTypeOf('string');
   });
 
   it.each([true, false])(
-    'keeps the placeholder for an empty input and rejects invalid names (allowCurrentDir: %s)',
+    'accepts the suggested name on Enter and rejects invalid names (allowCurrentDir: %s)',
     async (allowCurrentDir) => {
-      let validate: ((value: string | undefined) => string | undefined) | undefined;
-      mockText.mockImplementation((options) => {
-        validate = options.validate;
-        return Promise.resolve('random-name');
-      });
+      mockText.mockImplementation(({ defaultValue }) => Promise.resolve(defaultValue ?? ''));
 
       await expect(
-        promptPackageNameAndTargetDir('random-name', true, allowCurrentDir),
-      ).resolves.toEqual({
-        useCurrentDir: false,
-        packageName: 'random-name',
-        targetDir: 'random-name',
-      });
+        promptPackageNameAndTargetDir('suggestion', { interactive: true, allowCurrentDir }),
+      ).resolves.toEqual({ packageName: 'suggestion', targetDir: 'suggestion' });
+      const { validate } = mockText.mock.calls[0][0];
       expect(validate?.('')).toBeUndefined();
       expect(validate?.('..')).toBeTypeOf('string');
       expect(validate?.('Invalid Name')).toBeTypeOf('string');
     },
   );
 
-  it('places a scoped package in a directory named after the package', async () => {
-    mockText.mockResolvedValue('@scope/my-app');
-
-    await expect(promptPackageNameAndTargetDir('random-name', true, true)).resolves.toEqual({
-      useCurrentDir: false,
-      packageName: '@scope/my-app',
-      targetDir: 'my-app',
-    });
+  it('uses the default subdirectory without prompting in non-interactive mode', async () => {
+    await expect(
+      promptPackageNameAndTargetDir('my-app', { interactive: false, allowCurrentDir: true }),
+    ).resolves.toEqual({ packageName: 'my-app', targetDir: 'my-app' });
+    expect(mockText).not.toHaveBeenCalled();
   });
 });
 

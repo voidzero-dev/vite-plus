@@ -1,11 +1,11 @@
 # create_package_name_dot
 
-Entering "." as the package name scaffolds into the current directory and names the package after it.
+Entering "." creates the project in the current directory and uses its name.
 
 ## `vpt mkdir -p my-app`
 
 
-## `cd my-app && vp create vite:library --interactive --no-agent --no-editor --no-git --no-hooks --package-manager pnpm`
+## `cd my-app && vp create @your-org:demo --interactive --no-agent --no-editor --no-git --no-hooks --package-manager pnpm`
 
 **→ expect-milestone:** `text:text:`
 
@@ -13,7 +13,7 @@ Entering "." as the package name scaffolds into the current directory and names 
 VITE+ - The Unified Toolchain for the Web
 
 › Package name (or "." for the current directory):
-  vite-plus-library
+  vite-plus-demo
 ```
 
 **← write:** `.`
@@ -36,23 +36,19 @@ VITE+ - The Unified Toolchain for the Web
   .
 
 ● Using package name: my-app
-◇ Scaffolded . with TypeScript library
+◇ Scaffolded .
 • Node <version>  pnpm <version>
 → Next: vp run
 ```
 
-## `vpt stat-file my-app/my-app --assert-not dir`
-
-no subdirectory is created
-
-```
-my-app/my-app: missing
-```
-
 ## `vpt grep-file my-app/package.json '"name": "my-app"'`
-
-the package is named after the current directory
 
 ```
 my-app/package.json: found "\"name\": \"my-app\""
+```
+
+## `vpt stat-file my-app/my-app --assert missing`
+
+```
+my-app/my-app: missing
 ```

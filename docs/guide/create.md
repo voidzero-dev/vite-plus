@@ -20,6 +20,10 @@ vp create <template>
 vp create <template> -- <template-options>
 ```
 
+Outside an existing monorepo, enter `.` at the package name prompt to create the project in the current directory. Pressing Enter without typing creates a subdirectory with the suggested name.
+
+For built-in and bundled `@org` templates, entering `.` works like passing `--directory .`. The CLI uses the folder name if it is a valid npm package name. Otherwise, it generates a name.
+
 ### Without the Global CLI
 
 If you haven't installed [the global `vp`](/guide/global-cli) yet. Vite+ provides `create-vite-plus` package running `vp create` through your package manager.
@@ -103,8 +107,6 @@ If no suitable template is available through `vp create`, use your framework or 
 - `--list` prints the available built-in and popular templates
 - `--hooks` enables pre-commit hook setup (dispatcher + `.vite-hooks` + `staged` config)
 - `--no-hooks` skips hook setup
-
-In the interactive package-name prompt, enter `.` to scaffold into the current directory; the package is named after the folder (same as `--directory .`). This is available outside monorepos.
 
 ::: info
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.

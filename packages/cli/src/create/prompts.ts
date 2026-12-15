@@ -10,71 +10,38 @@ import { getRandomProjectName } from './random-name.ts';
 import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
 import { getProjectDirFromPackageName } from './utils.ts';
 
-const CURRENT_DIR = '.';
-
-export interface PackageNameAndTargetDir {
-  useCurrentDir: false;
-  packageName: string;
-  targetDir: string;
-}
-
-/** The user entered "." to scaffold into the current directory, as with `--directory .`. */
-export interface CurrentDirSelection {
-  useCurrentDir: true;
-}
-
 export async function promptPackageNameAndTargetDir(
   defaultPackageName: string,
-  interactive?: boolean,
-  allowCurrentDir?: false,
-): Promise<PackageNameAndTargetDir>;
-export async function promptPackageNameAndTargetDir(
-  defaultPackageName: string,
-  interactive: boolean | undefined,
-  allowCurrentDir: boolean,
-): Promise<PackageNameAndTargetDir | CurrentDirSelection>;
-export async function promptPackageNameAndTargetDir(
-  defaultPackageName: string,
-  interactive?: boolean,
-  allowCurrentDir = false,
-): Promise<PackageNameAndTargetDir | CurrentDirSelection> {
-  let packageName: string;
-  let targetDir: string;
-
+  { interactive, allowCurrentDir }: { interactive: boolean; allowCurrentDir: boolean },
+) {
+  let packageName = defaultPackageName;
   if (interactive) {
-    const selected = await text({
+    packageName = await text({
       message: allowCurrentDir
         ? 'Package name (or "." for the current directory):'
         : 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
       validate: (value) => {
-        if (value === null || value === undefined || value.length === 0) {
+        if (!value || (allowCurrentDir && value.trim() === '.')) {
           return undefined;
         }
-        if (allowCurrentDir && value.trim() === CURRENT_DIR) {
+        const result = validateNpmPackageName(value);
+        if (result.validForNewPackages) {
           return undefined;
         }
-        const result = value ? validateNpmPackageName(value) : null;
-        if (result?.validForNewPackages) {
-          return undefined;
-        }
-        return result?.errors?.[0] ?? result?.warnings?.[0] ?? 'Invalid package name';
+        return result.errors?.[0] ?? result.warnings?.[0] ?? 'Invalid package name';
       },
     });
-    if (allowCurrentDir && selected.trim() === CURRENT_DIR) {
-      return { useCurrentDir: true };
+    if (allowCurrentDir && packageName.trim() === '.') {
+      // As with --directory ., the caller derives the package name from cwd.
+      return { packageName: '', targetDir: '.' };
     }
-    packageName = selected;
-    targetDir = getProjectDirFromPackageName(packageName);
   } else {
-    // --no-interactive: use default
-    packageName = defaultPackageName;
-    targetDir = getProjectDirFromPackageName(packageName);
     log.info(`Using default package name: ${accent(packageName)}`);
   }
 
-  return { useCurrentDir: false, packageName, targetDir };
+  return { packageName, targetDir: getProjectDirFromPackageName(packageName) };
 }
 
 export async function promptTargetDir(
