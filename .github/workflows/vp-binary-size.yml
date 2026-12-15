@@ -17,6 +17,8 @@ defaults:
 jobs:
   inputs:
     name: Detect native input changes
+    # rolldown-nightly.yml replaces these branches, and nobody merges them.
+    if: ${{ !startsWith(github.head_ref, 'nightly/rolldown') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

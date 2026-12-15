@@ -1,0 +1,333 @@
+name: Rolldown Nightly
+
+# Builds Vite+ against the latest commit on Rolldown's main branch and publishes an
+# installable preview, so regressions surface before the Rolldown release.
+# Design and consumer contract: rfcs/rolldown-nightly-builds.md
+
+on:
+  schedule:
+    # Before the daily upgrade (00:00 UTC), so the two builds do not compete for runners.
+    - cron: '17 22 * * *'
+  workflow_dispatch:
+    inputs:
+      rolldown-commit:
+        description: 'Full Rolldown commit SHA with a pkg.pr.new build (default: latest build of main)'
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.rolldown-commit && 'manual' || 'nightly' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # External suites read the head of nightly/rolldown, so a build of a chosen commit must not
+  # move it. ci.yml and vp-binary-size.yml skip pull requests from both branches.
+  NIGHTLY_BRANCH: ${{ inputs.rolldown-commit && 'nightly/rolldown-manual' || 'nightly/rolldown' }}
+
+jobs:
+  resolve:
+    name: Resolve Rolldown commit
+    if: github.repository == 'voidzero-dev/vite-plus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      # State of NIGHTLY_BRANCH before this run. Empty before the first run.
+      previous-head: ${{ steps.previous.outputs.head }}
+      previous-commit: ${{ steps.previous.outputs.commit }}
+      previous-published: ${{ steps.previous.outputs.published }}
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Find the latest Rolldown build
+        id: resolve
+        env:
+          REQUESTED_COMMIT: ${{ inputs.rolldown-commit }}
+        run: |
+          if [[ -n "$REQUESTED_COMMIT" && ! "$REQUESTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::rolldown-commit must be a full commit SHA'
+            exit 1
+          fi
+          # The build needs Rolldown's native binding for the same commit. Ask pkg.pr.new
+          # instead of GitHub, because the newest commit can still wait for its binding.
+          commit=$(curl -fsSIL --retry 3 "https://pkg.pr.new/rolldown@${REQUESTED_COMMIT:-main}" |
+            tr -d '\r' | awk -F: 'tolower($1) == "x-commit-key" { commit = $NF } END { print commit }')
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::pkg.pr.new returned no commit for rolldown@${REQUESTED_COMMIT:-main}"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Rolldown commit: https://github.com/rolldown/rolldown/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Read the previous nightly
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/heads/$NIGHTLY_BRANCH" | cut -f1)
+          if [[ -z "$head" ]]; then
+            echo "No $NIGHTLY_BRANCH branch yet"
+            exit 0
+          fi
+          commit=$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$GITHUB_REPOSITORY/contents/packages/tools/.upstream-versions.json?ref=$head" | jq -r .rolldown.hash)
+          status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' \
+            "https://registry-bridge.viteplus.dev/vite-plus/0.0.0-commit.$head")
+          case "$status" in
+            200) published=true ;;
+            404) published=false ;;
+            *) echo "::error::The registry bridge returned HTTP $status"; exit 1 ;;
+          esac
+          {
+            echo "head=$head"
+            echo "commit=$commit"
+            echo "published=$published"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          COMMIT: ${{ steps.resolve.outputs.commit }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          PREVIOUS_PUBLISHED: ${{ steps.previous.outputs.published }}
+        run: |
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$COMMIT" == "$PREVIOUS_COMMIT" && "$PREVIOUS_PUBLISHED" == true ]]; then
+            build=false
+            echo 'The nightly already contains this commit.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  # Runs unreleased upstream code, so this job gets no secret and no write permission.
+  build:
+    name: Build and test
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          save-cache: ${{ github.ref_name == 'main' }}
+          cache-key: rolldown-nightly
+
+      - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+
+      - name: Pin the Rolldown commit and sync upstream
+        env:
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "UPGRADE_DEPS_META_DIR=$RUNNER_TEMP/nightly" >> "$GITHUB_ENV"
+          export UPGRADE_DEPS_META_DIR="$RUNNER_TEMP/nightly"
+          node .github/scripts/upgrade-deps.ts --rolldown-commit "$COMMIT"
+          # build-upstream skips cargo when it restores cached bindings, so it cannot be
+          # the step that updates Cargo.lock.
+          cargo update --workspace
+
+      - uses: ./.github/actions/build-upstream
+        with:
+          profile: ci
+          target: x86_64-unknown-linux-gnu
+
+      - name: Record the changes
+        run: git diff --binary > "$UPGRADE_DEPS_META_DIR/nightly.patch"
+
+      - name: Run unit tests
+        run: |
+          pnpm bootstrap-cli:ci
+          export PATH="$HOME/.vite-plus/bin:$PATH"
+          pnpm test:unit
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rolldown-nightly
+          path: |
+            ${{ env.UPGRADE_DEPS_META_DIR }}/nightly.patch
+            ${{ env.UPGRADE_DEPS_META_DIR }}/pr-body.md
+          if-no-files-found: error
+          overwrite: true # for a rerun of this job
+          retention-days: 7
+
+  # Holds the app token, so this job must not install or run anything from the patch.
+  publish:
+    name: Update nightly pull request
+    needs: [resolve, build]
+    # A dispatch from another branch builds and tests, but does not publish.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write # delete old preview caches
+      contents: read
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rolldown-nightly
+          path: ${{ runner.temp }}/nightly
+
+      - name: Apply the changes
+        run: |
+          git apply --index "$RUNNER_TEMP/nightly/nightly.patch"
+          # Upstream code ran in the job that wrote the patch. Accept pins and generated
+          # files only, so the patch cannot change a workflow or a script.
+          unexpected=$(git diff --cached --name-status | grep -vxF "$(printf 'M\t%s\n' \
+            Cargo.lock \
+            Cargo.toml \
+            packages/cli/binding/index.d.cts \
+            packages/core/package.json \
+            packages/tools/.upstream-versions.json \
+            pnpm-lock.yaml \
+            pnpm-workspace.yaml)" || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::The nightly build changed unexpected files:%0A${unexpected//$'\n'/%0A}"
+            exit 1
+          fi
+
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Update the pull request
+        id: pull-request
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          base: main
+          branch: ${{ env.NIGHTLY_BRANCH }}
+          title: "chore(deps): ${{ inputs.rolldown-commit && 'manual Rolldown build' || 'Rolldown nightly' }} (do not merge)"
+          draft: always-true
+          sign-commits: true
+          token: ${{ steps.app-token.outputs.token }}
+          body-path: ${{ runner.temp }}/nightly/pr-body.md
+          commit-message: 'chore(deps): build against rolldown/rolldown@${{ needs.resolve.outputs.commit }}'
+
+      # Other pull requests free their caches when they close. This one stays open, and
+      # each preview saves one native build per platform.
+      - name: Delete caches of the previous preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pull-request.outputs.pull-request-number }}
+        run: |
+          gh cache list --ref "refs/pull/$PR_NUMBER/merge" --limit 100 --json id --jq '.[].id' |
+            while read -r id; do gh cache delete "$id" || true; done
+
+      # publish-preview.yml starts on the `labeled` event only. The app token must add the
+      # label, because label events from GITHUB_TOKEN do not start workflows.
+      - name: Request a preview build
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ steps.pull-request.outputs.pull-request-head-sha }}
+          PR_NUMBER: ${{ steps.pull-request.outputs.pull-request-number }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          # The event carries the head commit that the preview builds. Wait until the pull
+          # request shows the commit from the previous step.
+          for _ in {1..30}; do
+            head=$(gh api "$api/pulls/$PR_NUMBER" --jq .head.sha)
+            [[ "$head" == "$HEAD_SHA" ]] && break
+            sleep 2
+          done
+          if [[ "$head" != "$HEAD_SHA" ]]; then
+            echo "::error::Pull request $PR_NUMBER is at $head, expected $HEAD_SHA"
+            exit 1
+          fi
+          if gh api "$api/issues/$PR_NUMBER/labels" --jq '.[].name' | grep -qx preview-build; then
+            gh api --method DELETE "$api/issues/$PR_NUMBER/labels/preview-build" --silent
+          fi
+          gh api --method POST "$api/issues/$PR_NUMBER/labels" -f 'labels[]=preview-build' --silent
+          echo "Requested vite-plus@0.0.0-commit.$HEAD_SHA in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    name: Report result
+    needs: [resolve, build, publish]
+    if: always() && github.ref == 'refs/heads/main' && !inputs.rolldown-commit && needs.resolve.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Update the tracking issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const needs = JSON.parse(process.env.NEEDS);
+            const { commit, ...previous } = needs.resolve.outputs;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const rolldown = 'https://github.com/rolldown/rolldown';
+
+            const problems = [];
+            const failed = Object.keys(needs).filter((job) => ['failure', 'cancelled'].includes(needs[job].result));
+            if (failed.length > 0) {
+              problems.push(`The \`${failed.join('`, `')}\` job of [this run](${runUrl}) did not pass.`);
+              if (commit && previous['previous-commit']) {
+                problems.push(
+                  `Rolldown changes since the last good nightly: ${rolldown}/compare/${previous['previous-commit']}...${commit}`,
+                );
+              }
+            }
+            // The preview builds in publish-preview.yml after this workflow ends, so the next
+            // scheduled run checks its result.
+            if (context.eventName === 'schedule' && previous['previous-published'] === 'false') {
+              problems.push(
+                `The registry bridge has no preview of the previous nightly ${previous['previous-head']}. ` +
+                  `See the "Publish preview build" runs of the \`${process.env.NIGHTLY_BRANCH}\` branch.`,
+              );
+            }
+
+            const label = 'rolldown-nightly';
+            const { data: issues } = await github.rest.issues.listForRepo({ owner, repo, labels: label, state: 'open' });
+            const issue = issues.find((item) => !item.pull_request);
+            if (problems.length === 0) {
+              if (issue && needs.publish.result === 'success') {
+                const body = `[This run](${runUrl}) built ${rolldown}/commit/${commit}.`;
+                await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body });
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed' });
+              }
+              return;
+            }
+
+            const body = problems.join('\n\n');
+            if (issue) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body });
+              return;
+            }
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: 'd73a4a',
+                description: 'Vite+ does not build against Rolldown main',
+              });
+            } catch (error) {
+              if (error.status !== 422) throw error; // The label already exists.
+            }
+            await github.rest.issues.create({
+              owner,
+              repo,
+              title: 'Rolldown nightly build failed',
+              labels: [label],
+              body,
+            });

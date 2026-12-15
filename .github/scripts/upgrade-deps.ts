@@ -38,7 +38,10 @@ type LatestTagOptions = {
 };
 
 const upstreamNames = ['rolldown', 'vite', 'oxc-node'] as const;
-type UpstreamVersions = Record<(typeof upstreamNames)[number], { hash: string }>;
+// `preview` marks a Rolldown commit without an npm release. The download-rolldown-binaries
+// action then takes the binding from pkg.pr.new. Only nightly builds set it
+// (rfcs/rolldown-nightly-builds.md).
+type UpstreamVersions = Record<(typeof upstreamNames)[number], { hash: string; preview?: boolean }>;
 
 type PnpmWorkspaceVersions = {
   vitest: string;
@@ -57,7 +60,7 @@ type PnpmWorkspaceEntry = {
   name: string;
   pattern: RegExp;
   replacement: string;
-  newVersion: string;
+  newVersion: string | undefined;
 };
 
 const STABLE_SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+$/;
@@ -136,6 +139,18 @@ async function getLatestTag(
   }
   console.log(`${repo} -> ${latest.name} (${latest.commit.sha.slice(0, 7)})`);
   return { sha: latest.commit.sha, tag: latest.name };
+}
+
+async function getMainCommit(owner: string, repo: string): Promise<string> {
+  const res = await fetchGitHubRepo(owner, repo, 'commits/main');
+  if (!res.ok) {
+    throw new Error(`Failed to fetch ${owner}/${repo} main: ${res.status} ${res.statusText}`);
+  }
+  const { sha } = requireJsonObject(await res.json(), `${owner}/${repo} main`);
+  if (typeof sha !== 'string' || !isFullSha(sha)) {
+    throw new Error(`Invalid commit for ${owner}/${repo} main`);
+  }
+  return sha;
 }
 
 // Whether `head` contains every commit of `base`, so moving a pin from `base` to `head`
@@ -238,12 +253,23 @@ function hasUpstreamHashes(data: JsonObject): data is JsonObject & UpstreamVersi
 }
 
 // ============ Update .upstream-versions.json ============
-async function updateUpstreamVersions(): Promise<void> {
-  const filePath = path.join(ROOT, 'packages/tools/.upstream-versions.json');
-  const data = readJsonObject(filePath);
+const UPSTREAM_VERSIONS_PATH = path.join(ROOT, 'packages/tools/.upstream-versions.json');
+
+function readUpstreamVersions(): JsonObject & UpstreamVersions {
+  const data = readJsonObject(UPSTREAM_VERSIONS_PATH);
   if (!hasUpstreamHashes(data)) {
-    throw new Error(`Invalid upstream hashes in ${filePath}`);
+    throw new Error(`Invalid upstream hashes in ${UPSTREAM_VERSIONS_PATH}`);
   }
+  return data;
+}
+
+function writeUpstreamVersions(data: UpstreamVersions): void {
+  fs.writeFileSync(UPSTREAM_VERSIONS_PATH, JSON.stringify(data, null, 2) + '\n');
+  console.log('Updated .upstream-versions.json');
+}
+
+async function updateUpstreamVersions(): Promise<void> {
+  const data = readUpstreamVersions();
 
   const oldRolldownHash = data.rolldown.hash;
   const oldViteHash = data.vite.hash;
@@ -255,6 +281,7 @@ async function updateUpstreamVersions(): Promise<void> {
     getLatestTag('oxc-project', 'oxc-node', { stableOnly: true }),
   ]);
   data.rolldown.hash = rolldown.sha;
+  delete data.rolldown.preview;
   data.vite.hash = vite.sha;
   recordChange('rolldown', oldRolldownHash, rolldown.sha, rolldown.tag);
   recordChange('vite', oldViteHash, vite.sha, vite.tag);
@@ -266,12 +293,12 @@ async function updateUpstreamVersions(): Promise<void> {
     recordChange('oxc-node', oldOxcNodeHash, oldOxcNodeHash);
   }
 
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n');
-  console.log('Updated .upstream-versions.json');
+  writeUpstreamVersions(data);
 }
 
 // ============ Update pnpm-workspace.yaml ============
-async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<void> {
+// Entries without a selected version keep their current pin.
+function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
   const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
   let content = fs.readFileSync(filePath, 'utf8');
 
@@ -394,6 +421,9 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
   ];
 
   for (const { name, pattern, replacement, newVersion } of entries) {
+    if (newVersion === undefined) {
+      continue;
+    }
     let oldVersion: string | undefined;
     content = content.replace(pattern, (_match: string, captured: string) => {
       oldVersion = captured;
@@ -664,7 +694,7 @@ async function upgradeDependencies(): Promise<void> {
   recordChange('pnpm (installer)', oldVersion, pnpmInstaller.version);
   recordChange('pnpm installer integrity', oldIntegrity, pnpmInstaller.integrity);
   await updateUpstreamVersions();
-  await updatePnpmWorkspace({
+  updatePnpmWorkspace({
     vitest: vitestVersion,
     tsdown: tsdownVersion,
     lightningcss: lightningcssVersion,
@@ -683,6 +713,13 @@ async function upgradeDependencies(): Promise<void> {
   }
   updateCliVersionConstant('VITEST_VERSION', vitestVersion, 'VITEST_VERSION constant');
   updateNodeVersionFile(nodeVersion);
+  installAndSync(typescriptDistTags);
+
+  console.log('Done!');
+}
+
+// The migration target for TypeScript moves only when the caller passes its dist-tags.
+function installAndSync(typescriptDistTags?: Readonly<Record<string, string>>): void {
   // Keep the selected versions available if installation or upstream sync fails.
   writeMetaFiles();
 
@@ -692,20 +729,86 @@ async function upgradeDependencies(): Promise<void> {
   // sync-remote installs the merged workspace. Dedupe can select a newer dts
   // plugin, so sync its external dependencies only after both operations finish.
   syncBundledDependencies();
-  // The migration target must satisfy the TypeScript peer range of the bundled plugin.
-  updateCliVersionConstant(
-    'NATIVE_DTS_TYPESCRIPT_VERSION',
-    selectNativeDtsTypeScript(ROOT, typescriptDistTags),
-    'typescript (native-preview migration)',
-  );
+  if (typescriptDistTags) {
+    // The migration target must satisfy the TypeScript peer range of the bundled plugin.
+    updateCliVersionConstant(
+      'NATIVE_DTS_TYPESCRIPT_VERSION',
+      selectNativeDtsTypeScript(ROOT, typescriptDistTags),
+      'typescript (native-preview migration)',
+    );
+  }
   writeMetaFiles();
   execFileSync('pnpm', ['install', '--no-frozen-lockfile'], { cwd: ROOT, stdio: 'inherit' });
+}
+
+// ============ Rolldown nightly ============
+// Pins an unreleased Rolldown commit for .github/workflows/rolldown-nightly.yml. Only the
+// packages that must move with Rolldown change, so a failure points at Rolldown. Every
+// other dependency keeps its version from main.
+async function pinRolldownCommit(commit: string): Promise<void> {
+  const [vite, oxcNodeCommit, tsdownVersion, lightningcssVersion] = await Promise.all([
+    getLatestTag('vitejs', 'vite', { stableOnly: true }),
+    // oxc-node compiles against Rolldown's Oxc crates. Its main branch follows an Oxc
+    // upgrade within hours, but its releases can be weeks apart.
+    getMainCommit('oxc-project', 'oxc-node'),
+    getNpmVersion('tsdown'),
+    getNpmDependencyRange('@tsdown/css', 'lightningcss'),
+  ]);
+
+  const data = readUpstreamVersions();
+  recordChange('rolldown', data.rolldown.hash, commit);
+  recordChange('vite', data.vite.hash, vite.sha, vite.tag);
+  recordChange('oxc-node', data['oxc-node'].hash, oxcNodeCommit);
+  data.rolldown.hash = commit;
+  data.rolldown.preview = true;
+  data.vite.hash = vite.sha;
+  data['oxc-node'].hash = oxcNodeCommit;
+  writeUpstreamVersions(data);
+  updatePnpmWorkspace({ tsdown: tsdownVersion, lightningcss: lightningcssVersion });
+
+  installAndSync();
+  writeNightlyPullRequestBody(commit);
 
   console.log('Done!');
 }
 
+function writeNightlyPullRequestBody(commit: string): void {
+  if (!META_DIR) {
+    return;
+  }
+  const { version } = readJsonObject(path.join(ROOT, 'rolldown/packages/rolldown/package.json'));
+  if (typeof version !== 'string') {
+    throw new Error('Missing version in the pinned Rolldown package');
+  }
+  const changed = [...changes.entries()].filter(([, change]) => change.old !== change.new);
+  const repo = 'https://github.com/rolldown/rolldown';
+  fs.writeFileSync(
+    path.join(META_DIR, 'pr-body.md'),
+    [
+      `Builds Vite+ against the unreleased Rolldown commit [\`${commit.slice(0, 7)}\`](${repo}/commit/${commit}) ([changes since v${version}](${repo}/compare/v${version}...${commit})).`,
+      '',
+      '**Do not merge.** The Rolldown Nightly workflow replaces the commit on this branch. See [the RFC](https://github.com/voidzero-dev/vite-plus/blob/main/rfcs/rolldown-nightly-builds.md).',
+      '',
+      '| Package | From | To |',
+      '| --- | --- | --- |',
+      ...changed.map(
+        ([name, change]) =>
+          `| \`${name}\` | \`${formatOld(change)}\` | \`${formatVersion(change)}\` |`,
+      ),
+      '',
+    ].join('\n'),
+  );
+}
+
+const rolldownCommitIndex = process.argv.indexOf('--rolldown-commit');
 if (process.argv.includes('--sync-bundled-deps')) {
   syncBundledDependencies();
+} else if (rolldownCommitIndex >= 0) {
+  const commit = process.argv[rolldownCommitIndex + 1] ?? '';
+  if (!isFullSha(commit)) {
+    throw new Error('--rolldown-commit requires a full commit SHA');
+  }
+  await pinRolldownCommit(commit);
 } else {
   await upgradeDependencies();
 }
