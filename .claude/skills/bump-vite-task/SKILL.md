@@ -47,6 +47,7 @@ vite-task's `fspy` and `vt` build prebuilt files through Cargo artifact dependen
 ### 5. Verify compilation
 
 - Run `cargo check` to ensure the new vite-task compiles without errors.
+- If Cargo reports that a vite-task crate requires a newer Rust (vite-task's workspace `rust-version`) than `rust-toolchain.toml` pins, raise the pinned stable version to at least that version in the same PR, then run `just lint`: a newer Clippy can report new findings.
 - If there are compilation errors, these are **breaking changes** from vite-task. Fix them in the vite-plus codebase (the consuming side), not in vite-task.
 - Common breaking changes include: renamed functions/methods, changed function signatures, new required fields in structs, removed public APIs.
 

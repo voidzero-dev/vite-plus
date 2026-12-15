@@ -1,5 +1,3 @@
 [toolchain]
-# Needed nightly features:
-# - rustfmt unstable options in .rustfmt.toml
-channel = "nightly-2026-12-15"
+channel = "1.100.1"
 profile = "default"

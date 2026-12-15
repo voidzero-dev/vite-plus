@@ -1476,7 +1476,7 @@ jobs:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: certless-image-test
 
-      # Mounting the host rustup and cargo homes reuses the pinned nightly
+      # Mounting the host rustup and cargo homes reuses the pinned toolchain
       # that setup-rust installed and the restored registry cache, so the
       # container downloads nothing on a warm run (rustup dist binaries
       # target glibc 2.17 and run on bookworm's 2.36). `rustup show` still

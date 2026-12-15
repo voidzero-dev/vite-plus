@@ -65,7 +65,6 @@ cast_precision_loss = "allow"
 cast_sign_loss = "allow"
 collapsible_if = "allow"
 default_trait_access = "allow"
-deprecated_attributes_without_since = "allow"
 derivable_impls = "allow"
 doc_link_with_quotes = "allow"
 doc_markdown = "allow"
@@ -79,12 +78,10 @@ fn_params_excessive_bools = "allow"
 format_push_string = "allow"
 future_not_send = "allow"
 if_not_else = "allow"
-ifs_as_logical_ops = "allow"
 ignore_without_reason = "allow"
 implicit_clone = "allow"
 implicit_hasher = "allow"
 items_after_statements = "allow"
-items_after_test_module = "allow"
 iter_with_drain = "allow"
 let_and_return = "allow"
 literal_string_with_formatting_args = "allow"
@@ -137,10 +134,8 @@ too_many_arguments = "allow"
 too_many_lines = "allow"
 trailing_empty_array = "allow"
 trivially_copy_pass_by_ref = "allow"
-try_from_instead_of_from_str = "allow"
 type_complexity = "allow"
 uninlined_format_args = "allow"
-unnecessary_box_pin = "allow"
 unnecessary_struct_initialization = "allow"
 unnecessary_wraps = "allow"
 unnested_or_patterns = "allow"
@@ -449,10 +444,12 @@ string_wizard = { path = "./rolldown/crates/string_wizard", features = ["serde"]
 #
 # A vite-task source checkout still has the Cargo artifact dependencies that
 # its `prebuilt-*` tags remove (fspy's preloads, vt's Node addon), so it
-# needs nightly Cargo's bindeps: set `CARGO_UNSTABLE_BINDEPS=true` or pass
-# `-Z bindeps` to cargo. On Linux, fspy also builds its preload for a
-# bare-metal target: `rustup target add x86_64-unknown-none` (or
-# `aarch64-unknown-none-softfloat` on arm64).
+# needs nightly Cargo's bindeps, while this repository pins stable Rust. Use
+# the nightly toolchain from vite-task's rust-toolchain.toml with bindeps on:
+# `cargo +<nightly> -Z bindeps check`, or set `RUSTUP_TOOLCHAIN=<nightly>` and
+# `CARGO_UNSTABLE_BINDEPS=true` for `just` recipes. A Cargo command in the
+# vite-task checkout installs that toolchain with the bare-metal targets that
+# fspy's Linux preload needs.
 # =============================================================================
 # [patch."https://github.com/voidzero-dev/vite-task.git"]
 # fspy = { path = "../vite-task/crates/fspy" }
