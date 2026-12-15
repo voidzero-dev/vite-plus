@@ -237,19 +237,26 @@ export function brandVite(rootDir: string = process.cwd()): void {
   // 7. rolldown.dts.config.ts: Rolldown 1.2.16 can emit its JavaScript runtime
   // as a separate chunk. The dts plugin removes non-declaration chunks after
   // bundling, so don't give that runtime chunk a .d.ts filename.
+  // Nightly builds add the changes of Vite's rolldown-canary branch, which has its own
+  // fix: the dts plugin renames declaration chunks, so every chunk can have a .js name.
   const dtsConfigFile = join(rootDir, VITE_DIR, 'packages', 'vite', 'rolldown.dts.config.ts');
+  const hasUpstreamFix = readFileSync(dtsConfigFile, 'utf8').includes(
+    "    chunkFileNames: 'chunks/[name].js',",
+  );
   logPatch(
     'rolldown.dts.config.ts',
     "Kept Rolldown's runtime chunk out of declaration output",
-    replaceInFile(
-      dtsConfigFile,
-      "    chunkFileNames: 'chunks/[name].d.ts',",
-      `    chunkFileNames(chunk) {
+    hasUpstreamFix
+      ? 'already'
+      : replaceInFile(
+          dtsConfigFile,
+          "    chunkFileNames: 'chunks/[name].d.ts',",
+          `    chunkFileNames(chunk) {
       return chunk.name === 'rolldown-runtime'
         ? 'chunks/[name].js'
         : 'chunks/[name].d.ts'
     },`,
-    ),
+        ),
   );
 
   // 8. rolldown.dts.config.ts: rolldown-plugin-dts 0.30.3 renames Vite's own

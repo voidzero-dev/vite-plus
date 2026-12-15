@@ -23,12 +23,13 @@ pnpm add vite-plus@0.0.0-commit.<sha>
 ## Rolldown nightly
 
 The [Rolldown Nightly](https://github.com/voidzero-dev/vite-plus/actions/workflows/rolldown-nightly.yml)
-workflow builds `main` against the latest commit on Rolldown's `main` branch and publishes a
-preview from the `nightly/rolldown` draft PR. Do not merge that PR. A failure opens an issue
+workflow builds `main` against the latest commits of Rolldown and Vite and publishes a preview
+from the `nightly/rolldown` draft PR. Do not merge that PR. A failure opens an issue
 with the `rolldown-nightly` label.
 
-To test one Rolldown commit, start the workflow with its full SHA. The preview comes from the
-`nightly/rolldown-manual` draft PR; close that PR when you are done:
+To test one Rolldown or Vite commit, start the workflow with its full SHA. Add `-f vite-commit=<sha>`
+to choose both. The preview comes from the `nightly/rolldown-manual` draft PR; close that PR when
+you are done:
 
 ```sh
 gh workflow run rolldown-nightly.yml -f rolldown-commit=<sha>
