@@ -44,7 +44,7 @@ import {
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
-import { detectConfigs } from '../detector.ts';
+import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
   collectInstalledPackageCounts,
   hasDirectVitePlusInstallEntry,
@@ -1444,7 +1444,7 @@ export async function tryResolveImportRuleConfig(projectPath: string): Promise<s
     }
   }
   if (!lint) {
-    const filename = detectConfigs(projectPath).oxlintConfig;
+    const filename = detectOxlintConfig(projectPath);
     if (filename) {
       try {
         lint = resolveOxlintConfigExtends(path.join(projectPath, filename)).config;
