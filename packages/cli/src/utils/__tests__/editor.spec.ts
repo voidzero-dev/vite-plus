@@ -15,20 +15,35 @@ import {
   selectEditors,
   writeEditorConfigs,
 } from '../editor.ts';
-import { isJsonObject } from '../json-value.ts';
+import type { JsonObject } from '../json-value.ts';
+import { isJsonObject, parseJsonObject } from '../json-value.ts';
 import { readJsonFile } from '../json.ts';
 
-function asSettings(value: unknown) {
+function asSettings(value: unknown): JsonObject {
   assert(isJsonObject(value));
   return value;
 }
 
 const tempDirs: Array<string> = [];
 
-function createTempDir() {
+function createTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-editor-config-'));
   tempDirs.push(dir);
   return dir;
+}
+
+async function mergeZedSettingsTwice(input: JsonObject | string): Promise<string> {
+  const projectRoot = createTempDir();
+  const file = path.join(projectRoot, '.zed', 'settings.json');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, typeof input === 'string' ? input : JSON.stringify(input));
+
+  const options = { projectRoot, editorId: 'zed', interactive: false, silent: true } as const;
+  await writeEditorConfigs(options);
+  const merged = fs.readFileSync(file, 'utf8');
+  await writeEditorConfigs(options);
+  expect(fs.readFileSync(file, 'utf8')).toBe(merged);
+  return merged;
 }
 
 afterEach(() => {
@@ -546,6 +561,7 @@ describe('writeEditorConfigs', () => {
 
   const oxfmt = { language_server: { name: 'oxfmt' } };
   const fixAll = { code_action: 'source.fixAll.oxc' };
+  const organize = { code_action: 'source.organizeImports' };
   const fixAllPath = ['code_actions_on_format', 'source.fixAll.oxc'];
 
   it('writes zed settings that use the lint and formatter config from vite.config.ts', async () => {
@@ -577,27 +593,19 @@ describe('writeEditorConfigs', () => {
   });
 
   it('respects a project-wide Zed fix-all opt-out and explicit language overrides', async () => {
-    const projectRoot = createTempDir();
-    const file = path.join(projectRoot, '.zed', 'settings.json');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        code_actions_on_format: { 'source.fixAll.oxc': false },
-        languages: {
-          TypeScript: { formatter: [oxfmt] },
-          JavaScript: {
-            code_actions_on_format: { 'source.fixAll.oxc': true },
-            formatter: [oxfmt, fixAll],
-          },
-          JSX: { formatter: [oxfmt, fixAll] },
+    const result = await mergeZedSettingsTwice({
+      code_actions_on_format: { 'source.fixAll.oxc': false },
+      languages: {
+        TypeScript: { formatter: [oxfmt] },
+        JavaScript: {
+          code_actions_on_format: { 'source.fixAll.oxc': true },
+          formatter: [oxfmt, fixAll],
         },
-      }),
-    );
+        JSX: { formatter: [oxfmt, fixAll] },
+      },
+    });
 
-    await writeEditorConfigs({ projectRoot, editorId: 'zed', interactive: false, silent: true });
-
-    const settings = readJsonFile(file);
+    const settings = parseJsonObject(result);
     expect(settings).toHaveProperty(fixAllPath, false);
     for (const language of ['TypeScript', 'JSX', 'TSX', 'Vue.js']) {
       expect(settings).not.toHaveProperty(['languages', language, ...fixAllPath]);
@@ -609,12 +617,7 @@ describe('writeEditorConfigs', () => {
   });
 
   it('migrates a compact legacy Zed formatter once and keeps valid JSON', async () => {
-    const projectRoot = createTempDir();
-    const file = path.join(projectRoot, '.zed', 'settings.json');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(
-      file,
-      `{
+    const result = await mergeZedSettingsTwice(`{
   "languages": {
     "JavaScript": {
       "formatter": [{"language_server":{"name":"oxfmt"}},{"code_action":"source.fixAll.oxc"}],
@@ -622,29 +625,18 @@ describe('writeEditorConfigs', () => {
     }
   }
 }
-`,
-    );
+`);
 
-    const options = { projectRoot, editorId: 'zed', interactive: false, silent: true } as const;
-    await writeEditorConfigs(options);
-    const first = fs.readFileSync(file, 'utf8');
-    expect(readJsonFile(file)).toHaveProperty(['languages', 'JavaScript'], {
+    expect(parseJsonObject(result)).toHaveProperty(['languages', 'JavaScript'], {
       format_on_save: 'on',
       prettier: { allowed: false },
       code_actions_on_format: { 'source.fixAll.oxc': true },
-      formatter: [{ language_server: { name: 'oxfmt' } }],
+      formatter: [oxfmt],
     });
-    await writeEditorConfigs(options);
-    expect(fs.readFileSync(file, 'utf8')).toBe(first);
   });
 
   it('migrates both old Zed defaults and preserves JSONC comments and explicit settings', async () => {
-    const projectRoot = createTempDir();
-    const file = path.join(projectRoot, '.zed', 'settings.json');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(
-      file,
-      `{
+    const result = await mergeZedSettingsTwice(`{
   "languages": {
     "JavaScript": {
       "formatter": [
@@ -669,13 +661,8 @@ describe('writeEditorConfigs', () => {
     }
   }
 }
-`,
-    );
+`);
 
-    const options = { projectRoot, editorId: 'zed', interactive: false, silent: true } as const;
-    await writeEditorConfigs(options);
-
-    const result = fs.readFileSync(file, 'utf8');
     const errors: Array<ParseError> = [];
     const settings = asSettings(parseJsonc(result, errors, { allowTrailingComma: true }));
     expect(errors).toEqual([]);
@@ -694,11 +681,7 @@ describe('writeEditorConfigs', () => {
     );
     expect(settings).toHaveProperty(['languages', 'TypeScript', ...fixAllPath], false);
     expect(settings).toHaveProperty(['languages', 'TypeScript', 'formatter'], [oxfmt, fixAll]);
-    await writeEditorConfigs(options);
-    expect(fs.readFileSync(file, 'utf8')).toBe(result);
   });
-
-  const organize = { code_action: 'source.organizeImports' };
 
   it.each([
     { formatter: [organize, fixAll, oxfmt] },
@@ -709,14 +692,9 @@ describe('writeEditorConfigs', () => {
     { formatter: fixAll },
     { formatter: 'none' },
   ])('keeps the custom Zed formatter $formatter without adding fix-all', async ({ formatter }) => {
-    const projectRoot = createTempDir();
-    const file = path.join(projectRoot, '.zed', 'settings.json');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(file, JSON.stringify({ languages: { JavaScript: { formatter } } }));
+    const result = await mergeZedSettingsTwice({ languages: { JavaScript: { formatter } } });
 
-    await writeEditorConfigs({ projectRoot, editorId: 'zed', interactive: false, silent: true });
-
-    const settings = readJsonFile(file);
+    const settings = parseJsonObject(result);
     expect(settings).toHaveProperty(['languages', 'JavaScript', 'formatter'], formatter);
     expect(settings).not.toHaveProperty(['languages', 'JavaScript', 'code_actions_on_format']);
   });

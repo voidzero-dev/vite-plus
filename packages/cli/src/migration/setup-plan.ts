@@ -13,8 +13,8 @@ import { select as promptSelect } from '../utils/cli-prompts.ts';
 import type { EditorId } from '../utils/editor.ts';
 import {
   detectEditorConflicts,
-  editorMergeDescription,
   isJsonLikeFile,
+  promptEditorConflict,
   selectEditor,
 } from '../utils/editor.ts';
 import { promptGitHooks } from '../utils/prompts.ts';
@@ -136,19 +136,9 @@ async function collectEditorConfigPlan(
   const editorConflictDecisions = new Map<string, 'merge' | 'skip'>();
   for (const conflict of editorConflicts) {
     if (options.interactive) {
-      const action = await promptSelect({
-        message:
-          `${conflict.displayPath} already exists.\n  ` +
-          styleText('gray', editorMergeDescription(selectedEditor)),
-        options: [
-          {
-            label: 'Merge',
-            value: 'merge' as const,
-            hint: 'Merge new settings into existing file',
-          },
-          { label: 'Skip', value: 'skip' as const, hint: 'Leave existing file unchanged' },
-        ],
-        initialValue: 'skip' as const,
+      const action = await promptEditorConflict({
+        displayPath: conflict.displayPath,
+        editorId: selectedEditor,
       });
       editorConflictDecisions.set(conflict.fileName, action);
     } else {
