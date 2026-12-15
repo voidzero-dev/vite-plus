@@ -1,22 +1,303 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { runCommand as runCommandImplementation } from '../../utils/command.ts';
+import { PackageManager } from '../../types/index.ts';
+import { resolveApproveBuildTargets } from '../../utils/approve-builds.ts';
 import { runCommandSilently } from '../../utils/command.ts';
-import { runRemoteTemplateCommand } from '../templates/remote.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import { updateWorkspaceConfig } from '../../utils/workspace.ts';
+import { removeStandalonePnpmConfig, runRemoteTemplateCommand } from '../templates/remote.ts';
 import type { TemplateInfo } from '../templates/types.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
 vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
-  runCommand: vi.fn<typeof runCommandImplementation>(),
   runCommandSilently: vi.fn<typeof runCommandSilently>(async () => ({
     exitCode: 0,
     stdout: Buffer.alloc(0),
     stderr: Buffer.alloc(0),
   })),
 }));
+
+describe('removeStandalonePnpmConfig', () => {
+  const projectDir = 'apps/web';
+  const rootConfig = '# Workspace members\npackages:\n  - apps/*\n';
+  const workspaceConfig = 'allowBuilds:\n  esbuild: true\n  lightningcss: true\npackages:\n  - .\n';
+  const npmrc = 'ignore-workspace-root-check=true\n';
+  const lockfile = 'lockfileVersion: "9.0"\n';
+  let root: string;
+  let project: string;
+  let rootWorkspacePath: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-remote-'));
+    project = path.join(root, projectDir);
+    rootWorkspacePath = path.join(root, 'pnpm-workspace.yaml');
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(rootWorkspacePath, rootConfig);
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({ pnpm: { onlyBuiltDependencies: ['esbuild', 'lightningcss'] } }),
+    );
+  });
+
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const clean = () => removeStandalonePnpmConfig(root, projectDir);
+
+  it.each(['apps/*', 'apps/**'])('cleans up a member found by %s', (pattern) => {
+    const rootWithApprovals = `# Workspace members\npackages: ['${pattern}']\nallowBuilds:\n  esbuild: false # Build policy\n`;
+    fs.writeFileSync(rootWorkspacePath, rootWithApprovals);
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+    fs.writeFileSync(path.join(project, 'pnpm-lock.yaml'), lockfile);
+    const rootLockPath = path.join(root, 'pnpm-lock.yaml');
+    fs.writeFileSync(rootLockPath, lockfile);
+
+    clean();
+
+    expect(fs.existsSync(path.join(project, 'pnpm-workspace.yaml'))).toBe(false);
+    expect(fs.existsSync(path.join(project, 'pnpm-lock.yaml'))).toBe(false);
+    expect(fs.readFileSync(rootLockPath, 'utf8')).toBe(lockfile);
+    expect(fs.existsSync(path.join(project, '.npmrc'))).toBe(false);
+    expect(readJsonFile(path.join(project, 'package.json'))).not.toHaveProperty('pnpm');
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootWithApprovals);
+  });
+
+  it('cleans up a newly registered workspace member', () => {
+    fs.writeFileSync(rootWorkspacePath, 'packages: []\n');
+    const appWorkspacePath = path.join(project, 'pnpm-workspace.yaml');
+    const appLockfilePath = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(appWorkspacePath, workspaceConfig);
+    fs.writeFileSync(appLockfilePath, lockfile);
+    updateWorkspaceConfig(projectDir, makeWorkspaceInfo(root));
+    const registeredRootConfig = fs.readFileSync(rootWorkspacePath, 'utf8');
+
+    clean();
+
+    expect(fs.existsSync(appWorkspacePath)).toBe(false);
+    expect(fs.existsSync(appLockfilePath)).toBe(false);
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(registeredRootConfig);
+  });
+
+  it.each([
+    {
+      policy: 'allowBuilds',
+      yaml: 'allowBuilds: { esbuild: true, workerd: true, sharp: false }\n',
+      expected: ['esbuild', 'workerd'],
+    },
+    {
+      policy: 'onlyBuiltDependencies in YAML',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\n',
+      expected: ['esbuild', 'workerd'],
+    },
+    {
+      policy: 'onlyBuiltDependencies in the manifest',
+      yaml: 'packages: [.]\n',
+      manifest: { pnpm: { onlyBuiltDependencies: ['esbuild', 'lightningcss'] } },
+      expected: ['esbuild', 'lightningcss'],
+    },
+    {
+      policy: 'a bare denial',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { esbuild: false }\n',
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a version-qualified denial',
+      yaml: `onlyBuiltDependencies: [esbuild, sharp, workerd]
+allowBuilds:
+  'esbuild@0.28.2': false
+  'sharp@git+ssh://git@example.test/sharp.git': false
+`,
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a YAML alias for a denial of a direct dependency',
+      yaml: 'onlyBuiltDependencies: [esbuild, workerd]\nallowBuilds: { sharp: &deny false, esbuild: *deny }\n',
+      manifest: { dependencies: { esbuild: '0.28.2' } },
+      expected: ['workerd'],
+    },
+    {
+      policy: 'a YAML alias for an approval',
+      yaml: "allowBuilds: { workerd: &allow true, esbuild: *allow, 'lightningcss@1.0.0': true }\n",
+      expected: ['esbuild', 'workerd'],
+    },
+  ])(
+    'limits pending build targets with $policy and keeps the root YAML',
+    ({ yaml, manifest, expected }) => {
+      const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+      const appManifest = path.join(project, 'package.json');
+      fs.writeFileSync(appWorkspace, yaml);
+      fs.writeFileSync(appManifest, JSON.stringify(manifest ?? {}));
+
+      expect(
+        resolveApproveBuildTargets(
+          project,
+          ['esbuild', 'lightningcss', 'sharp', 'workerd'],
+          PackageManager.pnpm,
+          clean(),
+        ),
+      ).toEqual(expected);
+
+      expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
+      expect(fs.existsSync(appWorkspace)).toBe(false);
+      expect(readJsonFile(appManifest)).not.toHaveProperty('pnpm');
+    },
+  );
+
+  it('honors a direct build denial in retained template YAML', () => {
+    const yaml = 'catalog: { vite: 8.4.2 }\nallowBuilds: { esbuild: false, workerd: true }\n';
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(appWorkspace, yaml);
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({ dependencies: { esbuild: '0.28.2' } }),
+    );
+
+    expect(
+      resolveApproveBuildTargets(project, ['esbuild', 'workerd'], PackageManager.pnpm, clean()),
+    ).toEqual([]);
+    expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(yaml);
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
+  });
+
+  it('preserves other package settings and installed dependencies', () => {
+    const registry = '@scope:registry=https://registry.example.test/\n';
+    const virtualStorePath = path.join(project, 'node_modules', '.pnpm');
+    fs.mkdirSync(virtualStorePath, { recursive: true });
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(
+      path.join(project, '.npmrc'),
+      `${registry}ignore-workspace-root-check = true\n`,
+    );
+    fs.writeFileSync(
+      path.join(project, 'package.json'),
+      JSON.stringify({
+        pnpm: { onlyBuiltDependencies: ['esbuild'], overrides: { react: '19.0.0' } },
+      }),
+    );
+
+    clean();
+
+    expect(fs.existsSync(virtualStorePath)).toBe(true);
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(registry);
+    expect(readJsonFile(path.join(project, 'package.json')).pnpm).toEqual({
+      overrides: { react: '19.0.0' },
+    });
+  });
+
+  it.each([
+    `${rootConfig}  - '!apps/web/**'\n`,
+    `${rootConfig}  - '!./apps/web'\n`,
+    `${rootConfig}  - '!apps/web'\n`,
+    'packages: [tools/*]\n',
+    'packages: []\n',
+  ])('preserves app files for a workspace outside the root patterns (%s)', (rootYaml) => {
+    fs.writeFileSync(rootWorkspacePath, rootYaml);
+    const appConfig = 'allowBuilds:\n  workerd: true\n';
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    const appNpmrc = path.join(project, '.npmrc');
+    const appManifest = path.join(project, 'package.json');
+    const appLockfile = path.join(project, 'pnpm-lock.yaml');
+    const manifest = fs.readFileSync(appManifest, 'utf8');
+    fs.writeFileSync(appWorkspace, appConfig);
+    fs.writeFileSync(appNpmrc, npmrc);
+    fs.writeFileSync(appLockfile, lockfile);
+
+    expect(clean()).toBeUndefined();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootYaml);
+    expect(fs.readFileSync(appWorkspace, 'utf8')).toBe(appConfig);
+    expect(fs.readFileSync(appNpmrc, 'utf8')).toBe(npmrc);
+    expect(fs.readFileSync(appManifest, 'utf8')).toBe(manifest);
+    expect(fs.readFileSync(appLockfile, 'utf8')).toBe(lockfile);
+  });
+
+  it.each([
+    ['workspace YAML', { 'pnpm-workspace.yaml': `${rootConfig}sharedWorkspaceLockfile: false\n` }],
+    ['root .npmrc', { '.npmrc': '# Keep package lockfiles\nshared-workspace-lockfile = false\n' }],
+    [
+      'an included file',
+      {
+        'pnpm-workspace.yaml': `${rootConfig}include:\n  ./locking.yaml: [sharedWorkspaceLockfile]\n`,
+        'locking.yaml': 'sharedWorkspaceLockfile: false\n',
+      },
+    ],
+  ] as const)('keeps the app lockfile when %s selects per-project lockfiles', (_, configs) => {
+    for (const [file, contents] of Object.entries(configs)) {
+      fs.writeFileSync(path.join(root, file), contents);
+    }
+    const appWorkspace = path.join(project, 'pnpm-workspace.yaml');
+    const appLockfile = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(appWorkspace, workspaceConfig);
+    fs.writeFileSync(appLockfile, lockfile);
+
+    clean();
+
+    for (const [file, contents] of Object.entries(configs)) {
+      expect(fs.readFileSync(path.join(root, file), 'utf8')).toBe(contents);
+    }
+    expect(fs.existsSync(appWorkspace)).toBe(false);
+    expect(fs.readFileSync(appLockfile, 'utf8')).toBe(lockfile);
+  });
+
+  it('preserves standalone settings when the invoking workspace has no pnpm configuration', () => {
+    fs.unlinkSync(rootWorkspacePath);
+    fs.writeFileSync(path.join(root, 'package.json'), '{"workspaces":["apps/*"]}');
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    clean();
+
+    expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(
+      workspaceConfig,
+    );
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
+    expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
+      'pnpm.onlyBuiltDependencies',
+      ['esbuild', 'lightningcss'],
+    );
+  });
+
+  it('preserves standalone files when the scaffold has no package.json', () => {
+    fs.renameSync(path.join(project, 'package.json'), path.join(project, 'example-package.json'));
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), workspaceConfig);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+
+    clean();
+
+    expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(
+      workspaceConfig,
+    );
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
+    expect(fs.existsSync(path.join(project, 'package.json'))).toBe(false);
+  });
+
+  it.each([
+    ['a nested workspace', workspaceConfig.replace('  - .', '  - packages/*')],
+    ['a scaffold with a catalog', 'allowBuilds:\n  esbuild: true\ncatalog:\n  vite: 8.4.2\n'],
+  ] as const)('preserves the scaffold settings for %s', (_, yaml) => {
+    fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), yaml);
+    fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
+    const lockPath = path.join(project, 'pnpm-lock.yaml');
+    fs.writeFileSync(lockPath, lockfile);
+
+    clean();
+
+    expect(fs.readFileSync(rootWorkspacePath, 'utf8')).toBe(rootConfig);
+    expect(fs.readFileSync(path.join(project, 'pnpm-workspace.yaml'), 'utf8')).toBe(yaml);
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe(lockfile);
+    expect(fs.readFileSync(path.join(project, '.npmrc'), 'utf8')).toBe(npmrc);
+    expect(readJsonFile(path.join(project, 'package.json'))).toHaveProperty(
+      'pnpm.onlyBuiltDependencies',
+      ['esbuild', 'lightningcss'],
+    );
+  });
+});
 
 describe('runRemoteTemplateCommand', () => {
   // `vp dlx` resolves the selected package manager itself, so a Vite+ shim earlier on PATH cannot replace it.

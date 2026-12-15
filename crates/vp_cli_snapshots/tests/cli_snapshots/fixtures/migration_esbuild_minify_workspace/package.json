@@ -1,0 +1,11 @@
+{
+  "devDependencies": {
+    "vite": "^7.0.0"
+  },
+  "name": "migration-esbuild-minify",
+  "packageManager": "npm@11.13.0",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ]
+}

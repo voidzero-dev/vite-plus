@@ -23,6 +23,30 @@ pub(crate) fn is_legacy_install_id(value: &str) -> bool {
     value.strip_prefix(LEGACY_INSTALL_ID_PREFIX).is_some_and(is_nested_install_id)
 }
 
+/// Reject names that would resolve outside the packages directory.
+fn validate_package_name(name: &str) -> Result<(), Error> {
+    // npm's URL-safe name segments, without a leading `.` so `.` and `..` cannot appear.
+    let is_valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && !segment.starts_with('.')
+            && segment.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+            })
+    };
+    let is_valid = match name.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, unscoped)| is_valid_segment(scope) && is_valid_segment(unscoped)),
+        None => is_valid_segment(name),
+    };
+    if is_valid {
+        Ok(())
+    } else {
+        Err(Error::ConfigError(format!("Invalid global package name {name:?}").into()))
+    }
+}
+
 /// Metadata for a globally installed package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +155,7 @@ impl PackageMetadata {
         package_name: &str,
         install_id: &str,
     ) -> Result<AbsolutePathBuf, Error> {
+        validate_package_name(package_name)?;
         let packages_dir = get_packages_dir()?;
         let package_dir = packages_dir.join(package_name);
         if install_id.is_empty() {
@@ -148,6 +173,7 @@ impl PackageMetadata {
 
     /// Get the metadata file path for a package.
     pub fn metadata_path(package_name: &str) -> Result<AbsolutePathBuf, Error> {
+        validate_package_name(package_name)?;
         let packages_dir = get_packages_dir()?;
         Ok(packages_dir.join(format!("{package_name}.json")))
     }
@@ -160,6 +186,17 @@ impl PackageMetadata {
         }
         let content = tokio::fs::read_to_string(&path).await?;
         let metadata: Self = serde_json::from_str(&content).map_err(Error::JsonError)?;
+        // Callers derive install, delete, and save paths from the recorded name.
+        if metadata.name != package_name {
+            return Err(Error::ConfigError(
+                format!(
+                    "Global package metadata at {} records {:?} instead of {package_name:?}",
+                    path.as_path().display(),
+                    metadata.name
+                )
+                .into(),
+            ));
+        }
         Ok(Some(metadata))
     }
 
@@ -222,10 +259,12 @@ async fn list_packages_recursive(
             }
         } else if path.extension().is_some_and(|e| e == "json") {
             // Read JSON metadata files
-            if let Ok(content) = tokio::fs::read_to_string(&path).await {
-                if let Ok(metadata) = serde_json::from_str::<PackageMetadata>(&content) {
-                    packages.push(metadata);
-                }
+            if let Ok(content) = tokio::fs::read_to_string(&path).await
+                && let Ok(metadata) = serde_json::from_str::<PackageMetadata>(&content)
+                && PackageMetadata::metadata_path(&metadata.name)
+                    .is_ok_and(|expected| expected.as_path() == path)
+            {
+                packages.push(metadata);
             }
         }
     }
@@ -370,6 +409,58 @@ mod tests {
             );
             assert!(PackageMetadata::installation_dir_for("@scope/pkg", "invalid").is_err());
         });
+    }
+
+    #[test]
+    fn test_package_paths_reject_names_outside_packages_dir() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "/tmp/x",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "@scope",
+            "@/x",
+            "@scope/",
+            "@scope/..",
+            "@../x",
+            "@scope/a/b",
+        ] {
+            assert!(PackageMetadata::metadata_path(name).is_err(), "accepted {name:?}");
+            assert!(PackageMetadata::installation_dir_for(name, "").is_err(), "accepted {name:?}");
+        }
+        assert!(PackageMetadata::metadata_path("JSONStream").is_ok());
+        assert!(PackageMetadata::metadata_path("@scope/pkg.js").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_mismatched_metadata_name_is_not_trusted() {
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp_dir.path())], |_| async {
+            let packages_dir = temp_dir.path().join("packages");
+            std::fs::create_dir_all(&packages_dir).unwrap();
+            std::fs::write(
+                packages_dir.join("foo.json"),
+                r#"{
+                    "name": "bar",
+                    "version": "1.0.0",
+                    "platform": { "node": "22.0.0" },
+                    "bins": [],
+                    "manager": "npm",
+                    "installedAt": "2026-01-01T00:00:00Z"
+                }"#,
+            )
+            .unwrap();
+
+            assert!(PackageMetadata::load("foo").await.is_err());
+            assert!(PackageMetadata::list_all().await.unwrap().is_empty());
+        })
+        .await;
     }
 
     #[tokio::test]

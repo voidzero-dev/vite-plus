@@ -2,22 +2,6 @@
 
 test.root overrides the Vite root. Migrate only that test and setup scope, leaving the similarly named unrelated suite unchanged.
 
-## `vpt write-file vite.config.ts 'export default { root: '\''./app'\'', test: { root: '\''./unit'\'', globals: true, setupFiles: '\''./setup.js'\'' } };
-'`
-
-
-## `vpt write-file unit/setup.js 'beforeEach(() => { expect(Promise.resolve(1)).resolves.toBe(1); });
-'`
-
-
-## `vpt write-file unit/right.test.js 'test.sequential('\''works'\'', () => {});
-'`
-
-
-## `vpt write-file app/unit/wrong.test.js 'test('\''other runner'\'', () => { expect(() => { throw new Error('\''boom'\''); }).toThrow('\'''\''); });
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```

@@ -28,7 +28,7 @@ pub mod string_similarity;
 mod tls;
 mod tracing;
 
-pub use args::restore_leading_arg_separator;
+pub use args::{restore_leading_arg_separator, restore_preview_separator};
 pub use atomic_file::{replace_file, replace_file_durably};
 pub use dirs::{
     SHIM_POINTER_EXTENSION, SHIM_POINTER_HEADER, VP_BINARY_NAME, VpDirEnvError, VpDirs,
@@ -59,7 +59,7 @@ pub use package_json::{
 pub use path_env::{
     PrependOptions, ToolPathEnv, ensure_windows_pathext, prepend_tools_to_path_env,
 };
-pub use process::exit_code_from_status;
+pub use process::{exit_code_from_status, is_running_script};
 pub use stdio::ensure_blocking_stdio;
 pub use tls::ensure_tls_provider;
 pub use tracing::init_tracing;

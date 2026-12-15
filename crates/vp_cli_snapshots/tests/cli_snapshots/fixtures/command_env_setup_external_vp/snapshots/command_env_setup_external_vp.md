@@ -25,12 +25,6 @@ Simulate a Homebrew-style vp outside VP_HOME
 ## `vpt write-file external/node_modules/vite-plus/dist/bin.js '// Bundled CLI'`
 
 
-## `vpt write-file .node-version '22.18.0
-'`
-
-Project Node.js version
-
-
 ## `vpt write-file home/js_runtime/node/22.18.0/bin/node '#'\!'/bin/sh
 echo vp-managed-node-22.18.0
 '`

@@ -3,11 +3,12 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import { isCancel, log, multiselect, select } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { FormattingOptions, JSONPath } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
 import { PackageManager } from '../types/package.ts';
+import { multiselect, select } from './cli-prompts.ts';
 import type { JsonObject } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import {
@@ -42,6 +43,9 @@ const VSCODE_EXTENSIONS = {
   recommendations: ['VoidZero.vite-plus-extension-pack'],
 } satisfies JsonObject;
 
+// Languages that oxc-zed attaches the oxlint language server to, limited to the ones listed below.
+const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+
 const ZED_SETTINGS = {
   lsp: {
     oxlint: {
@@ -55,7 +59,7 @@ const ZED_SETTINGS = {
     oxfmt: {
       initialization_options: {
         settings: {
-          'fmt.configPath': './vite.config.ts',
+          'fmt.disableNestedConfig': true,
           run: 'onSave',
         },
       },
@@ -87,8 +91,7 @@ const ZED_SETTINGS = {
         prettier: { allowed: false },
         formatter: [
           { language_server: { name: 'oxfmt' } },
-          // Only the JavaScript entry runs the oxc fix-all code action on save.
-          ...(language === 'JavaScript' ? [{ code_action: 'source.fixAll.oxc' }] : []),
+          ...(ZED_OXLINT_LANGUAGES.has(language) ? [{ code_action: 'source.fixAll.oxc' }] : []),
         ],
       },
     ]),
@@ -175,11 +178,9 @@ type EditorSelection = EditorId | ReadonlyArray<EditorId> | undefined;
 export async function selectEditor({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
 }): Promise<EditorId | undefined> {
   // Skip entirely if --no-editor is passed
   if (editor === false) {
@@ -208,11 +209,6 @@ export async function selectEditor({
       initialValue: 'vscode',
     });
 
-    if (isCancel(selectedEditor)) {
-      onCancel();
-      return undefined;
-    }
-
     if (selectedEditor === null) {
       return undefined;
     }
@@ -229,11 +225,9 @@ export async function selectEditor({
 export async function selectEditors({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
 }): Promise<Array<EditorId> | undefined> {
   if (editor === false) {
     return undefined;
@@ -255,11 +249,6 @@ export async function selectEditors({
       initialValues: ['vscode'],
       required: false,
     });
-
-    if (isCancel(selectedEditors)) {
-      onCancel();
-      return undefined;
-    }
 
     return selectedEditors.length === 0 ? undefined : resolveEditorIds(selectedEditors);
   }
@@ -397,7 +386,7 @@ async function writeEditorConfig({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await select({
+        conflictAction = await select({
           message:
             `${displayPath} already exists.\n  ` +
             styleText(
@@ -422,7 +411,6 @@ async function writeEditorConfig({
           ],
           initialValue: 'skip',
         });
-        conflictAction = isCancel(action) || action === 'skip' ? 'skip' : 'merge';
       } else {
         // Non-interactive: merge JSON safely, skip non-JSON to avoid destructive overwrite.
         conflictAction = jsonFormat ? 'merge' : 'skip';

@@ -44,7 +44,6 @@ describe('selectEditors', () => {
     await expect(
       selectEditors({
         interactive: true,
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['vscode', 'zed']);
 
@@ -75,7 +74,6 @@ describe('selectEditors', () => {
     await expect(
       selectEditors({
         interactive: true,
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toBeUndefined();
   });
@@ -85,7 +83,6 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'zed',
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['zed']);
   });
@@ -97,7 +94,6 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'intellij',
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['jetbrains']);
 
@@ -115,7 +111,6 @@ describe('selectEditors', () => {
       selectEditors({
         interactive: false,
         editor: 'webstorm',
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['jetbrains']);
 
@@ -131,7 +126,6 @@ describe('selectEditors', () => {
 
     await selectEditors({
       interactive: true,
-      onCancel: vi.fn<() => void>(),
     });
 
     expect(multiselectSpy).toHaveBeenCalledWith(
@@ -153,7 +147,6 @@ describe('selectEditor', () => {
       selectEditor({
         interactive: false,
         editor: 'intellij',
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toBe('jetbrains');
 
@@ -210,6 +203,24 @@ describe('writeEditorConfigs', () => {
     for (const lang of ['[javascript]', '[javascriptreact]', '[typescript]', '[typescriptreact]']) {
       expect(settings[lang]).toEqual({ 'editor.defaultFormatter': 'oxc.oxc-vscode' });
     }
+  });
+
+  it('stops on cancellation instead of skipping a conflicting editor file', async () => {
+    const projectRoot = createTempDir();
+    const settings = path.join(projectRoot, '.vscode', 'settings.json');
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, '{}');
+    vi.spyOn(prompts, 'select').mockResolvedValue(prompts.CANCEL_SYMBOL);
+    vi.spyOn(prompts, 'cancel').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+
+    await expect(
+      writeEditorConfigs({ projectRoot, editorId: 'vscode', interactive: true, silent: true }),
+    ).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe('{}');
   });
 
   it('merges existing vscode JSONC settings (comments, trailing commas)', async () => {
@@ -507,8 +518,8 @@ describe('writeEditorConfigs', () => {
 
     const settings = asSettings(parseJsonc(resultText));
     expect(settings).toHaveProperty(
-      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
-      './vite.config.ts',
+      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.disableNestedConfig'],
+      true,
     );
   });
 
@@ -528,10 +539,15 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(lintPath);
     expect(settings).not.toHaveProperty([...lintPath, 'typeAware']);
     expect(settings).not.toHaveProperty([...lintPath, 'unusedDisableDirectives']);
-    expect(settings).toHaveProperty(
-      ['lsp', 'oxfmt', 'initialization_options', 'settings', 'fmt.configPath'],
-      './vite.config.ts',
-    );
+    const fmtPath = ['lsp', 'oxfmt', 'initialization_options', 'settings'];
+    expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
+    expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
+
+    const fixAll = { code_action: 'source.fixAll.oxc' };
+    for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
+      expect(settings).toHaveProperty(['languages', language, 'formatter', 1], fixAll);
+    }
+    expect(settings).not.toHaveProperty(['languages', 'CSS', 'formatter', 1]);
   });
 
   it('writes multiple editor configs in one call', async () => {

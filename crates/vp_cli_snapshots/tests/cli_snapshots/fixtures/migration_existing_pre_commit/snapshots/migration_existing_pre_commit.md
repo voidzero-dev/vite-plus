@@ -3,15 +3,6 @@
 ## `git init`
 
 
-## `vpt mkdir -p .husky`
-
-
-## `vpt write-file .husky/pre-commit '#'\!'/usr/bin/env sh
-npm test
-secret-scan
-'`
-
-
 ## `vpt chmod 755 .husky/pre-commit`
 
 

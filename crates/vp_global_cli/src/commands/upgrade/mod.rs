@@ -42,9 +42,11 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     }
 
     if let Some(homebrew) = crate::homebrew::current() {
-        let check = options.check && !options.rollback;
-        let action = if check { "outdated" } else { "upgrade" };
-        let purpose = if check { "check for updates" } else { "update it" };
+        let (action, purpose) = if options.check {
+            ("outdated", "check for updates")
+        } else {
+            ("upgrade", "update it")
+        };
         let mut message = format!(
             "{} manages this installation. Run `brew {action} {}` to {purpose}.",
             homebrew.source_label(),
@@ -63,13 +65,13 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
                 homebrew.formula,
             ));
         }
-        if check {
-            if !options.silent {
-                output::info(&message);
-            }
-            return Ok(ExitStatus::default());
+        if !options.check {
+            return Err(Error::Upgrade(message.into()));
         }
-        return Err(Error::Upgrade(message.into()));
+        if !options.silent {
+            output::info(&message);
+        }
+        return Ok(ExitStatus::default());
     }
 
     let config = vp_shared::EnvConfig::get();
@@ -387,13 +389,23 @@ async fn ensure_staged_env_forbidden_support(
     require_env_forbidden_support(support, target)
 }
 
-/// Refuse to switch to `binary` while `VP_ENV_FORBIDDEN=1` is set,
-/// unless the binary supports `VP_ENV_FORBIDDEN`.
-async fn ensure_env_forbidden_support(binary: &AbsolutePath, target: &str) -> Result<(), Error> {
-    if !vp_shared::EnvConfig::get().env_forbidden {
+/// Refuse to roll back to `binary` when it cannot run, or when `VP_ENV_FORBIDDEN=1`
+/// is set and the binary does not support `VP_ENV_FORBIDDEN`.
+async fn ensure_rollback_target_runs(binary: &AbsolutePath, target: &str) -> Result<(), Error> {
+    let env_forbidden = vp_shared::EnvConfig::get().env_forbidden;
+    let support =
+        vp_setup::support::probe_self_setup(binary, env_forbidden).await.map_err(|e| {
+            Error::Upgrade(
+                format!(
+                    "Cannot run the vp binary of the previous version ({target}) at {}: {e}. Cannot rollback.",
+                    binary.as_path().display()
+                )
+                .into(),
+            )
+        })?;
+    if !env_forbidden {
         return Ok(());
     }
-    let support = vp_setup::support::probe_self_setup(binary, true).await?;
     require_env_forbidden_support(support, target)
 }
 
@@ -435,14 +447,13 @@ async fn execute_rollback(
             format!("Previous version ({previous}) has no vp binary. Cannot rollback.").into(),
         ));
     }
+    ensure_rollback_target_runs(&prev_binary, &previous).await?;
 
     if !silent {
         let current_version = env!("CARGO_PKG_VERSION");
         output::info("rolling back to previous version...");
         output::info(&format!("switching from {} {} {}", current_version, output::ARROW, previous));
     }
-
-    ensure_env_forbidden_support(&prev_binary, &previous).await?;
 
     // Save the current version as the new "previous" before swapping
     install::save_previous_version(install_dir).await?;
@@ -471,7 +482,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn env_forbidden_requires_target_support() {
+    async fn rollback_target_must_run_and_support_env_forbidden() {
         use std::os::unix::fs::PermissionsExt;
 
         use vp_setup::support::{
@@ -493,17 +504,19 @@ mod tests {
             ),
         );
         let unsupported = script("unsupported", &format!("echo {SELF_SETUP_SUPPORT_RESPONSE}"));
+        let failing = script("failing", "exit 1");
 
         // Only the exact value `1` requires support.
         for value in [None, Some("true")] {
             EnvConfig::with_vars_async([(env_vars::VP_ENV_FORBIDDEN, value)], |_| async {
-                ensure_env_forbidden_support(&unsupported, "0.1.0").await.unwrap();
+                ensure_rollback_target_runs(&unsupported, "0.1.0").await.unwrap();
+                ensure_rollback_target_runs(&failing, "0.1.0").await.unwrap();
             })
             .await;
         }
         EnvConfig::with_vars_async(env_forbidden(), |_| async {
-            ensure_env_forbidden_support(&supported, "9.0.0").await.unwrap();
-            let error = ensure_env_forbidden_support(&unsupported, "0.1.0").await.unwrap_err();
+            ensure_rollback_target_runs(&supported, "9.0.0").await.unwrap();
+            let error = ensure_rollback_target_runs(&unsupported, "0.1.0").await.unwrap_err();
             assert!(
                 error
                     .to_string()

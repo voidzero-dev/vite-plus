@@ -192,16 +192,29 @@ describe('mergePnpmWorkspaces() upstream catalog versions', () => {
     expect(merged.catalog?.['@napi-rs/cli']).toBe('^3.10.12');
   });
 
-  test('preserves the selected Oxc versions when upstream uses an older release', () => {
+  test('keeps the selected Oxc tools and follows Rolldown for crate-paired packages', () => {
     const merged = mergePnpmWorkspaces(
-      { catalog: { 'oxc-parser': '=0.155.0', '@oxc-project/runtime': '=0.155.0' } },
-      { catalog: { 'oxc-parser': '=0.154.0', '@oxc-project/runtime': '=0.154.0' } },
+      {
+        catalog: {
+          'oxc-parser': '=0.155.0',
+          '@oxc-project/runtime': '=0.155.0',
+          '@oxc-project/types': '=0.155.0',
+        },
+      },
+      {
+        catalog: {
+          'oxc-parser': '=0.154.0',
+          '@oxc-project/runtime': '=0.154.0',
+          '@oxc-project/types': '=0.154.0',
+        },
+      },
       {},
       VITE_PACKAGE,
       verkit,
     );
     expect(merged.catalog?.['oxc-parser']).toBe('=0.155.0');
-    expect(merged.catalog?.['@oxc-project/runtime']).toBe('=0.155.0');
+    expect(merged.catalog?.['@oxc-project/runtime']).toBe('=0.154.0');
+    expect(merged.catalog?.['@oxc-project/types']).toBe('=0.154.0');
   });
 });
 

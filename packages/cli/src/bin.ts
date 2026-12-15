@@ -24,8 +24,8 @@ import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
-import { setBlocking } from './utils/stdio.ts';
-import { accent, errorMsg, log } from './utils/terminal.ts';
+import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
+import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
@@ -34,21 +34,6 @@ setUserAgent();
 // the output streams before restoring the blocking semantics expected by Rust.
 const { stdout, stderr } = process;
 ensureBlockingStdio();
-
-/**
- * Loading a config through Vite imports `node:process` as ESM, and building that
- * namespace reads every `process` getter, so `process.stdin` is created and its
- * descriptor becomes non-blocking, TTY or pipe. Tasks inherit that descriptor, and a
- * blocking read there fails with EAGAIN. `ensureBlockingStdio()` leaves terminals
- * alone, so restore blocking reads through the stream handle, as `vpx` does before
- * exec.
- */
-function restoreBlockingStdin(): void {
-  if (process.platform === 'win32') {
-    return;
-  }
-  setBlocking(process.stdin, true);
-}
 
 // Load config code only when Rust needs the JavaScript fallback.
 async function loadCliConfig(
@@ -84,16 +69,21 @@ async function runInProcess(command: DevCommand): Promise<void> {
       }
     }
   }
+  // Vite checks Node's bytesWritten before clearing the startup screen.
+  // A note written directly by Rust is invisible to that check.
+  if (command.note) {
+    noteMsg(command.note);
+  }
   await import(pathToFileURL(command.entry).href);
 }
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
-let explicitChdir = explicitChdirMarker === '1';
-if (explicitChdirMarker !== undefined) {
-  delete process.env.VP_EXPLICIT_CHDIR;
-}
+// Consume the global CLI's directory markers before running any user code.
+let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
+const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_EXPLICIT_CHDIR;
+delete process.env.VP_DEV_INVOCATION_DIR;
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;
@@ -202,6 +192,7 @@ if (maybePrintCommandHelp(args)) {
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
       nodeVersion: process.version,
       explicitChdir,
+      invocationDir,
       // A Worker cannot change the working directory, so it keeps Vite in a
       // child process. Rust decides which command can run in this process.
       devInProcess: isMainThread,

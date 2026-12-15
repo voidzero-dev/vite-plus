@@ -55,6 +55,17 @@ pub(crate) async fn system_node(cwd: &AbsolutePath) -> Option<(AbsolutePathBuf, 
     Some((node, version))
 }
 
+/// Download a managed Node.js version, printing a line only when it is not installed yet.
+async fn ensure_node_installed(version: &str) -> Result<(), vp_js_runtime::Error> {
+    let binary = vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+        .get_binary_path();
+    if !binary.as_path().exists() {
+        vp_shared::output::raw_stderr(&format!("Installing Node.js v{version}..."));
+        vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, version).await?;
+    }
+    Ok(())
+}
+
 /// Run `node --version` in `cwd` and return the version without a `v` prefix.
 pub(crate) async fn node_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Option<String> {
     let output = tokio::process::Command::new(node.as_path())
@@ -127,8 +138,8 @@ pub async fn execute(cwd: AbsolutePathBuf, args: EnvArgs) -> Result<ExitStatus, 
                 current::execute(cwd, scope, json).await
             }
             crate::cli::EnvSubcommands::Print { scope } => print_env(cwd, scope).await,
-            crate::cli::EnvSubcommands::Default { values, unset } => {
-                default::execute(values, unset).await
+            crate::cli::EnvSubcommands::Default { values, unset, no_install } => {
+                default::execute(cwd, values, unset, no_install).await
             }
             crate::cli::EnvSubcommands::On { scope } => on::execute(scope).await,
             crate::cli::EnvSubcommands::Off { scope } => off::execute(scope).await,

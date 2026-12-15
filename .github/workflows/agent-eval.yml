@@ -1,0 +1,121 @@
+name: Agent eval
+
+# Runs the agent evals in evals/ (see evals/README.md): a model migrates small
+# projects to Vite+ in an isolated sandbox, and a grader checks the result.
+# Each trial calls the Anthropic API, so this workflow runs only on request
+# and for pull requests that change the evals. Any failed trial fails the job:
+# these evals are simple enough that every trial should pass.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model under test
+        type: string
+        default: claude-haiku-5-5
+      variant:
+        description: 'Variant: tool may run `vp migrate`, manual may not'
+        type: choice
+        options: [both, tool, manual]
+        default: both
+      runs:
+        description: Trials per case and variant
+        type: number
+        default: 1
+      vite-plus:
+        description: 'vite-plus under test: npm is the published package, local builds this ref'
+        type: choice
+        options: [npm, local]
+        default: npm
+      cases:
+        description: Space-separated case names (empty runs every case)
+        type: string
+        default: ''
+  pull_request:
+    paths:
+      - 'evals/**'
+      - '.github/workflows/agent-eval.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  eval:
+    name: Agent eval
+    # Pull requests from forks get no secrets.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The sandbox uses macOS Seatbelt (sandbox-exec).
+    runs-on: namespace-profile-mac-default
+    timeout-minutes: 120
+    env:
+      # Pull requests evaluate this ref's vite-plus build, so changes to the
+      # migrator, lint rules, or bundled docs are measured before a release.
+      VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      - uses: ./.github/actions/setup-rust
+        if: env.VITE_PLUS_SOURCE == 'local'
+        with:
+          cache-key: cli-snapshot-test-aarch64-apple-darwin-ci
+
+      - uses: ./.github/actions/setup-ci-node
+
+      - name: Build with upstream
+        if: env.VITE_PLUS_SOURCE == 'local'
+        uses: ./.github/actions/build-upstream
+        with:
+          profile: ci
+          target: aarch64-apple-darwin
+
+      - name: Run agent eval
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.VP_ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
+          VARIANT: ${{ inputs.variant || 'both' }}
+          RUNS: ${{ inputs.runs || 1 }}
+          CASES: ${{ inputs.cases }}
+        run: |
+          if [[ -z "$ANTHROPIC_API_KEY" ]]; then
+            echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
+            exit 1
+          fi
+          args=(--model "$MODEL" --runs "$RUNS" --vite-plus "$VITE_PLUS_SOURCE")
+          if [[ "$VARIANT" != both ]]; then
+            args+=(--variant "$VARIANT")
+          fi
+          read -ra cases <<< "$CASES"
+          node evals/run.ts "${cases[@]}" "${args[@]}"
+
+      # The runner redacts the key after each trial. A cancelled or timed-out
+      # trial skips that, so remove any file that still holds the key before
+      # the upload: artifacts of a public repository are not secret.
+      - name: Remove results that contain the API key
+        if: always()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.VP_ANTHROPIC_API_KEY }}
+        run: |
+          if [[ -z "$ANTHROPIC_API_KEY" || ! -d evals/results ]]; then
+            exit 0
+          fi
+          { grep -rlF -- "$ANTHROPIC_API_KEY" evals/results || true; } | while read -r file; do
+            echo "::warning::Removed $file because it contains the API key"
+            rm -f -- "$file"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agent-eval-results
+          path: evals/results/
+          if-no-files-found: ignore
+          retention-days: 14

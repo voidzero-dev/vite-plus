@@ -12,27 +12,14 @@ A native `vp upgrade` command would allow users to update the CLI in-place with 
 
 ### Current Installation Structure
 
-```
-~/.vite-plus/
-├── bin/
-│   ├── vp → ../current/bin/vp       # Stable symlink (in PATH)
-│   ├── node → ../current/bin/node   # Shim symlinks
-│   ├── npm → ../current/bin/npm
-│   └── npx → ../current/bin/npx
-├── current → 0.1.0/                 # Symlink to active version
-├── 0.1.0/                           # Version directory
-│   ├── bin/vp                       # Actual binary
-│   ├── bin/vp-install-lock.yaml      # Published installation lockfile
-│   ├── package.json                 # Wrapper with an exact vite-plus dependency
-│   ├── pnpm-lock.yaml               # Restored from the published companion
-│   └── node_modules/
-├── 0.0.9/                           # Previous version (kept for rollback)
-├── env                              # POSIX shell env (sourced by shell config)
-├── env.fish                         # Fish shell env
-└── env.ps1                          # PowerShell env
-```
+For a Vite+-managed installation, `<BIN>/vp` on Unix and the `<BIN>/vp.exe`
+trampoline on Windows resolve the active binary through `<DATA>/current`.
+Upgrading switches this symlink (Unix) or junction (Windows) to a new version
+directory under `<DATA>`. The launcher stays on `PATH` across upgrades.
 
-Key invariant: `~/.vite-plus/bin/vp` is a symlink to `../current/bin/vp` (Unix) or a trampoline `.exe` forwarding to `current\bin\vp.exe` (Windows), and `current` is a symlink (Unix) or junction (Windows) to the active version directory. Upgrading swaps the `current` link — atomic on Unix, near-instant on Windows.
+See [Directory Layout](./directory-layout.md#category-mapping) for the roots
+and [Global Install Directory](./merge-global-and-local-cli.md#global-install-directory)
+for the contents of each version.
 
 ## Goals
 
@@ -333,36 +320,18 @@ After the symlink swap (the **point of no return**), post-update operations are 
 
 #### Step 7: Running Binary Consideration
 
-The running `vp` process is **not** the binary being replaced. The flow is:
-
-```
-# Unix
-~/.vite-plus/bin/vp  →  ../current/bin/vp  →  {old_version}/bin/vp
-
-# Windows
-~/.vite-plus/bin/vp.exe (trampoline)  →  current\bin\vp.exe  →  {old_version}\bin\vp.exe
-```
-
-After the `current` link swap, any **new** invocation of `vp` will use the new binary. The currently running process continues to execute from the old version's binary file on disk:
-
-- **Unix**: The old binary remains valid because Unix doesn't delete open files until all file descriptors are closed
-- **Windows**: The old `.exe` file is locked while running, but since we install to a **new version directory** (not overwriting in-place), there's no conflict. The old version directory is preserved (kept in the "last 5" cleanup policy)
+The running process keeps using its original binary. The installer writes the
+new binary to a separate version directory, so it can activate the release even
+when Windows has locked the running executable. New invocations follow the
+updated `<DATA>/current` link.
 
 ### Rollback Design
 
-The `--rollback` flag switches the `current` symlink to the previously active version.
-
-To track the previous version, we can:
-
-1. Read the `current` symlink target before updating
-2. After the update, write the previous version to `~/.vite-plus/.previous-version`
-
-For `--rollback`:
-
-1. Read `~/.vite-plus/.previous-version`
-2. Verify that version directory still exists
-3. Swap `current` symlink to point to it
-4. Update `.previous-version` to point to the version we just rolled back from
+Before switching `<DATA>/current`, [the installer](../crates/vp_setup/src/install.rs)
+records the active version directory in `<DATA>/.previous-version`.
+[`vp upgrade --rollback`](../crates/vp_global_cli/src/commands/upgrade/mod.rs)
+reads that record, verifies the target directory, saves the outgoing version,
+and switches `current` back to the recorded directory.
 
 ### Error Handling
 

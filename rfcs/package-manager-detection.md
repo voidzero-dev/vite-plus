@@ -53,7 +53,7 @@ If there is no `packageManager` field, Vite+ checks `devEngines.packageManager`,
 
 - Accepts a single object or an array of objects; entries are evaluated in order and the first entry with a supported `name` wins.
 - `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. Unsupported names are skipped in array form. When no entry names a supported package manager, the effective `onFail` of the last entry decides: `ignore`/`warn` continue down the detection chain, `error`/`download` fail with a clear message.
-- `version` may be exact, a semver range, or absent (any version satisfies). Ranges resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
+- `version` may be exact, a semver range, or absent (any version satisfies). A pnpm range resolves first to the version that `pnpm-lock.yaml` locks, when pnpm would switch to that version for the command (see [dev-engines §3.2](./dev-engines.md#32-resolving-a-devenginespackagemanager-entry)). Other ranges, and a pnpm range without a usable lock, resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
 - A range source is never frozen into an exact `packageManager` field; the range stays the source of truth.
 - `onFail` is otherwise parsed and preserved but not yet acted on: a selected (supported) entry whose version cannot be resolved or downloaded surfaces an error rather than falling back. See the RFC's [Deferred / Future Work](./dev-engines.md#deferred--future-work).
 
@@ -92,24 +92,30 @@ If a caller provides a default package manager type (used internally by some cod
 
 Package-manager commands provide pnpm as the default, including outside a project, without prompting or creating a manifest. Without a caller-provided default, Rust detection returns an error when no manager is recognized.
 
-`vp create` and `vp migrate` retain their TypeScript package-manager selector when no manager is detected. In non-interactive mode, it defaults to pnpm.
+When project detection finds no package manager, `vp create` and `vp migrate` can use the shared TypeScript selector described below.
 
-## CLI Flag: `--package-manager`
+## Package Manager Selection for `vp create`
 
-The `vp create` command supports a `--package-manager` flag for explicitly specifying the package manager:
+`vp create` uses the first matching source in this order:
+
+1. The `VP_PACKAGE_MANAGER` environment override (for example, `pnpm@10.6.1`).
+2. The package manager detected for an existing monorepo.
+3. The `--package-manager` flag.
+4. The package manager detected in the current directory or an ancestor outside a monorepo.
+5. The launcher identified by the first name in `npm_config_user_agent` (for example, `npm` for `npm create vite-plus`).
+6. The shared interactive prompt or non-interactive default.
+
+For example, this command selects Bun even if a parent directory has a standalone pnpm project. Inside an existing pnpm monorepo, it keeps pnpm. An explicit `VP_PACKAGE_MANAGER` takes precedence in both cases.
 
 ```bash
-vp create vite:monorepo --no-interactive --package-manager bun
+vp create vite:library --no-interactive --package-manager bun
 ```
 
-**Resolution priority for `vp create`**:
+The shared selector prefers the first available manager in the order **pnpm, npm, Yarn, Bun**. Without a global installation, only managers on `PATH` are available. A global installation can also allow Vite+ to download managers. If none are available, selection fails.
 
-1. Any package manager detected for an existing monorepo (from manifest fields, workspace files, lockfiles, or package-manager configuration)
-2. `--package-manager` CLI flag
-3. Package manager detected from a non-monorepo ancestor
-4. Interactive prompt / auto-default (pnpm)
+In interactive mode, the prompt highlights the preferred manager and disables unavailable choices. In non-interactive mode, the selector uses the preferred manager automatically.
 
-This ensures monorepo consistency while allowing standalone projects to override ambient detection explicitly.
+If the non-interactive default is missing or cannot run, `vp create` retries with npm. This retry only applies to the automatic default. For example, if you pass `--package-manager pnpm` and pnpm is unavailable, the command fails.
 
 ## Non-Mutating Resolution
 
@@ -124,6 +130,7 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 | `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                               |
 | `devEngines.packageManager` (exact version)   | Exact version from field                                                                                 |
 | `devEngines.packageManager` (range or absent) | Highest already-downloaded satisfying version, otherwise latest satisfying version from the npm registry |
+| `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above              |
 | Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                          |
 | Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                          |
 
@@ -159,7 +166,7 @@ Vite+ hashes the artifact when it downloads it, then stores the verified install
 
 A complete keyed directory is never replaced, so a verified install stays stable while a command runs it. An install with no pin has no integrity reference, so it stays on the shared `<version>/` directory outside the verified namespace, with no key segment; a pinned request never reuses it.
 
-Vite+ does not read the CLI again on every command. The trust boundary is write access to `$VP_HOME`, which also holds the `vp` binary, the generated shims, and the managed Node.js runtime.
+Vite+ does not read the CLI again on every command. This assumes that only trusted users can write to the [data directory](./directory-layout.md#category-mapping) containing the verified install.
 
 An integrity failure stops the command that needs the package manager, including `vp run` and `vp exec`. Those commands otherwise continue when the managed package manager is missing, for example with no network or an unknown version. A swallowed integrity failure would surface later as "command not found".
 
@@ -213,16 +220,18 @@ Each package manager has specific files that trigger cache invalidation when cha
 - **Function**: `ensure_package_manager_bin()` — resolve the executable, shared with the global shim
 - **Function**: `install_cache_key()` — derive a pinned install's content-key directory from the pin and, for a platform-binary manager, the registry origin
 - **Enum**: `PackageManagerType` — `Pnpm`, `Yarn`, `Npm`, `Bun`
+- **File**: `crates/vp_pm_cli/src/local_cli.rs` — `is_available_for_local_cli()` and `provide_for_local_cli()` check availability and supply the selected manager
 
 ### TypeScript (CLI integration)
 
 - **File**: `packages/cli/src/utils/workspace.ts` — `detectWorkspace()` wraps NAPI binding
 - **File**: `packages/cli/src/utils/prompts.ts` — `selectPackageManager()` for create/migrate prompts and the non-interactive default
-- **File**: `packages/cli/src/create/bin.ts` — `--package-manager` flag handling
+- **File**: `packages/cli/src/create/bin.ts` — selection priority and eligibility for the npm retry
+- **File**: `packages/cli/src/create/utils.ts` — `detectLauncherPackageManager()` reads the launcher name
 
 ### NAPI binding (bridge)
 
-- **File**: `packages/cli/binding/src/package_manager.rs` — `detectWorkspace()` exports to JS
+- **File**: `packages/cli/binding/src/package_manager.rs` — exports `detectWorkspace()`, `getPackageManagerOverride()`, `availablePackageManagers()`, and `downloadPackageManager()` (including the npm retry)
 
 ## Future Enhancements
 

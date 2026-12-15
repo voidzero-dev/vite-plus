@@ -158,7 +158,6 @@ both devEngines declarations were removed
 ```
 {
   "name": "command-env-unified",
-  "private": true,
-  "devEngines": {}
+  "private": true
 }
 ```

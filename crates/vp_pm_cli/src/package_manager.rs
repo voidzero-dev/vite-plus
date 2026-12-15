@@ -23,6 +23,7 @@ use vt_workspace::{WorkspaceFile, WorkspaceRoot, find_workspace_root};
 use crate::{
     config::{NpmConfig, is_default_registry},
     env_forbidden::ensure_managed_package_manager_allowed,
+    pnpm_switch::{self, PnpmSwitchSettings},
     request::{HttpClient, TgzDownload, Unpack, download_and_extract_tgz, is_not_found},
     shim,
 };
@@ -270,34 +271,45 @@ fn origin_fingerprint(origin: &str) -> String {
     format!("sha256.{}", hex::encode(Sha256::digest(origin.as_bytes())))
 }
 
-/// Publish a freshly downloaded install into `install_dir`. Call this holding the
-/// install lock, with the install staged at `target_dir_tmp/<bin_name>`.
-///
-/// A complete install is never replaced: a pinned directory binds its verified
-/// content, and an unpinned one is already current, so if another process
-/// published it first, reuse it and drop the staged copy. Only a partial leftover
-/// from an interrupted install, which no caller uses, is cleared before the staged
-/// copy is moved into place. Replacing only `install_dir` leaves sibling installs
-/// of the same version (other keys, or the unpinned install) untouched.
+/// Return `None` for a cache hit. Otherwise hold the version lock through publication.
+async fn lock_for_install(
+    manager_dir: &AbsolutePath,
+    version: &str,
+    install_dir: &AbsolutePath,
+    bin_name: &str,
+) -> Result<Option<File>, Error> {
+    if is_package_manager_install_complete(install_dir, bin_name)? {
+        return Ok(None);
+    }
+
+    tokio::fs::create_dir_all(manager_dir).await?;
+    let lock_path = manager_dir.join(format!("{version}.lock"));
+    tracing::debug!("Acquiring lock file: {lock_path:?}");
+    let lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
+    tracing::debug!("Lock acquired: {lock_path:?}");
+
+    // A peer may have installed this exact pin and origin while we waited.
+    if is_package_manager_install_complete(install_dir, bin_name)? {
+        return Ok(None);
+    }
+    Ok(Some(lock))
+}
+
+/// Publish the staged install while holding the version lock. Replace only the
+/// incomplete install, leaving other pins of the same version untouched.
 async fn publish_install(
-    install_dir: AbsolutePathBuf,
+    install_dir: &AbsolutePath,
     target_dir_tmp: &Path,
     bin_name: &str,
-    package_name: Str,
-    version: Str,
-) -> Result<(AbsolutePathBuf, Str, Str), Error> {
-    if is_package_manager_install_complete(&install_dir, bin_name)? {
-        tracing::debug!("{bin_name} install already complete after lock, reuse it");
-        return Ok((install_dir, package_name, version));
-    }
+) -> Result<(), Error> {
     // Create the install's parent now, so a failed install never leaves an empty
     // version directory behind. The staged copy is moved in as the final step.
     if let Some(parent) = install_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    remove_dir_all_force(&install_dir).await?;
+    remove_dir_all_force(install_dir).await?;
     tokio::fs::rename(target_dir_tmp.join(bin_name), install_dir.as_path()).await?;
-    Ok((install_dir, package_name, version))
+    Ok(())
 }
 
 /// Path of the Yarn CLI inside `@yarnpkg/cli-dist`, relative to the package root.
@@ -489,7 +501,10 @@ pub fn system_version_for_project(
         (Yarn, _) if crate::yarn_path::project_may_delegate(cwd) => None,
         (Pnpm, PackageManagerField) => {
             let keep_launcher = version.major >= 11
-                && matches!(pnpm_policy_override(root), Some(OnFail::Ignore | OnFail::Warn));
+                && matches!(
+                    PnpmSwitchSettings::resolve(root).pm_on_fail(),
+                    Some(OnFail::Ignore | OnFail::Warn)
+                );
             keep_launcher.then_some(version)
         }
         (Pnpm, DevEnginesPackageManager)
@@ -501,40 +516,12 @@ pub fn system_version_for_project(
     }
 }
 
-/// pnpm applies environment settings after workspace settings. Only valid
-/// values override the project's policy.
-fn pnpm_policy_override(root: &WorkspaceRoot) -> Option<OnFail> {
-    if let Some(policy) = env::vars_os()
-        .filter_map(|(key, value)| match key.to_str()? {
-            "PNPM_CONFIG_PM_ON_FAIL" | "pnpm_config_pm_on_fail" => OnFail::parse(value.to_str()?),
-            _ => None,
-        })
-        .last()
-    {
-        return Some(policy);
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Settings {
-        pm_on_fail: Option<Str>,
-    }
-    let WorkspaceFile::PnpmWorkspaceYaml(file) = &root.workspace_file else { return None };
-    let settings = serde_norway::from_slice::<Settings>(file.content()).ok()?;
-    OnFail::parse(settings.pm_on_fail.as_deref()?)
-}
-
 fn pnpm_prefers_project_version(root: &WorkspaceRoot, launcher: &Version) -> bool {
     let Some(field) = read_dev_engines_package_manager(root) else { return false };
     let Some((index, entry)) = field.find_with_index("pnpm") else { return false };
     let Some(required) = &entry.version else { return false };
     let Ok(range) = js_semver::Range::parse(required) else { return false };
-    // pnpm defaults a single declaration to download and uses positional defaults for arrays.
-    let project_policy = match &field {
-        vp_shared::DevEngineField::Single(entry) => entry.on_fail.unwrap_or(OnFail::Download),
-        vp_shared::DevEngineField::Multiple(_) => field.effective_on_fail(index),
-    };
-    match pnpm_policy_override(root).unwrap_or(project_policy) {
+    match PnpmSwitchSettings::resolve(root).effective_on_fail(&field, index) {
         // Even a matching launcher may switch to a different version locked within the range.
         OnFail::Download => true,
         // A rejected launcher fails the version probe, so vp falls back to the project selection.
@@ -848,8 +835,9 @@ fn get_package_manager_from_workspace_files(
 ///
 /// This is intentionally non-mutating: it does not prompt, download a package manager, or write the
 /// resolved version back to `package.json`. A `devEngines.packageManager` range resolves
-/// against already-downloaded versions when possible; otherwise the raw requirement is
-/// kept in `version` and resolved at download time.
+/// to the version that pnpm locks (see [`pnpm_switch::locked_range_version`]), then against
+/// already-downloaded versions when possible; otherwise the raw requirement is kept in
+/// `version` and resolved at download time.
 pub fn resolve_package_manager_from_package_json(
     cwd: impl AsRef<AbsolutePath>,
 ) -> Result<Option<PackageManagerResolution>, Error> {
@@ -893,7 +881,8 @@ pub fn resolve_package_manager_from_package_json(
 
 /// Read the package manager selected by an explicit/session override or project files.
 ///
-/// The returned version is the declared requirement. It is intentionally not resolved against the
+/// The returned version is the declared requirement, except that a pnpm range narrows to the version
+/// that pnpm locks (see [`pnpm_switch::locked_range_version`]). It is intentionally not resolved against the
 /// registry or managed installs, so callers can inspect the selection without network access.
 pub fn resolve_environment_package_manager_spec(
     cwd: impl AsRef<AbsolutePath>,
@@ -983,16 +972,31 @@ pub async fn resolve_environment_package_manager(
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
     let kind =
         expected.or_else(|| resolution.as_ref().map(|resolution| resolution.package_manager_type));
-    // A matching project version wins; an npm lockfile only selects the family.
+    // A default that replaces a lockfile selection still belongs to the project that selected it.
+    let project_root = resolution
+        .as_ref()
+        .filter(|resolution| Some(resolution.package_manager_type) == kind)
+        .and_then(|resolution| resolution.project_root.clone());
+    // A matching project version wins. A lockfile only selects the family, so a matching
+    // default supplies the version, and npm otherwise uses Node's bundled version.
     let resolution = resolution.filter(|resolution| {
+        let from_lockfile =
+            resolution.source == PackageManagerSource::LockfileOrConfig.description();
+        let has_matching_default = default_spec.is_some_and(|(package_manager, _, _)| {
+            package_manager == resolution.package_manager_type
+        });
         Some(resolution.package_manager_type) == kind
-            && !(resolution.package_manager_type == PackageManagerType::Npm
-                && resolution.source == PackageManagerSource::LockfileOrConfig.description())
+            && !(from_lockfile
+                && (has_matching_default
+                    || resolution.package_manager_type == PackageManagerType::Npm))
     });
     let resolution = resolution.or_else(|| {
         default_spec
             .filter(|(package_manager, _, _)| kind.is_none_or(|kind| *package_manager == kind))
-            .map(environment_package_manager_default)
+            .map(|default_spec| EnvironmentPackageManagerResolution {
+                project_root,
+                ..environment_package_manager_default(default_spec)
+            })
     });
     let Some(mut resolution) = resolution else {
         return Ok(None);
@@ -1141,8 +1145,9 @@ fn read_dev_engines_package_manager(
 /// `ignore`/`warn` fall through to lockfile detection, `error` (the default) and
 /// `download` fail with a clear message. See rfcs/dev-engines.md.
 ///
-/// Returns the package manager type and the raw version requirement
-/// (`None` means any version satisfies).
+/// Returns the package manager type and the version requirement (`None` means
+/// any version satisfies). A pnpm range narrows to the version that pnpm switches
+/// to (see [`pnpm_switch::locked_range_version`]), so every caller launches that version.
 fn get_package_manager_from_dev_engines(
     workspace_root: &WorkspaceRoot,
 ) -> Result<Option<(PackageManagerType, Option<Str>)>, Error> {
@@ -1154,7 +1159,7 @@ fn get_package_manager_from_dev_engines(
         return Ok(None);
     }
 
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         let Some(package_manager_type) = PackageManagerType::from_name(&entry.name) else {
             continue;
         };
@@ -1171,6 +1176,13 @@ fn get_package_manager_from_dev_engines(
             }
             valid
         });
+        let version_req = match version_req {
+            Some(req) if package_manager_type == PackageManagerType::Pnpm => Some(
+                pnpm_switch::locked_range_version(workspace_root, &field, index, &req)
+                    .unwrap_or(req),
+            ),
+            req => req,
+        };
         return Ok(Some((package_manager_type, version_req)));
     }
 
@@ -1433,7 +1445,7 @@ fn write_dist_tag_cache(path: &AbsolutePath, version: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, version)
+    vp_shared::replace_file(path, version.as_bytes())
 }
 
 async fn fetch_dist_tag_version(
@@ -1473,23 +1485,51 @@ async fn fetch_dist_tag_version(
     })
 }
 
+fn dist_tag_urls(
+    package_manager_type: PackageManagerType,
+    tag: &str,
+    npm_config: &NpmConfig,
+) -> Vec<Str> {
+    dist_tag_packages(package_manager_type)
+        .iter()
+        .map(|package_name| npm_config.package_version_url(package_name, tag))
+        .collect()
+}
+
+/// A persisted response authenticated as one user must not be reused by another
+/// user of the same registry URL, so such lookups skip the cache. Package managers
+/// are public on the default registry, so its responses do not depend on the
+/// credential and keep the cache and offline fallback.
+fn dist_tag_lookup_is_cacheable(urls: &[Str], npm_config: &NpmConfig) -> bool {
+    urls.iter().all(|url| is_default_registry(url) || !npm_config.has_auth_for_origin(url))
+}
+
+/// The version a dist-tag resolved to when it was last fetched, using the npm
+/// configuration for `cwd`. Never contacts the registry.
+#[must_use]
+pub fn cached_dist_tag_version(
+    cwd: &AbsolutePath,
+    package_manager_type: PackageManagerType,
+    tag: &str,
+) -> Option<Str> {
+    ensure_managed_package_manager_allowed(package_manager_type).ok()?;
+    let npm_config = NpmConfig::load_for_cwd(cwd);
+    let urls = dist_tag_urls(package_manager_type, tag, &npm_config);
+    if !dist_tag_lookup_is_cacheable(&urls, &npm_config) {
+        return None;
+    }
+    read_dist_tag_cache(&dist_tag_cache_path(package_manager_type, &urls))
+        .map(|(version, _)| version)
+}
+
 async fn resolve_dist_tag(
     package_manager_type: PackageManagerType,
     tag: &str,
     npm_config: &NpmConfig,
 ) -> Result<Str, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let urls = dist_tag_packages(package_manager_type)
-        .iter()
-        .map(|package_name| npm_config.package_version_url(package_name, tag))
-        .collect::<Vec<_>>();
-
-    // A persisted response authenticated as one user must not be reused by
-    // another user of the same registry URL. Avoid storing credential-derived
-    // cache keys and query authenticated registries directly instead.
-    // Package managers are public on the default registry, so its responses do
-    // not depend on the credential and keep the cache and offline fallback.
-    if urls.iter().any(|url| !is_default_registry(url) && npm_config.has_auth_for_origin(url)) {
+    let urls = dist_tag_urls(package_manager_type, tag, npm_config);
+    if !dist_tag_lookup_is_cacheable(&urls, npm_config) {
         return fetch_dist_tag_version(package_manager_type, tag, &urls, npm_config).await;
     }
 
@@ -1930,11 +1970,11 @@ async fn download_package_manager_inner(
     let install_dir =
         package_manager_install_dir(package_manager_type, &version, cache_key.as_deref());
 
-    // A complete install holds the content for this pin (or the current unpinned
-    // install); reuse it.
-    if is_package_manager_install_complete(&install_dir, &bin_name)? {
+    let manager_dir = version_dir.parent().expect("a version directory has a parent");
+    let Some(_lock) = lock_for_install(manager_dir, &version, &install_dir, &bin_name).await?
+    else {
         return Ok((install_dir, package_name, version));
-    }
+    };
 
     // A pin covers the executed files and takes precedence, so a pinned install
     // never fetches package metadata. Without a pin, the registry's
@@ -1953,14 +1993,7 @@ async fn download_package_manager_inner(
         ),
     };
 
-    // Stage the download in a temp directory beside the version directory, not
-    // inside it. A reader that scans the version directory for key subdirectories
-    // then never sees the half-written staging copy. Only create the manager
-    // directory now, so a failed install leaves no empty version directory; the
-    // version directory is created when the staged copy is published.
-    // <DATA>/package_manager/pnpm/{tmp_name}
-    let manager_dir = version_dir.parent().expect("a version directory has a parent");
-    tokio::fs::create_dir_all(manager_dir).await?;
+    // Stage beside the version directory so cache readers never see a partial install.
     // Keep the TempDir guard alive so a failure path cleans up the temp dir.
     let tmp_dir = tempfile::tempdir_in(manager_dir)?;
     let target_dir_tmp = tmp_dir.path().to_path_buf();
@@ -2009,18 +2042,8 @@ async fn download_package_manager_inner(
     let tmp_bin_dir = AbsolutePath::new(&target_dir_tmp).unwrap().join(&bin_name).join("bin");
     create_shim_files(package_manager_type, &tmp_bin_dir).await?;
 
-    // Use a file-based lock to ensure atomicity of remove + rename operations
-    // This prevents DirectoryNotEmpty error when multiple processes/threads
-    // try to install the same package manager version concurrently.
-    // The lock is automatically skipped on NFS filesystems where locking is unreliable.
-    let lock_path = manager_dir.join(format!("{version}.lock"));
-    tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
-    tracing::debug!("Lock acquired: {:?}", lock_path);
-
-    // Publish the staged install, or reuse the directory if another process won
-    // the race and filled it first.
-    publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version).await
+    publish_install(&install_dir, &target_dir_tmp, &bin_name).await?;
+    Ok((install_dir, package_name, version))
 }
 
 /// Name the artifact that a `packageManager` hash covers in an integrity
@@ -2118,11 +2141,10 @@ async fn download_native_package_manager(
     let install_dir =
         package_manager_install_dir(package_manager_type, version, cache_key.as_deref());
 
-    // A complete install holds the content for this pin and origin (or the current
-    // unpinned install); reuse it.
-    if is_package_manager_install_complete(&install_dir, &bin_name)? {
+    let manager_dir = version_dir.parent().expect("a version directory has a parent");
+    let Some(_lock) = lock_for_install(manager_dir, version, &install_dir, &bin_name).await? else {
         return Ok((install_dir, package_name, version.clone()));
-    }
+    };
 
     let platform_hash = verify_pin_and_fetch_platform_integrity(
         package_manager_type,
@@ -2132,13 +2154,6 @@ async fn download_native_package_manager(
         npm_config,
     )
     .await?;
-
-    // Stage the download in a temp directory beside the version directory, not
-    // inside it, so a reader scanning key subdirectories never sees the staging
-    // copy. Only create the manager directory now, so a failed install leaves no
-    // empty version directory; the version directory is created at publish time.
-    let manager_dir = version_dir.parent().expect("a version directory has a parent");
-    tokio::fs::create_dir_all(manager_dir).await?;
 
     // Download the platform-specific package directly
     let platform_tgz_url = npm_config.package_tgz_url(&platform_package_name, version);
@@ -2205,13 +2220,8 @@ async fn download_native_package_manager(
         _ => create_bun_shim_files(tmp_bin_dir).await?,
     }
 
-    // Acquire lock for atomic rename
-    let lock_path = manager_dir.join(format!("{version}.lock"));
-    tracing::debug!("Acquire lock file: {:?}", lock_path);
-    let _lock = vp_shared::file_lock::lock_exclusive(&lock_path).await?;
-    tracing::debug!("Lock acquired: {:?}", lock_path);
-
-    publish_install(install_dir, &target_dir_tmp, &bin_name, package_name, version.clone()).await
+    publish_install(&install_dir, &target_dir_tmp, &bin_name).await?;
+    Ok((install_dir, package_name, version.clone()))
 }
 
 /// Platform package that holds the native binary of bun or pnpm >= 12.
@@ -2519,16 +2529,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn npm_default_uses_target_cwd_for_path_resolution() {
-        use std::os::unix::fs::PermissionsExt;
-
         let project = create_temp_dir();
         let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
         assert_ne!(cwd, vt_path::current_dir().unwrap());
         let bin_dir = cwd.join("bin");
         fs::create_dir(&bin_dir).unwrap();
-        let npm = bin_dir.join("npm");
-        fs::write(&npm, "#!/bin/sh\nprintf '9.8.7\\n'\n").unwrap();
-        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+        // The fake npm prints 9.8.7.
+        crate::test_scripts::link_fixture("fake-npm.sh", bin_dir.join("npm"));
 
         EnvConfig::with_vars_async([("PATH", "./bin")], |_| async {
             let version =
@@ -2640,8 +2647,6 @@ mod tests {
         let executable = dir.join("pnpm");
         fs::write(&executable, "").unwrap();
 
-        let clear_policy =
-            [("PNPM_CONFIG_PM_ON_FAIL", None::<&str>), ("pnpm_config_pm_on_fail", None)];
         for (requirement, policy, workspace, expected) in [
             ("11.22.0", None, "", PROJECT),
             ("11.22.0", Some("ignore"), "", LAUNCHER),
@@ -2665,8 +2670,9 @@ mod tests {
             create_package_json(&cwd, &manifest.to_string());
             create_pnpm_workspace_yaml(&cwd, &format!("packages: []\n{workspace}\n"));
             let (root, _) = find_workspace_root(&cwd).unwrap();
-            let (client, _, _, source) = get_package_manager_type_and_version(&root, None).unwrap();
-            let reported = EnvConfig::with_vars(clear_policy, |_| {
+            let reported = EnvConfig::with_vars(pnpm_switch_env(), |_| {
+                let (client, _, _, source) =
+                    get_package_manager_type_and_version(&root, None).unwrap();
                 system_version_for_project(
                     client,
                     &executable,
@@ -3009,6 +3015,44 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, "10.18.0");
         assert_eq!(resolution.source, "default");
+    }
+
+    #[tokio::test]
+    async fn environment_resolution_uses_default_version_for_lockfile_selection() {
+        let empty_registry = httpmock::MockServer::start();
+        for (lockfile, package_manager_type, version) in [
+            ("pnpm-lock.yaml", PackageManagerType::Pnpm, "10.18.0"),
+            ("yarn.lock", PackageManagerType::Yarn, "4.12.0"),
+            ("bun.lock", PackageManagerType::Bun, "1.3.11"),
+        ] {
+            let temp_dir = create_temp_dir();
+            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+            create_package_json(&cwd, r#"{"name":"example"}"#);
+            fs::write(cwd.join(lockfile), "").unwrap();
+            fs::write(cwd.join(".npmrc"), format!("registry={}\n", empty_registry.base_url()))
+                .unwrap();
+
+            let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+            assert_eq!(
+                selected.as_ref().map(|selected| selected.source.as_str()),
+                Some(PackageManagerSource::LockfileOrConfig.description()),
+                "{lockfile}"
+            );
+            let resolution = resolve_environment_package_manager(
+                &cwd,
+                selected,
+                Some((package_manager_type, version, None)),
+                Some(package_manager_type),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
+            assert_eq!(resolution.version, version, "{lockfile}");
+            assert_eq!(resolution.source, "default", "{lockfile}");
+            assert_eq!(resolution.project_root.as_ref(), Some(&cwd), "{lockfile}");
+        }
     }
 
     #[tokio::test]
@@ -3373,6 +3417,9 @@ mod tests {
                 expire_cache();
                 first.delete();
 
+                // Keep a reader open across the refresh to detect in-place writes.
+                #[cfg(unix)]
+                let reader = fs::File::open(&cache_path).unwrap();
                 let mut refreshed = server.mock(|when, then| {
                     when.method(GET).path("/bun/latest");
                     then.status(200).json_body(serde_json::json!({ "version": "2.0.0" }));
@@ -3384,6 +3431,8 @@ mod tests {
                     "2.0.0"
                 );
                 refreshed.assert_hits(1);
+                #[cfg(unix)]
+                assert_eq!(io::read_to_string(reader).unwrap(), "1.0.0");
 
                 expire_cache();
                 refreshed.delete();
@@ -3779,6 +3828,56 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn cached_dist_tag_version_reads_the_cache_without_a_request() {
+        let vp_home = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+        crate::config::with_isolated_npm_config(|| {
+            EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+                assert_eq!(cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest"), None);
+
+                let urls = dist_tag_urls(
+                    PackageManagerType::Pnpm,
+                    "latest",
+                    &NpmConfig::load_for_cwd(&cwd),
+                );
+                write_dist_tag_cache(
+                    &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
+                    "10.1.0",
+                )
+                .unwrap();
+                assert_eq!(
+                    cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest").as_deref(),
+                    Some("10.1.0")
+                );
+
+                // A response from an authenticated private registry is never read back.
+                let project = cwd.join("project");
+                fs::create_dir_all(&project).unwrap();
+                fs::write(project.join("package.json"), "{}").unwrap();
+                fs::write(
+                    project.join(".npmrc"),
+                    "registry=https://registry.example/\n//registry.example/:_authToken=TOKEN\n",
+                )
+                .unwrap();
+                let urls = dist_tag_urls(
+                    PackageManagerType::Pnpm,
+                    "latest",
+                    &NpmConfig::load_for_cwd(&project),
+                );
+                write_dist_tag_cache(
+                    &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
+                    "10.2.0",
+                )
+                .unwrap();
+                assert_eq!(
+                    cached_dist_tag_version(&project, PackageManagerType::Pnpm, "latest"),
+                    None
+                );
+            });
+        });
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn authenticated_default_registry_latest_versions_use_the_cache() {
         // A fresh cache entry answers without a request, so this never reaches the real registry.
@@ -4042,8 +4141,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_package_manager_field_installs_runnable_shims() {
-        use std::process::Command;
-
         use httpmock::prelude::*;
 
         let server = MockServer::start();
@@ -4100,12 +4197,16 @@ mod tests {
                         "{spec}: missing {file}"
                     );
                 }
-                let launcher = if cfg!(windows) { format!("{shim}.cmd") } else { shim.to_owned() };
+                #[cfg(windows)]
+                let mut command =
+                    std::process::Command::new(bin_prefix.join(format!("{shim}.cmd")).as_path());
+                // The install above wrote this shim, so `sh` reads it: an `execve` of the
+                // fresh file can fail with ETXTBSY (see `test_scripts`).
+                #[cfg(unix)]
+                let mut command = crate::test_scripts::sh_command(bin_prefix.join(shim));
                 // The launcher runs `node` from PATH, which can be a Vite+ shim.
-                let output = EnvConfig::with_path_tools(|| {
-                    Command::new(bin_prefix.join(launcher).as_path()).arg("--version").output()
-                })
-                .unwrap();
+                let output =
+                    EnvConfig::with_path_tools(|| command.arg("--version").output()).unwrap();
                 assert!(output.status.success(), "{spec}: {shim} failed: {output:?}");
                 assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), version);
             }
@@ -4169,6 +4270,255 @@ mod tests {
         assert_eq!(resolution.package_manager_type, PackageManagerType::Pnpm);
         assert_eq!(resolution.version, ">=999.0.0");
         assert_eq!(resolution.source, "devEngines.packageManager");
+    }
+
+    use crate::pnpm_switch::{env_lockfile as pnpm_env_lockfile, test_env as pnpm_switch_env};
+
+    /// A project that declares a pnpm range in `devEngines.packageManager`,
+    /// and a Vite+ home that holds pnpm installs.
+    struct PnpmRangeProject {
+        cwd: AbsolutePathBuf,
+        vp_home: TempDir,
+        _project: TempDir,
+    }
+
+    impl PnpmRangeProject {
+        /// Declare the range `version_req` with the policy `on_fail`, and
+        /// install the `installed` pnpm versions.
+        fn new(version_req: &str, on_fail: Option<&str>, installed: &[&str]) -> Self {
+            let project = create_temp_dir();
+            let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+            let manifest = serde_json::json!({
+                "devEngines": {"packageManager": {
+                    "name": "pnpm", "version": version_req, "onFail": on_fail
+                }}
+            });
+            create_package_json(&cwd, &manifest.to_string());
+            let vp_home = create_temp_dir();
+            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+            for version in installed {
+                write_pm_install(&data_dir, "pnpm", version, InstallState::Complete);
+            }
+            Self { cwd, vp_home, _project: project }
+        }
+
+        /// The environment of a resolution in this project: no pnpm setting,
+        /// the Vite+ home, then `extra`.
+        fn env<'a>(
+            &'a self,
+            extra: Option<(&'static str, &'a str)>,
+        ) -> impl Iterator<Item = (&'static str, Option<&'a str>)> {
+            pnpm_switch_env()
+                .chain([(env_vars::VP_HOME, self.vp_home.path().to_str())])
+                .chain(extra.map(|(name, value)| (name, Some(value))))
+        }
+    }
+
+    /// Write a `pnpm-lock.yaml` that locks pnpm 12.7.0 into `dir`.
+    fn write_pnpm_lock(dir: &AbsolutePath) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("pnpm-lock.yaml"), pnpm_env_lockfile("12.7.0").as_bytes()).unwrap();
+    }
+
+    /// Resolve the `devEngines.packageManager` range `version_req` of a project
+    /// whose lockfile is `lockfile`, with `installed` pnpm versions.
+    fn resolve_pnpm_dev_engines_range(
+        version_req: &str,
+        lockfile: Option<&str>,
+        installed: &[&str],
+    ) -> Str {
+        let project = PnpmRangeProject::new(version_req, None, installed);
+        if let Some(lockfile) = lockfile {
+            fs::write(project.cwd.join("pnpm-lock.yaml"), lockfile).unwrap();
+        }
+        EnvConfig::with_vars(project.env(None), |_| {
+            resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
+        })
+    }
+
+    #[test]
+    fn test_dev_engines_range_prefers_pnpm_lockfile_version() {
+        let lockfile = pnpm_env_lockfile("12.7.0");
+        // a higher installed version satisfies the range too, but pnpm would
+        // switch to the locked version after launch (#3790)
+        assert_eq!(
+            resolve_pnpm_dev_engines_range("^12.0.0", Some(&lockfile), &["12.7.0", "12.28.0"]),
+            "12.7.0"
+        );
+        // a locked version that is not installed yet still wins: Vite+
+        // downloads it once instead of pnpm downloading it again
+        assert_eq!(
+            resolve_pnpm_dev_engines_range("^12.0.0", Some(&lockfile), &["12.28.0"]),
+            "12.7.0"
+        );
+    }
+
+    #[test]
+    fn test_dev_engines_range_falls_back_without_a_usable_lock() {
+        // a stale lock outside the range
+        assert_eq!(
+            resolve_pnpm_dev_engines_range(
+                "^12.0.0",
+                Some(&pnpm_env_lockfile("11.7.0")),
+                &["12.28.0"]
+            ),
+            "12.28.0"
+        );
+        // pnpm reads its own version only from an env document that opens the
+        // file, so an entry in the main document locks nothing
+        assert_eq!(
+            resolve_pnpm_dev_engines_range(
+                "^12.0.0",
+                Some(pnpm_env_lockfile("12.7.0").strip_prefix("---\n").unwrap()),
+                &["12.28.0"]
+            ),
+            "12.28.0"
+        );
+        // no lockfile
+        assert_eq!(resolve_pnpm_dev_engines_range("^12.0.0", None, &["12.28.0"]), "12.28.0");
+    }
+
+    #[tokio::test]
+    async fn test_env_resolution_prefers_pnpm_lockfile_version() {
+        let project = PnpmRangeProject::new("^12.0.0", None, &["12.28.0"]);
+        write_pnpm_lock(&project.cwd);
+        let cwd = &project.cwd;
+
+        EnvConfig::with_vars_async(project.env(None), |_| async {
+            // the project selection, as `vp env current` and the pnpm shim see it
+            let spec = resolve_environment_package_manager_spec(cwd, None).unwrap();
+            let resolution =
+                resolve_environment_package_manager(cwd, spec, None, None).await.unwrap().unwrap();
+            assert_eq!(resolution.source, "devEngines.packageManager");
+            assert_eq!(resolution.version, "12.7.0");
+            // an override never consults the lockfile
+            let spec = resolve_environment_package_manager_spec(
+                cwd,
+                Some((PackageManagerType::Pnpm, "^12.0.0", None)),
+            )
+            .unwrap();
+            let resolution =
+                resolve_environment_package_manager(cwd, spec, None, None).await.unwrap().unwrap();
+            assert_eq!(resolution.source, "session");
+            assert_eq!(resolution.version, "12.28.0");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_builder_uses_pnpm_lockfile_version_for_dev_engines_range() {
+        let project = PnpmRangeProject::new("^11.0.0", None, &["11.1.2", "11.9.0"]);
+        fs::write(project.cwd.join("pnpm-lock.yaml"), pnpm_env_lockfile("11.1.2").as_bytes())
+            .unwrap();
+        let cwd = &project.cwd;
+
+        EnvConfig::with_vars_async(project.env(None), |_| async {
+            // `vp install`, `vp run` and `vp exec` build the manager from the
+            // project, so they must launch the version pnpm switches to as well
+            let manager = PackageManager::builder(cwd).build().await.unwrap();
+            assert_eq!(manager.version, "11.1.2");
+        })
+        .await;
+    }
+
+    #[test]
+    fn test_dev_engines_range_follows_pnpm_switch_settings() {
+        // pnpm switches to the locked 12.7.0 only under the `download` policy,
+        // with version switching and the lockfile on. Otherwise it runs any
+        // satisfying launcher, and the highest installed version is kept.
+        let cases: [(&str, Option<&str>, Option<(&str, &str)>, &str); 6] = [
+            ("warn", None, None, "12.28.0"),
+            ("warn", Some("pmOnFail: download\n"), None, "12.7.0"),
+            ("download", Some("pmOnFail: ignore\n"), None, "12.28.0"),
+            ("download", None, Some(("PNPM_CONFIG_PM_ON_FAIL", "error")), "12.28.0"),
+            (
+                "download",
+                None,
+                Some(("PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", "false")),
+                "12.28.0",
+            ),
+            ("download", Some("lockfile: false\n"), None, "12.28.0"),
+        ];
+        for (on_fail, workspace_yaml, env, expected) in cases {
+            let project = PnpmRangeProject::new("^12.0.0", Some(on_fail), &["12.7.0", "12.28.0"]);
+            if let Some(workspace_yaml) = workspace_yaml {
+                create_pnpm_workspace_yaml(&project.cwd, workspace_yaml);
+            }
+            write_pnpm_lock(&project.cwd);
+            let resolution = EnvConfig::with_vars(project.env(env), |_| {
+                resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap()
+            });
+            assert_eq!(resolution.version, expected, "{on_fail} {workspace_yaml:?} {env:?}");
+        }
+    }
+
+    /// Resolve the range `^12.0.0` for the pnpm command `args`, in a project that
+    /// `setup` fills, with pnpm 12.7.0 and 12.28.0 installed.
+    fn resolve_pnpm_range_for(args: &[&str], setup: impl FnOnce(&AbsolutePath)) -> Str {
+        use crate::pnpm_switch::{PnpmCommandLine, with_pnpm_command_line_sync};
+
+        let project = PnpmRangeProject::new("^12.0.0", Some("download"), &["12.7.0", "12.28.0"]);
+        setup(&project.cwd);
+        EnvConfig::with_vars(project.env(None), |_| {
+            with_pnpm_command_line_sync(PnpmCommandLine::parse(&project.cwd, args), || {
+                resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
+            })
+        })
+    }
+
+    #[test]
+    fn test_dev_engines_range_follows_the_pnpm_command_line() {
+        // pnpm does not switch to the locked 12.7.0 when its command line stops
+        // the use of the lockfile, changes the policy, names an exempt command,
+        // or names a different project.
+        let cases: [(&[&str], &str); 15] = [
+            (&["install"], "12.7.0"),
+            (&["install", "--no-lockfile"], "12.28.0"),
+            (&["add", "is-number", "--no-lockfile"], "12.28.0"),
+            (&["install", "--pm-on-fail=ignore"], "12.28.0"),
+            (&["dlx", "cowsay"], "12.28.0"),
+            (&["add", "-g", "is-number"], "12.28.0"),
+            // the flag belongs to the script
+            (&["run", "build", "--no-lockfile"], "12.7.0"),
+            (&["build", "--no-lockfile"], "12.7.0"),
+            (&["build", "--dir", "docs"], "12.7.0"),
+            (&["--no-lockfile", "build"], "12.28.0"),
+            // a query of the global configuration, then of the project
+            (&["config", "get", "registry"], "12.28.0"),
+            (&["config", "get", "registry", "--location", "project"], "12.7.0"),
+            // `docs` is a different project, which has no lockfile
+            (&["-C", "docs", "install"], "12.28.0"),
+            (&["install", "--dir=docs"], "12.28.0"),
+            // the project is its own workspace
+            (&["install", "--ignore-workspace"], "12.7.0"),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(resolve_pnpm_range_for(args, write_pnpm_lock), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn test_dev_engines_range_reads_the_lock_in_lockfile_dir() {
+        // `lockfileDir` moves the lockfile
+        let moved = |cwd: &AbsolutePath| {
+            create_pnpm_workspace_yaml(cwd, "lockfileDir: locks\n");
+            write_pnpm_lock(&cwd.join("locks"));
+        };
+        assert_eq!(resolve_pnpm_range_for(&["install"], moved), "12.7.0");
+        // a lockfile that stays at the workspace root locks nothing
+        let stale = |cwd: &AbsolutePath| {
+            create_pnpm_workspace_yaml(cwd, "lockfileDir: locks\n");
+            write_pnpm_lock(cwd);
+        };
+        assert_eq!(resolve_pnpm_range_for(&["install"], stale), "12.28.0");
+
+        // `--lockfile-dir` does the same from the command line
+        let args = ["install", "--lockfile-dir", "locks"];
+        assert_eq!(
+            resolve_pnpm_range_for(&args, |cwd| write_pnpm_lock(&cwd.join("locks"))),
+            "12.7.0"
+        );
+        assert_eq!(resolve_pnpm_range_for(&args, write_pnpm_lock), "12.28.0");
     }
 
     #[tokio::test]
@@ -5341,7 +5691,7 @@ mod tests {
                     .map(|path| (*path, b"mock executable".as_slice()))
                     .collect::<Vec<_>>(),
             );
-            mount_package(&server, package, version, tarball);
+            let tarball = mount_package(&server, package, version, tarball);
             let runtime =
                 tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(EnvConfig::with_vars_async(
@@ -5365,12 +5715,13 @@ mod tests {
                         drop(held);
                         Instant::now()
                     };
-                    let install = async {
+                    let install = || async {
                         download_package_manager(kind, version, None).await.unwrap();
                         Instant::now()
                     };
-                    let (installed_at, released_at) = tokio::join!(install, release);
-                    assert!(installed_at >= released_at, "{kind} published without the lock");
+                    let (first, second, released_at) = tokio::join!(install(), install(), release);
+                    assert!(first.min(second) >= released_at, "{kind} published without the lock");
+                    tarball.assert_hits(1);
                 },
             ));
         }
@@ -6470,15 +6821,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn system_version_probe_runs_in_the_requested_project() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like Corepack, the fake yarn reports its version only in a project that pins it.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let yarn = root.join("bin/yarn");
         std::fs::create_dir_all(yarn.parent().unwrap()).unwrap();
-        std::fs::write(&yarn, "#!/bin/sh\n[ -f yarn-project ] && echo 4.9.0\n").unwrap();
-        std::fs::set_permissions(&yarn, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-corepack-yarn.sh", &yarn);
         let project = root.join("project");
         std::fs::create_dir(&project).unwrap();
         std::fs::write(project.join("yarn-project"), "").unwrap();
@@ -6495,14 +6843,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn system_version_probe_ignores_node_preloads() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like a `NODE_OPTIONS=--require` preload, the fake pnpm prints before its version.
         let dir = tempfile::tempdir().unwrap();
         let pnpm = dir.path().join("pnpm");
-        std::fs::write(&pnpm, "#!/bin/sh\n[ -n \"$NODE_OPTIONS\" ] && echo preload\necho 10.0.0\n")
-            .unwrap();
-        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-pnpm-with-preload.sh", &pnpm);
         let pnpm = vt_path::AbsolutePathBuf::new(pnpm).unwrap();
         let cwd = vt_path::AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
 

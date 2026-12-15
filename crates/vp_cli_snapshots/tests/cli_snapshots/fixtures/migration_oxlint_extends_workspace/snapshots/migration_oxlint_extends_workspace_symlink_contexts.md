@@ -6,24 +6,6 @@
 ## `vpt rm packages/b/.oxlintrc.json`
 
 
-## `vpt write-file shared/lint.json '{"extends":["./base.json"],"options":{"typeAware":false,"typeCheck":false}}'`
-
-
-## `vpt write-file shared/base.json '{"rules":{"no-console":"off"}}'`
-
-
-## `vpt write-file packages/a/base.json '{"rules":{"no-console":"error"}}'`
-
-
-## `vpt write-file packages/b/base.json '{"rules":{"no-console":"warn"}}'`
-
-
-## `vpt write-file packages/a/index.js 'console.log("hello");'`
-
-
-## `vpt write-file packages/b/index.js 'console.log("hello");'`
-
-
 ## `node create-config-links.mjs`
 
 

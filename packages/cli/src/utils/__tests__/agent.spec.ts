@@ -272,7 +272,7 @@ beforeEach(async () => {
     await mockFs.writeFile(mockPath(filePath), data);
   });
 
-  await mockFs.writeFile(path.join(pkgRoot, 'AGENTS.md'), AGENT_TEMPLATE);
+  await mockFs.writeFile(path.join(pkgRoot, 'AGENTS.template.md'), AGENT_TEMPLATE);
 });
 
 afterEach(() => {
@@ -336,7 +336,6 @@ describe('selectAgentTargets', () => {
       selectAgentTargets({
         interactive: false,
         agent: ['agents', 'copilot'],
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toMatchObject({
       targetPaths: ['AGENTS.md', '.github/copilot-instructions.md'],
@@ -348,7 +347,6 @@ describe('selectAgentTargets', () => {
     await expect(
       selectAgentTargets({
         interactive: false,
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toMatchObject({
       targetPaths: ['AGENTS.md'],
@@ -362,7 +360,6 @@ describe('selectAgentTargets', () => {
     await expect(
       selectAgentTargets({
         interactive: true,
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toMatchObject({
       targetPaths: ['AGENTS.md', '.github/copilot-instructions.md'],
@@ -378,7 +375,6 @@ describe('selectAgentTargetPaths', () => {
     await expect(
       selectAgentTargetPaths({
         interactive: true,
-        onCancel: vi.fn<() => void>(),
       }),
     ).resolves.toEqual(['AGENTS.md', 'GEMINI.md']);
 

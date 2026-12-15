@@ -1,6 +1,11 @@
 use std::process::ExitStatus;
 
-use vp_pm_cli::{is_package_manager_dist_tag, resolve_package_manager_version};
+use vp_pm_cli::{
+    PackageManagerType, download_package_manager_for_cwd, is_package_manager_dist_tag,
+    package_manager_bin_path, resolve_package_manager_install_dir, resolve_package_manager_version,
+    resolve_package_manager_version_for_cwd,
+};
+use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{get_config_path, load_config, save_config},
@@ -8,7 +13,12 @@ use super::{
 };
 use crate::error::Error;
 
-pub async fn execute(values: Vec<String>, unset: bool) -> Result<ExitStatus, Error> {
+pub async fn execute(
+    cwd: AbsolutePathBuf,
+    values: Vec<String>,
+    unset: bool,
+    no_install: bool,
+) -> Result<ExitStatus, Error> {
     if unset {
         let scope = match values.as_slice() {
             [] => EnvScope::All,
@@ -47,11 +57,19 @@ pub async fn execute(values: Vec<String>, unset: bool) -> Result<ExitStatus, Err
     let specs = EnvSpecs::parse(&values)?;
     let mut config = load_config().await?;
     let mut updates = Vec::new();
+    let mut node_install = None;
     if let Some(version) = specs.node {
-        let (stored, display) = resolve_node_default(&version).await?;
+        let (stored, resolved) = resolve_node_default(&version).await?;
+        let display = if stored == resolved {
+            resolved.clone()
+        } else {
+            format!("{stored} (currently {resolved})")
+        };
         config.default_node_version = Some(stored);
         updates.push(format!("Default Node.js version set to {display}"));
+        node_install = Some(resolved);
     }
+    let mut package_manager_install = None;
     if let Some((package_manager, version, hash)) = specs.package_manager {
         // Dist-tags such as `latest` stay unresolved so the default follows the tag.
         let stored = if is_package_manager_dist_tag(&version) {
@@ -59,6 +77,7 @@ pub async fn execute(values: Vec<String>, unset: bool) -> Result<ExitStatus, Err
         } else {
             resolve_package_manager_version(package_manager, &version).await?.to_string()
         };
+        package_manager_install = Some((package_manager, stored.clone(), hash.clone()));
         let mut stored = stored;
         if let Some(hash) = hash {
             stored.push('+');
@@ -67,10 +86,16 @@ pub async fn execute(values: Vec<String>, unset: bool) -> Result<ExitStatus, Err
         config.set_default_package_manager_version(package_manager, stored.clone());
         updates.push(format!("Default {package_manager} version set to {stored}"));
     }
+    if !no_install {
+        install_defaults(&cwd, node_install.as_deref(), package_manager_install).await?;
+    }
     save_config(&config).await?;
     crate::shim::invalidate_cache();
     for update in updates {
         vp_shared::output::print_stdout_line(format_args!("\u{2713} {update}"));
+    }
+    if no_install {
+        vp_shared::output::note("Defaults will be downloaded on first use.");
     }
     Ok(ExitStatus::default())
 }
@@ -154,17 +179,60 @@ async fn show_default(scope: EnvScope) -> Result<ExitStatus, Error> {
 async fn resolve_node_default(version: &str) -> Result<(String, String), Error> {
     let provider = vp_js_runtime::NodeProvider::new();
     match version.to_lowercase().as_str() {
-        "lts" => {
-            let current = provider.resolve_latest_version().await?;
-            Ok(("lts".into(), format!("lts (currently {current})")))
-        }
+        "lts" => Ok(("lts".into(), provider.resolve_latest_version().await?.to_string())),
         "latest" => {
-            let current = provider.resolve_absolute_latest_version().await?;
-            Ok(("latest".into(), format!("latest (currently {current})")))
+            Ok(("latest".into(), provider.resolve_absolute_latest_version().await?.to_string()))
         }
         _ => {
             let resolved = super::config::resolve_version_alias(version, &provider).await?;
             Ok((resolved.clone(), resolved))
         }
     }
+}
+
+async fn install_defaults(
+    cwd: &AbsolutePathBuf,
+    node: Option<&str>,
+    package_manager: Option<(PackageManagerType, String, Option<String>)>,
+) -> Result<(), Error> {
+    if let Some(version) = node {
+        super::ensure_node_installed(version)
+            .await
+            .map_err(|error| install_error(&format!("Node.js {version}"), &error))?;
+    }
+    if let Some((kind, version, hash)) = package_manager {
+        let concrete_version = if is_package_manager_dist_tag(&version) {
+            resolve_package_manager_version_for_cwd(cwd, kind, &version)
+                .await
+                .map_err(|error| install_error(&format!("{kind} {version}"), &error))?
+                .to_string()
+        } else {
+            version
+        };
+        let installed =
+            resolve_package_manager_install_dir(kind, &concrete_version, hash.as_deref())
+                .is_ok_and(|directory| {
+                    kind.bin_names()
+                        .iter()
+                        .all(|name| package_manager_bin_path(&directory, name).as_path().exists())
+                });
+        if !installed {
+            vp_shared::output::raw_stderr(&format!("Installing {kind} v{concrete_version}..."));
+        }
+        download_package_manager_for_cwd(cwd, kind, &concrete_version, hash.as_deref())
+            .await
+            .map_err(|error| install_error(&format!("{kind} {concrete_version}"), &error))?;
+    }
+    Ok(())
+}
+
+fn install_error(component: &str, error: &dyn std::fmt::Display) -> Error {
+    let error = error.to_string();
+    let error = error.trim_end_matches('.');
+    Error::Other(
+        format!(
+            "Failed to install {component}: {error}. The default was not changed. Use --no-install to set it without downloading."
+        )
+        .into(),
+    )
 }

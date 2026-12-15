@@ -3,19 +3,6 @@
 ## `git init`
 
 
-## `vpt mkdir -p .config/husky/_`
-
-
-## `vpt write-file .config/husky/pre-commit '#'\!'/usr/bin/env sh
-npx lint-staged
-'`
-
-
-## `vpt write-file .config/husky/_/h '#'\!'/usr/bin/env sh
-echo custom dispatcher
-'`
-
-
 ## `vp migrate --no-interactive`
 
 migration should skip the custom Husky setup

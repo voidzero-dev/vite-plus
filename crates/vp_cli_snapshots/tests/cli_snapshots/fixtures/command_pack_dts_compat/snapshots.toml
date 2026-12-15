@@ -52,7 +52,16 @@ vp = "global"
 local-registry = true
 comment = "With typescript installed and generator 'tsrs', the packed CLI supplies the bundled tsrs. Its info line replaces the experimental warning, so --fail-on-warn passes."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  pack: {\n    entry: ['src/index.ts'],\n    dts: { generator: 'tsrs' },\n  },\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    entry: ['src/index.ts'],
+    dts: { generator: 'tsrs' },
+  },
+});
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["vp", "pack", "--fail-on-warn"],
   ["vpt", "print-file", "dist/index.d.mts"],
@@ -64,7 +73,15 @@ vp = "global"
 local-registry = true
 comment = "The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that core depends on. pnpm hoist:false keeps undeclared packages out of reach of core."
 steps = [
-  { argv = ["vpt", "write-file", "build.mjs", "import { build } from 'vite-plus/pack';\n\nawait build({\n  config: false,\n  entry: ['src/index.ts'],\n  dts: { generator: 'tsrs' },\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "build.mjs", '''
+import { build } from 'vite-plus/pack';
+
+await build({
+  config: false,
+  entry: ['src/index.ts'],
+  dts: { generator: 'tsrs' },
+});
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "build.mjs"],
   ["vpt", "print-file", "dist/index.d.mts"],
@@ -76,7 +93,17 @@ vp = "global"
 local-registry = true
 comment = "A declaration-only build keeps the declaration extension that outExtensions sets."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  pack: {\n    entry: ['src/index.ts'],\n    dts: { dtsOnly: true },\n    outExtensions: () => ({ dts: '.d.ts' }),\n  },\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    entry: ['src/index.ts'],
+    dts: { dtsOnly: true },
+    outExtensions: () => ({ dts: '.d.ts' }),
+  },
+});
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["vp", "pack"],
   ["vpt", "list-dir", "dist"],

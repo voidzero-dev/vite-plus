@@ -1,39 +1,74 @@
-/**
- * Vitest tool resolver for the vite-plus CLI.
- *
- * This module exports a function that resolves the Vitest binary path
- * to the vitest package shipped with the CLI (falling back to the user's
- * project copy only if the bundled one is unreachable). The resolved path
- * is passed back to the Rust core, which then executes Vitest for running
- * tests.
- *
- * Used for: `vite-plus test` command
- */
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+import type { createCLI } from 'vitest/node';
+
+import type { JsCommandContext, JsCommandResolvedResult } from '../binding/index.js';
 import { DEFAULT_ENVS, resolveBundled } from './utils/constants.ts';
-import { isObjectValue } from './utils/json-value.ts';
+import { isObjectValue, isPlainObject } from './utils/json-value.ts';
 import { readJsonFile } from './utils/json.ts';
+import { restoreBlockingStdin } from './utils/stdio.ts';
 
-/**
- * Resolves the Vitest binary path and environment variables.
- *
- * @returns Promise containing:
- *   - binPath: Absolute path to the Vitest CLI entry point (vitest.mjs)
- *   - envs: Environment variables to set when executing Vitest
- *
- * Vitest is Vite's testing framework that provides a Jest-compatible
- * testing experience with Vite's fast HMR and transformation pipeline.
- * The function resolves the bundled vitest shipped with the CLI first,
- * so the runner matches the Vitest that `vite-plus/test*` imports resolve
- * to; it falls back to the project copy only if the bundled one is
- * unreachable. See `resolveBundled` for the rationale (avoiding dual-copy
- * Vitest internal-state / mock-hoisting mismatches).
- */
-export async function test(): Promise<{
-  binPath: string;
-  envs: Record<string, string>;
-}> {
+const VITEST_SUBCOMMANDS = new Set([
+  'run',
+  'list',
+  'doctor',
+  'complete',
+  'related',
+  'bench',
+  'watch',
+]);
+
+function isSubcommandCandidate(args: ReadonlyArray<string>): boolean {
+  if (!args[0]?.startsWith('-') || args[0] === '-') {
+    return false;
+  }
+  const firstMatch = args.find((arg) => arg === '--' || VITEST_SUBCOMMANDS.has(arg));
+  return firstMatch !== undefined && firstMatch !== '--';
+}
+
+function hasCliParser(module: unknown): module is { createCLI: typeof createCLI } {
+  return isPlainObject(module) && 'createCLI' in module && typeof module.createCLI === 'function';
+}
+
+async function skipVitestRunPrefix(
+  pkgJsonPath: string,
+  args: ReadonlyArray<string>,
+): Promise<boolean> {
+  try {
+    // Resolve the parser from the runner's Vitest installation so both interpret the same options.
+    const nodeEntry = createRequire(pkgJsonPath).resolve('vitest/node');
+    const vitest: unknown = await import(pathToFileURL(nodeEntry).href);
+    if (!hasCliParser(vitest)) {
+      return false;
+    }
+    const cli = vitest.createCLI();
+    cli.showHelpOnExit = false;
+    cli.showVersionOnExit = false;
+    const { options } = cli.parse(['node', 'vitest', ...args], { run: false });
+    const command = cli.matchedCommand;
+    if (!command || options.help || !VITEST_SUBCOMMANDS.has(cli.matchedCommandName ?? '')) {
+      return false;
+    }
+    command.checkUnknownOptions();
+    command.checkOptionValue();
+    command.checkRequiredArgs();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    restoreBlockingStdin();
+  }
+}
+
+export async function test(
+  err: Error | null,
+  { args }: JsCommandContext,
+): Promise<JsCommandResolvedResult> {
+  if (err) {
+    throw err;
+  }
   const pkgJsonPath = resolveBundled('vitest/package.json');
   const pkgRoot = dirname(pkgJsonPath);
   const pkgJson = readJsonFile(pkgJsonPath);
@@ -45,6 +80,8 @@ export async function test(): Promise<{
 
   return {
     binPath,
+    skipVitestRunPrefix:
+      isSubcommandCandidate(args) && (await skipVitestRunPrefix(pkgJsonPath, args)),
     // Pass through source map debugging environment variable if set
     envs: process.env.DEBUG_DISABLE_SOURCE_MAP
       ? {

@@ -1,0 +1,182 @@
+# The cases install fake pnpm versions from pnpm-installs/. Each fake binary
+# prints its own version and its arguments, so a step shows which one Vite+
+# launched. pnpm-lock.yaml locks 12.7.0, and package.json declares the range
+# ^12.0.0. docs/ is a separate workspace with the same range and no lockfile.
+# member/ declares no package manager. A case makes it a workspace member with
+# pnpm-workspace.yaml. app/ and out/ are projects of their own that pin pnpm
+# 12.28.0 and 12.7.0. The expected versions agree with pnpm 12.28.0 in the
+# same project.
+
+[[case]]
+name = "pnpm_range_launches_locked_version"
+vp = "global"
+comment = "A devEngines pnpm range selects the version that pnpm-lock.yaml locks, because pnpm switches to that version on startup."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["vp", "env", "current", "pm"], comment = "current selects the locked 12.7.0, not the highest installed 12.28.0" },
+  { argv = ["vp", "env", "which", "pnpm"], comment = "which reports the locked version" },
+  { argv = ["pnpm", "install"], comment = "the pnpm shim launches the locked version" },
+  { argv = ["vp", "install"], comment = "vp install launches the locked version" },
+]
+
+[[case]]
+name = "pnpm_range_ignores_lock_when_pnpm_keeps_its_version"
+vp = "global"
+comment = "When pnpm does not switch to the locked version, the lock must not narrow the range."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "install"], envs = [["PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", "false"]], comment = "with version management off, pnpm keeps 12.28.0" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "pmOnFail: ignore\n"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "pmOnFail: ignore also keeps 12.28.0" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "lockfile: false\n"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "lockfile: false also keeps 12.28.0" },
+]
+
+[[case]]
+name = "pnpm_range_follows_pnpm_command_line"
+vp = "global"
+comment = "The flags of a pnpm command decide whether pnpm switches to the locked version, so they decide the version that Vite+ launches."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "install", "--no-lockfile"], comment = "without the lockfile, pnpm keeps 12.28.0" },
+  { argv = ["vp", "install", "--no-lockfile"], comment = "vp install passes the flag to pnpm" },
+  { argv = ["vp", "add", "is-number", "--no-lockfile"], comment = "vp add passes the flag to pnpm" },
+  { argv = ["pnpm", "install", "--pm-on-fail=ignore"], comment = "--pm-on-fail overrides the download policy of devEngines" },
+  { argv = ["pnpm", "dlx", "lockfile-probe"], comment = "pnpm does not switch for dlx" },
+  { argv = ["vpx", "lockfile-probe"], comment = "the dlx fallback of vpx does not switch" },
+  { argv = ["pnpm", "run", "build", "--no-lockfile"], comment = "a flag after the script name belongs to the script, so pnpm switches to 12.7.0" },
+  { argv = ["pnpm", "build", "--no-lockfile"], comment = "pnpm runs a word that is not a command as a script, so the flag belongs to the script also" },
+  { argv = ["pnpm", "--no-lockfile", "build"], comment = "before the script name, the flag belongs to pnpm" },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install", "--no-lockfile"], comment = "a selected Node.js version keeps the flags of the pnpm command" },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install"], comment = "without the flag, the same command runs the locked 12.7.0" },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "--package-manager", "pnpm@12.28.0", "pnpm", "install"], comment = "an explicit package manager has priority over the locked version" },
+]
+
+[[case]]
+name = "pnpm_range_reads_lock_of_pnpm_project"
+vp = "global"
+comment = "pnpm reads the lockfile of the project that it runs in. --dir and --ignore-workspace select that project."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "-C", "docs", "install"], comment = "docs has no lockfile, so the root lockfile does not select the version" },
+  { argv = ["pnpm", "--dir=docs", "install"], comment = "--dir is the long form of -C" },
+  { argv = ["pnpm", "-C", "..", "install"], cwd = "docs", comment = "from docs, -C selects the root project, which locks 12.7.0" },
+  { argv = ["pnpm", "build", "--dir", "docs"], comment = "after a script name, --dir is an argument of the script, so the root project selects the version" },
+  { argv = ["pnpm", "run", "build", "--dir", "docs"], comment = "pnpm run does the same" },
+  { argv = ["pnpm", "--dir", "docs", "build"], comment = "before the script name, --dir selects the docs project" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - member\n"], snapshot = false },
+  { argv = ["pnpm", "install"], cwd = "member", comment = "a workspace member uses the lockfile of the workspace" },
+  { argv = ["pnpm", "install", "--ignore-workspace"], cwd = "member", comment = "--ignore-workspace makes the member a standalone project without a lockfile" },
+  { argv = ["vp", "install", "--", "--ignore-workspace"], cwd = "member", comment = "vp install passes the flag to pnpm" },
+  { argv = ["pnpm", "install", "--ignore-workspace"], comment = "at the root, the standalone project has the lockfile" },
+]
+
+[[case]]
+name = "pnpm_script_arguments_do_not_select_project"
+vp = "global"
+comment = "app pins pnpm 12.28.0 and out pins pnpm 12.7.0. The arguments of a script in app do not select the pnpm of out."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "build", "--dir", "../out"], cwd = "app", comment = "build is a script of app, so --dir is an argument of the script and the pin of app selects pnpm" },
+  { argv = ["pnpm", "run", "build", "--dir", "../out"], cwd = "app", comment = "pnpm run does the same" },
+  { argv = ["pnpm", "--dir", "../out", "build"], cwd = "app", comment = "before the script name, --dir is an option of pnpm and selects the pin of out" },
+  { argv = ["pnpm", "install", "--dir", "../out"], cwd = "app", comment = "install is a command of pnpm, so pnpm reads the option after it" },
+]
+
+[[case]]
+name = "pnpm_range_keeps_version_for_config_queries"
+vp = "global"
+comment = "pnpm does not check the project version for config, get and set, unless --location project selects the project."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["pnpm", "config", "get", "registry"], comment = "a config query keeps 12.28.0" },
+  { argv = ["pnpm", "get", "registry"], comment = "get is a short form of config get" },
+  { argv = ["vp", "pm", "config", "get", "registry"], comment = "vp pm config runs the same pnpm command" },
+  { argv = ["pnpm", "config", "get", "registry", "--location", "project"], comment = "a project query uses the project version, so pnpm switches to 12.7.0" },
+  { argv = ["vp", "pm", "config", "get", "registry", "--location", "project"], comment = "vp pm config passes the location to pnpm" },
+]
+
+[[case]]
+name = "pnpm_range_reads_pm_on_fail_from_global_config"
+vp = "global"
+comment = "pnpm reads pmOnFail from its global config.yaml. pnpm-workspace.yaml has priority over that file."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "config-home"], snapshot = false },
+  { argv = ["vpt", "write-file", "config-home/config.yaml", "pmOnFail: ignore\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "xdg-config/pnpm"], snapshot = false },
+  { argv = ["vpt", "write-file", "xdg-config/pnpm/config.yaml", "pmOnFail: ignore\n"], snapshot = false },
+  { argv = ["pnpm", "install"], envs = [["PNPM_CONFIG_HOME", "${workspace}/config-home"]], comment = "PNPM_CONFIG_HOME holds config.yaml" },
+  { argv = ["pnpm", "install"], envs = [["XDG_CONFIG_HOME", "${workspace}/xdg-config"]], comment = "XDG_CONFIG_HOME holds pnpm/config.yaml" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "pmOnFail: download\n"], snapshot = false },
+  { argv = ["pnpm", "install"], envs = [["PNPM_CONFIG_HOME", "${workspace}/config-home"]], comment = "pnpm-workspace.yaml overrides the global file, so pnpm switches to 12.7.0" },
+]
+
+[[case]]
+name = "pnpm_range_reads_lock_in_lockfile_dir"
+vp = "global"
+comment = "lockfileDir moves pnpm-lock.yaml. A lockfile outside that directory does not select the version."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "lockfileDir: locks\n"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "the lockfile at the workspace root is stale, so the range keeps 12.28.0" },
+  { argv = ["pnpm", "install", "--lockfile-dir", "."], comment = "--lockfile-dir overrides the setting and selects the root lockfile" },
+  { argv = ["vpt", "mkdir", "-p", "locks"], snapshot = false },
+  { argv = ["vpt", "cp", "pnpm-lock.yaml", "locks/pnpm-lock.yaml"], snapshot = false },
+  { argv = ["vpt", "rm", "pnpm-lock.yaml"], snapshot = false },
+  { argv = ["pnpm", "install"], comment = "the lockfile in lockfileDir locks 12.7.0" },
+]
+
+[[case]]
+name = "pnpm_range_runs_installed_version_offline"
+vp = "global"
+comment = "Only pnpm 12.28.0 is installed and no registry answers. When pnpm does not switch to the locked version, the installed version satisfies the range and nothing is downloaded."
+prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
+skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pnpm-installs/12.28.0", "$VP_HOME/package_manager/pnpm/12.28.0"], snapshot = false },
+  { argv = ["vp", "install", "--offline", "--no-lockfile"], comment = "vp install runs the installed 12.28.0" },
+  { argv = ["pnpm", "install", "--offline", "--no-lockfile"], comment = "the pnpm shim runs the installed 12.28.0" },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install", "--offline", "--no-lockfile"], comment = "a selected Node.js version keeps the flags of the pnpm command" },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "dlx", "lockfile-probe"], comment = "the same applies to pnpm dlx" },
+  { argv = ["vpx", "lockfile-probe"], comment = "pnpm does not switch for dlx, so vpx runs the installed 12.28.0" },
+  { argv = ["pnpm", "-C", "docs", "install", "--offline"], comment = "docs is a different project without a lockfile" },
+  { argv = ["pnpm", "config", "get", "registry"], comment = "a config query does not need the locked version" },
+  { argv = ["vp", "pm", "config", "get", "registry"], comment = "vp pm config does not need it also" },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - member\n"], snapshot = false },
+  { argv = ["pnpm", "install", "--ignore-workspace", "--offline", "--ignore-scripts"], cwd = "member", comment = "a standalone member does not use the lockfile of the workspace" },
+]

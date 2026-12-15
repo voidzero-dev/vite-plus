@@ -2,12 +2,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
-import { rewriteScripts } from '../../../binding/index.js';
+import { readLiteralConfig, rewriteScripts } from '../../../binding/index.js';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import {
@@ -19,6 +21,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile as readJson } from '../../utils/json.ts';
 import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
+import type { MigrationReport } from '../report.ts';
 import { createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
@@ -50,6 +53,7 @@ const {
   detectVitePlusBootstrapPending,
   ensureVitePlusBootstrap,
   createPackageSourceScanCache,
+  collectProjectDependencyNames,
   collectProviderSourceModes,
   sourceTreeReferencesRetainedVitestModule,
   usesVitestBrowserMode,
@@ -64,11 +68,12 @@ const {
   injectCreateDefaultTemplate,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   ensureSvelteRuneGlobals,
   mergeViteConfigFiles,
   mergeTsdownConfigFile,
   rewriteEslintPackageJson,
-  collectInstalledPackageNames,
+  collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
   detectIncompatibleEslintIntegration,
@@ -1433,7 +1438,7 @@ describe('rewriteEslintPackageJson', () => {
   });
 });
 
-describe('collectInstalledPackageNames', () => {
+describe('collectInstalledPackageCounts', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -1454,13 +1459,13 @@ describe('collectInstalledPackageNames', () => {
       devDependencies: { 'pkg-dev': '^1.0.0' },
       optionalDependencies: { 'pkg-opt': '^1.0.0' },
     });
-    const names = collectInstalledPackageNames(tmpDir);
-    expect(names.has('pkg-dep')).toBe(true);
-    expect(names.has('pkg-dev')).toBe(true);
-    expect(names.has('pkg-opt')).toBe(true);
+    const counts = collectInstalledPackageCounts(tmpDir);
+    expect(counts.get('pkg-dep')).toBe(1);
+    expect(counts.get('pkg-dev')).toBe(1);
+    expect(counts.get('pkg-opt')).toBe(1);
   });
 
-  it('excludes packages that appear only in peerDependencies', () => {
+  it('excludes peer-only packages and drops their JS plugins', () => {
     // A package's own peerDependencies are NOT installed in its
     // node_modules (the consumer must provide them). A jsPlugin that
     // exists only as a peer is therefore not actually loadable, so the
@@ -1469,19 +1474,12 @@ describe('collectInstalledPackageNames', () => {
       devDependencies: { vite: '^7.0.0' },
       peerDependencies: { 'eslint-plugin-only-peer': '^1.0.0' },
     });
-    const names = collectInstalledPackageNames(tmpDir);
-    expect(names.has('eslint-plugin-only-peer')).toBe(false);
-    expect(names.has('vite')).toBe(true);
-  });
+    const counts = collectInstalledPackageCounts(tmpDir);
+    expect(counts.has('eslint-plugin-only-peer')).toBe(false);
+    expect(counts.get('vite')).toBe(1);
 
-  it('drops a jsPlugin whose package is only a peerDependency (would fail to load at lint time)', () => {
-    writeRootPkg({
-      devDependencies: { vite: '^7.0.0' },
-      peerDependencies: { 'eslint-plugin-only-peer': '^1.0.0' },
-    });
-    const available = collectInstalledPackageNames(tmpDir);
     const config = { jsPlugins: ['eslint-plugin-only-peer'] };
-    sanitizeMigratedOxlintConfig(config, available);
+    sanitizeMigratedOxlintConfig(config, counts);
     expect(config.jsPlugins).toEqual([]);
   });
 });
@@ -10059,7 +10057,7 @@ export default defineConfig({
 // Regression: templates such as `create-fate` ship a populated vite.config.ts
 // alongside a standalone `.oxfmtrc.jsonc` / `.oxlintrc.json`. The merge step
 // must not insert a second `fmt:` / `lint:` block when one is already present.
-describe('rewriteStandaloneProject — preserves existing fmt/lint blocks', () => {
+describe('Vite config migration — merging standalone configs', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -10072,6 +10070,104 @@ describe('rewriteStandaloneProject — preserves existing fmt/lint blocks', () =
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('preserves both files when the merged Vite config cannot be parsed', () => {
+    const vitePath = path.join(tmpDir, 'vite.config.ts');
+    const fmtPath = path.join(tmpDir, '.oxfmtrc.jsonc');
+    const viteConfig = 'export default { plugins: [] };';
+    const fmtConfig = '{"semi": }';
+    fs.writeFileSync(vitePath, viteConfig);
+    fs.writeFileSync(fmtPath, fmtConfig);
+    const report = createMigrationReport();
+
+    mergeViteConfigFiles(tmpDir, true, report);
+
+    expect(fs.readFileSync(vitePath, 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(fmtPath, 'utf8')).toBe(fmtConfig);
+    expect(report.mergedConfigCount).toBe(0);
+    expect(report.warnings).toEqual([expect.stringContaining('Failed to merge')]);
+  });
+
+  it.each([
+    ['@tanstack/react-start', 'dependencies'],
+    ['@tanstack/solid-start', 'dependencies'],
+    ['@tanstack/router-plugin', 'devDependencies'],
+  ])('ignores the generated route tree by default for %s', (dependency, field) => {
+    writePkgAt(tmpDir, { name: 'test', [field]: { [dependency]: '*' } });
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      'fmt: {"ignorePatterns":["src/routeTree.gen.ts"]}',
+    );
+  });
+
+  it.each(['vite.config.ts', '.oxfmtrc.json'])(
+    'preserves existing formatter settings from %s for TanStack Start',
+    (filename) => {
+      writePkgAt(tmpDir, { name: 'test', dependencies: { '@tanstack/react-start': '*' } });
+      const fmt = '{"singleQuote":true,"ignorePatterns":["vendor/**"]}';
+      fs.writeFileSync(
+        path.join(tmpDir, filename),
+        filename === 'vite.config.ts' ? `export default { fmt: ${fmt} };\n` : fmt,
+      );
+
+      rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+      const config = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+      expect(config.match(/\bfmt\s*:/g)).toHaveLength(1);
+      expect(config).toContain(`fmt: ${fmt}`);
+    },
+  );
+
+  it.each([
+    ['empty object', '{}', ['src/routeTree.gen.ts']],
+    ['empty list', '{"ignorePatterns": []}', ['src/routeTree.gen.ts']],
+    ['null list', '{"ignorePatterns": null}', ['src/routeTree.gen.ts']],
+    [
+      'two ignore lists',
+      '{"ignorePatterns": ["fixtures/**"], "ignorePatterns": ["vendor/**"]}',
+      ['vendor/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'JSONC comment and trailing comma',
+      '{\n  // Keep this comment.\n  "singleQuote": true,\n  "ignorePatterns": [\n    "目录/**", // Fixtures only.\n  ],\n}',
+      ['目录/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'Unicode line separator after a comment',
+      '{"ignorePatterns": ["fixtures/**" // Fixtures\u2028,]}',
+      ['fixtures/**', 'src/routeTree.gen.ts'],
+    ],
+    [
+      'explicit negation',
+      '{"ignorePatterns": ["fixtures/**", "!src/routeTree.gen.ts"]}',
+      ['fixtures/**', '!src/routeTree.gen.ts'],
+    ],
+  ])('preserves the TanStack ignore when merging a config with %s', (_name, input, expected) => {
+    const configPath = path.join(tmpDir, 'vite.config.ts');
+    const oxfmtPath = path.join(tmpDir, '.oxfmtrc.jsonc');
+    fs.writeFileSync(
+      configPath,
+      'export default { fmt: { ignorePatterns: ["src/routeTree.gen.ts"] } };\n',
+    );
+    fs.writeFileSync(oxfmtPath, input);
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    const config = fs.readFileSync(configPath, 'utf8');
+    const parsed: unknown = JSON.parse(readLiteralConfig(configPath, ['fmt']) ?? 'null');
+    expect(parsed).toMatchObject({ fmt: { ignorePatterns: expected } });
+    expect(fs.existsSync(oxfmtPath)).toBe(false);
+    const retained = [
+      '// Keep this comment.',
+      '"singleQuote": true',
+      '"目录/**", // Fixtures only.',
+    ];
+    expect(retained.filter((entry) => config.includes(entry))).toEqual(
+      retained.filter((entry) => input.includes(entry)),
+    );
   });
 
   it('does not duplicate fmt block when vite.config.ts already has one and .oxfmtrc.jsonc exists', () => {
@@ -10263,6 +10359,243 @@ export default defineConfig({
   });
 });
 
+describe('TanStack Router in a monorepo', () => {
+  const webRoute = 'apps/web/src/routeTree.gen.ts';
+  let root: string;
+  let config: string;
+  let workspace: WorkspaceInfo;
+
+  function addApp(name: string, manifest: JsonObject = {}): void {
+    const app = { name, path: `apps/${name}` };
+    workspace.packages.push(app);
+    writePkgAt(path.join(root, app.path), { name, ...manifest });
+  }
+
+  function updateRootConfig(report?: MigrationReport): string | undefined {
+    const dependencies = collectProjectDependencyNames(root, workspace.packages);
+    return ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+  }
+
+  function readToolBlocks(): JsonObject {
+    return fixtureObject(JSON.parse(readLiteralConfig(config, ['fmt', 'lint']) ?? 'null'));
+  }
+
+  function expectStableRerun(): void {
+    const migrated = fs.readFileSync(config, 'utf8');
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).toBe(migrated);
+  }
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-monorepo-route-tree-'));
+    config = path.join(root, 'vite.config.ts');
+    workspace = {
+      ...makeWorkspaceInfo(root, PackageManager.pnpm),
+      isMonorepo: true,
+      workspacePatterns: ['apps/*'],
+    };
+    writePkgAt(root, { name: 'root', private: true, workspaces: workspace.workspacePatterns });
+    addApp('web', { dependencies: { '@tanstack/react-start': '*' } });
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['fmt', 'lint', 'apps/ui/vite.config.ts', 'export default { fmt: { singleQuote: true } };'],
+    ['lint', 'fmt', 'apps/vite.config.mjs', 'const config = { lint: {} }; export default config;'],
+  ])(
+    'preserves member %s settings and adds only %s to the root',
+    (memberKey, rootKey, file, content) => {
+      addApp('ui');
+      fs.writeFileSync(path.join(root, file), content);
+      const report = createMigrationReport();
+      const dependencies = collectProjectDependencyNames(path.join(root, 'apps/web'));
+
+      ignoreTanStackRouteTrees(workspace, dependencies, true, report);
+
+      expect(fs.readFileSync(config, 'utf8')).not.toContain('vite-plus');
+      expect(readToolBlocks()).toEqual({ [rootKey]: { ignorePatterns: [webRoute] } });
+      expect(report.warnings).toEqual([expect.stringContaining(`${memberKey}.ignorePatterns`)]);
+    },
+  );
+
+  it('preserves an unnamed member but ignores directories excluded from the workspace', () => {
+    workspace.workspacePatterns.push('!apps/example');
+    writePkgAt(path.join(root, 'apps/ui'), { private: true });
+    writePkgAt(path.join(root, 'apps/example'), { private: true });
+    fs.writeFileSync(path.join(root, 'apps/ui/vite.config.ts'), 'export default { lint: {} };');
+    fs.writeFileSync(path.join(root, 'apps/example/vite.config.ts'), 'export default { fmt: {} };');
+    const report = createMigrationReport();
+
+    updateRootConfig(report);
+
+    expect(readToolBlocks()).toEqual({ fmt: { ignorePatterns: [webRoute] } });
+    expect(report.warnings).toEqual([expect.stringContaining('apps/ui/vite.config.ts')]);
+  });
+
+  it.each([
+    "import { defineConfig } from 'vite'; export default defineConfig({ build: { sourcemap: true } });",
+    "import { defineConfig as config } from 'vite'; export default config({});",
+    "import * as vite from 'vite'; export default vite.defineConfig(() => ({}));",
+  ])('leaves upstream Vite config types intact: %s', (source) => {
+    fs.writeFileSync(config, source);
+    const report = createMigrationReport();
+
+    expect(updateRootConfig(report)).toBeUndefined();
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+    expect(report.warnings.join(' ')).toContain('vite-plus');
+  });
+
+  it('only updates blocks that take precedence over a root spread', async () => {
+    fs.writeFileSync(
+      config,
+      `const shared = { fmt: { singleQuote: true }, lint: { rules: {} } };
+export default { fmt: {}, ...shared, lint: { rules: { 'no-console': 'error' } } };`,
+    );
+    const report = createMigrationReport();
+
+    updateRootConfig(report);
+
+    const { default: result } = await import(pathToFileURL(config).href);
+    expect(result).toEqual({
+      fmt: { singleQuote: true },
+      lint: { rules: { 'no-console': 'error' }, ignorePatterns: [webRoute] },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toContain('fmt: {}, ...shared');
+    expect(report.warnings).toEqual([expect.stringContaining('fmt.ignorePatterns')]);
+  });
+
+  it('keeps package config discovery when a spread can supply the settings', () => {
+    fs.writeFileSync(
+      path.join(root, 'apps/web/vite.config.ts'),
+      "import shared from './shared'; export default { ...shared };",
+    );
+    const report = createMigrationReport();
+
+    expect(updateRootConfig(report)).toBeUndefined();
+    expect(fs.existsSync(config)).toBe(false);
+    expect(report.warnings).toHaveLength(2);
+  });
+
+  it('adds both exclusions when the app config only sets Vite options', () => {
+    fs.writeFileSync(
+      path.join(root, 'apps/web/vite.config.ts'),
+      "import { defineConfig } from 'vite'; export default defineConfig({ plugins: [] });",
+    );
+
+    updateRootConfig();
+
+    expect(readToolBlocks()).toEqual({
+      fmt: { ignorePatterns: [webRoute] },
+      lint: { ignorePatterns: [webRoute] },
+    });
+  });
+
+  it('only ignores generated trees in packages that use the router', () => {
+    const adminRoute = 'apps/admin/src/routeTree.gen.ts';
+    addApp('admin', { devDependencies: { '@tanstack/router-plugin': '*' } });
+    addApp('other');
+    fs.writeFileSync(
+      config,
+      `export default {
+  fmt: { singleQuote: true, ignorePatterns: ['vendor/**'] },
+  lint: { ignorePatterns: ['!apps/admin/src/routeTree.gen.ts'] },
+};`,
+    );
+
+    rewriteMonorepo(workspace, true, true);
+
+    expect(readToolBlocks()).toEqual({
+      fmt: { singleQuote: true, ignorePatterns: ['vendor/**', webRoute, adminRoute] },
+      lint: { ignorePatterns: [`!${adminRoute}`, webRoute] },
+    });
+    expect(fs.existsSync(path.join(root, 'apps/web/vite.config.ts'))).toBe(false);
+    expectStableRerun();
+  });
+
+  it('preserves shorthand and optional shared ignore lists', async () => {
+    fs.writeFileSync(
+      config,
+      `const ignorePatterns = ['vendor/**'];
+const shared = {};
+export default { fmt: { ignorePatterns }, lint: { ignorePatterns: shared.ignorePatterns } };`,
+    );
+
+    rewriteMonorepo(workspace, true, true);
+
+    const { default: result } = await import(pathToFileURL(config).href);
+    expect(result).toEqual({
+      fmt: { ignorePatterns: [webRoute, 'vendor/**'] },
+      lint: { ignorePatterns: [webRoute] },
+    });
+  });
+
+  it('lets shared exceptions override route tree defaults across repeated migrations', async () => {
+    fs.writeFileSync(
+      config,
+      `const shared = { ignorePatterns: ['!apps/web/src/routeTree.gen.ts'] };
+export default {
+  fmt: { ignorePatterns: shared.ignorePatterns },
+  lint: { ignorePatterns: ['vendor/**', ...shared.ignorePatterns, 'dist/**'] },
+};`,
+    );
+
+    rewriteMonorepo(workspace, true, true);
+    expectStableRerun();
+
+    const { default: result } = await import(pathToFileURL(config).href);
+    expect(result).toEqual({
+      fmt: { ignorePatterns: [webRoute, `!${webRoute}`] },
+      lint: { ignorePatterns: ['vendor/**', webRoute, `!${webRoute}`, 'dist/**'] },
+    });
+  });
+
+  it('leaves inherited ignore lists alone', () => {
+    const source = `const shared = { ignorePatterns: ['vendor/**'] };
+export default { fmt: { ...shared }, lint: { ignorePatterns: [], ...shared } };`;
+    fs.writeFileSync(config, source);
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+  });
+
+  it('respects a workspace-wide ignore and a negated filename', () => {
+    const source = `export default {
+  fmt: { ignorePatterns: ['**/routeTree.gen.ts'] },
+  lint: { ignorePatterns: ['!routeTree.gen.ts'] },
+};`;
+    fs.writeFileSync(config, source);
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+  });
+
+  it('keeps the route tree ignores when later tool migrations replace defaults', () => {
+    rewriteMonorepo(workspace, true, true);
+    fs.writeFileSync(path.join(root, '.oxfmtrc.json'), '{"semi":false}');
+    fs.writeFileSync(path.join(root, '.oxlintrc.json'), '{"rules":{"eqeqeq":"error"}}');
+
+    mergeViteConfigFiles(root, true);
+
+    expect(readToolBlocks()).toMatchObject({
+      fmt: { semi: false, ignorePatterns: [webRoute] },
+      lint: { rules: { eqeqeq: 'error' }, ignorePatterns: [webRoute] },
+    });
+  });
+
+  it('does not hide an unresolved Oxlint config behind a new lint block', () => {
+    fs.writeFileSync(path.join(root, '.oxlintrc.json'), '{"extends":["./missing.json"]}');
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).not.toMatch(/\blint\s*:/);
+  });
+
+  it('leaves other workspaces alone', () => {
+    writePkgAt(path.join(root, 'apps/web'), { name: 'web', dependencies: { react: '*' } });
+    rewriteMonorepo(workspace, true, true);
+    expect(fs.readFileSync(config, 'utf8')).not.toContain('routeTree.gen.ts');
+  });
+});
+
 describe('detectLegacyGitHooksMigrationCandidate', () => {
   let tmpDir: string;
 
@@ -10418,6 +10751,180 @@ describe('Git hook setup policy', () => {
     const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
     expect(viteConfig).toContain('"*.ts": "oxfmt"');
     expect(viteConfig).toContain('"*.js": "vp lint --fix"');
+  });
+
+  it('moves a standalone .lintstagedrc.json into staged when installing hooks', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'eslint --fix' }),
+    );
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      '"*.ts": "eslint --fix"',
+    );
+    expect(fs.readFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'utf8')).toBe(
+      'vp staged\n',
+    );
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+  });
+
+  it('reports a retained lint-staged JSON during verbose hook setup', () => {
+    writePkgAt(tmpDir, { name: 'app', devDependencies: { 'vite-plus': 'latest' } });
+    fs.writeFileSync(path.join(tmpDir, '.lintstagedrc.json'), '{"*.ts":"node --version"}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import rules from './.lintstagedrc.json' with { type: 'json' };
+export default { define: { RULES: JSON.stringify(rules) } };
+`,
+    );
+    const info = vi.spyOn(promptLog, 'info').mockImplementation(() => undefined);
+    try {
+      expect(installGitHooks(tmpDir)).toBe(true);
+      expect(info).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /Preserved .*\.lintstagedrc\.json because vite\.config\.ts imports it/,
+        ),
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('rewrites a lint-staged script when moving a standalone config', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        scripts: { 'check-staged': 'lint-staged' },
+        devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      JSON.stringify({ '*.ts': 'eslint --fix' }),
+    );
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg).toHaveProperty(['scripts', 'check-staged'], 'vp staged');
+    expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+  });
+
+  it.each([
+    { layout: 'standalone', imported: true },
+    { layout: 'monorepo root', imported: true },
+    { layout: 'standalone', imported: false },
+  ])('migrates $layout lint-staged JSON (imported: $imported)', ({ layout, imported }) => {
+    writePkgAt(tmpDir, {
+      name: 'app',
+      private: true,
+      type: 'module',
+      devDependencies: { 'lint-staged': '^16.2.7', vite: '^8.0.0' },
+    });
+    const configPath = path.join(tmpDir, '.lintstagedrc.json');
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const rules = '{"*.ts":"oxlint --fix"}';
+    fs.writeFileSync(configPath, rules);
+    fs.writeFileSync(
+      viteConfigPath,
+      imported
+        ? `import rules from './.lintstagedrc.json' with { type: 'json' };
+export default { define: { RULES: JSON.stringify(rules) } };
+`
+        : 'export default {};\n',
+    );
+    const report = createMigrationReport();
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+
+    if (layout === 'monorepo root') {
+      writePkgAt(path.join(tmpDir, 'packages', 'child'), { name: 'child' });
+      fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+      workspaceInfo.isMonorepo = true;
+      workspaceInfo.workspacePatterns = ['packages/*'];
+      workspaceInfo.packages = [{ name: 'child', path: 'packages/child' }];
+      rewriteMonorepo(workspaceInfo, false, true, report);
+    } else {
+      rewriteStandaloneProject(tmpDir, workspaceInfo, false, true, report);
+    }
+
+    const remainingRules = fs.existsSync(configPath)
+      ? fs.readFileSync(configPath, 'utf8')
+      : undefined;
+    expect(remainingRules).toBe(imported ? rules : undefined);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"*.ts": "vp lint --fix"');
+    expect(report.preservedLintStagedConfig).toEqual(
+      imported ? { configPath, viteConfigPath } : undefined,
+    );
+  });
+
+  it.each([
+    {
+      reason: 'both root JSON configs exist',
+      file: '.lintstagedrc',
+      content: '{"*.md":"prettier --write"}',
+    },
+    {
+      reason: 'a workspace package has its own config',
+      file: 'packages/web/.lintstagedrc.json',
+      content: '{"*.ts":"eslint --fix"}',
+    },
+    {
+      reason: 'a subdirectory outside workspace packages has its own config',
+      file: 'src/.lintstagedrc.json',
+      content: '{"*.ts":"tsc --noEmit"}',
+    },
+    {
+      reason: 'a nested YAML manifest defines lint-staged rules',
+      file: 'docs/package.yaml',
+      content: 'lint-staged:\n  "*.md": prettier --check\n',
+    },
+    {
+      reason: 'a script imports lint-staged',
+      script: 'node -e "require(\'lint-staged\')"',
+    },
+    {
+      reason: 'a script selects another config',
+      script: 'lint-staged --config checks.json',
+      file: 'checks.json',
+      content: '{"*.md":"prettier --check"}',
+    },
+  ])('keeps a standalone lint-staged config when $reason', ({ file, content, script }) => {
+    execFileSync('git', ['init'], { cwd: tmpDir, stdio: 'ignore' });
+    const pkg = {
+      scripts: { 'check-staged': script ?? 'lint-staged' },
+      devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+    };
+    const pkgPath = writePkgAt(tmpDir, pkg);
+    writePkgAt(path.join(tmpDir, 'packages', 'web'), { name: 'web' });
+    fs.writeFileSync(path.join(tmpDir, '.lintstagedrc.json'), '{"*.ts":"eslint --fix"}');
+    if (file && content) {
+      const filePath = path.join(tmpDir, file);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, content);
+    }
+
+    const report = createMigrationReport();
+    expect(
+      installGitHooks(tmpDir, true, report, undefined, [
+        { name: 'root', path: '.' },
+        { name: 'web', path: 'packages/web' },
+      ]),
+    ).toBe(false);
+    expect(report.gitHooksConfigured).toBe(false);
+    expect(report.warnings.join(' ')).toContain('lint-staged');
+    expect(readJson(pkgPath)).toEqual(pkg);
+    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
   });
 
   it.each([

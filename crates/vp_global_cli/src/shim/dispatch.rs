@@ -849,11 +849,14 @@ struct CoreToolSelection {
 
 /// Select Node.js and `tool` for a core shim and prepare the child PATH.
 ///
+/// The project in `project_dir` selects the package manager.
+///
 /// On failure, returns the user-facing messages, each printed with a `vp: `
 /// prefix. This function never executes the tool, so it can be tested directly.
 async fn select_core_tool(
     tool: &str,
     cwd: &AbsolutePathBuf,
+    project_dir: &AbsolutePath,
     env: ToolPathEnv,
 ) -> Result<CoreToolSelection, Vec<String>> {
     // Ensure Node.js is installed and locate its binary for PATH preparation.
@@ -895,7 +898,7 @@ async fn select_core_tool(
 
     // Package managers use a matching project pin or their family-specific
     // fallback. Node and bundled npm tools come from the selected Node.js runtime.
-    let tool_path = match resolve_package_manager_tool(cwd, tool).await {
+    let tool_path = match resolve_package_manager_tool(project_dir, tool).await {
         Ok(Some(path)) => path,
         Ok(None) => {
             let (runtime_path, tool_path) =
@@ -1002,16 +1005,22 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     };
 
-    let CoreToolSelection { node_path, tool_path, resolution, child_env } =
-        match select_core_tool(tool, &cwd, env).await {
-            Ok(selection) => selection,
-            Err(messages) => {
-                for message in messages {
-                    eprintln!("vp: {message}");
-                }
-                return 1;
+    // The flags of a pnpm command decide which pnpm version runs it, and
+    // `--dir` names the project that declares the version. The child keeps the
+    // directory and the arguments, so pnpm applies `--dir` itself.
+    let line = vp_pm_cli::PnpmCommandLine::for_tool(tool, &cwd, args);
+    let project_dir = line.target_dir().unwrap_or_else(|| cwd.clone());
+    let selection =
+        vp_pm_cli::with_pnpm_command_line(line, select_core_tool(tool, &cwd, &project_dir, env));
+    let CoreToolSelection { node_path, tool_path, resolution, child_env } = match selection.await {
+        Ok(selection) => selection,
+        Err(messages) => {
+            for message in messages {
+                eprintln!("vp: {message}");
             }
-        };
+            return 1;
+        }
+    };
 
     // Save original PATH before we modify it - needed for npm global install check.
     // Only captured for npm to avoid unnecessary work on node/npx hot path.
@@ -1284,6 +1293,7 @@ pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveC
     if let Some(session) = config::resolve_session_version().await.map_err(|e| e.to_string())? {
         return Ok(ResolveCacheEntry {
             version: session.version,
+            project_version_spec: None,
             source: session.source.to_string(),
             project_root: None,
             resolved_at: cache::now_timestamp(),
@@ -1318,6 +1328,7 @@ pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveC
 
     let entry = ResolveCacheEntry {
         version: resolution.version.clone(),
+        project_version_spec: resolution.project_version_spec,
         source: resolution.source.clone(),
         project_root: resolution
             .project_root
@@ -1356,7 +1367,8 @@ async fn cached_project_source_still_current(
 
     let current_source_path = current.source_path.as_path().display().to_string();
     Ok(entry.source == current.source.as_str()
-        && entry.source_path.as_deref() == Some(current_source_path.as_str()))
+        && entry.source_path.as_deref() == Some(current_source_path.as_str())
+        && entry.project_version_spec.as_deref() == Some(current.version.as_str()))
 }
 
 /// Ensure Node.js is installed.
@@ -1619,6 +1631,8 @@ fn find_external_tool_on_path_in(
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, io::Write};
+
     use tempfile::TempDir;
     use vp_shared::EnvConfig;
 
@@ -1644,6 +1658,7 @@ mod tests {
     fn cache_entry(source: &str, source_path: Option<&AbsolutePathBuf>) -> ResolveCacheEntry {
         ResolveCacheEntry {
             version: "24.18.0".to_string(),
+            project_version_spec: None,
             source: source.to_string(),
             project_root: None,
             resolved_at: cache::now_timestamp(),
@@ -1746,6 +1761,54 @@ mod tests {
                 assert_eq!(resolved.source, "devEngines.runtime");
             },
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_cache_after_same_mtime_exact_spec_change() {
+        EnvConfig::scoped_async(|_| {
+            assert_cache_refreshes_after_version_file_rewrite(
+                "22.23.0", "24.23.0", "22.23.0", "24.23.0",
+            )
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_cache_after_same_mtime_range_spec_change() {
+        let vp_home = TempDir::new().unwrap();
+        config::with_mock_node_index([(env_vars::VP_HOME, vp_home.path().as_os_str())], || {
+            assert_cache_refreshes_after_version_file_rewrite(
+                "^22.0.0", "^24.0.0", "22.21.0", "24.11.0",
+            )
+        })
+        .await;
+    }
+
+    async fn assert_cache_refreshes_after_version_file_rewrite(
+        initial_spec: &str,
+        updated_spec: &str,
+        initial_version: &str,
+        updated_version: &str,
+    ) {
+        // `vp env use` exports `VP_NODE_VERSION`, and a session version skips the project cache.
+        EnvConfig::with_vars_async([(env_vars::VP_NODE_VERSION, None::<&str>)], |_| async move {
+            let temp = TempDir::new().unwrap();
+            let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+            let version_file = cwd.join(".node-version");
+            fs::write(&version_file, initial_spec).unwrap();
+            let mtime = fs::metadata(&version_file).unwrap().modified().unwrap();
+            assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, initial_version);
+
+            let mut file = fs::File::create(&version_file).unwrap();
+            file.write_all(updated_spec.as_bytes()).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+            drop(file);
+
+            let cache = ResolveCache::load(&cache::get_cache_path().unwrap());
+            assert_eq!(cache.get(&cwd).unwrap().version, initial_version);
+            assert_eq!(resolve_with_cache(&cwd).await.unwrap().version, updated_version);
+        })
         .await;
     }
 

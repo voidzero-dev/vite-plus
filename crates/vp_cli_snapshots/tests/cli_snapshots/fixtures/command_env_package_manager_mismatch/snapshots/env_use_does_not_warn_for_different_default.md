@@ -1,6 +1,6 @@
 # env_use_does_not_warn_for_different_default
 
-## `vp env default pnpm@10.18.0`
+## `vp env default pnpm@10.18.0 --no-install`
 
 
 ## `vpt write-file package.json '{"name":"command-env-package-manager-mismatch","private":true}

@@ -43,7 +43,7 @@ use vp_shared::{exit_code_from_status, output};
 pub use crate::cli::try_parse_args_from;
 use crate::cli::{
     RenderOptions, command_for_completion, command_for_completion_without_tasks, raw_subcommand,
-    run_command, run_command_with_options, try_parse_args_from_with_options,
+    run_command, try_parse_args_from_with_options,
 };
 
 /// Parse a leading `-C <dir>` / `-C=<dir>` / `-C<dir>` at the start of the
@@ -248,10 +248,22 @@ fn replace_top_level_typoed_subcommand(
     Some(corrected)
 }
 
-fn exit_status_to_exit_code(exit_status: ExitStatus) -> ExitCode {
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let code = exit_code_from_status(exit_status) as u8;
-    ExitCode::from(code)
+fn command_exit_code(result: Result<ExitStatus, error::Error>) -> ExitCode {
+    match result {
+        Ok(status) => {
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+            let code = exit_code_from_status(status) as u8;
+            ExitCode::from(code)
+        }
+        Err(error) => {
+            if error.is_user_message() {
+                output::raw_stderr(&format!("{error}"));
+            } else {
+                output::error(&format!("{error}"));
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn clap_error_to_exit_code(e: &clap::Error) -> ExitCode {
@@ -260,9 +272,9 @@ fn clap_error_to_exit_code(e: &clap::Error) -> ExitCode {
 }
 
 async fn run_corrected_args(
-    cwd: &vt_path::AbsolutePathBuf,
+    cwd: vt_path::AbsolutePathBuf,
     raw_args: &[String],
-    explicit_chdir: bool,
+    invocation_dir: Option<vt_path::AbsolutePathBuf>,
 ) -> ExitCode {
     let render_options = RenderOptions { show_header: false };
     let args_with_program: Vec<String> =
@@ -271,32 +283,16 @@ async fn run_corrected_args(
     let raw_subcommand = raw_subcommand(&args_with_program).map(str::to_owned);
     let normalized_args = normalize_args(args_with_program);
     let parsed = match try_parse_args_from_with_options(normalized_args, render_options) {
-        Ok(args) => args,
+        Ok(args) => args.with_preview_separator(raw_args, raw_subcommand.as_deref()),
         Err(e) => {
             e.print().ok();
             return clap_error_to_exit_code(&e);
         }
     };
 
-    match run_command_with_options(
-        cwd.clone(),
-        parsed,
-        render_options,
-        raw_subcommand.as_deref(),
-        explicit_chdir,
-    )
-    .await
-    {
-        Ok(exit_status) => exit_status_to_exit_code(exit_status),
-        Err(e) => {
-            if e.is_user_message() {
-                output::raw_stderr(&format!("{e}"));
-            } else {
-                output::error(&format!("{e}"));
-            }
-            ExitCode::FAILURE
-        }
-    }
+    let result =
+        run_command(cwd, parsed, render_options, raw_subcommand.as_deref(), invocation_dir).await;
+    command_exit_code(result)
 }
 
 fn dump_dirs_from_env_config() -> bool {
@@ -347,7 +343,24 @@ async fn is_homebrew_recovery_command(args: &[String]) -> bool {
     if !executable.is_some_and(|name| name == "vp" || name == "vp.exe") {
         return false;
     }
-    let Ok(args) = try_parse_args_from(args.iter().cloned()) else { return false };
+    let args = match try_parse_args_from(args.iter().cloned()) {
+        Ok(args) => args,
+        Err(err) if err.kind() == clap::error::ErrorKind::ArgumentConflict => {
+            use clap::error::{ContextKind, ContextValue};
+
+            // Report the upgrade conflict without triggering first-use setup.
+            let (Some(ContextValue::String(first)), Some(ContextValue::String(second))) =
+                (err.get(ContextKind::InvalidArg), err.get(ContextKind::PriorArg))
+            else {
+                return false;
+            };
+            return matches!(
+                (first.as_str(), second.as_str()),
+                ("--check", "--rollback") | ("--rollback", "--check")
+            );
+        }
+        Err(_) => return false,
+    };
     if args.version {
         // A fresh Homebrew install relies on `vp --version` to run first-start setup.
         return args.command.is_none() && commands::version::prefers_system_node().await;
@@ -550,16 +563,17 @@ async fn run() -> ExitCode {
     // behave exactly as if vp had been started in <dir>. Setting the process
     // cwd (before any command logic runs) keeps `vt_path::current_dir()`
     // callers deep inside command implementations equivalent to the cd form.
-    let mut explicit_chdir = false;
+    let mut invocation_dir = None;
     if let Some((dir, consumed)) = parse_leading_chdir(&args[1..]) {
-        explicit_chdir = true;
-        cwd = match apply_chdir(&cwd, &dir) {
+        let target = match apply_chdir(&cwd, &dir) {
             Ok(target) => target,
             Err(message) => {
                 output::raw_stderr(&message);
                 return ExitCode::FAILURE;
             }
         };
+        invocation_dir = Some(cwd);
+        cwd = target;
         args.drain(1..=consumed);
     }
 
@@ -596,7 +610,8 @@ async fn run() -> ExitCode {
     }
 
     // Parse CLI arguments (using custom help formatting)
-    let parse_result = try_parse_args_from(normalized_args);
+    let parse_result = try_parse_args_from(normalized_args)
+        .map(|args| args.with_preview_separator(&raw_args, raw_subcommand.as_deref()));
 
     let should_run_upgrade_check =
         parse_result.as_ref().is_ok_and(upgrade_check::should_run_for_command);
@@ -628,7 +643,7 @@ async fn run() -> ExitCode {
                     if let Some(corrected_raw_args) = corrected_top_level_args {
                         let suggestion = details.suggestion.as_ref().expect("suggestion exists");
                         if prompt_to_run_suggested_command(suggestion) {
-                            run_corrected_args(&cwd, &corrected_raw_args, explicit_chdir).await
+                            run_corrected_args(cwd, &corrected_raw_args, invocation_dir).await
                         } else {
                             clap_error_to_exit_code(&e)
                         }
@@ -655,7 +670,7 @@ async fn run() -> ExitCode {
                         has_pass_as_value_suggestion(&e),
                     );
                     // `-C` already changed `cwd` and left `raw_args`, so show it again.
-                    let chdir = explicit_chdir.then(|| cwd.as_path().to_string_lossy());
+                    let chdir = invocation_dir.is_some().then(|| cwd.as_path().to_string_lossy());
                     let correction = move_package_flags_after_run(&raw_args, &cwd).and_then(
                         |corrected_raw_args| {
                             let suggestion =
@@ -673,7 +688,7 @@ async fn run() -> ExitCode {
                         Some((corrected_raw_args, suggestion))
                             if prompt_to_run_suggested_command(&suggestion) =>
                         {
-                            run_corrected_args(&cwd, &corrected_raw_args, explicit_chdir).await
+                            run_corrected_args(cwd, &corrected_raw_args, invocation_dir).await
                         }
                         _ => clap_error_to_exit_code(&e),
                     }
@@ -687,17 +702,15 @@ async fn run() -> ExitCode {
             }
         }
         Ok(args) => {
-            match run_command(cwd.clone(), args, raw_subcommand.as_deref(), explicit_chdir).await {
-                Ok(exit_status) => exit_status_to_exit_code(exit_status),
-                Err(e) => {
-                    if e.is_user_message() {
-                        output::raw_stderr(&format!("{e}"));
-                    } else {
-                        output::error(&format!("{e}"));
-                    }
-                    ExitCode::FAILURE
-                }
-            }
+            let result = run_command(
+                cwd,
+                args,
+                RenderOptions::default(),
+                raw_subcommand.as_deref(),
+                invocation_dir,
+            )
+            .await;
+            command_exit_code(result)
         }
     };
 
@@ -733,6 +746,8 @@ mod tests {
             s(&["vp", "-Cproject", "implode", "--yes"]),
             s(&["vp", "-C=project", "upgrade", "--check"]),
             s(&["/brew/bin/vp", "upgrade", "--rollback"]),
+            s(&["vp", "upgrade", "--check", "--rollback"]),
+            s(&["vp", "-C", "project", "upgrade", "--rollback", "--check"]),
         ] {
             assert!(is_homebrew_recovery_command(&args).await, "{args:?}");
         }
@@ -742,6 +757,8 @@ mod tests {
             s(&["vp", "fmt"]),
             s(&["vp", "--version", "upgrade"]),
             s(&["vp", "implode", "--unknown"]),
+            s(&["vp", "upgrade", "--check", "--check"]),
+            s(&["node", "upgrade", "--check", "--rollback"]),
             s(&["vp", "run", "upgrade", "--check"]),
             s(&["vpr", "upgrade", "--check"]),
             s(&["/brew/bin/vpx", "env", "doctor"]),

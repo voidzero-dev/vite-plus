@@ -471,6 +471,16 @@ export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: Pack
   corePkg.peerDependencies[VITE_DEVTOOLS_PACKAGE] = peerRange;
 }
 
+// These packages pair with the oxc crates that this workspace compiles, and
+// `syncCargoOxcVersions` keeps those crates at Rolldown's version. The catalog
+// follows Rolldown's exact pin instead of the newest Oxc release:
+// - `@oxc-project/types` describes the AST that the Rolldown binding returns.
+//   Core bundles Rolldown's declarations, which import it, so a project's
+//   `rolldown` of the same release shares this copy.
+// - `@oxc-project/runtime` provides the helpers that the vendored oxc-node
+//   transformer emits for `vpx`.
+const ROLLDOWN_OXC_PACKAGES = new Set(['@oxc-project/runtime', '@oxc-project/types']);
+
 // Oxc-related packages that should use the higher version on conflict
 const OXC_PACKAGE_PREFIXES = [
   '@oxc-node/',
@@ -673,7 +683,10 @@ export function mergePnpmWorkspaces(
         // alignVendoredVitestDependencies instead of reinstalling removed packages.
         continue;
       }
-      if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
+      if (ROLLDOWN_OXC_PACKAGES.has(pkg)) {
+        // Keep the first declaration; the Rolldown pin replaces it after this loop.
+        catalog[pkg] ??= version;
+      } else if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
         if (
           !vitestVersion ||
           !/^5\.\d+\.\d+$/.test(vitestVersion) ||
@@ -699,6 +712,20 @@ export function mergePnpmWorkspaces(
         upstreamCatalogPackages.add(pkg);
       }
     }
+  }
+  for (const pkg of ROLLDOWN_OXC_PACKAGES) {
+    const declared = catalog[pkg];
+    if (!declared) {
+      continue;
+    }
+    const rolldownVersion = rolldown.catalog?.[pkg];
+    if (!rolldownVersion) {
+      throw new Error(`Rolldown must declare ${pkg} in its catalog`);
+    }
+    if (declared !== rolldownVersion) {
+      log(`Using Rolldown's ${pkg} pin: ${declared} -> ${rolldownVersion}`);
+    }
+    catalog[pkg] = rolldownVersion;
   }
 
   // Remove vite from catalog

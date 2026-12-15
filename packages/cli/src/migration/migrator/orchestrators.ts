@@ -12,8 +12,8 @@ import {
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
   collectCatalogAdditions,
-  collectOxlintDependencyNames,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
@@ -30,6 +30,7 @@ import {
   hasOwnWebdriverioDependency,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   managedOverridePackages,
   mergeManagedPnpmOverrides,
   mergeManagedPnpmPeerDependencyRules,
@@ -77,7 +78,7 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor } from './shared.ts';
+import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
 
 export function rewriteStandaloneProject(
   projectPath: string,
@@ -108,10 +109,7 @@ export function rewriteStandaloneProject(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(projectPath, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
-    projectPath,
-    workspaceInfo.packages,
-  );
+  const originalDependencies = collectProjectDependencyNames(projectPath, workspaceInfo.packages);
   // This function and its helpers read the source signals through one shared
   // scan of the source tree. The signals do not depend on package.json, and no
   // scanned source file changes before the last read.
@@ -360,11 +358,12 @@ export function rewriteStandaloneProject(
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
-  injectFmtDefaults(projectPath, silent, report);
+  const directDependencies = originalDependencies.get(projectPath);
+  injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });
-  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalOxlintDependencies);
+  dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportPeerDependencyRuleRemoval();
@@ -395,7 +394,7 @@ export function rewriteMonorepo(
   // Captured before `rewritePackageJson` strips `oxlint`; the import rewriter
   // reads the manifests afterwards and would no longer see the signal.
   const oxlintOwnerDirs = collectOxlintOwnerDirs(workspaceInfo.rootDir, workspaceInfo.packages);
-  const originalOxlintDependencies = collectOxlintDependencyNames(
+  const originalDependencies = collectProjectDependencyNames(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
   );
@@ -554,13 +553,14 @@ export function rewriteMonorepo(
   removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs);
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
+  ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
-    originalOxlintDependencies,
+    originalDependencies,
   );
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
@@ -651,7 +651,11 @@ export function rewriteMonorepoProject(
     const retainedVitestModule =
       workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
       sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
-    // rewrite scripts in package.json
+    // Later Oxlint merges must see the dependencies left by this rewrite.
+    const counts = workspaceContext?.oxlintConfigs?.installedPackageCounts;
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, -1);
+    }
     extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
       skipStagedMigration,
@@ -667,6 +671,9 @@ export function rewriteMonorepoProject(
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
+    if (counts) {
+      updateInstalledPackageCounts(counts, pkg, 1);
+    }
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own
     // `installConfig.hoistingLimits`), dedupe the bundled `vitest` family to the

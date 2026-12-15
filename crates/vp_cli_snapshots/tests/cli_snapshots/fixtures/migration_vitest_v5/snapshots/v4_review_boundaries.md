@@ -2,34 +2,6 @@
 
 Review kebab-case and config name filters, descriptor restoration callbacks, matcher type aliases, and Temporal initialized in a separate setup file.
 
-## `vpt json-edit package.json scripts.test 'vitest run --test-name-pattern '\''suite test'\'''`
-
-
-## `vpt write-file vite.config.ts 'export default { test: { setupFiles: ['\''./setup.ts'\''], testNamePattern: '\''suite test'\'' } };
-'`
-
-
-## `vpt write-file setup.ts 'import '\''temporal-polyfill/global'\'';
-'`
-
-
-## `vpt write-file environment.ts 'import { populateGlobal } from '\''vitest/environments'\'';
-const { originals } = populateGlobal(global, window);
-originals.forEach((value, key) => { global[key] = value; });
-'`
-
-
-## `vpt write-file matchers.d.ts 'import type { Assertion as A } from '\''vitest'\'';
-declare global { namespace jest { interface Matchers<R, T> { toBeCustom(): R; } } }
-type Result = A<string>;
-'`
-
-
-## `vpt write-file clock.test.ts 'import { vi, test } from '\''vitest'\'';
-test('\''clock'\'', () => { vi.setSystemTime(0); });
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```
