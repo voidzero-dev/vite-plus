@@ -14,12 +14,16 @@ on:
         description: 'Full Rolldown commit SHA with a pkg.pr.new build (default: latest build of main)'
         required: false
         default: ''
+  # Builds and tests a change to this workflow. Only a run on main publishes or reports.
+  pull_request:
+    paths:
+      - '.github/workflows/rolldown-nightly.yml'
 
 permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.rolldown-commit && 'manual' || 'nightly' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -165,7 +169,7 @@ jobs:
   publish:
     name: Update nightly pull request
     needs: [resolve, build]
-    # A dispatch from another branch builds and tests, but does not publish.
+    # A pull request or a dispatch from another branch builds and tests, but does not publish.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
