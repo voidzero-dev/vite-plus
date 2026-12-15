@@ -123,35 +123,21 @@ layout and also records that Vite+ owns the adjacent executable.
 
 ```
 crates/vp_trampoline/
-├── Cargo.toml           # Package settings and release profile
-├── Cargo.lock           # Lockfile for this standalone crate
-├── .cargo/
-│   └── config.toml      # build-std and artifact directory settings
+├── Cargo.toml           # Package settings
 ├── src/
 │   ├── main.rs          # Entry points and portable implementation
-│   ├── win.rs           # Raw Win32 code for the no_main entry point
+│   ├── win.rs           # Raw Win32 implementation
 │   └── cmdline.rs       # Portable parsers and tests
 ```
 
-The root `Cargo.toml` excludes this crate from the workspace. The crate must
-stay outside the workspace for two reasons:
-
-- The release profile sets `panic = "immediate-abort"`. Cargo ignores `panic`
-  in per-package profile overrides. Thus, the crate needs a separate profile.
-- The crate-local `.cargo/config.toml` enables build-std. Cargo reads this file
-  only when it runs from the crate directory.
-
-From the repository root, run:
+The crate is a workspace member. Vite+ copies the binary once per shim tool, so
+the root `Cargo.toml` builds it with `opt-level = "z"`. The workspace release
+profile already sets `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
+and `panic = "abort"`. Build it with:
 
 ```bash
-node packages/tools/src/build-trampoline.ts --release [--target <triple>]
+cargo build --release -p vp_trampoline [--target <triple>]
 ```
-
-The crate config stores artifacts in the repository `target/` directory. It
-sets `target-dir = "../../target"`. CI and `install-global-cli` find
-`vp-shim.exe` in the same directory as workspace binaries. The build uses the
-pinned nightly toolchain and the `rust-src` component. The repository
-`rust-toolchain.toml` supplies both items.
 
 ### Trampoline Binary
 
@@ -160,9 +146,7 @@ raw `extern "system"` functions from KERNEL32. Thus, it does not use the
 `windows` or `windows-core` crate. It also does not use `core::fmt`.
 Diagnostics use `WriteFile` and a small decimal formatter.
 
-On Windows, the binary uses `#![no_main]` and exports `mainCRTStartup`. Thus,
-the CRT startup and the `std` runtime do not initialize. `src/win.rs` uses this
-sequence:
+On Windows, `main` calls `src/win.rs`, which uses this sequence:
 
 1. `GetModuleFileNameW` returns the shim path and tool name. The code replaces
    the `.exe` extension with `.shim` to find the sidecar.
@@ -201,21 +185,18 @@ infer a layout from directory paths.
 
 ### Size Optimization
 
-| Technique                                                                | Status |
-| ------------------------------------------------------------------------ | ------ |
-| Zero external dependencies (raw FFI, no `windows` crate)                 | Done   |
-| No `core::fmt` (diagnostics via `WriteFile` + manual decimal formatter)  | Done   |
-| Own profile: `opt-level="z"`, `lto="fat"`, `codegen-units=1`, `strip`    | Done   |
-| build-std: recompile `std` with this profile (`-Zbuild-std`)             | Done   |
-| `panic = "immediate-abort"` (no panic formatting, unwinding, backtrace)  | Done   |
-| `#![no_main]` + `mainCRTStartup` (no CRT startup, no `std` runtime init) | Done   |
-| Raw `CreateProcessW` instead of `std::process::Command`                  | Done   |
+| Technique                                                                      | Status |
+| ------------------------------------------------------------------------------ | ------ |
+| Zero external dependencies (raw FFI, no `windows` crate)                       | Done   |
+| No `core::fmt` in shim code (diagnostics via `WriteFile` + decimal formatter)  | Done   |
+| `opt-level="z"` on the release profile (`lto="fat"`, `panic="abort"`, `strip`) | Done   |
+| Raw `CreateProcessW` instead of `std::process::Command`                        | Done   |
 
-**Binary size**: 14,336 B on x86_64-pc-windows-msvc and
+**Binary size**: 112,640 B on x86_64-pc-windows-msvc and 108,544 B on
 aarch64-pc-windows-msvc. This size includes the sidecar parser and diagnostics.
-The x86_64 `std::process::Command` implementation was 221,696 B. See Size
-Measurements and Build Constraints for all measurements. The executable imports
-only KERNEL32.
+Most of it is the Rust standard library. The x86_64 `std::process::Command`
+implementation was 221,696 B. See Size Measurements for all measurements. The
+executable imports KERNEL32, `VCRUNTIME140.dll`, and the Universal CRT.
 
 ### Environment Variables
 
@@ -306,18 +287,18 @@ When installing a pre-trampoline version (no `vp-shim.exe` in the package):
 
 ## Comparison with uv-trampoline
 
-| Aspect              | uv-trampoline                            | vite-plus trampoline                 |
-| ------------------- | ---------------------------------------- | ------------------------------------ |
-| **Purpose**         | Launch Python with embedded script       | Forward to `vp.exe`                  |
-| **Complexity**      | High (PE resources, zipimport)           | Low (filename + spawn)               |
-| **Data embedding**  | PE resources (kind, path, script ZIP)    | Adjacent directory-layout sidecar    |
-| **Dependencies**    | `windows` crate (unsafe, no CRT)         | None (raw FFI declarations)          |
-| **Toolchain**       | Nightly Rust (`panic="immediate-abort"`) | Nightly Rust (same technique)        |
-| **Binary size**     | 39-47 KiB                                | 14 KiB                               |
-| **Entry point**     | `#![no_main]` + `mainCRTStartup`         | `#![no_main]` + `mainCRTStartup`     |
-| **Error output**    | `ufmt` (no `core::fmt`)                  | `WriteFile` + Win32 error codes      |
-| **Ctrl+C handling** | `SetConsoleCtrlHandler` → ignore         | `SetConsoleCtrlHandler` → ignore     |
-| **Exit code**       | `GetExitCodeProcess` → `exit()`          | `GetExitCodeProcess` → `ExitProcess` |
+| Aspect              | uv-trampoline                            | vite-plus trampoline                  |
+| ------------------- | ---------------------------------------- | ------------------------------------- |
+| **Purpose**         | Launch Python with embedded script       | Forward to `vp.exe`                   |
+| **Complexity**      | High (PE resources, zipimport)           | Low (filename + spawn)                |
+| **Data embedding**  | PE resources (kind, path, script ZIP)    | Adjacent directory-layout sidecar     |
+| **Dependencies**    | `windows` crate (unsafe, no CRT)         | None (raw FFI declarations)           |
+| **Toolchain**       | Nightly Rust (`panic="immediate-abort"`) | No nightly features (`panic="abort"`) |
+| **Binary size**     | 39-47 KiB                                | 110 KiB                               |
+| **Entry point**     | `#![no_main]` + `mainCRTStartup`         | `main` with CRT startup               |
+| **Error output**    | `ufmt` (no `core::fmt`)                  | `WriteFile` + Win32 error codes       |
+| **Ctrl+C handling** | `SetConsoleCtrlHandler` → ignore         | `SetConsoleCtrlHandler` → ignore      |
+| **Exit code**       | `GetExitCodeProcess` → `exit()`          | `GetExitCodeProcess` → `ExitProcess`  |
 
 The Vite+ trampoline is smaller because it does not embed PE resources. It
 normalizes only long sidecar and payload paths. It does not need job objects or
@@ -341,59 +322,26 @@ Requires administrator privileges or Developer Mode. Not reliable for all users.
 
 ### 4. Copy `vp.exe` as Each Shim (Rejected)
 
-~5-10MB per copy. The trampoline achieves the same result in 14 KiB.
+~5-10MB per copy. The trampoline achieves the same result in 110 KiB.
 
 ### 5. `windows` Crate for FFI (Rejected)
 
 Adds ~100KB to the binary for a single `SetConsoleCtrlHandler` call. Raw FFI declaration is sufficient.
 
-## Size Measurements and Build Constraints
+## Size Measurements
 
-We built each variant below with cargo-xwin. We measured each variant on
-x86_64-pc-windows-msvc. The first two rows use the sidecar-aware `std`
-implementation. The next five rows show earlier fixed-layout experiments. The
-last row shows the current sidecar-aware raw implementation.
+We built each variant below with cargo-xwin and measured it on
+x86_64-pc-windows-msvc.
 
-| Variant                                                                      | Toolchain | Size      |
-| ---------------------------------------------------------------------------- | --------- | --------- |
-| Sidecar-aware `std::process::Command`, precompiled `std`                     | stable    | 221,696 B |
-| Same source + build-std + `panic="immediate-abort"`                          | nightly   | 82,432 B  |
-| Fixed-layout `std` source + `#![no_main]` + `mainCRTStartup` + `atexit` stub | nightly   | 69,632 B  |
-| Raw Win32 rewrite, normal `main`, stable, no build-std                       | stable    | 105,984 B |
-| Raw Win32 rewrite, normal `main` + build-std                                 | nightly   | 13,824 B  |
-| Raw Win32 rewrite + `#![no_main]`, no diagnostics                            | nightly   | 6,656 B   |
-| Fixed-layout raw Win32 + `#![no_main]` + full diagnostics                    | nightly   | 8,192 B   |
-| Sidecar-aware raw Win32 + `#![no_main]` + full diagnostics (shipped)         | nightly   | 14,336 B  |
+| Variant                                                 | Size      |
+| ------------------------------------------------------- | --------- |
+| Sidecar-aware `std::process::Command`                   | 221,696 B |
+| Fixed-layout raw Win32 rewrite                          | 105,984 B |
+| Sidecar-aware raw Win32 with full diagnostics (shipped) | 112,640 B |
 
 For comparison, the uv-trampoline x64 console binary is 45,056 B. The default
 Scoop kiennq shim is 136,192 B and uses statically linked MSVC C. Scoop also
 added and then removed a 317,952 B Rust shim.
-
-### Build Constraints
-
-1. **`atexit` link failure**: Current nightly toolchains register TLS cleanup
-   through C `atexit`. With `#![no_main]`, that symbol links
-   `msvcrt.lib(utility.obj)`. The link then fails on undefined `__vcrt_*` and
-   `__acrt_*` CRT initialization symbols. Export this no-op function:
-
-   ```rust
-   extern "C" fn atexit(...) -> i32 { 0 }
-   ```
-
-   See `src/win.rs`. The trampoline does not run TLS destructors at process exit.
-   The documented `rustc-link-lib=ucrt` workaround does not fix this link. See
-   rust-lang/rust#143172. The older nightly toolchain that uv uses does not
-   register `atexit`.
-
-2. **Subsystem**: `#![no_main]` needs
-   `#![windows_subsystem = "console"]`. Without this attribute, lld reports
-   that the subsystem is not defined.
-3. **Static CRT**: Do not use `+crt-static`. It links the static CRT and
-   increases the binary size to approximately 115 KiB.
-4. **Development profile**: Use `opt-level = 1` and LTO. At `opt-level = 0`,
-   the compiler can reference the MSVC helper `__CxxFrameHandler3`. This causes
-   a link failure, even with `panic = "immediate-abort"`. uv uses the same
-   settings.
 
 ### Remaining options
 

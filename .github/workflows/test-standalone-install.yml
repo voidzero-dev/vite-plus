@@ -1556,8 +1556,7 @@ jobs:
       - name: Build Windows installers
         shell: bash
         run: |
-          cargo build --release -p vp_global_cli -p vp_installer
-          node packages/tools/src/build-trampoline.ts --release
+          cargo build --release -p vp_global_cli -p vp_installer -p vp_trampoline
 
       - name: Verify vp-setup.exe provenance before download
         shell: pwsh

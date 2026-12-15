@@ -125,7 +125,7 @@ export function installGlobalCli() {
       const shimPath = path.join(path.dirname(binaryPath), 'vp-shim.exe');
       if (!existsSync(shimPath)) {
         console.error(`Error: vp-shim.exe does not exist at ${shimPath}`);
-        console.error('Build it with: node packages/tools/src/build-trampoline.ts --release');
+        console.error('Build it with: cargo build -p vp_trampoline --release');
         process.exit(1);
       }
     }

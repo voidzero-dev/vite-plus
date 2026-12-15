@@ -1,13 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["bench", "crates/*", "packages/cli/binding"]
-# vp_trampoline is a standalone package.
-# It needs a separate release profile and a crate-local build-std config.
-# Cargo ignores `panic` in per-package profile overrides.
-# See crates/vp_trampoline/Cargo.toml.
 # oxc-node is vendored upstream source (see packages/tools/src/patch-oxc-node.ts);
 # excluding it keeps it out of workspace lints, like the nested rolldown workspace.
-exclude = ["crates/vp_trampoline", "oxc-node"]
+exclude = ["oxc-node"]
 
 [workspace.metadata.cargo-shear]
 ignored = [
@@ -488,6 +484,10 @@ panic = "abort" # Let it crash and force ourselves to write safe Rust.
 
 # The installer binary is downloaded by users, so optimize for size.
 [profile.release.package.vp_installer]
+opt-level = "z"
+
+# Vite+ copies the trampoline once per shim tool, so optimize it for size.
+[profile.release.package.vp_trampoline]
 opt-level = "z"
 
 # Oxc's compilation settings for native CI test binaries.
