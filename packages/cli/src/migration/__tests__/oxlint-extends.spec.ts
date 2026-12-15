@@ -106,11 +106,11 @@ describe('Oxlint JSON extends migration', () => {
     });
     const packages = ['a', 'b'].map((name) => ({ name, path: `packages/${name}` }));
     const paths = getWorkspaceProjectPaths({ rootDir: project, packages });
-    const prepared = prepareOxlintConfigs(paths);
-    expect(prepared.installedPackageCounts).toBeUndefined();
     const report = createMigrationReport();
     const reads = vi.spyOn(fs, 'readFileSync');
     try {
+      const prepared = prepareOxlintConfigs(paths);
+      expect(prepared.installedPackageCounts).toBeUndefined();
       mergeViteConfigFiles(project, true, report, packages, project, prepared);
       mergeViteConfigFiles(paths[1], true, report, packages, project, prepared);
       expect(reads.mock.calls.filter(([file]) => file === manifest)).toHaveLength(1);

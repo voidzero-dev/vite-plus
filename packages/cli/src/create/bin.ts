@@ -576,20 +576,25 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   }
 
-  const directScaffoldFallbackName = bundled
-    ? `vite-plus-${bundled.entryName}`
-    : selectedTemplateName === BuiltinTemplate.monorepo
-      ? 'vite-plus-monorepo'
-      : `vite-plus-${selectedTemplateName.split(':')[1]}`;
+  if (isDirectScaffoldTemplate) {
+    const entryName = bundled?.entryName ?? selectedTemplateName.split(':')[1];
+    const fallbackName = `vite-plus-${entryName}`;
+    const scope = workspaceInfoOptional.monorepoScope;
 
-  if (isDirectScaffoldTemplate && (!targetDir || targetDir === '.')) {
+    if (!targetDir) {
+      const defaultPackageName = getRandomProjectName({ scope, fallbackName });
+      const selected = await promptPackageNameAndTargetDir(defaultPackageName, {
+        interactive: options.interactive,
+        allowCurrentDir: !isMonorepo,
+      });
+      packageName = selected.packageName;
+      targetDir = selectedParentDir
+        ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
+        : selected.targetDir;
+    }
+
     if (targetDir === '.') {
-      // Current directory: auto-derive package name from cwd, no prompt
-      packageName = deriveDefaultPackageName(
-        cwd,
-        workspaceInfoOptional.monorepoScope,
-        directScaffoldFallbackName,
-      );
+      packageName = deriveDefaultPackageName(cwd, scope, fallbackName);
       if (isMonorepo) {
         if (!cwdRelativeToRoot) {
           // At monorepo root: scaffolding here would overwrite the entire workspace
@@ -613,23 +618,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         targetDir = cwdRelativeToRoot;
       }
       promptLog.info(`Using package name: ${accent(packageName)}`);
-    } else if (selectedTemplateName === BuiltinTemplate.monorepo) {
-      const selected = await promptPackageNameAndTargetDir(
-        getRandomProjectName({ fallbackName: 'vite-plus-monorepo' }),
-        options.interactive,
-      );
-      packageName = selected.packageName;
-      targetDir = selected.targetDir;
-    } else {
-      const defaultPackageName = getRandomProjectName({
-        scope: workspaceInfoOptional.monorepoScope,
-        fallbackName: directScaffoldFallbackName,
-      });
-      const selected = await promptPackageNameAndTargetDir(defaultPackageName, options.interactive);
-      packageName = selected.packageName;
-      targetDir = selectedParentDir
-        ? path.join(selectedParentDir, selected.targetDir).split(path.sep).join('/')
-        : selected.targetDir;
     }
   }
 
@@ -1187,18 +1175,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       }),
     ));
   } else if (templateInfo.type === TemplateType.builtin) {
-    // prompt for package name if not provided
-    if (!targetDir) {
-      const defaultPackageName = getRandomProjectName({
-        scope: workspaceInfo.monorepoScope,
-        fallbackName: `vite-plus-${templateInfo.command.split(':')[1]}`,
-      });
-      const selected = await promptPackageNameAndTargetDir(defaultPackageName, options.interactive);
-      packageName = selected.packageName;
-      targetDir = templateInfo.parentDir
-        ? path.join(templateInfo.parentDir, selected.targetDir).split(path.sep).join('/')
-        : selected.targetDir;
-    }
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Generating project');
     // The generator prompts for a description before writing files.

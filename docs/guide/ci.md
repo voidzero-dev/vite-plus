@@ -1,6 +1,6 @@
 # Continuous Integration
 
-You can use `voidzero-dev/setup-vp` to use Vite+ in CI environments.
+Use `voidzero-dev/setup-vp` to install Vite+ in CI. [Cloudflare Workers Builds](#cloudflare-workers-builds) already includes the global `vp` CLI.
 
 ## Overview
 
@@ -142,6 +142,18 @@ The CircleCI orb differs from the GitHub Action in a few ways:
 - Use a Linux or macOS executor on CircleCI Cloud with Bash and either `curl` or `wget`.
 
 For advanced configuration and the complete parameter reference, see the [`setup-vp` CircleCI documentation](https://github.com/voidzero-dev/setup-vp#circleci).
+
+## Cloudflare Workers Builds
+
+You can use `vp` directly in your Worker's build, deploy, and preview commands. If your project defines a `build` script or task, set **Build command** to [`vp run build`](/guide/run#built-in-commands-vs-scripts) under [**Settings > Build**](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#build-settings).
+
+For example, if your `build` script is `vp check && vp test run && vp build`, `vp run build` runs all three steps. [`vp build`](/guide/build) runs only the Vite production build.
+
+Cloudflare installs dependencies automatically before the build. To use [`vp install`](/guide/package-management/install) instead, [disable the automatic install](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/#skip-dependency-install) by setting the build variable `SKIP_DEPENDENCY_INSTALL` to `1`. If your project has a committed lockfile, use this **Build command**.
+
+```bash
+vp install --frozen-lockfile && vp run build
+```
 
 ## Automatic Version Updates
 
