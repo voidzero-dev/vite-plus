@@ -46,23 +46,14 @@ static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(||
 });
 // Rolldown prints this advisory when JavaScript callbacks take most of the
 // measured build time, as the declaration plugin's compiler startup can on a
-// loaded runner. Remove the complete known block, not other diagnostics.
-// Each optional part below follows `PluginTimings::message` in Rolldown: the
-// `closeBundle` headline, rows without a time, hidden-row counts, and notes.
+// loaded runner. Match only the first and last lines of the block, so a change
+// to its table or notes needs no new rule. A line that starts with `[` stops
+// the match, which keeps other Rolldown diagnostics.
 static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(concat!(
-        r"(?m)^\[PLUGIN_TIMINGS\] JavaScript callbacks ran for <duration>",
-        r"(?: of the <duration> build \(\d+%\)\.",
-        r"|, longer than the <duration> build\.\nHooks like `closeBundle` run after the build ends\.)\n",
-        r"\n[ \t]*total[ \t]+%build[^\n]*\n",
-        r"(?:[ \t]*(?:<duration>|-)[ \t][^\n]*\n)+",
-        r"(?:[ \t]*… and \d+ more callbacks? (?:over <duration>|without a time)\n)*",
-        r"(?:\n(?:(?:",
-        r#"A "-" means calls of that hook overlapped, so their times include other work\."#,
-        r"|To see how much CPU time that hook uses, run the build with `node --cpu-prof`\.",
-        r"|Some callbacks overlapped, so the rows add up to more than <duration>\.",
-        r")\n)+)?",
-        r"\nLearn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
+        r"(?m)^\[PLUGIN_TIMINGS\] [^\n]*\n",
+        r"(?:(?:[^\[\n][^\n]*)?\n)*?",
+        r"Learn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
     ))
     .unwrap()
 });
