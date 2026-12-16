@@ -14,14 +14,14 @@ info: Installing 1 global package with Node.js <version>
 
 ```
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-engine-gate 1.0.1
+Already installed vp-test-engine-gate 1.0.1 (use --force to reinstall)
 ```
 
 ## `vp i -g vp-test-engine-gate@^1`
 
 ```
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-engine-gate 1.0.1
+Already installed vp-test-engine-gate 1.0.1 (use --force to reinstall)
 ```
 
 ## `vp i -g vp-test-engine-gate@latest`
@@ -37,5 +37,5 @@ warn: Node.js <version> does not satisfy the engines.node constraint '>=99' of v
 
 ```
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-engine-gate 2.0.0
+Already installed vp-test-engine-gate 2.0.0 (use --force to reinstall)
 ```

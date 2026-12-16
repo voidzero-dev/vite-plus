@@ -27,7 +27,7 @@ If the registry, package version, Node.js version, and script settings (includin
 
 If you set a release cutoff with `before` or `min-release-age`, or enable `engine-strict`, Vite+ runs npm on every install. This lets npm enforce those settings even for an exact version.
 
-Vite+ always reinstalls local packages. It also reinstalls a registry package if command files or shims are missing, or if an older Vite+ release did not record the script setting.
+Vite+ always reinstalls local packages. It also retries a registry install if a command, shim, or recognized native package for your platform is missing. Older installations that lack the script setting require one reinstall.
 
 To reinstall the same version and resolve its dependencies again, use `--force`. If another managed package owns a conflicting command, `--force` also removes that package.
 

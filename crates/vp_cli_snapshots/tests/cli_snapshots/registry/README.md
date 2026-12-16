@@ -17,6 +17,9 @@ The echo package also exposes an alias to preserve coverage for packages with
 multiple binaries. CommonJS entry points work with Yarn PnP without an ESM loader.
 `vp-test-classic-ts` has no executable. Its `typescript` peer range ends below 7, so it
 stands in for a tool such as knip in the native-preview migration cases.
+`vp-test-native` uses aliases of `vp-test-upper` as optional platform packages.
+Its offline install test caches the wrapper first, then the binding. The FreeBSD
+alias uses a different package so it stays absent after the repair.
 
 Regenerate `local/tarballs/` and `local/manifest.json` after editing their source:
 

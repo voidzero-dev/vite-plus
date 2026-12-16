@@ -21,7 +21,7 @@ info: Installing 1 global package with Node.js <version>
 VITE+ - The Unified Toolchain for the Web
 
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-echo 1.0.0
+Already installed vp-test-echo 1.0.0 (use --force to reinstall)
 ```
 
 ## `node check-install.mjs reused`
@@ -31,7 +31,7 @@ Already installed vp-test-echo 1.0.0
 
 ```
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-echo 1.0.0
+Already installed vp-test-echo 1.0.0 (use --force to reinstall)
 ```
 
 ## `node check-install.mjs reused 1.0.0`
@@ -43,7 +43,7 @@ Already installed vp-test-echo 1.0.0
 VITE+ - The Unified Toolchain for the Web
 
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-echo 1.0.0
+Already installed vp-test-echo 1.0.0 (use --force to reinstall)
 ```
 
 ## `node check-install.mjs reused 1.0.0`
@@ -55,7 +55,7 @@ Already installed vp-test-echo 1.0.0
 VITE+ - The Unified Toolchain for the Web
 
 info: Installing 2 global packages with Node.js <version>
-Already installed vp-test-echo 1.0.0
+Already installed vp-test-echo 1.0.0 (use --force to reinstall)
  Installed vp-test-upper 1.0.0
   Bins: vp-test-upper
 ```
@@ -69,7 +69,7 @@ Already installed vp-test-echo 1.0.0
 VITE+ - The Unified Toolchain for the Web
 
 info: Installing 1 global package with Node.js <version>
-Already installed vp-test-echo 1.0.0
+Already installed vp-test-echo 1.0.0 (use --force to reinstall)
 ```
 
 ## `node check-install.mjs reused`

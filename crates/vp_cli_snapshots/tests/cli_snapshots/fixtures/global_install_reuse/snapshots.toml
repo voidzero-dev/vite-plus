@@ -40,3 +40,18 @@ steps = [
   ["vp", "install", "-g", "yocto-queue@0.1.0"],
   ["vp", "install", "-g", "yocto-queue"],
 ]
+
+[[case]]
+name = "global_install_reuse_optional_binding"
+vp = "global"
+local-registry = true
+comment = "An offline install succeeds without the native package. Retry after caching it, then reuse the repaired installation."
+steps = [
+  { argv = ["npm", "cache", "add", "vp-test-native@1.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+  { argv = ["vp-test-native"], continue-on-failure = true },
+  { argv = ["npm", "cache", "add", "vp-test-upper@1.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+  ["vp-test-native"],
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+]

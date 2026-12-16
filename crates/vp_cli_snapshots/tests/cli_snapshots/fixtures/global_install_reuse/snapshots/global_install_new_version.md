@@ -26,7 +26,7 @@ info: Installing 1 global package with Node.js <version>
 VITE+ - The Unified Toolchain for the Web
 
 info: Installing 1 global package with Node.js <version>
-Already installed yocto-queue 1.2.2
+Already installed yocto-queue 1.2.2 (use --force to reinstall)
 ```
 
 ## `vp install -g yocto-queue@0.1.0`

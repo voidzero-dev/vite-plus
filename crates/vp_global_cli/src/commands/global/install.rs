@@ -325,7 +325,7 @@ pub async fn install(
             InstallOutcome::Prepared(install) => install,
             InstallOutcome::Reused(version) => {
                 output::raw(&format!(
-                    "Already installed {} {}",
+                    "Already installed {} {} (use --force to reinstall)",
                     style(&package_name).bold(),
                     style(version).bold()
                 ));

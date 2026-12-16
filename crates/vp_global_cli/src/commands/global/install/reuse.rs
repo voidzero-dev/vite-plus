@@ -122,7 +122,10 @@ async fn is_intact(metadata: &PackageMetadata, name: &str) -> bool {
     let dir = get_node_modules_dir(&prefix, &metadata.name);
     let Ok(bytes) = tokio::fs::read(dir.join("package.json")).await else { return false };
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
-    if manifest["name"] != name || manifest["version"] != metadata.version {
+    if manifest["name"] != name
+        || manifest["version"] != metadata.version
+        || !has_platform_packages(&manifest, &dir)
+    {
         return false;
     }
     let Ok(bin_dir) = get_bin_dir() else { return false };
@@ -162,11 +165,56 @@ async fn is_intact(metadata: &PackageMetadata, name: &str) -> bool {
     true
 }
 
+/// npm can report success when it could not download an optional native
+/// package. Check only direct dependencies named for this platform. Packages
+/// for other platforms are normally absent, even on a complete installation.
+fn has_platform_packages(manifest: &serde_json::Value, dir: &vt_path::AbsolutePath) -> bool {
+    let Some(optional) = manifest["optionalDependencies"].as_object() else { return true };
+    let Ok(platform) = vp_setup::platform::detect_platform_suffix() else { return true };
+    // Some packages omit the libc or Windows ABI from their name.
+    let os_arch = match platform.rsplit_once('-') {
+        Some((os_arch, "gnu" | "musl" | "msvc")) => os_arch,
+        _ => platform.as_str(),
+    };
+    optional.keys().all(|name| {
+        let matches = |suffix: &str| {
+            name.strip_suffix(suffix).is_some_and(|p| p.is_empty() || p.ends_with(['-', '/']))
+        };
+        if !matches(&platform) && !matches(os_arch) {
+            return true;
+        }
+        validate_package_name(name).is_ok()
+            && dir.join("node_modules").join(name).join("package.json").as_path().is_file()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use vp_shared::{EnvConfig, env_vars};
 
     use super::*;
+
+    #[test]
+    fn only_require_optional_packages_for_the_current_platform() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = vt_path::AbsolutePath::new(temp.path()).unwrap();
+        let platform = vp_setup::platform::detect_platform_suffix().unwrap();
+        let binding = format!("@pkg/binding-{platform}");
+        let mut manifest = serde_json::json!({
+            "optionalDependencies": {
+                "@pkg/binding-freebsd-x64": "1.0.0",
+                "other": "1.0.0",
+                format!("other{platform}"): "1.0.0",
+            }
+        });
+        assert!(has_platform_packages(&manifest, dir));
+        manifest["optionalDependencies"][&binding] = "1.0.0".into();
+        assert!(!has_platform_packages(&manifest, dir));
+        let package = dir.join("node_modules").join(&binding);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), "{}").unwrap();
+        assert!(has_platform_packages(&manifest, dir));
+    }
 
     #[test]
     fn non_registry_sources_are_never_reused() {
