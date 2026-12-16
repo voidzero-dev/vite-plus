@@ -37,6 +37,29 @@ steps = [
 ]
 
 [[case]]
+name = "check_skips_disabled_fmt"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.mjs", "import { appendFileSync } from 'node:fs'; appendFileSync('evaluations.txt', 'evaluated\\n'); export default { fmt: Object.freeze({ semi: false }), lint: {} }"], snapshot = false },
+  { argv = ["vp", "check", "--no-fmt", "input.js"], comment = "A dynamic fmt block alone does not require evaluation with --no-fmt." },
+  { argv = ["vp", "check", "input.js"], comment = "Without the flag, check loads the dynamic semicolon setting." },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Only the second invocation evaluates the config." },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "throw Error('evaluated'); export default { check: { fmt: false }, fmt: getFmt(), lint: {} }"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], comment = "A literal check.fmt setting also keeps lint on the static path." },
+]
+
+[[case]]
+name = "check_skips_fmt_getter"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { lint: Object.freeze({}), get fmt() { throw Error('unexpected fmt read') } }"], snapshot = false },
+  { argv = ["vp", "check", "--no-fmt", "input.js"], comment = "Dynamic lint settings still need JavaScript." },
+  { argv = ["vp", "check", "input.js"], comment = "With formatting enabled, the getter error identifies the config file.", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { check: Object.freeze({ fmt: false }), get fmt() { throw Error('unexpected fmt read') } }"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], comment = "The config can also disable formatting at runtime." },
+]
+
+[[case]]
 name = "static_check"
 vp = "local"
 steps = [

@@ -5,6 +5,7 @@ import { types } from 'node:util';
 import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { configLoadError } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
@@ -132,8 +133,6 @@ export async function loadUserConfig(
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
     return { path: file, dependencies: [...dependencies], config: selectFields(config, fields) };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause: error });
-    throw Object.assign(failure, { code: 'ERR_VP_CONFIG' });
+    throw configLoadError(file, error);
   }
 }

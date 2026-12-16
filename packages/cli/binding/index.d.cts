@@ -4212,7 +4212,7 @@ export interface CliOptions {
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
-  resolveCheckConfig: (err: Error | null, arg: string) => Promise<string>;
+  resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
@@ -4410,6 +4410,11 @@ export interface HooksArgs {
 
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
+
+export interface JsCheckConfigContext {
+  cwd: string;
+  noFmt: boolean;
+}
 
 /** Execution context after command dispatch selects the working directory. */
 export interface JsCommandContext {
