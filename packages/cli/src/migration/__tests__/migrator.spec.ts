@@ -10824,9 +10824,15 @@ export default { define: { RULES: JSON.stringify(rules) } };
     },
   );
 
-  it('keeps package.json rules when a script still needs lint-staged', () => {
+  it.each([
+    'lint-staged --config docs.json',
+    'npm run staged -- --config docs.json',
+    'pnpm staged --config docs.json',
+    'CI=true npm run checks -- --config docs.json',
+    'lint-staged.cmd --config docs.json',
+  ])('keeps package.json rules when a script needs %s', (docs) => {
     const pkg = {
-      scripts: { staged: 'lint-staged', docs: 'lint-staged --config docs.json' },
+      scripts: { staged: 'lint-staged', checks: 'npm run staged --', docs },
       devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
       'lint-staged': { '*.ts': 'eslint --fix' },
     };
@@ -10838,6 +10844,25 @@ export default { define: { RULES: JSON.stringify(rules) } };
     expect(readJson(pkgPath)).toEqual(pkg);
     expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+  });
+
+  it('distinguishes lint-staged filenames and argument-free script calls from conflicts', () => {
+    const pkgPath = writePkgAt(tmpDir, {
+      scripts: {
+        staged: 'lint-staged',
+        check: 'npm run staged && npm run test -- --run',
+        test: 'vitest run lint-staged.test.ts',
+      },
+      'lint-staged': { '*.ts': 'eslint --fix' },
+      devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+    });
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(readJson(pkgPath).scripts).toMatchObject({
+      staged: 'vp staged',
+      check: 'npm run staged && npm run test -- --run',
+      test: 'vitest run lint-staged.test.ts',
+    });
   });
 
   it.each([

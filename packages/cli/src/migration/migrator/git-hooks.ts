@@ -512,6 +512,50 @@ export function installGitHooks(
   return false;
 }
 
+// A caller can pass options such as --config to an otherwise bare lint-staged script.
+function scriptsWithForwardedArgs(scripts: Record<string, string>): Set<string> {
+  const targets = new Set<string>();
+  const aliases = new Map<string, string>();
+  for (const [name, script] of Object.entries(scripts)) {
+    if (typeof script !== 'string') {
+      continue;
+    }
+    const commands = parseLiteralCommands(script, true) ?? [];
+    for (const tokens of commands) {
+      const args = tokens.map(({ value }) => value);
+      while (/^[A-Za-z_]\w*=/.test(args[0] ?? '')) {
+        args.shift();
+      }
+      const manager = args.shift();
+      if (!manager || !['npm', 'pnpm', 'yarn', 'bun', 'vp', 'vpr'].includes(manager)) {
+        continue;
+      }
+      if (manager !== 'vpr' && (args[0] === 'run' || args[0] === 'run-script')) {
+        args.shift();
+      } else if (manager === 'npm' || manager === 'vp') {
+        continue;
+      }
+      const [target, ...extra] = args;
+      if (!target || !Object.hasOwn(scripts, target)) {
+        continue;
+      }
+      if (extra.some((arg) => arg !== '--')) {
+        targets.add(target);
+      } else if (tokens === commands.at(-1)) {
+        aliases.set(name, target);
+      }
+    }
+  }
+  // Arguments reach the last command of a wrapper script. A Set also stops cycles.
+  for (const name of targets) {
+    const target = aliases.get(name);
+    if (target) {
+      targets.add(target);
+    }
+  }
+  return targets;
+}
+
 // Only commit the script changes after the rules have moved to vite.config.ts.
 function prepareLintStagedScripts(
   projectPath: string,
@@ -520,9 +564,10 @@ function prepareLintStagedScripts(
   report?: MigrationReport,
 ): Record<string, string> | undefined {
   const scripts = { ...rootScripts };
+  const forwarded = scriptsWithForwardedArgs(scripts);
   for (const [name, script] of Object.entries(scripts)) {
     // Options such as --config can select different rules and are not accepted by vp staged.
-    if (typeof script === 'string' && script.trim() === 'lint-staged') {
+    if (typeof script === 'string' && script.trim() === 'lint-staged' && !forwarded.has(name)) {
       scripts[name] = 'vp staged';
     }
   }
@@ -537,7 +582,10 @@ function prepareLintStagedScripts(
   return scripts;
 }
 
-const runsLintStaged = (script: string) => /\blint-staged\b/.test(script);
+// Keep executable and module references, including Windows shims, but not filenames
+// such as lint-staged.test.ts or unrelated packages such as lint-staged-config.
+const runsLintStaged = (script: string) =>
+  /(?<![\w.-])lint-staged(?:\.(?:cmd|exe|ps1))?(?![\w.-])/i.test(script);
 
 function findLintStagedMigrationConflict(
   projectPath: string,
