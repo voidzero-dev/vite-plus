@@ -1427,7 +1427,6 @@ async fn remove_package_shim(bin_dir: &vt_path::AbsolutePath, bin_name: &str) ->
 mod tests {
     use std::time::Duration;
 
-    use tokio::process::Command;
     use vp_shared::env_vars;
 
     use super::*;
@@ -1481,6 +1480,8 @@ mod tests {
     #[tokio::test]
     async fn test_concurrent_installs_prepare_outside_lock_and_keep_active_installation() {
         use std::os::unix::fs::PermissionsExt;
+
+        use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |env| async move {
