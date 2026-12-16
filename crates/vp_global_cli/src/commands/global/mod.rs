@@ -22,6 +22,8 @@ pub mod packages;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
+    /// npm prefers the default tag over a higher version within a range.
+    is_latest: bool,
     pub node_engine: Option<String>,
     pub deprecated: Option<String>,
 }
@@ -74,11 +76,14 @@ impl NpmRegistry {
         )
         .await?;
 
-        let node_bin_dir = runtime.get_bin_prefix();
+        Ok(Self::new(runtime.get_bin_prefix()))
+    }
+
+    fn new(node_bin_dir: AbsolutePathBuf) -> Self {
         let npm_path =
             if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
 
-        Ok(Self { npm_path, node_bin_dir })
+        Self { npm_path, node_bin_dir }
     }
 
     /// The release an install of `package_spec` resolves to, ignoring `engines`.
@@ -126,12 +131,23 @@ async fn npm_view(
     // `name` keeps one object per release: npm collapses the output to bare
     // versions when the first release has only a `version`.
     let output = Command::new(npm_path.as_path())
-        .args(["view", "-g", package_spec, "name", "version", "engines", "deprecated", "--json"])
+        .args([
+            "view",
+            "-g",
+            package_spec,
+            "name",
+            "version",
+            "engines",
+            "deprecated",
+            "dist-tags.latest",
+            "--json",
+        ])
         .envs(env.into_envs())
         // The spinner's raw stdin would be restored by Node when npm exits.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .output()
         .await?;
 
@@ -217,6 +233,18 @@ fn newest_release<'a>(releases: impl IntoIterator<Item = &'a Release>) -> Option
         })
         .max_by(|(a, _), (b, _)| a.cmp(b))
         .map(|(_, release)| release)
+}
+
+/// npm prefers a compatible `latest` within the range, even if the registry
+/// also has a higher release. Leave ambiguous cases to a full installation.
+fn preferred_install_release<'a>(
+    releases: &'a [Release],
+    node_version: &str,
+) -> Option<&'a Release> {
+    releases
+        .iter()
+        .find(|r| r.is_latest && r.fits_routine_update(node_version))
+        .or_else(|| newest_fitting_release(releases, node_version))
 }
 
 /// The newest release a routine update installs on `node_version`.
@@ -321,19 +349,20 @@ pub(crate) fn update_version_spec(spec: &str) -> Option<String> {
             None => format!("npm:{target_name}"),
         });
     }
-    if version_spec.is_empty()
-        || version_spec == "latest"
-        || version_spec.contains(':')
-        || version_spec.contains('/')
-        // npm treats tarball-suffixed spec parts as file installs.
-        || version_spec.ends_with(".tgz")
-        || version_spec.ends_with(".tar.gz")
-        || version_spec.ends_with(".tar")
-    {
+    if version_spec.is_empty() || version_spec == "latest" || !is_registry_selector(&version_spec) {
         None
     } else {
         Some(version_spec)
     }
+}
+
+fn is_registry_selector(selector: &str) -> bool {
+    !selector.contains([':', '/', '\\']) && !is_tarball_spec(selector)
+}
+
+// npm also treats a bare tarball filename as a file install.
+fn is_tarball_spec(spec: &str) -> bool {
+    spec.ends_with(".tgz") || spec.ends_with(".tar.gz") || spec.ends_with(".tar")
 }
 
 /// Package name behind an npm alias version part (`npm:<target>[@<spec>]`).
@@ -447,7 +476,7 @@ fn read_package_json_from_tarball(
     Err(Error::Other(format!("Package tarball {spec} must contain package/package.json").into()))
 }
 
-/// `npm view <spec> name version engines deprecated --json` prints one
+/// `npm view <spec> name version engines deprecated dist-tags.latest --json` prints one
 /// object for a single release and an array for several.
 fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
     let value = serde_json::from_slice::<serde_json::Value>(stdout)
@@ -461,6 +490,7 @@ fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
         .filter_map(|entry| {
             Some(Release {
                 version: entry["version"].as_str()?.to_string(),
+                is_latest: entry["dist-tags.latest"] == entry["version"],
                 node_engine: entry["engines"]["node"].as_str().map(ToString::to_string),
                 // An empty message withdraws a deprecation.
                 deprecated: entry["deprecated"]
@@ -479,6 +509,7 @@ mod tests {
     fn release(version: &str, node_engine: Option<&str>, deprecated: Option<&str>) -> Release {
         Release {
             version: version.to_string(),
+            is_latest: false,
             node_engine: node_engine.map(ToString::to_string),
             deprecated: deprecated.map(ToString::to_string),
         }
@@ -501,6 +532,19 @@ mod tests {
 
         let releases = parse_npm_view_releases(br#"{"name":"pkg","version":"1.0.1"}"#).unwrap();
         assert_eq!(releases, [release("1.0.1", None, None)]);
+    }
+
+    #[test]
+    fn install_prefers_a_compatible_latest_within_the_requested_range() {
+        let releases = parse_npm_view_releases(
+            br#"[
+                {"version":"1.0.0","engines":{"node":">=24"},"dist-tags.latest":"1.0.0"},
+                {"version":"1.1.0","dist-tags.latest":"1.0.0"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(preferred_install_release(&releases, "24.0.0"), Some(&releases[0]));
+        assert_eq!(preferred_install_release(&releases, "22.0.0"), Some(&releases[1]));
     }
 
     #[test]

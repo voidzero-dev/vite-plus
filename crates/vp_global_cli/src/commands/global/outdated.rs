@@ -496,7 +496,12 @@ mod tests {
         let versions = HashMap::from([
             (
                 "some-pkg@^1.0.0".into(),
-                Ok(Release { version: "1.2.0".into(), node_engine: None, deprecated: None }),
+                Ok(Release {
+                    version: "1.2.0".into(),
+                    is_latest: false,
+                    node_engine: None,
+                    deprecated: None,
+                }),
             ),
             ("some-pkg".into(), Err("latest lookup failed\nnpm log path".into())),
         ]);

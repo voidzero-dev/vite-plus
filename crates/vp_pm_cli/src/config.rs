@@ -2,6 +2,7 @@ use std::{collections::HashMap, env, ffi::OsString, fs, path::PathBuf};
 
 use cow_utils::CowUtils;
 use reqwest::{RequestBuilder, Url};
+use sha2::{Digest, Sha256};
 use vp_shared::EnvConfig;
 use vt_path::AbsolutePath;
 use vt_workspace::find_workspace_root;
@@ -383,6 +384,29 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
     NpmConfig::load_for_cwd(cwd).registry_for_scope(scope)
 }
 
+/// Identify the registry and script settings for `npm install -g`. Global
+/// installs ignore project npmrc files. Registry URLs can contain credentials,
+/// so only the digest may be stored alongside the installed package.
+#[must_use]
+pub fn npm_global_install_fingerprint(package: &str) -> String {
+    let config = NpmConfig::load_for_project(None);
+    let mut hash = Sha256::new();
+    hash.update(config.registry_for_package(package));
+    for key in [
+        "ignore-scripts",
+        "allow-scripts",
+        "strict-allow-scripts",
+        "dangerously-allow-all-scripts",
+        "script-shell",
+    ] {
+        hash.update([0]);
+        if let Some(value) = config.values.get(key) {
+            hash.update(value);
+        }
+    }
+    hex::encode(hash.finalize())
+}
+
 /// Resolve an explicit `NPM_CONFIG_USERCONFIG` selector with npm variable and home expansion.
 /// When supplied, `cwd` anchors relative paths; otherwise they remain relative.
 #[must_use]
@@ -440,6 +464,32 @@ mod tests {
     fn http_client() -> reqwest::Client {
         vp_shared::ensure_tls_provider();
         reqwest::Client::new()
+    }
+
+    #[test]
+    fn global_install_fingerprint_tracks_the_selected_registry_and_script_policy() {
+        with_isolated_npm_config(|| {
+            let user = TempDir::new().unwrap();
+            let config = user.path().join("user.npmrc");
+            EnvConfig::with_vars(
+                [
+                    ("npm_config_userconfig", Some(config.as_os_str())),
+                    ("NPM_CONFIG_USERCONFIG", Some(config.as_os_str())),
+                    ("npm_config_ignore_scripts", None),
+                    ("NPM_CONFIG_IGNORE_SCRIPTS", None),
+                ],
+                |_| {
+                    let default = npm_global_install_fingerprint("pkg");
+                    fs::write(&config, "@scope:registry=https://example.org/private/\n").unwrap();
+                    assert_eq!(npm_global_install_fingerprint("pkg"), default);
+                    assert_ne!(npm_global_install_fingerprint("@scope/pkg"), default);
+                    fs::write(&config, "ignore-scripts=true\n").unwrap();
+                    assert_ne!(npm_global_install_fingerprint("pkg"), default);
+                    fs::write(&config, "dangerously-allow-all-scripts=true\n").unwrap();
+                    assert_ne!(npm_global_install_fingerprint("pkg"), default);
+                },
+            );
+        });
     }
 
     #[test]

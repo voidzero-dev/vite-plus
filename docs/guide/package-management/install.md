@@ -22,7 +22,7 @@ vp install react
 | `--lockfile-only`        | Update the lockfile without a full install.                                 |                                                                                                      |
 | `--prefer-offline`       | Use cached packages when available.                                         |                                                                                                      |
 | `--offline`              | Only use packages already in cache.                                         |                                                                                                      |
-| `-f, --force`            | Request a forced reinstall.                                                 |                                                                                                      |
+| `-f, --force`            | Request a forced reinstall.                                                 | With `-g`, also remove managed packages with conflicting commands.                                   |
 | `--ignore-scripts`       | Do not run lifecycle scripts.                                               |                                                                                                      |
 | `--no-lockfile`          | Skip reading or generating a lockfile.                                      |                                                                                                      |
 | `--fix-lockfile`         | Repair lockfile entries.                                                    | Cannot be combined with package names.                                                               |

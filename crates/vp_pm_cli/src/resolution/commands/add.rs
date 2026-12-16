@@ -66,7 +66,7 @@ pub struct AddArgs {
     pub(crate) offline: bool,
 
     /// Force reinstall all dependencies
-    #[arg(short = 'f', long, conflicts_with = "global", not_supported(yarn >= "2"))]
+    #[arg(short = 'f', long, not_supported(yarn >= "2"))]
     pub(crate) force: bool,
 
     /// Don't read or generate lockfile
@@ -716,7 +716,6 @@ mod tests {
             "--lockfile-only",
             "--prefer-offline",
             "--offline",
-            "--force",
             "--no-lockfile",
             "--shamefully-hoist",
             "--silent",

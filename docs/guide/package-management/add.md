@@ -30,7 +30,7 @@ Choose one dependency target at a time. Peer dependencies follow the native mana
 | `--lockfile-only`            | Update the lockfile without a full install.            | Cannot be combined with --global.                                              |
 | `--prefer-offline`           | Use cached packages when available.                    | Cannot be combined with --global.                                              |
 | `--offline`                  | Only use packages already in cache.                    | Cannot be combined with --global.                                              |
-| `-f, --force`                | Request a forced reinstall.                            | Cannot be combined with --global.                                              |
+| `-f, --force`                | Request a forced reinstall.                            | With `-g`, also remove managed packages with conflicting commands.             |
 | `--no-lockfile`              | Skip reading or generating a lockfile.                 | Cannot be combined with --global.                                              |
 | `--shamefully-hoist`         | Create a flat `node_modules` layout.                   | Cannot be combined with --global.                                              |
 | `--silent`                   | Suppress Vite+ output and request native quiet output. | Cannot be combined with --global.                                              |

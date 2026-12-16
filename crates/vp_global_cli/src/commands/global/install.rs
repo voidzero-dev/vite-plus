@@ -1,7 +1,7 @@
 //! Global package installation handling.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
     process::Stdio,
@@ -21,25 +21,35 @@ use crate::{
         env::{
             bin_config::{BinConfig, validate_bin_name},
             config::{get_bin_dir, get_node_modules_dir, resolve_version, resolve_version_alias},
-            package_metadata::{PackageMetadata, is_legacy_install_id, is_nested_install_id},
+            package_metadata::{
+                PackageMetadata, RegistryInstall, is_legacy_install_id, is_nested_install_id,
+            },
         },
         global::{
-            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, deprecation_message, exact_version_spec,
-            is_local_package_spec, parse_package_spec, unsupported_node_message,
-            update_version_spec, version_satisfies,
+            LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
+            exact_version_spec, is_local_package_spec, parse_package_spec,
+            unsupported_node_message, update_version_spec, version_satisfies,
         },
     },
     error::Error,
 };
 
+mod reuse;
+
 struct Package<'a> {
     spec: &'a str,
     /// Warning that the target version is deprecated.
     deprecation: Option<String>,
-    install: Option<InstalledPackage>,
+    install: Option<InstallOutcome>,
+}
+
+enum InstallOutcome {
+    Reused(String),
+    Prepared(InstalledPackage),
 }
 
 struct InstalledPackage {
+    registry_install: Option<RegistryInstall>,
     installed_version: Option<String>,
     /// The package's `engines.node` constraint.
     node_engine: Option<String>,
@@ -47,6 +57,8 @@ struct InstalledPackage {
     js_bins: HashSet<String>,
     install_id: String,
     install_dir: AbsolutePathBuf,
+    /// Keep the new prefix alive until activation and cleanup finish.
+    lock_file: File,
 }
 
 type InstallError = (Option<String>, Box<Error>);
@@ -121,7 +133,7 @@ pub struct InstallOptions<'a> {
     /// Node.js version to install with; resolved from the current directory
     /// when `None`.
     pub node_version: Option<&'a str>,
-    /// Auto-uninstall packages whose binaries conflict.
+    /// Reinstall even if unchanged and auto-uninstall packages whose binaries conflict.
     pub force: bool,
     /// Do not run lifecycle scripts.
     pub ignore_scripts: bool,
@@ -229,9 +241,7 @@ pub async fn install(
             }
         };
 
-    let node_bin_dir = runtime.get_bin_prefix();
-    let npm_path =
-        if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
+    let registry = NpmRegistry::new(runtime.get_bin_prefix());
 
     // 4. Install packages in parallel
     let packages_count = packages.len();
@@ -253,7 +263,6 @@ pub async fn install(
     let mut install_queue = install_specs.iter();
 
     let mut installs = FuturesUnordered::new();
-    let mut install_locks = HashMap::<String, File>::new();
     let mut first_error = None;
     let mut stop_scheduling = false;
     loop {
@@ -266,9 +275,10 @@ pub async fn install(
                     install_one(
                         package_name,
                         install_spec,
-                        &npm_path,
-                        &node_bin_dir,
+                        &registry,
+                        &node_version,
                         ignore_scripts,
+                        !force && !update,
                     )
                     .await,
                 )
@@ -280,12 +290,11 @@ pub async fn install(
         }
 
         match installs.next().await {
-            Some((package_name, Ok((installed_package, lock_file)))) => {
+            Some((package_name, Ok(outcome))) => {
                 if let Some(progress) = &progress {
                     progress.bar().inc(1);
                 }
-                packages.get_mut(&package_name).unwrap().install = Some(installed_package);
-                install_locks.insert(package_name, lock_file);
+                packages.get_mut(&package_name).unwrap().install = Some(outcome);
             }
             Some((package_name, Err(error))) => {
                 stop_scheduling = true;
@@ -302,17 +311,26 @@ pub async fn install(
     for (index, (package_name, Package { spec, deprecation, install })) in
         packages.into_iter().enumerate()
     {
-        let lock_file = install_locks.remove(&package_name);
-        let Some(InstalledPackage {
+        let Some(install) = install else { continue };
+        let InstalledPackage {
+            registry_install,
             installed_version,
             node_engine,
             mut bin_names,
             mut js_bins,
             install_id,
             install_dir,
-        }) = install
-        else {
-            continue;
+            lock_file,
+        } = match install {
+            InstallOutcome::Prepared(install) => install,
+            InstallOutcome::Reused(version) => {
+                output::raw(&format!(
+                    "Already installed {} {}",
+                    style(&package_name).bold(),
+                    style(version).bold()
+                ));
+                continue;
+            }
         };
 
         // Re-read ownership under the shared lock and hold it through rollback and cleanup.
@@ -478,6 +496,7 @@ pub async fn install(
         );
         metadata.install_id = install_id.clone();
         metadata.version_spec = update_version_spec(spec);
+        metadata.registry_install = registry_install;
 
         let mut rollback = BinRollback::default();
         let result = async {
@@ -562,14 +581,23 @@ pub async fn install(
     if let Some(error) = first_error { Err(error) } else { Ok(()) }
 }
 
-/// Install one package into a unique final prefix.
+/// Reuse an active registry installation or prepare a unique final prefix.
 async fn install_one(
     package_name: &str,
     package_spec: &str,
-    npm_path: &AbsolutePathBuf,
-    node_bin_dir: &AbsolutePathBuf,
+    registry: &NpmRegistry,
+    node_version: &str,
     ignore_scripts: bool,
-) -> Result<(InstalledPackage, File), Error> {
+    allow_reuse: bool,
+) -> Result<InstallOutcome, Error> {
+    let source = reuse::RegistrySpec::parse(package_spec, ignore_scripts);
+    if allow_reuse
+        && let Some(source) = &source
+        && let Some(version) = source.try_reuse(package_name, registry, node_version).await?
+    {
+        return Ok(InstallOutcome::Reused(version));
+    }
+
     // 1. Create an immutable install directory.
     let install_id = new_install_id();
     let install_dir = PackageMetadata::installation_dir_for(package_name, &install_id)?;
@@ -579,8 +607,8 @@ async fn install_one(
     // 2. Run npm install with prefix set to the final installation directory.
     //    Pipe stdout/stderr so npm output is hidden on success, shown on failure
     let mut env = ToolPathEnv::from_env();
-    env.prepend(node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-    let mut command = Command::new(npm_path.as_path());
+    env.prepend(&registry.node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
+    let mut command = Command::new(registry.npm_path.as_path());
     command.args(["install", "-g", "--no-fund", &package_spec]);
     if ignore_scripts {
         command.arg("--ignore-scripts");
@@ -669,17 +697,16 @@ async fn install_one(
         }
     }
 
-    Ok((
-        InstalledPackage {
-            installed_version,
-            node_engine,
-            bin_names,
-            js_bins,
-            install_id,
-            install_dir,
-        },
+    Ok(InstallOutcome::Prepared(InstalledPackage {
+        registry_install: source.map(|source| source.settings),
+        installed_version,
+        node_engine,
+        bin_names,
+        js_bins,
+        install_id,
+        install_dir,
         lock_file,
-    ))
+    }))
 }
 
 fn new_install_id() -> String {

@@ -19,6 +19,20 @@ Without `--node`, a global install uses the Node.js version resolved for the cur
 
 `vp link` uses native package-manager links. It does not modify Vite+'s global package store, and those links do not appear in `vp list -g`.
 
+## Reinstalling Packages
+
+When you repeat `vp install -g` or `vp add -g`, Vite+ checks the registry for the version selected by a package name, tag, or range. It can compare an exact version such as `typescript@5.7.3` with the installed version without a registry lookup.
+
+If the registry, package version, Node.js version, and script settings (including `--ignore-scripts`) match, Vite+ keeps the installed dependencies and skips lifecycle scripts. It still records your latest version specification for `vp update -g`.
+
+Vite+ always reinstalls local packages. It also reinstalls a registry package if command files or shims are missing, or if an older Vite+ release did not record the script setting.
+
+To reinstall the same version and resolve its dependencies again, use `--force`. If another managed package owns a conflicting command, `--force` also removes that package.
+
+```bash
+vp install -g --force typescript@5.7.3
+```
+
 ## Updating Packages
 
 Updates preserve the version specification recorded at installation. A package installed with `some-pkg@nightly` updates to the newest version of that tag. A version range stays within the range.

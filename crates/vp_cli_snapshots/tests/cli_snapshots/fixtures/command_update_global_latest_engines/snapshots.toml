@@ -127,3 +127,15 @@ steps = [
 after = [
   { tty = false, argv = ["vp", "remove", "-g", "engine-gate-alias"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "global_install_reuse_node_engines"
+vp = "global"
+comment = "A bare name or range can reuse the latest compatible, non-deprecated release. An explicit tag selects its own release even if it requires a newer Node.js."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@1.0.1"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@^1"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+]

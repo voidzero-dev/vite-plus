@@ -1167,21 +1167,38 @@ Note: `npm install -g` passes through to the real npm (Node-version-specific). U
 
 ### How It Works
 
-When you run `vp install -g typescript`, vite-plus:
-
-1. Resolves the Node.js version (from `--node` flag or current directory)
-2. Installs the package to `<DATA>/packages/typescript/<install-id>/`
-3. Records metadata (package version, Node version used, binaries)
-4. Creates shims for each binary the package provides (`tsc`, `tsserver`)
+`vp install -g` and `vp add -g` resolve Node.js from `--node` or the current directory.
+The [global package installer](../crates/vp_global_cli/src/commands/global/install.rs)
+then checks each requested package independently. Reusing an installation avoids
+resolving and unpacking its dependencies and running its lifecycle scripts again.
 
 ### Installation Flow
 
-The [global package installer](../crates/vp_global_cli/src/commands/global/install.rs)
-uses a fresh installation ID for each copy. Package metadata identifies
-the active installation. Per-binary records in `<DATA>/bins/` associate the
-shims in `<BIN>` with their owning package.
+1. Compare an exact version such as `typescript@5.7.3` directly with the installed version. For a bare name, tag, or range, look up the target version first. A newer release can satisfy the same range.
+2. Reuse the active installation only when the registry, package, resolved version, Node.js version, and script settings match. Check the installed `package.json`, binary entry points, owner records in `<DATA>/bins/`, and shims in `<BIN>` before skipping `npm install`.
+3. On reuse, record the new version specification for `vp update -g` even if only the tag or range changed. Keep the installation ID and timestamp.
+4. Otherwise, run `npm install -g` with a fresh prefix such as `<DATA>/packages/typescript/<install-id>/`. Activate the new copy through the package metadata, update the shims, then clean up the previous copy.
+
+The lookup uses the selected Node.js runtime's npm and queries the target of any
+npm alias. For a range, npm prefers a compatible, non-deprecated `latest` within
+the range, then the highest compatible, non-deprecated release. An explicit tag
+selects its tagged release. If the lookup fails, takes longer than five seconds,
+or has no clear match, pass the original request to `npm install`.
+The lookup runs outside the binary lock. Before reusing a package, Vite+
+acquires that lock and verifies the same installation ID is still active.
+
+Local paths and tarballs always go through installation because their contents can
+change without a version bump. Both commands accept `--force` to bypass reuse
+and resolve transitive dependencies again. The existing
+[binary conflict rules](#binary-conflict-handling) still apply.
 
 ### Package Configuration File
+
+For registry packages, `registryInstall.ignoreScripts` records whether the install
+used `--ignore-scripts`. The `configHash` covers the package's registry and npm
+script settings without storing registry URLs or credentials.
+When `registryInstall` is absent, as in older installations
+and packages from other sources, Vite+ cannot verify a match and reinstalls the package.
 
 `<DATA>/packages/typescript.json`:
 
@@ -1189,6 +1206,11 @@ shims in `<BIN>` with their owning package.
 {
   "name": "typescript",
   "version": "5.7.0",
+  "installId": "ca03050d-c093-458c-9627-944bb57a0011",
+  "registryInstall": {
+    "ignoreScripts": false,
+    "configHash": "60487d452e1b0e4274f880515cc3541146ad175939545a9a6abb844228f54e33"
+  },
   "platform": {
     "node": "20.18.0",
     "npm": "10.8.0"
