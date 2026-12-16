@@ -1,12 +1,15 @@
 //! Raw Win32 trampoline implementation.
 //!
-//! `main` calls this module on Windows.
 //! This module uses KERNEL32 calls for all operating-system operations.
 //! These operations include file I/O, environment setup, and process control.
 
+use alloc::vec::Vec;
 use core::{ffi::c_void, ptr};
 
 use crate::cmdline::{self, ShimLayout};
+
+#[cfg(all(target_env = "msvc", panic = "abort", not(any(test, target_feature = "crt-static"))))]
+mod startup;
 
 type Handle = *mut c_void;
 

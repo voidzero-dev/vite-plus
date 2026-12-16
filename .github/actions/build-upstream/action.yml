@@ -220,6 +220,13 @@ runs:
       env:
         INPUTS_TARGET: ${{ inputs.target }}
 
+    - name: Check trampoline size (Windows only)
+      if: inputs.skip-native != 'true' && contains(inputs.target, 'windows')
+      shell: bash
+      run: bash .github/scripts/check-trampoline-size.sh "${CARGO_TARGET_DIR:-target}/$INPUTS_TARGET/release/vp-shim.exe"
+      env:
+        INPUTS_TARGET: ${{ inputs.target }}
+
     - name: Build installer binary (Windows only)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'windows')
       shell: bash

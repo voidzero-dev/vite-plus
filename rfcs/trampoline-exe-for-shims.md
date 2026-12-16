@@ -124,29 +124,30 @@ layout and also records that Vite+ owns the adjacent executable.
 ```
 crates/vp_trampoline/
 ├── Cargo.toml           # Package settings
-├── src/
-│   ├── main.rs          # Entry points and portable implementation
-│   ├── win.rs           # Raw Win32 implementation
-│   └── cmdline.rs       # Portable parsers and tests
+└── src/
+    ├── main.rs          # Runtime selection and portable implementation
+    ├── win.rs           # Raw Win32 implementation
+    ├── win/startup.rs   # MSVC entry point, allocator, and panic handler
+    └── cmdline.rs       # Portable parsers and tests
 ```
 
 The crate is a workspace member. Vite+ copies the binary once per shim tool, so
 the root `Cargo.toml` builds it with `opt-level = "z"`. The workspace release
 profile already sets `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
-and `panic = "abort"`. Build it with:
+and `panic = "abort"`. On Windows, build the shim with stable Rust from the
+workspace root.
 
 ```bash
-cargo build --release -p vp_trampoline [--target <triple>]
+cargo build --release -p vp_trampoline
 ```
 
 ### Trampoline Binary
 
-The trampoline has no external dependencies. It declares all Win32 calls as
-raw `extern "system"` functions from KERNEL32. Thus, it does not use the
-`windows` or `windows-core` crate. It also does not use `core::fmt`.
-Diagnostics use `WriteFile` and a small decimal formatter.
+The trampoline has no Cargo dependencies. It declares the Win32 functions
+it needs from KERNEL32 with `extern "system"`. Diagnostics use `WriteFile`
+and a small decimal formatter.
 
-On Windows, `main` calls `src/win.rs`, which uses this sequence:
+On Windows, `win::run` performs these steps.
 
 1. `GetModuleFileNameW` returns the shim path and tool name. The code replaces
    the `.exe` extension with `.shim` to find the sidecar.
@@ -183,20 +184,28 @@ the same sidecar parser. Unix shims are symlinks and do not use this binary.
 The parser rejects missing, malformed, and unversioned sidecars. It does not
 infer a layout from directory paths.
 
-### Size Optimization
+### Windows release runtime
 
-| Technique                                                                      | Status |
-| ------------------------------------------------------------------------------ | ------ |
-| Zero external dependencies (raw FFI, no `windows` crate)                       | Done   |
-| No `core::fmt` in shim code (diagnostics via `WriteFile` + decimal formatter)  | Done   |
-| `opt-level="z"` on the release profile (`lto="fat"`, `panic="abort"`, `strip`) | Done   |
-| Raw `CreateProcessW` instead of `std::process::Command`                        | Done   |
+With `std`, the [default panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
+still supports formatting and backtraces when `panic = "abort"`. Each shim
+copy would include that code. The Windows MSVC release build uses
+`#![no_std]` and `#![no_main]` with the precompiled `core` and `alloc` crates.
+It needs no nightly features or `build-std`.
 
-**Binary size**: 112,640 B on x86_64-pc-windows-msvc and 108,544 B on
-aarch64-pc-windows-msvc. This size includes the sidecar parser and diagnostics.
-Most of it is the Rust standard library. The x86_64 `std::process::Command`
-implementation was 221,696 B. See Size Measurements for all measurements. The
-executable imports KERNEL32, `VCRUNTIME140.dll`, and the Universal CRT.
+[`win/startup.rs`](../crates/vp_trampoline/src/win/startup.rs) supplies three
+parts of the runtime.
+
+- `mainCRTStartup` initializes the [MSVC security cookie](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/security-init-cookie)
+  and calls the shim directly. The shim still links `vcruntime` and `ucrt`
+  for compiler-generated calls such as `memcpy`, `memcmp`, and `wcslen`.
+- The global allocator uses `HeapAlloc` and `HeapFree` on the Windows process
+  heap. This lets the shim keep its growable `Vec<u8>` and `Vec<u16>` buffers.
+- On a panic or allocation failure, the shim writes a fixed message without
+  allocating memory and exits with code 1. Normal launch errors keep their
+  detailed diagnostics.
+
+This runtime requires aborting panics and the dynamic MSVC runtime.
+Tests, default debug builds, and static CRT builds keep `std`.
 
 ### Environment Variables
 
@@ -287,24 +296,21 @@ When installing a pre-trampoline version (no `vp-shim.exe` in the package):
 
 ## Comparison with uv-trampoline
 
-| Aspect              | uv-trampoline                            | vite-plus trampoline                  |
-| ------------------- | ---------------------------------------- | ------------------------------------- |
-| **Purpose**         | Launch Python with embedded script       | Forward to `vp.exe`                   |
-| **Complexity**      | High (PE resources, zipimport)           | Low (filename + spawn)                |
-| **Data embedding**  | PE resources (kind, path, script ZIP)    | Adjacent directory-layout sidecar     |
-| **Dependencies**    | `windows` crate (unsafe, no CRT)         | None (raw FFI declarations)           |
-| **Toolchain**       | Nightly Rust (`panic="immediate-abort"`) | No nightly features (`panic="abort"`) |
-| **Binary size**     | 39-47 KiB                                | 110 KiB                               |
-| **Entry point**     | `#![no_main]` + `mainCRTStartup`         | `main` with CRT startup               |
-| **Error output**    | `ufmt` (no `core::fmt`)                  | `WriteFile` + Win32 error codes       |
-| **Ctrl+C handling** | `SetConsoleCtrlHandler` → ignore         | `SetConsoleCtrlHandler` → ignore      |
-| **Exit code**       | `GetExitCodeProcess` → `exit()`          | `GetExitCodeProcess` → `ExitProcess`  |
+| Aspect              | uv-trampoline                            | vite-plus trampoline                 |
+| ------------------- | ---------------------------------------- | ------------------------------------ |
+| **Purpose**         | Launch Python with embedded script       | Forward to `vp.exe`                  |
+| **Complexity**      | High (PE resources, zipimport)           | Low (filename + spawn)               |
+| **Data embedding**  | PE resources (kind, path, script ZIP)    | Adjacent directory-layout sidecar    |
+| **Dependencies**    | `windows` crate (unsafe, no CRT)         | Raw Win32 FFI and CRT helpers        |
+| **Toolchain**       | Nightly Rust (`panic="immediate-abort"`) | Stable Rust (`panic="abort"`)        |
+| **Binary size**     | 39-47 KiB                                | 14 KiB                               |
+| **Entry point**     | `#![no_main]` + `mainCRTStartup`         | `#![no_main]` + `mainCRTStartup`     |
+| **Error output**    | `ufmt` (no `core::fmt`)                  | `WriteFile` + Win32 error codes      |
+| **Ctrl+C handling** | `SetConsoleCtrlHandler` → ignore         | `SetConsoleCtrlHandler` → ignore     |
+| **Exit code**       | `GetExitCodeProcess` → `exit()`          | `GetExitCodeProcess` → `ExitProcess` |
 
-The Vite+ trampoline is smaller because it does not embed PE resources. It
-normalizes only long sidecar and payload paths. It does not need job objects or
-GUI subsystem support. It reads a small sidecar next to its file. It finds
-`vp.exe` under the recorded data root and starts it. Both projects use the same
-build method and entry-point structure.
+Both projects supply their own entry point. uv rebuilds `std` with nightly
+Cargo. Vite+ uses the Windows process heap and the standard workspace build.
 
 ## Alternatives Considered
 
@@ -322,7 +328,7 @@ Requires administrator privileges or Developer Mode. Not reliable for all users.
 
 ### 4. Copy `vp.exe` as Each Shim (Rejected)
 
-~5-10MB per copy. The trampoline achieves the same result in 110 KiB.
+Each copy would require several megabytes. The trampoline uses 14 KiB per copy.
 
 ### 5. `windows` Crate for FFI (Rejected)
 
@@ -330,14 +336,20 @@ Adds ~100KB to the binary for a single `SetConsoleCtrlHandler` call. Raw FFI dec
 
 ## Size Measurements
 
-We built each variant below with cargo-xwin and measured it on
-x86_64-pc-windows-msvc.
+These are uncompressed release executable sizes for the Windows MSVC targets.
+We measured the last two rows with stable Rust 1.100.1 and `cargo-xwin`.
 
-| Variant                                                 | Size      |
-| ------------------------------------------------------- | --------- |
-| Sidecar-aware `std::process::Command`                   | 221,696 B |
-| Fixed-layout raw Win32 rewrite                          | 105,984 B |
-| Sidecar-aware raw Win32 with full diagnostics (shipped) | 112,640 B |
+| Variant                                       |       x64 |     ARM64 |
+| --------------------------------------------- | --------: | --------: |
+| Sidecar-aware `std::process::Command`         | 221,696 B |         — |
+| Fixed-layout raw Win32 rewrite                | 105,984 B |         — |
+| Win32 with sidecar, diagnostics, and `std`    | 112,640 B | 108,544 B |
+| Win32 with sidecar, diagnostics, and `no_std` |  14,336 B |  14,336 B |
+
+CI [checks the size of `vp-shim.exe`](../.github/scripts/check-trampoline-size.sh)
+and fails if it exceeds **20 KiB (20,480 bytes)**. The extra 6 KiB allows
+for differences between compilers and linkers. The limit applies to the
+release executable before packaging.
 
 For comparison, the uv-trampoline x64 console binary is 45,056 B. The default
 Scoop kiennq shim is 136,192 B and uses statically linked MSVC C. Scoop also
