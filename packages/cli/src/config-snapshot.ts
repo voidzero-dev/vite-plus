@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { types } from 'node:util';
 
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
+import { onExit } from 'signal-exit';
 
 import type { LoadUserConfigResult } from './load-user-config.ts';
 import type { JsonObject, JsonValue } from './utils/json-value.ts';
@@ -87,7 +88,7 @@ export function writeCheckSnapshot(result: LoadUserConfigResult, cwd: string): s
       ignoreOutput(file);
       mkdirSync(dir, { recursive: true });
       writeFileSync(file, json, { flag: 'wx', mode: 0o600 });
-      process.once('exit', () => {
+      onExit(() => {
         try {
           rmSync(file, { force: true });
         } catch {

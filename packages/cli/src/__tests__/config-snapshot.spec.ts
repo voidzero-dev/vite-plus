@@ -1,4 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -100,6 +110,30 @@ it('skips non-JSON settings independently without calling getters or proxy traps
   `),
   ).toBeUndefined();
 });
+
+it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
+  'removes the snapshot and exits by %s when interrupted',
+  async (signal) => {
+    const entry = new URL('../config-snapshot.ts', import.meta.url);
+    const script = `
+      import { existsSync } from 'node:fs';
+      import { writeCheckSnapshot } from ${JSON.stringify(entry.href)};
+      const path = ${JSON.stringify(file)};
+      const snapshot = writeCheckSnapshot({ path, dependencies: [path], config: {} }, process.cwd());
+      if (!existsSync(snapshot)) throw new Error('Missing snapshot');
+      process.stdin.resume();
+      process.stdout.write('ready');
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
+      cwd,
+      timeout: 5000,
+      killSignal: 'SIGKILL',
+    });
+    child.stdout.once('data', () => child.kill(signal));
+    expect(await once(child, 'close')).toEqual([null, signal]);
+    expect(readdirSync(join(cwd, 'node_modules/.vite-temp'))).toEqual([]);
+  },
+);
 
 it('falls back to the source for a missing or corrupt file', async () => {
   const snapshot = await publish('export default () => ({ fmt: { semi: false } })');
