@@ -10799,24 +10799,45 @@ export default { define: { RULES: JSON.stringify(rules) } };
     }
   });
 
-  it('rewrites a lint-staged script when moving a standalone config', () => {
-    fs.writeFileSync(
-      path.join(tmpDir, 'package.json'),
-      JSON.stringify({
+  it.each(['package.json', '.lintstagedrc.json'])(
+    'rewrites a lint-staged script when moving rules from %s',
+    (source) => {
+      const rules = { '*.ts': 'eslint --fix' };
+      const pkgPath = writePkgAt(tmpDir, {
         scripts: { 'check-staged': 'lint-staged' },
         devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
-      }),
-    );
-    fs.writeFileSync(
-      path.join(tmpDir, '.lintstagedrc.json'),
-      JSON.stringify({ '*.ts': 'eslint --fix' }),
-    );
+        ...(source === 'package.json' && { 'lint-staged': rules }),
+      });
+      if (source !== 'package.json') {
+        fs.writeFileSync(path.join(tmpDir, source), JSON.stringify(rules));
+      }
 
-    expect(installGitHooks(tmpDir, true)).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
-    const pkg = readJson(path.join(tmpDir, 'package.json'));
-    expect(pkg).toHaveProperty(['scripts', 'check-staged'], 'vp staged');
-    expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+      const pkg = readJson(pkgPath);
+      expect(pkg).toHaveProperty(['scripts', 'check-staged'], 'vp staged');
+      expect(pkg['lint-staged']).toBeUndefined();
+      expect(fixtureObject(pkg, 'devDependencies')['lint-staged']).toBeUndefined();
+      expect(fs.existsSync(path.join(tmpDir, '.lintstagedrc.json'))).toBe(false);
+      expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+        '"*.ts": "eslint --fix"',
+      );
+    },
+  );
+
+  it('keeps package.json rules when a script still needs lint-staged', () => {
+    const pkg = {
+      scripts: { staged: 'lint-staged', docs: 'lint-staged --config docs.json' },
+      devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      'lint-staged': { '*.ts': 'eslint --fix' },
+    };
+    const pkgPath = writePkgAt(tmpDir, pkg);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(false);
+    expect(report.warnings.join(' ')).toContain('lint-staged');
+    expect(readJson(pkgPath)).toEqual(pkg);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
   });
 
   it.each([

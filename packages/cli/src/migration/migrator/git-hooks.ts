@@ -403,18 +403,29 @@ export function installGitHooks(
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
+  let migratedScripts: Record<string, string> | undefined;
   if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
-    const pkg: DependencyBag & { 'lint-staged'?: Record<string, string | Array<string>> } =
-      readJsonFile(packageJsonPath);
-    if (hasStandaloneLintStagedConfig(projectPath)) {
-      if (pkg['lint-staged'] !== undefined) {
-        warnMigration(
-          'Found lint-staged rules in both package.json and a standalone config — skipping git hooks setup.',
-          report,
-        );
+    const pkg: DependencyBag & {
+      scripts?: Record<string, string>;
+      'lint-staged'?: Record<string, string | Array<string>>;
+    } = readJsonFile(packageJsonPath);
+    const standalone = hasStandaloneLintStagedConfig(projectPath);
+    if (standalone && pkg['lint-staged'] !== undefined) {
+      warnMigration(
+        'Found lint-staged rules in both package.json and a standalone config — skipping git hooks setup.',
+        report,
+      );
+      return false;
+    }
+    if (standalone || pkg['lint-staged'] !== undefined) {
+      migratedScripts = prepareLintStagedScripts(projectPath, packages, pkg.scripts, report);
+      if (!migratedScripts) {
         return false;
       }
-      if (!migrateStandaloneLintStagedConfig(projectPath, packages, silent, report)) {
+    }
+    if (standalone) {
+      rewriteLintStagedConfigFile(projectPath, report, silent);
+      if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
     } else {
@@ -436,9 +447,7 @@ export function installGitHooks(
     dependencies?: Record<string, string>;
   }>(packageJsonPath, (pkg) => {
     // Ensure the generated dispatcher is refreshed after dependency installs.
-    if (!pkg.scripts) {
-      pkg.scripts = {};
-    }
+    pkg.scripts = migratedScripts ?? pkg.scripts ?? {};
     if (!hasVpConfigLifecycleScript(pkg.scripts)) {
       // Yarn 2+ does not run prepare on install. Consumers can run a published
       // package's postinstall, so only private packages get it. Production
@@ -503,26 +512,18 @@ export function installGitHooks(
   return false;
 }
 
-/**
- * An existing Vite+ project adding hooks skips the config rewrite. Move its root
- * JSON lint-staged file as a fresh migration does, but only when it is the only
- * rule source and every script that runs lint-staged can switch to `vp staged`.
- */
-function migrateStandaloneLintStagedConfig(
+// Only commit the script changes after the rules have moved to vite.config.ts.
+function prepareLintStagedScripts(
   projectPath: string,
   packages: ReadonlyArray<WorkspacePackage>,
-  silent: boolean,
+  rootScripts: Record<string, string> | undefined,
   report?: MigrationReport,
-): boolean {
-  const packageJsonPath = path.join(projectPath, 'package.json');
-  const pkg: { scripts?: Record<string, string> } = readJsonFile(packageJsonPath);
-  const scripts = { ...pkg.scripts };
-  let scriptsChanged = false;
+): Record<string, string> | undefined {
+  const scripts = { ...rootScripts };
   for (const [name, script] of Object.entries(scripts)) {
     // Options such as --config can select different rules and are not accepted by vp staged.
     if (typeof script === 'string' && script.trim() === 'lint-staged') {
       scripts[name] = 'vp staged';
-      scriptsChanged = true;
     }
   }
   const reason = findLintStagedMigrationConflict(projectPath, packages, scripts);
@@ -531,19 +532,9 @@ function migrateStandaloneLintStagedConfig(
       `${reason} — keeping lint-staged. Move its rules to "staged" in vite.config.ts manually, see ${documentationUrl('/guide/migrate#lint-staged')}`,
       report,
     );
-    return false;
+    return undefined;
   }
-  rewriteLintStagedConfigFile(projectPath, report, silent);
-  if (!hasStagedConfigInViteConfig(projectPath)) {
-    return false;
-  }
-  if (scriptsChanged) {
-    editJsonFile<{ scripts?: Record<string, string> }>(packageJsonPath, (data) => {
-      data.scripts = scripts;
-      return data;
-    });
-  }
-  return true;
+  return scripts;
 }
 
 const runsLintStaged = (script: string) => /\blint-staged\b/.test(script);
