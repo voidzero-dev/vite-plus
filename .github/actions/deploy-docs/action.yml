@@ -32,11 +32,9 @@ runs:
   steps:
     - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
       with:
-        version: 1.10.0
+        version: 1.11.0
         cache: true
         working-directory: docs
-        # Resolved relative to working-directory.
-        cache-dependency-path: pnpm-lock.yaml
 
     # Vite Task shares the docs build through the remote cache. Uploads
     # authenticate with a GitHub Actions OIDC token.
