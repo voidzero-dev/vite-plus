@@ -248,6 +248,10 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
         {
             let mut fields =
                 extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
+            // Vite loads module.exports.default when __esModule is truthy, even if inherited.
+            if fields.get("__esModule").is_some() || fields.get("__proto__").is_some() {
+                return FieldMap::unanalyzable();
+            }
             // Later statements can mutate `module.exports`, so only a final assignment is exhaustive.
             fields.overwritable = index + 1 != program.body.len();
             return fields;

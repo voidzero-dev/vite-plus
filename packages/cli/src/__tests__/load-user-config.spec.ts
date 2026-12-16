@@ -43,6 +43,19 @@ it('only discovers configs in cwd and distinguishes a missing explicit path', as
   }
 });
 
+it('reads lint rules from the default export of a CommonJS config marked __esModule', async () => {
+  vi.stubEnv('VP_SKIP_STATIC_CONFIG', undefined);
+  writeFileSync(
+    path.join(dir, 'vite.config.cjs'),
+    `module.exports = {
+      __esModule: true,
+      default: { lint: { rules: { 'no-debugger': 'error' } } },
+    };`,
+  );
+  const loaded = await loadUserConfig({ cwd: dir, fields: ['lint'] });
+  expect(loaded?.config.lint?.rules).toEqual({ 'no-debugger': 'error' });
+});
+
 it('skips evaluation for an empty selection but evaluates plugin and test settings', async () => {
   vi.stubEnv('VP_SKIP_STATIC_CONFIG', undefined);
   writeFileSync(file, `throw new Error('config ran'); export default { plugins: [], test: {} }`);
