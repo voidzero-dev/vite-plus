@@ -1216,6 +1216,7 @@ and packages from other sources, Vite+ cannot verify a match and reinstalls the 
     "npm": "10.8.0"
   },
   "bins": ["tsc", "tsserver"],
+  "jsBins": ["tsc", "tsserver"],
   "manager": "npm",
   "installedAt": "2024-01-15T10:30:00Z"
 }
