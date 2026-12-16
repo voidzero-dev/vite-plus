@@ -21,6 +21,7 @@ on:
       - 'crates/vp_shared/**'
       - 'crates/vp_pm_cli/**'
       - 'crates/vp_setup/**'
+      - '.github/scripts/check-trampoline-size.sh'
       - '.github/scripts/test-install-bootstrap.sh'
       - '.github/scripts/test-install-bootstrap.ps1'
       - '.github/scripts/test-install-provenance.sh'
@@ -1557,6 +1558,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release -p vp_global_cli -p vp_installer -p vp_trampoline
+          bash .github/scripts/check-trampoline-size.sh "$DEV_DRIVE/target/release/vp-shim.exe"
 
       - name: Verify vp-setup.exe provenance before download
         shell: pwsh

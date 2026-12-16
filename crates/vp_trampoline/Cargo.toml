@@ -12,12 +12,8 @@ description = "Minimal Windows trampoline exe for vite-plus shims"
 name = "vp-shim"
 path = "src/main.rs"
 
-# This crate has no dependencies.
-# It declares raw Win32 FFI calls to avoid the `windows` and `windows-core` crates.
-
-# This crate does not inherit workspace lints.
-# It uses std types and macros directly to keep the binary small.
-# Thus, allow the .clippy.toml rules that require shared project abstractions.
+# Keep the shim dependency-free. The portable implementation and tests use
+# std directly instead of the shared project wrappers.
 [lints.clippy]
 disallowed_macros = "allow"
 disallowed_types = "allow"

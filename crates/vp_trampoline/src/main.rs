@@ -20,20 +20,32 @@
 //!
 //! See: <https://github.com/voidzero-dev/vite-plus/issues/835>
 
+// Keep this condition in sync with win::startup. The custom entry point
+// requires the dynamic MSVC runtime and cannot unwind.
+#![cfg_attr(
+    all(
+        windows,
+        target_env = "msvc",
+        panic = "abort",
+        not(target_feature = "crt-static"),
+        not(test)
+    ),
+    no_std,
+    no_main,
+    windows_subsystem = "console"
+)]
+
+extern crate alloc;
+
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cmdline;
 #[cfg(windows)]
 mod win;
 
-#[cfg(windows)]
-fn main() {
-    win::run()
-}
-
 #[cfg(not(windows))]
-fn main() {
-    portable::run();
-}
+use portable::run as main;
+#[cfg(windows)]
+use win::run as main;
 
 #[cfg(any(not(windows), test))]
 #[cfg_attr(windows, allow(dead_code))]
