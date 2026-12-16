@@ -131,11 +131,12 @@ crates/vp_trampoline/
     └── cmdline.rs       # Portable parsers and tests
 ```
 
-The crate is a workspace member. Vite+ copies the binary once per shim tool, so
-the root `Cargo.toml` builds it with `opt-level = "z"`. The workspace release
-profile already sets `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
-and `panic = "abort"`. On Windows, build the shim with stable Rust from the
-workspace root.
+Vite+ copies the shim once per tool. To keep each copy small, the
+[workspace](../Cargo.toml) sets `opt-level = "z"` for `vp_trampoline` and
+uses `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, and
+`panic = "abort"` for release builds.
+
+On Windows, build the shim with stable Rust from the workspace root.
 
 ```bash
 cargo build --release -p vp_trampoline
@@ -186,26 +187,26 @@ infer a layout from directory paths.
 
 ### Windows release runtime
 
-With `std`, the [default panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
-still supports formatting and backtraces when `panic = "abort"`. Each shim
-copy would include that code. The Windows MSVC release build uses
-`#![no_std]` and `#![no_main]` with the precompiled `core` and `alloc` crates.
-It needs no nightly features or `build-std`.
+Rust's [default panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
+includes formatting and backtrace support even with `panic = "abort"`.
+To omit that code from every shim, the Windows MSVC release build uses
+`#![no_std]` and `#![no_main]` with stable Rust's precompiled `core` and
+`alloc` crates. It needs no nightly features or `build-std`.
 
-[`win/startup.rs`](../crates/vp_trampoline/src/win/startup.rs) supplies three
-parts of the runtime.
+[`win/startup.rs`](../crates/vp_trampoline/src/win/startup.rs) implements the
+parts of the runtime that the shim needs.
 
-- `mainCRTStartup` initializes the [MSVC security cookie](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/security-init-cookie)
-  and calls the shim directly. The shim still links `vcruntime` and `ucrt`
-  for compiler-generated calls such as `memcpy`, `memcmp`, and `wcslen`.
-- The global allocator uses `HeapAlloc` and `HeapFree` on the Windows process
-  heap. This lets the shim keep its growable `Vec<u8>` and `Vec<u16>` buffers.
-- On a panic or allocation failure, the shim writes a fixed message without
-  allocating memory and exits with code 1. Normal launch errors keep their
-  detailed diagnostics.
+- **Startup.** `mainCRTStartup` initializes the [MSVC security cookie](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/security-init-cookie)
+  before calling `win::run`. The shim links `vcruntime` and `ucrt` for
+  compiler-generated calls such as `memcpy`, `memcmp`, and `wcslen`.
+- **Allocation.** `HeapAlloc` and `HeapFree` let the shim grow its `Vec<u8>`
+  and `Vec<u16>` buffers on the Windows process heap.
+- **Panic handling.** On panic or allocation failure, the shim writes a fixed
+  message without allocating and exits with code 1. Ordinary launch errors
+  keep their detailed diagnostics.
 
-This runtime requires aborting panics and the dynamic MSVC runtime.
-Tests, default debug builds, and static CRT builds keep `std`.
+This runtime requires `panic = "abort"` and a dynamic MSVC C runtime (CRT).
+Tests, default debug builds, and static CRT builds use `std`.
 
 ### Environment Variables
 
@@ -296,18 +297,17 @@ When installing a pre-trampoline version (no `vp-shim.exe` in the package):
 
 ## Comparison with other Windows launchers
 
-Vite+ needs to build on stable Rust and handle variable-length paths,
-sidecars, and UTF-16 command lines. We adopted Posy's use of the Windows
-process heap and Bun's practice of checking the executable size in CI.
+Like Posy, Vite+ uses the Windows process heap for growable buffers.
+Like Bun, Vite+ checks the executable size in CI.
 
-| Launcher                      | Approach                                                                                                                                                   | Trade-off for Vite+                                                                                                                           |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Hermetic Launcher][hermetic] | Its runfiles stub uses `no_std`, `no_main`, and `alloc` on [stable Rust][hermetic-build] with a [fixed arena][hermetic-allocator].                         | The process heap lets Vite+ grow and free buffers without setting an arena size.                                                              |
-| [Posy][posy]                  | Its `no_std` trampoline uses the process heap and a custom panic handler. Its [build instructions][posy-build] use nightly.                                | Vite+ can use the same heap APIs with the precompiled `core` and `alloc` crates from stable Rust.                                             |
-| [uv][uv]                      | Its script launcher runs Python with an embedded script. It [rebuilds `std`][uv-build] on nightly with [immediate abort][uv-profile].                      | Both launchers use a custom entry point, let the child handle Ctrl+C, and forward its exit code. Vite+ uses a custom panic handler on stable. |
-| [Bun][bun]                    | Its Windows shim avoids heap allocation and rebuilds `core` and compiler builtins on nightly. Its [CI][bun-ci] checks imports and caps the shim at 16 KiB. | Vite+ keeps `Vec` so the existing parsers and path handling can use growable buffers.                                                         |
-| [Scoop Shim][scoop]           | A sibling `.shim` file specifies the target. Its [Rust build][scoop-profile] also optimizes for size.                                                      | A sidecar lets every tool share one template. Vite+ stores the directory layout so the shim can follow `current` after an upgrade.            |
-| [pnpm][pnpm]                  | Its native CLI creates a hard link or a copy of its own executable alongside a sidecar.                                                                    | Hard links can reduce total disk use on one volume. Each file still has the same length, and upgrades must refresh the links.                 |
+| Launcher                      | Approach                                                                                                                              | Implications for Vite+                                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [Hermetic Launcher][hermetic] | Uses `no_std`, `no_main`, and `alloc` on [stable Rust][hermetic-build] with a [fixed arena][hermetic-allocator].                      | The process heap lets buffers grow without a fixed arena limit.                                                            |
+| [Posy][posy]                  | Uses `no_std`, the process heap, and a custom panic handler. Its [build instructions][posy-build] use nightly.                        | The same heap APIs work with stable Rust's precompiled `core` and `alloc`.                                                 |
+| [uv][uv]                      | The script launcher embeds Python code. uv [rebuilds `std`][uv-build] on nightly with [immediate abort][uv-profile].                  | Both use a custom entry point, leave Ctrl+C to the child, and forward its exit code. Vite+ supplies its own panic handler. |
+| [Bun][bun]                    | Avoids heap allocation and rebuilds `core` and compiler builtins on nightly. [CI][bun-ci] checks imports and enforces a 16 KiB limit. | Vite+ keeps `Vec` for variable-length paths, sidecars, and UTF-16 command lines.                                           |
+| [Scoop Shim][scoop]           | Reads the target from an adjacent `.shim` file and [optimizes its Rust build for size][scoop-profile].                                | Vite+ records the directory layout in the sidecar so one template can follow `current` across upgrades.                    |
+| [pnpm][pnpm]                  | Creates a hard link or copy of its native CLI alongside a sidecar.                                                                    | Hard links can save disk space on one volume. They leave the executable size unchanged and need refreshing on upgrade.     |
 
 The [uv console launchers][uv-binaries] measure 43.5 KiB on x64 and 44 KiB
 on ARM64. [Bun's CI][bun-ci] reports about 8 KiB. [Scoop][scoop] reports
@@ -379,16 +379,15 @@ point alone saves 11 KiB. Switching to `no_std` while keeping Microsoft CRT
 startup saves 90.5 KiB. The custom entry point then saves another 5.5 KiB on
 x64 and 5 KiB on ARM64. Both targets also produced 14 KiB with Rust 1.92.0.
 
-The custom entry point leaves Vite+ responsible for initializing the MSVC
-security cookie. If a future dependency needs [full CRT initialization](https://learn.microsoft.com/en-us/cpp/build/reference/entry-entry-point-symbol?view=msvc-170),
-the C entry point above lets us restore Microsoft startup while keeping
-`no_std`. That build leaves only 512 bytes of headroom on x64.
-
 CI [checks the size of `vp-shim.exe`](../.github/scripts/check-trampoline-size.sh)
-and fails if it exceeds **20 KiB (20,480 bytes)**. The 6 KiB margin allows
-for compiler and linker differences. For example, a [native Windows x64
-build](https://github.com/voidzero-dev/vite-plus/actions/runs/49730636821/job/153195657957)
+and fails above **20 KiB (20,480 bytes)**. The 6 KiB margin allows for
+compiler and linker differences. A [native Windows x64 build](https://github.com/voidzero-dev/vite-plus/actions/runs/49730636821/job/153195657957)
 produced 14,848 bytes (14.5 KiB).
+
+If a future dependency needs [full CRT initialization](https://learn.microsoft.com/en-us/cpp/build/reference/entry-entry-point-symbol?view=msvc-170),
+we can keep `no_std` and let the CRT call `extern "C" fn main`. That puts
+the CRT in charge of security cookie initialization and leaves only 512
+bytes below the 20 KiB limit on x64.
 
 Earlier x64 implementations measured 221,696 bytes with
 `std::process::Command` and 105,984 bytes with raw Win32 calls and a fixed

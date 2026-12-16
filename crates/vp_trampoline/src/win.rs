@@ -8,7 +8,7 @@ use core::{ffi::c_void, ptr};
 
 use crate::cmdline::{self, ShimLayout};
 
-#[cfg(all(target_env = "msvc", panic = "abort", not(any(test, target_feature = "crt-static"))))]
+#[cfg(all(target_env = "msvc", panic = "abort", not(target_feature = "crt-static"), not(test)))]
 mod startup;
 
 type Handle = *mut c_void;
