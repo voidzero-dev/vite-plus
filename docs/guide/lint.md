@@ -42,12 +42,16 @@ export default defineConfig({
 });
 ```
 
+By default, Oxlint's `correctness` category reports **warnings** (`'warn'`, exit code `0`). Setting `categories: { correctness: 'error' }` raises that category to errors, while some ESLint and TypeScript-ESLint recommended rules (for example `no-fallthrough`, `no-prototype-builtins`, and `typescript/no-empty-object-type`) live outside Oxlint's `correctness` category. To match ESLint recommended presets, run `vp migrate` (or `vp migrate --full` on an existing Vite+ project), review any skipped-rule warnings, and compare effective rules and severities (enabling supported equivalents explicitly at `'error'`) before retiring ESLint.
+
+Oxlint aliases `typescript/no-unused-vars`, `typescript/no-array-constructor`, and `typescript/no-unused-expressions` to the corresponding core rules. Do not disable the core rule in a TypeScript override, because turning off the core rule disables both.
+
 ## Type-Aware Linting
 
-We recommend enabling both `typeAware` and `typeCheck` in the `lint` block:
+We recommend enabling both `options.typeAware` and `options.typeCheck` in the `lint` block:
 
-- `typeAware: true` enables rules that require TypeScript type information
-- `typeCheck: true` enables full type checking during linting
+- `options.typeAware: true` enables type-aware lint rules that require TypeScript type information (such as `typescript/no-floating-promises`)
+- `options.typeCheck: true` also reports TypeScript compiler type errors during `vp lint` and `vp check`
 
 Vite+ uses [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 compiler. Its `tsrs-lint` executable gives Oxlint access to type information and allows type checking directly via `vp lint` and `vp check`.
 

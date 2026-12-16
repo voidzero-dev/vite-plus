@@ -14,13 +14,15 @@ Use it when you want to take an existing project and move it onto the Vite+ defa
 
 ## Manual Migration Checklist
 
-Run `vp migrate` before you add `vite-plus` to `package.json`. On a project that already depends on `vite-plus`, `vp migrate` only [upgrades](./migrate-rules.md#upgrade-vs-full-setup) and does not move Oxlint or Oxfmt configuration into `vite.config.ts`.
+Run `vp migrate` before you add `vite-plus` to `package.json`. On a project that already depends on `vite-plus`, `vp migrate` only [upgrades](./migrate-rules.md#upgrade-vs-full-setup) and does not move ESLint, Prettier, Oxlint, or Oxfmt configuration into `vite.config.ts`.
 
 If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrate-rules.md) describes each step in full.
 
-1. **Dependencies:** Add `vite-plus` to `devDependencies`. Remove the `oxlint`, `oxfmt`, and `tsdown` entries from `devDependencies`, because Vite+ bundles them, and replace their imports, configuration, and scripts as the items below describe. Remove `vitest` unless the package [directly requires it](./migrate-rules.md#when-vitest-is-directly-required).
-2. **Imports:** In `vite.config.ts`, import `defineConfig` from `vite-plus`. Change `vitest` imports to `vite-plus/test`, `vitest/*` imports to the matching `vite-plus/test*` export, and `tsdown` imports to `vite-plus/pack`. Keep `declare module 'vitest'` augmentations unchanged.
-3. **Configuration:** Move every rule, option, and ignore pattern from `.oxlintrc.json` and `.oxfmtrc.json` into the `lint` and `fmt` blocks of `vite.config.ts`, and the options from `tsdown.config.*` into the `pack` block (see [tsdown](#tsdown)). Then delete those files. Vite+ does not read `.oxlintrc.json` or `.oxfmtrc.json`.
+1. **Dependencies:** Add `vite-plus` to `devDependencies`, keep `typescript`, and remove standalone tools (`eslint`, `@eslint/js`, `typescript-eslint`, `eslint-config-prettier`, `prettier`, `oxlint`, `oxfmt`, `tsdown`, and `vitest` unless the package [directly requires it](./migrate-rules.md#when-vitest-is-directly-required)).
+2. **Imports:** In `vite.config.ts`, import `defineConfig` from `vite-plus`. Rewrite `vitest` imports to `vite-plus/test`, `vitest/*` to `vite-plus/test*`, and `tsdown` to `vite-plus/pack`. Keep `declare module 'vitest'` augmentations unchanged.
+3. **Configuration:** Move `eslint.config.*`, `.prettierrc*`, `.oxlintrc.json`, `.oxfmtrc.json`, and `tsdown.config.*` into `lint`, `fmt`, and `pack` in `vite.config.ts` (see [ESLint](#eslint), [Prettier](#prettier), and [tsdown](#tsdown)), then delete the standalone config files. Vite+ does not read `.oxlintrc.json` or `.oxfmtrc.json`.
+   - **From ESLint:** Oxlint's default `correctness` category reports **warnings** (exit 0). Setting `categories: { correctness: 'error' }` (with `plugins: ['typescript', ...]`) raises that category to errors, though some ESLint/TS-ESLint recommended rules (such as `no-fallthrough`, `no-prototype-builtins`, and `typescript/no-empty-object-type`) live outside `correctness` — to match your ESLint rule set, run `vp migrate` (or `vp migrate --full` on an existing Vite+ project), review any skipped-rule warnings, and compare effective rules and severities (enabling supported equivalents explicitly at `'error'`) before retiring ESLint. Enable `options: { typeAware: true }` for type-aware rules such as `typescript/no-floating-promises` (add `typeCheck: true` to also run TypeScript type-checking during `vp lint`). Do **not** disable core `no-unused-vars`, `no-array-constructor`, or `no-unused-expressions` in TypeScript overrides — Oxlint aliases the `typescript/*` names to the core rules, so turning off the core rule disables both.
+   - **From Prettier:** Copy Prettier options into `fmt`, or run standalone `vp fmt --migrate=prettier` to convert the config into `fmt` (it skips conversion if a `fmt` block already exists; verify your settings were merged into `fmt`, merging manually if skipped, before deleting old Prettier config files, removing dependencies, and rewriting scripts). Oxfmt defaults to `printWidth: 100` (Prettier: `80`) and `sortPackageJson: true` (Prettier: `false`), so set them explicitly when matching Prettier defaults. Copy `.prettierignore` entries into `fmt.ignorePatterns` (Oxfmt loads `.prettierignore` from the current working directory unless `--ignore-path` is passed, so `fmt.ignorePatterns` in root `vite.config.ts` is recommended when running `vp fmt` from subdirectories).
 4. **Import check:** Enable the Vite+ lint rule so that `vp lint` reports any `vitest` import that remains:
 
    ```ts
@@ -30,7 +32,7 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    },
    ```
 
-5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `oxlint` to `vp lint`, `oxfmt` to `vp fmt`, and `tsdown` to `vp pack`. Keep the arguments.
+5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, and `tsdown` to `vp pack`. Keep compatible arguments.
 6. **Validation:** Run `vp install`, `vp check`, and `vp test`, then `vp build` for applications or `vp pack` for libraries.
 
 ## Usage
@@ -222,6 +224,65 @@ const { page } = await import('vite-plus/test/browser/context');
 ```
 
 `declare module 'vitest'` / `declare module '@vitest/browser*'` augmentations are intentionally **not** rewritten — `vite-plus/test*` is a thin re-export of upstream `vitest*`, so type augmentations have to target the upstream module identity to merge correctly. Leave those `declare module` statements pointing at `'vitest'` / `'@vitest/browser*'`.
+
+### ESLint
+
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) converts the root ESLint flat config (`eslint.config.*`) into the `lint` block in `vite.config.ts` using `@oxlint/migrate`, removes replaced ESLint dependencies and config files across the workspace, and rewrites `eslint` scripts to `vp lint`. In monorepos with package-level ESLint configs not imported by the root config, save those package-specific rules before migrating and add them to root `lint.overrides` afterward (adding a custom `lint` block before running `vp migrate` causes it to leave the converted root config in `.oxlintrc.json` for manual merging).
+
+When migrating an ESLint flat config manually:
+
+- **Plugins and presets:** Declare built-in Oxlint plugins in `lint.plugins` (such as `['typescript']`). Oxlint's default `correctness` category reports warnings (exit `0`). Setting `categories: { correctness: 'error' }` raises that category to errors, while some ESLint and TypeScript-ESLint recommended rules (for example `no-fallthrough`, `no-prototype-builtins`, and `typescript/no-empty-object-type`) live outside `correctness`. To match your ESLint rule set, run `vp migrate` (or `vp migrate --full` on an existing Vite+ project), review any skipped-rule warnings, and compare effective rules and severities (enabling supported equivalents explicitly at `'error'`) before retiring ESLint.
+- **Type-aware linting:** Set `options: { typeAware: true }` for type-aware rules such as `typescript/no-floating-promises`. Add `typeCheck: true` to also run TypeScript type-checking during `vp lint`.
+- **Ignores:** Move only global `ignores` objects from ESLint flat config (objects containing only `ignores`, and optionally `name`) into top-level `lint.ignorePatterns`. Keep scoped `ignores` (objects with other keys such as `files`, `rules`, `languageOptions`, `plugins`, or `settings`) scoped using `lint.overrides[].excludeFiles` so they do not disable linting for those files across all other rules. `lint.ignorePatterns` uses gitignore-style matching, so bare root-only ESLint patterns like `'config.js'` match in all subdirectories unless anchored with a leading slash (`'/config.js'`).
+- **TypeScript rule aliasing:** Oxlint aliases `typescript/no-unused-vars`, `typescript/no-array-constructor`, and `typescript/no-unused-expressions` to the corresponding core rules. Do not disable the core rule in a TypeScript override, or both rules will be turned off.
+- **Dependencies and scripts:** Remove ESLint packages (`eslint`, `@eslint/js`, `typescript-eslint`, `eslint-config-prettier`, and replaced ESLint plugins) from `devDependencies`, keep `typescript`, delete `eslint.config.*`, and rewrite `eslint` scripts to `vp lint` while dropping ESLint-only flags such as `--cache`.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  lint: {
+    plugins: ['typescript'],
+    categories: {
+      correctness: 'error',
+    },
+    ignorePatterns: ['dist/**'],
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
+  },
+});
+```
+
+See the [Lint guide](/guide/lint) for configuration details and JS plugin support.
+
+### Prettier
+
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
+
+Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
+
+When migrating manually:
+
+- **Options and defaults:** Move Prettier options into `fmt` in `vite.config.ts` and delete the standalone config file. Oxfmt defaults to `printWidth: 100` (Prettier: `80`) and `sortPackageJson: true` (Prettier: `false`), so set them explicitly if you want to preserve Prettier's defaults.
+- **Ignore patterns:** Oxfmt loads `.prettierignore` from the current working directory by default (unless `--ignore-path` is passed), so copying its entries into `fmt.ignorePatterns` in root `vite.config.ts` and removing `.prettierignore` is recommended when running `vp fmt` from subdirectories.
+- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  fmt: {
+    printWidth: 80,
+    singleQuote: true,
+    sortPackageJson: false,
+    ignorePatterns: ['dist/**'],
+  },
+});
+```
+
+See the [Format guide](/guide/fmt) for configuration details.
 
 ### tsdown
 

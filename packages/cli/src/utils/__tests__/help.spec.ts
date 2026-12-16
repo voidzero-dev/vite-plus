@@ -1,8 +1,11 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderCliDoc } from '../help.ts';
+import { findLocalDocumentation, renderCliDoc } from '../help.ts';
 
 describe('renderCliDoc', () => {
   it('renders usage, rows, and sections with stable spacing', () => {
@@ -121,8 +124,21 @@ describe('renderCliDoc', () => {
       sections: [{ title: 'Arguments', rows: [{ label: '<name>', description: 'Project name' }] }],
     });
 
+    const plain = stripVTControlCharacters(output);
+    expect(plain).toContain('Documentation: https://viteplus.dev/guide/demo\n');
+    expect(plain).not.toContain('(local:');
+  });
+
+  it('renders local documentation path alongside documentation url when present', () => {
+    const output = renderCliDoc({
+      usage: 'vp demo',
+      documentationUrl: 'https://viteplus.dev/guide/demo',
+      localDocumentation: 'node_modules/vite-plus/docs/guide/demo.md',
+      sections: [{ title: 'Arguments', rows: [{ label: '<name>', description: 'Project name' }] }],
+    });
+
     expect(stripVTControlCharacters(output)).toContain(
-      'Documentation: https://viteplus.dev/guide/demo',
+      'Documentation: https://viteplus.dev/guide/demo (local: node_modules/vite-plus/docs/guide/demo.md)\n',
     );
   });
 
@@ -147,6 +163,44 @@ describe('renderCliDoc', () => {
       if (noColor !== undefined) {
         process.env.NO_COLOR = noColor;
       }
+    }
+  });
+});
+
+describe('findLocalDocumentation', () => {
+  it('resolves local docs at project root, from nested workspace subdirs, and ignores bare node_modules without package.json', () => {
+    const missingRoot = mkdtempSync(path.join(tmpdir(), 'vp-help-docs-missing-'));
+    const bareRoot = mkdtempSync(path.join(tmpdir(), 'vp-help-docs-bare-'));
+    const projectRoot = mkdtempSync(path.join(tmpdir(), 'vp-help-docs-project-'));
+    try {
+      expect(findLocalDocumentation('/guide/lint', missingRoot)).toBeUndefined();
+
+      const bareGuideDir = path.join(bareRoot, 'node_modules', 'vite-plus', 'docs', 'guide');
+      const bareNestedDir = path.join(bareRoot, 'work', 'case');
+      mkdirSync(bareGuideDir, { recursive: true });
+      mkdirSync(bareNestedDir, { recursive: true });
+      writeFileSync(path.join(bareGuideDir, 'lint.md'), '# Lint\n');
+      expect(findLocalDocumentation('/guide/lint', bareRoot)).toBeUndefined();
+      expect(findLocalDocumentation('/guide/lint', bareNestedDir)).toBeUndefined();
+
+      const guideDir = path.join(projectRoot, 'node_modules', 'vite-plus', 'docs', 'guide');
+      const nestedDir = path.join(projectRoot, 'packages', 'app');
+      mkdirSync(guideDir, { recursive: true });
+      mkdirSync(nestedDir, { recursive: true });
+      writeFileSync(path.join(projectRoot, 'package.json'), '{}');
+      writeFileSync(path.join(guideDir, 'lint.md'), '# Lint\n');
+
+      expect(findLocalDocumentation('/guide/lint', projectRoot)).toBe(
+        'node_modules/vite-plus/docs/guide/lint.md',
+      );
+      expect(findLocalDocumentation('/guide/lint', nestedDir)).toBe(
+        '../../node_modules/vite-plus/docs/guide/lint.md',
+      );
+      expect(findLocalDocumentation('/guide/nonexistent', nestedDir)).toBeUndefined();
+    } finally {
+      rmSync(missingRoot, { recursive: true, force: true });
+      rmSync(bareRoot, { recursive: true, force: true });
+      rmSync(projectRoot, { recursive: true, force: true });
     }
   });
 });
