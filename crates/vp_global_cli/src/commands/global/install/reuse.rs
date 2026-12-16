@@ -1,5 +1,7 @@
 //! Reuse an existing global installation only when npm would select the same package.
 
+use vt_path::AbsolutePath;
+
 use super::{
     BinConfig, Error, NpmRegistry, PackageMetadata, RegistryInstall, bin_lock, extract_binaries,
     get_bin_dir, get_node_modules_dir, is_javascript_binary, is_protected_shim, is_vp_shim_target,
@@ -8,15 +10,15 @@ use super::{
 use crate::commands::{
     env::package_metadata::validate_package_name,
     global::{
-        is_local_package_spec, is_registry_selector, is_tarball_spec, parse_package_spec,
-        preferred_install_release, registry_query_spec,
+        is_local_package_spec, is_registry_selector, is_tarball_spec, preferred_install_release,
+        registry_query_spec, split_package_spec,
     },
 };
 
 pub(super) struct RegistrySpec<'a> {
     requested: &'a str,
-    name: String,
-    selector: Option<String>,
+    name: &'a str,
+    selector: &'a str,
     pub(super) settings: RegistryInstall,
 }
 
@@ -25,17 +27,18 @@ impl<'a> RegistrySpec<'a> {
     /// spec alone cannot distinguish a bare registry name from a local install.
     pub(super) fn parse(spec: &'a str, ignore_scripts: bool) -> Option<Self> {
         let query = registry_query_spec(spec);
-        if is_local_package_spec(&query) || is_tarball_spec(&query) {
+        if is_local_package_spec(query) || is_tarball_spec(query) {
             return None;
         }
-        let (name, selector) = parse_package_spec(&query).ok()?;
-        validate_package_name(&name).ok()?;
-        if selector.as_deref().is_some_and(|part| !is_registry_selector(part)) {
+        let (name, selector) = split_package_spec(query);
+        validate_package_name(name).ok()?;
+        let selector = selector.unwrap_or_default();
+        if !is_registry_selector(selector) {
             return None;
         }
         let settings = RegistryInstall {
             ignore_scripts,
-            config_hash: vp_pm_cli::npm_global_install_fingerprint(&name)?,
+            config_hash: vp_pm_cli::npm_global_install_fingerprint(name)?,
         };
         Some(Self { requested: spec, name, selector, settings })
     }
@@ -48,30 +51,26 @@ impl<'a> RegistrySpec<'a> {
         installed: &str,
         node_version: &str,
     ) -> Result<bool, Error> {
-        let name = self.name.as_str();
-        let selector = self.selector.as_deref().unwrap_or_default();
-        if let Ok(exact) = js_semver::Version::parse(selector) {
+        if let Ok(exact) = js_semver::Version::parse(self.selector) {
             return Ok(exact.to_string() == installed);
         }
-
-        let mut query =
-            if selector.is_empty() { name.to_owned() } else { format!("{name}@{selector}") };
-        if !selector.is_empty() && vp_pm_cli::is_package_manager_dist_tag(selector) {
+        if !self.selector.is_empty() && vp_pm_cli::is_package_manager_dist_tag(self.selector) {
             // An explicit tag selects exactly its release, even if deprecated.
-            return Ok(registry.wanted_release(&query).await?.version == installed);
+            return Ok(registry.wanted_release(self.requested).await?.version == installed);
         }
 
-        // npm prefers a compatible, non-deprecated latest within the range.
-        // For bare names npm view returns only the default tag, so ask for
-        // alternatives only when npm would skip that release.
-        if selector.is_empty() || selector == "*" {
-            let latest = registry.wanted_release(name).await?;
+        // For a bare name npm view returns only the default tag. Query the full
+        // range only if npm would skip that release.
+        let range = if matches!(self.selector, "" | "*") {
+            let latest = registry.wanted_release(self.name).await?;
             if latest.fits_routine_update(node_version) {
                 return Ok(latest.version == installed);
             }
-            query = format!("{name}@>=0.0.0");
-        }
-        let releases = registry.releases(&query).await?;
+            ">=0.0.0"
+        } else {
+            self.selector
+        };
+        let releases = registry.releases(&format!("{}@{range}", self.name)).await?;
         let candidate = preferred_install_release(&releases, node_version);
         Ok(candidate.is_some_and(|r| r.version == installed))
     }
@@ -103,7 +102,7 @@ impl<'a> RegistrySpec<'a> {
 
         let _lock = bin_lock::acquire().await?;
         let Some(mut active) = PackageMetadata::load(package_name).await? else { return Ok(None) };
-        if active.install_id != previous.install_id || !is_intact(&active, &self.name).await {
+        if active.install_id != previous.install_id || !is_intact(&active, self.name).await {
             return Ok(None);
         }
         // An explicit pin can replace a range (or vice versa) without replacing
@@ -138,37 +137,37 @@ async fn is_intact(metadata: &PackageMetadata, name: &str) -> bool {
         let target = dir.join(&bin.path);
         let shim = bin_dir.join(format!("{}{}", bin.name, std::env::consts::EXE_SUFFIX));
         if !metadata.bins.contains(&bin.name)
-            || !target.as_path().is_file()
+            || !is_executable_file(&target)
             || is_javascript_binary(&target).ok() != Some(metadata.is_js_binary(&bin.name))
             || !shim.as_path().is_file()
             || !is_vp_shim_target(&shim)
         {
             return false;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if !std::fs::metadata(&target).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
-                return false;
-            }
-        }
-        let expected = BinConfig::new(
-            bin.name.clone(),
-            metadata.name.clone(),
-            metadata.version.clone(),
-            metadata.platform.node.clone(),
-        );
-        if BinConfig::load(&bin.name).await.ok().flatten() != Some(expected) {
+        let Ok(Some(owner)) = BinConfig::load(&bin.name).await else { return false };
+        if owner != metadata.bin_config(bin.name) {
             return false;
         }
     }
     true
 }
 
+fn is_executable_file(path: &AbsolutePath) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 /// npm can report success when it could not download an optional native
 /// package. Check only direct dependencies named for this platform. Packages
 /// for other platforms are normally absent, even on a complete installation.
-fn has_platform_packages(manifest: &serde_json::Value, dir: &vt_path::AbsolutePath) -> bool {
+fn has_platform_packages(manifest: &serde_json::Value, dir: &AbsolutePath) -> bool {
     let Some(optional) = manifest["optionalDependencies"].as_object() else { return true };
     let Ok(platform) = vp_setup::platform::detect_platform_suffix() else { return true };
     // Some packages omit the libc or Windows ABI from their name.
@@ -197,7 +196,7 @@ mod tests {
     #[test]
     fn only_require_optional_packages_for_the_current_platform() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = vt_path::AbsolutePath::new(temp.path()).unwrap();
+        let dir = AbsolutePath::new(temp.path()).unwrap();
         let platform = vp_setup::platform::detect_platform_suffix().unwrap();
         let binding = format!("@pkg/binding-{platform}");
         let mut manifest = serde_json::json!({

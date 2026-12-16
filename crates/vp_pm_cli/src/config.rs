@@ -396,16 +396,17 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
 #[must_use]
 pub fn npm_global_install_fingerprint(package: &str) -> Option<String> {
     let config = NpmConfig::load_for_project(None);
-    // An unchanged policy can still select a different release as it ages.
-    // Only npm checks engine constraints throughout the dependency tree.
-    let setting = |key: &str| {
-        config.values.get(key).map(String::as_str).filter(|s| !matches!(*s, "null" | "undefined"))
+    let policy = |key: &str| match config.values.get(key).map(String::as_str) {
+        Some("null" | "undefined") => None,
+        value => value,
     };
-    // npm treats the string "0" as truthy for engine-strict.
-    if setting("before").is_some()
-        || setting("min-release-age").is_some_and(|age| age != "0")
-        || setting("engine-strict").is_some_and(|strict| strict != "false")
-    {
+
+    // A release can age into eligibility even when the settings are unchanged.
+    let has_cutoff =
+        policy("before").is_some() || policy("min-release-age").is_some_and(|age| age != "0");
+    // npm checks engines across the dependency tree and treats "0" as truthy.
+    let strict_engines = policy("engine-strict").is_some_and(|value| value != "false");
+    if has_cutoff || strict_engines {
         return None;
     }
 
@@ -461,12 +462,6 @@ pub(crate) fn with_isolated_npm_config<R>(f: impl FnOnce() -> R) -> R {
             ("NPM_CONFIG_USERCONFIG", Some(empty_config.as_os_str())),
             ("npm_config_globalconfig", Some(empty_config.as_os_str())),
             ("NPM_CONFIG_GLOBALCONFIG", Some(empty_config.as_os_str())),
-            ("npm_config_before", None),
-            ("NPM_CONFIG_BEFORE", None),
-            ("npm_config_min_release_age", None),
-            ("NPM_CONFIG_MIN_RELEASE_AGE", None),
-            ("npm_config_engine_strict", None),
-            ("NPM_CONFIG_ENGINE_STRICT", None),
         ],
         |_| f(),
     )
@@ -491,8 +486,7 @@ mod tests {
         reqwest::Client::new()
     }
 
-    #[test]
-    fn global_install_fingerprint_tracks_the_selected_registry_and_script_policy() {
+    fn with_global_install_config(f: impl FnOnce(&std::path::Path)) {
         with_isolated_npm_config(|| {
             let user = TempDir::new().unwrap();
             let config = user.path().join("user.npmrc");
@@ -502,56 +496,57 @@ mod tests {
                     ("NPM_CONFIG_USERCONFIG", Some(config.as_os_str())),
                     ("npm_config_ignore_scripts", None),
                     ("NPM_CONFIG_IGNORE_SCRIPTS", None),
+                    ("npm_config_dangerously_allow_all_scripts", None),
+                    ("NPM_CONFIG_DANGEROUSLY_ALLOW_ALL_SCRIPTS", None),
+                    ("npm_config_before", None),
+                    ("NPM_CONFIG_BEFORE", None),
+                    ("npm_config_min_release_age", None),
+                    ("NPM_CONFIG_MIN_RELEASE_AGE", None),
+                    ("npm_config_engine_strict", None),
+                    ("NPM_CONFIG_ENGINE_STRICT", None),
                 ],
-                |_| {
-                    let default = npm_global_install_fingerprint("pkg");
-                    assert!(default.is_some());
-                    fs::write(&config, "@scope:registry=https://example.org/private/\n").unwrap();
-                    assert_eq!(npm_global_install_fingerprint("pkg"), default);
-                    assert_ne!(npm_global_install_fingerprint("@scope/pkg"), default);
-                    fs::write(&config, "ignore-scripts=true\n").unwrap();
-                    assert_ne!(npm_global_install_fingerprint("pkg"), default);
-                    fs::write(&config, "dangerously-allow-all-scripts=true\n").unwrap();
-                    assert_ne!(npm_global_install_fingerprint("pkg"), default);
-                },
+                |_| f(&config),
             );
         });
     }
 
     #[test]
+    fn global_install_fingerprint_tracks_the_selected_registry_and_script_policy() {
+        with_global_install_config(|config| {
+            let default = npm_global_install_fingerprint("pkg").unwrap();
+            fs::write(config, "@scope:registry=https://example.org/private/\n").unwrap();
+            assert_eq!(npm_global_install_fingerprint("pkg").unwrap(), default);
+            assert_ne!(npm_global_install_fingerprint("@scope/pkg").unwrap(), default);
+
+            for policy in ["ignore-scripts=true", "dangerously-allow-all-scripts=true"] {
+                fs::write(config, policy).unwrap();
+                assert_ne!(npm_global_install_fingerprint("pkg").unwrap(), default, "{policy}");
+            }
+        });
+    }
+
+    #[test]
     fn global_install_fingerprint_defers_release_and_engine_checks_to_npm() {
-        with_isolated_npm_config(|| {
-            let user = TempDir::new().unwrap();
-            let config = user.path().join("user.npmrc");
-            EnvConfig::with_vars(
-                [
-                    ("npm_config_userconfig", config.as_os_str()),
-                    ("NPM_CONFIG_USERCONFIG", config.as_os_str()),
-                ],
-                |_| {
-                    for policy in [
-                        "before=2026-01-01",
-                        "min-release-age=7",
-                        "engine-strict=true",
-                        "engine-strict",
-                    ] {
-                        fs::write(&config, policy).unwrap();
-                        assert_eq!(npm_global_install_fingerprint("pkg"), None, "{policy}");
-                    }
-                    fs::write(&config, "min-release-age=0\nengine-strict=false\n").unwrap();
-                    assert!(npm_global_install_fingerprint("pkg").is_some());
-                    for (key, value) in [
-                        ("NPM_CONFIG_BEFORE", "2026-01-01"),
-                        ("npm_config_min_release_age", "0.5"),
-                        ("NPM_CONFIG_ENGINE_STRICT", "1"),
-                        ("npm_config_engine_strict", "0"),
-                    ] {
-                        EnvConfig::with_vars([(key, value)], |_| {
-                            assert_eq!(npm_global_install_fingerprint("pkg"), None, "{key}");
-                        });
-                    }
-                },
-            );
+        with_global_install_config(|config| {
+            for policy in
+                ["before=2026-01-01", "min-release-age=7", "engine-strict=true", "engine-strict"]
+            {
+                fs::write(config, policy).unwrap();
+                assert_eq!(npm_global_install_fingerprint("pkg"), None, "{policy}");
+            }
+
+            fs::write(config, "min-release-age=0\nengine-strict=false\n").unwrap();
+            assert!(npm_global_install_fingerprint("pkg").is_some());
+            for (key, value) in [
+                ("NPM_CONFIG_BEFORE", "2026-01-01"),
+                ("npm_config_min_release_age", "0.5"),
+                ("NPM_CONFIG_ENGINE_STRICT", "1"),
+                ("npm_config_engine_strict", "0"),
+            ] {
+                EnvConfig::with_vars([(key, value)], |_| {
+                    assert_eq!(npm_global_install_fingerprint("pkg"), None, "{key}");
+                });
+            }
         });
     }
 

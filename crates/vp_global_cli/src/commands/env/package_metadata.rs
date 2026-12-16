@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Version};
 use vt_path::AbsolutePathBuf;
 
-use super::config::get_packages_dir;
+use super::{bin_config::BinConfig, config::get_packages_dir};
 use crate::{commands::global, error::Error};
 
 // This is legacy, for old Vite+ version's compatibility
@@ -154,6 +154,11 @@ impl PackageMetadata {
     /// Check if a binary requires Node.js to run.
     pub fn is_js_binary(&self, bin_name: &str) -> bool {
         self.js_bins.contains(bin_name)
+    }
+
+    /// Ownership record written at activation and checked before reuse.
+    pub(crate) fn bin_config(&self, name: String) -> BinConfig {
+        BinConfig::new(name, self.name.clone(), self.version.clone(), self.platform.node.clone())
     }
 
     /// Get the package installation prefix.
