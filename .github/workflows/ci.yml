@@ -40,17 +40,9 @@ jobs:
       pull-requests: read
     outputs:
       # PTY snapshots count as code even when stored as Markdown.
-      # Only labeled releases limited to vp.rb can skip the CLI build.
-      # Explicit installation tests still need the build.
       code-changed: >-
         ${{ steps.filter.outputs.snapshots == 'true' ||
-            (steps.filter.outputs.code == 'true' && (
-              !contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') ||
-              steps.filter.outputs.non-formula != 'false' ||
-              steps.homebrew.outputs.required != 'true' ||
-              contains(github.event.pull_request.labels.*.name, 'test: install-e2e') ||
-              contains(github.event.pull_request.labels.*.name, 'test: sfw')
-            )) }}
+            (steps.filter.outputs.code == 'true' && steps.homebrew.outputs.published-only != 'true') }}
       docs-only: ${{ steps.filter.outputs.code == 'false' && steps.filter.outputs.snapshots == 'false' }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
@@ -82,20 +74,27 @@ jobs:
             non-formula:
               - '!HomebrewFormula/vp.rb'
 
-      - name: Check whether published Homebrew tests are required
+      - name: Select Homebrew release checks
         id: homebrew
         if: github.event_name == 'pull_request'
         env:
-          RELEASE_PR: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
+          RELEASE_BRANCH: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
+          # Explicit installation tests need the CLI build even on release PRs.
+          PUBLISHED_ONLY_REQUESTED: >-
+            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+                steps.filter.outputs.non-formula == 'false' &&
+                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
+                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const formula = fs.readFileSync('HomebrewFormula/vp.rb', 'utf8');
           const enabled = !/^\s*disable!\s/m.test(formula);
-          const required = process.env.RELEASE_PR === 'true' ||
+          const required = process.env.RELEASE_BRANCH === 'true' ||
             (process.env.FORMULA_CHANGED === 'true' && enabled);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+          const publishedOnly = required && process.env.PUBLISHED_ONLY_REQUESTED === 'true';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\npublished-only=${publishedOnly}\n`);
           JS
 
   homebrew-published:

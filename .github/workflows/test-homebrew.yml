@@ -8,8 +8,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
 
 concurrency:
-  # The release action labels the PR after opening it. Applying the release
-  # label must cancel the initial run. Unrelated labels use a separate group.
+  # The release label arrives after the PR opens and must replace the initial run.
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{
       github.event.label.name && github.event.label.name != 'test: install-e2e' &&
@@ -33,7 +32,8 @@ jobs:
       formula: ${{ steps.filter.outputs.formula }}
       formula-release: >-
         ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
-            steps.filter.outputs.formula == 'true' && steps.filter.outputs.non-formula == 'false' }}
+            steps.filter.outputs.formula == 'true' &&
+            steps.filter.outputs.non-formula == 'false' }}
       installation: ${{ steps.filter.outputs.installation }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3

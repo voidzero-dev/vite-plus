@@ -316,23 +316,22 @@ and synthetic credentials. In addition to the published-artifact checks, cover:
 - Upgrade and old-keg removal with both shim directories, including `pn` and `pnx`.
 - Independent account data, migration, `vp implode`, and Homebrew uninstall.
 
-PRs that change the formula, Homebrew integration code, or its tests and workflows
-build the CLI and test installation and upgrades on macOS ARM64 and Linux ARM64/x64.
-Maintainers can also run these checks with the `test: install-e2e` label or start
-the workflow manually.
+By default, the installation workflow runs on PRs that change the formula or the
+Homebrew integration, including its tests and workflows. It builds the CLI and
+tests installation and upgrades on macOS ARM64 and Linux ARM64/x64. Maintainers
+can also start it manually. PR tests receive no publishing credentials.
 
-For published releases, the `ci: homebrew-release` label skips the full CLI test
-matrix and local Homebrew builds only if `HomebrewFormula/vp.rb` is the sole
-changed file. All four published-artifact checks remain required.
+For published releases, CI skips the full CLI matrix and local Homebrew builds
+when the PR has the `ci: homebrew-release` label and changes only
+`HomebrewFormula/vp.rb`. All four published-artifact checks remain required.
+Formula updates on `main` run CI and Ecosystem CI. Pushes to `main` do not
+trigger the Homebrew installation workflow.
 
-Removing the release label does not start a new run. Remove it before pushing
-a manual formula fix so the next push runs the full CLI matrix and local Homebrew
-builds. To run both on the current commit, add the `test: install-e2e` label.
-The `test: sfw` label restores the CLI matrix and runs the Socket Firewall tests.
-
-Pushes to `main` still run CI and Ecosystem CI for formula updates. The Homebrew
-installation workflow runs on PRs and manual requests. PR tests receive no
-publishing credentials.
+- Remove the release label before pushing a manual fix. The next push restores
+  full testing. Removing the label alone does not start a run.
+- Add `test: install-e2e` to run the CLI matrix and local Homebrew builds on the
+  current commit.
+- Add `test: sfw` to run the CLI matrix and Socket Firewall tests.
 
 ## Tradeoffs
 
