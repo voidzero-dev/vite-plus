@@ -6,8 +6,11 @@ use console::style;
 use futures::future::try_join_all;
 use serde::Serialize;
 use vp_js_runtime::{LtsInfo, NodeProvider, NodeVersionEntry, find_absolute_latest_version};
-use vp_pm_cli::{fetch_package_manager_versions_for_cwd, resolve_package_manager_version_for_cwd};
-use vt_path::AbsolutePathBuf;
+use vp_pm_cli::{
+    PackageManagerType, fetch_package_manager_versions_for_cwd,
+    resolve_package_manager_version_for_cwd,
+};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     config,
@@ -115,17 +118,8 @@ pub async fn execute(
     } else {
         None
     };
-    let mut default_package_manager_versions = BTreeMap::new();
-    if scope.includes_package_managers() {
-        for kind in package_manager::selected(scope) {
-            let Some((_, selector, _)) = package_manager::configured_default_for(&config, kind)?
-            else {
-                continue;
-            };
-            let version = resolve_package_manager_version_for_cwd(&cwd, kind, &selector).await?;
-            default_package_manager_versions.insert(kind.to_string(), version.to_string());
-        }
-    }
+    let default_package_manager_versions =
+        resolve_package_manager_defaults(&cwd, &config, &package_manager_types).await?;
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
 
     let node = node_versions.map(|versions| {
@@ -174,7 +168,7 @@ pub async fn execute(
         print_node_versions(&node);
     }
     if let Some(mut package_managers) = package_managers {
-        for kind in package_manager::selected(scope) {
+        for kind in package_manager_types {
             let name = kind.to_string();
             let versions = package_managers.remove(&name).unwrap_or_default();
             print_stdout(&format!("\n{}\n", package_manager::title(kind)));
@@ -187,6 +181,24 @@ pub async fn execute(
         }
     }
     Ok(ExitStatus::default())
+}
+
+async fn resolve_package_manager_defaults(
+    cwd: &AbsolutePath,
+    config: &config::Config,
+    kinds: &[PackageManagerType],
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut lookups = Vec::new();
+    for &kind in kinds {
+        let Some((_, selector, _)) = package_manager::configured_default_for(config, kind)? else {
+            continue;
+        };
+        lookups.push(async move {
+            let version = resolve_package_manager_version_for_cwd(cwd, kind, &selector).await?;
+            Ok::<_, Error>((kind.to_string(), version.to_string()))
+        });
+    }
+    Ok(try_join_all(lookups).await?.into_iter().collect())
 }
 
 fn print_node_versions(versions: &[NodeVersionJson]) {
@@ -398,6 +410,70 @@ fn matches_pattern(version: &str, pattern: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resolves_package_manager_defaults_concurrently() {
+        use std::time::Duration;
+
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        use vp_shared::{EnvConfig, env_vars};
+
+        let home = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(home.path().to_path_buf()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let registry = format!("http://{}", listener.local_addr().unwrap());
+        let mut config = config::Config::default();
+        config.set_default_package_manager_version(PackageManagerType::Npm, "latest".into());
+        config.set_default_package_manager_version(PackageManagerType::Pnpm, "latest".into());
+
+        // Hold both responses until both requests arrive, without comparing elapsed times.
+        let serve = async {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                requests.push((reader.into_inner(), headers));
+            }
+            for (mut socket, headers) in requests {
+                let version =
+                    if headers.starts_with("GET /npm/latest ") { "11.0.0" } else { "10.0.0" };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{{\"version\":\"{version}\"}}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async {
+                let resolve =
+                    resolve_package_manager_defaults(&cwd, &config, &PackageManagerType::ALL);
+                let (defaults, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(resolve, serve)
+                })
+                .await
+                .expect("both lookups should start before either responds");
+                assert_eq!(
+                    defaults.unwrap(),
+                    BTreeMap::from([
+                        ("npm".to_string(), "11.0.0".to_string()),
+                        ("pnpm".to_string(), "10.0.0".to_string()),
+                    ])
+                );
+            },
+        )
+        .await;
+    }
 
     #[test]
     fn human_node_version_keeps_prefix_and_lts_codename() {
