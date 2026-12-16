@@ -323,10 +323,11 @@ the workflow manually.
 
 For published releases, the `ci: homebrew-release` label skips the full CLI test
 matrix and local Homebrew builds only if `HomebrewFormula/vp.rb` is the sole
-changed file. All four published-artifact checks remain required. Remove the
-label to restore full testing for manual formula fixes.
+changed file. All four published-artifact checks remain required.
 
-The `test: install-e2e` label restores the CLI matrix and local Homebrew builds.
+Removing the release label does not start a new run. Remove it before pushing
+a manual formula fix so the next push runs the full CLI matrix and local Homebrew
+builds. To run both on the current commit, add the `test: install-e2e` label.
 The `test: sfw` label restores the CLI matrix and runs the Socket Firewall tests.
 
 Pushes to `main` still run CI and Ecosystem CI for formula updates. The Homebrew
