@@ -25,3 +25,12 @@ steps = [
   { argv = ["vp", "run", "verify"], snapshot = false },
   { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Each cacheable task tracks its own config inputs. Its child tools reuse that evaluation." },
 ]
+
+[[case]]
+name = "snapshot_directory_lifetime"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/.vite-temp/keep.txt", "keep"], snapshot = false },
+  { argv = ["vp", "run", "--no-cache", "inspect"], comment = "The task sees its parent's static snapshot under node_modules/.vite-temp." },
+  { argv = ["vpt", "list-dir", "node_modules/.vite-temp"], comment = "Only the invocation's own directory was removed on exit." },
+]

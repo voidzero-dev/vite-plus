@@ -1,8 +1,18 @@
 import { hash, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { types } from 'node:util';
+
+import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 
 import { readStaticConfigSnapshot } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
@@ -18,12 +28,36 @@ export const toolFields = new Set<keyof UserConfig>([
   'staged',
 ]);
 
+// Share Vite's temporary config directory without creating node_modules in
+// packages that use a workspace installation.
+function createSnapshotDir(): string {
+  try {
+    let dir = process.cwd();
+    while (true) {
+      const modules = join(dir, 'node_modules');
+      if (statSync(modules, { throwIfNoEntry: false })?.isDirectory()) {
+        const temp = join(modules, '.vite-temp');
+        mkdirSync(temp, { recursive: true });
+        return mkdtempSync(join(temp, 'vp-config-'));
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        break;
+      }
+      dir = parent;
+    }
+  } catch {
+    // The installation may be read-only.
+  }
+  return mkdtempSync(join(tmpdir(), 'vp-config-'));
+}
+
 export function startConfigSnapshots(): void {
   if (process.env.VP_CONFIG_SNAPSHOT_DIR) {
     return;
   }
   try {
-    const dir = mkdtempSync(join(tmpdir(), 'vp-config-'));
+    const dir = createSnapshotDir();
     process.env.VP_CONFIG_SNAPSHOT_DIR = dir;
     process.once('exit', () => {
       try {
@@ -180,6 +214,9 @@ function extractStatic(file: string, path: string): Snapshot | undefined {
 // Separate files let parallel tasks publish complete results without a
 // read-modify-write race. A late static writer cannot replace a runtime result.
 export function configSnapshots(dir: string, path: string, cwd: string, env?: ConfigEnv) {
+  // Each task should track the original config, never its temporary copies.
+  ignoreInput(dir);
+  ignoreOutput(dir);
   const key = hash('sha256', JSON.stringify([import.meta.dirname, path]));
   const literal = join(dir, `${key}.static.json`);
   const runtime = join(dir, `${runtimeKey(key, cwd, env)}.runtime.json`);

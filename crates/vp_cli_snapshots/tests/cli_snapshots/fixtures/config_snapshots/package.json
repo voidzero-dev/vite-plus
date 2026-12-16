@@ -1,5 +1,8 @@
 {
   "name": "config-snapshots",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "inspect": "node inspect.mjs"
+  }
 }
