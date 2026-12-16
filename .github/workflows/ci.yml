@@ -20,7 +20,10 @@ on:
       - 'crates/vp_cli_snapshots/**'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  # Unrelated label removals must not cancel the PR's active CI run.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{
+      github.event.action == 'unlabeled' && github.event.label.name != 'ci: homebrew-release' && '-unrelated-label' || '' }}
   cancel-in-progress: ${{ github.ref_name != 'main' }}
 
 defaults:
@@ -33,6 +36,8 @@ env:
 
 jobs:
   detect-changes:
+    if: >-
+      github.event.action != 'unlabeled' || github.event.label.name == 'ci: homebrew-release'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1761,10 +1766,15 @@ jobs:
           cd "$RUNNER_TEMP/vite"
           sfw "${{ matrix.vp_bin }}" install --no-frozen-lockfile
 
-  done:
+  # GitHub treats skipped jobs as passing. Reserve the required check name
+  # for real CI runs, even if GitHub displays the job ID for a skipped job.
+  ci-result:
+    name: >-
+      ${{ github.event.action == 'unlabeled' && github.event.label.name != 'ci: homebrew-release'
+          && 'Ignored label removal' || 'done' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: always()
+    if: always() && needs.detect-changes.result != 'skipped'
     needs:
       - detect-changes
       - homebrew-published
