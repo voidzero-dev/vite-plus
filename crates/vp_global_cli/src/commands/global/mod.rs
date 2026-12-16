@@ -22,6 +22,8 @@ pub mod packages;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
+    /// npm prefers the default tag over a higher version within a range.
+    is_latest: bool,
     pub node_engine: Option<String>,
     pub deprecated: Option<String>,
 }
@@ -74,16 +76,34 @@ impl NpmRegistry {
         )
         .await?;
 
-        let node_bin_dir = runtime.get_bin_prefix();
+        Ok(Self::new(runtime.get_bin_prefix()))
+    }
+
+    fn new(node_bin_dir: AbsolutePathBuf) -> Self {
         let npm_path =
             if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
 
-        Ok(Self { npm_path, node_bin_dir })
+        Self { npm_path, node_bin_dir }
+    }
+
+    /// Run both lookups and installs with the selected Node.js runtime.
+    fn command(&self) -> Result<Command, Error> {
+        let mut env = ToolPathEnv::from_env();
+        env.prepend(&self.node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
+        let mut command = Command::new(self.npm_path.as_path());
+        command
+            .envs(env.into_envs())
+            // The spinner's raw stdin would be restored by Node when npm exits.
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(command)
     }
 
     /// The release an install of `package_spec` resolves to, ignoring `engines`.
     async fn wanted_release(&self, package_spec: &str) -> Result<Release, Error> {
-        let releases = self.releases(&registry_query_spec(package_spec)).await?;
+        let releases = self.releases(registry_query_spec(package_spec)).await?;
         // A range query lists matching releases in publish order, so a
         // backport release can come last (e.g. vite 4.5.14 after 5.0.x);
         // pick the semver max like installs do, not the last element.
@@ -96,8 +116,7 @@ impl NpmRegistry {
     /// Releases an update of `package` can choose: above the installed
     /// version, up to the wanted one, within the range of its spec.
     async fn update_releases(&self, package: &OutdatedPackage) -> Result<Vec<Release>, Error> {
-        let (registry_name, version_spec) =
-            parse_package_spec(&registry_query_spec(&package.spec))?;
+        let (registry_name, version_spec) = parse_package_spec(registry_query_spec(&package.spec))?;
         let mut releases = self
             .releases(&format!(
                 "{registry_name}@>{} <={}",
@@ -112,35 +131,21 @@ impl NpmRegistry {
     }
 
     async fn releases(&self, spec: &str) -> Result<Vec<Release>, Error> {
-        parse_npm_view_releases(&npm_view(&self.npm_path, &self.node_bin_dir, spec).await?)
+        // Request `name` so npm returns an object even for a version-only release.
+        let output = self
+            .command()?
+            .args(["view", "-g", spec])
+            .args(["name", "version", "engines", "deprecated", "dist-tags.latest", "--json"])
+            .output()
+            .await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Other(
+                format!("npm view failed for {spec}: {}", stderr.trim()).into(),
+            ));
+        }
+        parse_npm_view_releases(&output.stdout)
     }
-}
-
-async fn npm_view(
-    npm_path: &AbsolutePathBuf,
-    node_bin_dir: &AbsolutePathBuf,
-    package_spec: &str,
-) -> Result<Vec<u8>, Error> {
-    let mut env = ToolPathEnv::from_env();
-    env.prepend(node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-    // `name` keeps one object per release: npm collapses the output to bare
-    // versions when the first release has only a `version`.
-    let output = Command::new(npm_path.as_path())
-        .args(["view", "-g", package_spec, "name", "version", "engines", "deprecated", "--json"])
-        .envs(env.into_envs())
-        // The spinner's raw stdin would be restored by Node when npm exits.
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(Error::Other(format!("npm view failed for {package_spec}: {stderr}").into()));
-    }
-
-    Ok(output.stdout)
 }
 
 /// Runs `lookup` on each item, `concurrency` at a time, behind a progress
@@ -219,6 +224,18 @@ fn newest_release<'a>(releases: impl IntoIterator<Item = &'a Release>) -> Option
         .map(|(_, release)| release)
 }
 
+/// npm prefers a compatible `latest` within the range, even if the registry
+/// also has a higher release. Leave ambiguous cases to a full installation.
+fn preferred_install_release<'a>(
+    releases: &'a [Release],
+    node_version: &str,
+) -> Option<&'a Release> {
+    releases
+        .iter()
+        .find(|r| r.is_latest && r.fits_routine_update(node_version))
+        .or_else(|| newest_fitting_release(releases, node_version))
+}
+
 /// The newest release a routine update installs on `node_version`.
 pub(crate) fn newest_fitting_release<'a>(
     releases: &'a [Release],
@@ -286,19 +303,16 @@ pub(crate) fn parse_package_spec(spec: &str) -> Result<(String, Option<String>),
 
         Ok((package_name.to_string(), None))
     } else {
-        if spec.starts_with('@') {
-            if let Some(idx) = spec[1..].find('@') {
-                let idx = idx + 1;
-                return Ok((spec[..idx].to_string(), Some(spec[idx + 1..].to_string())));
-            }
-            return Ok((spec.to_string(), None));
-        }
+        let (name, version) = split_package_spec(spec);
+        Ok((name.to_owned(), version.map(str::to_owned)))
+    }
+}
 
-        if let Some(idx) = spec.find('@') {
-            return Ok((spec[..idx].to_string(), Some(spec[idx + 1..].to_string())));
-        }
-
-        Ok((spec.to_string(), None))
+/// A leading `@` starts a scope. The first subsequent `@` starts the selector.
+fn split_package_spec(spec: &str) -> (&str, Option<&str>) {
+    match spec.match_indices('@').find(|(index, _)| *index != 0) {
+        Some((index, _)) => (&spec[..index], Some(&spec[index + 1..])),
+        None => (spec, None),
     }
 }
 
@@ -311,29 +325,29 @@ pub(crate) fn update_version_spec(spec: &str) -> Option<String> {
     if is_local_package_spec(spec) {
         return None;
     }
-    let (_, version_spec) = parse_package_spec(spec).ok()?;
-    let version_spec = version_spec?;
+    let (_, Some(version_spec)) = split_package_spec(spec) else { return None };
     // Keep the alias so updates reinstall the aliased package, not one named after the alias.
     if let Some(target) = version_spec.strip_prefix("npm:") {
-        let target_name = alias_target(&version_spec)?;
+        let target_name = alias_target(version_spec)?;
         return Some(match update_version_spec(target) {
             Some(target_spec) => format!("npm:{target_name}@{target_spec}"),
             None => format!("npm:{target_name}"),
         });
     }
-    if version_spec.is_empty()
-        || version_spec == "latest"
-        || version_spec.contains(':')
-        || version_spec.contains('/')
-        // npm treats tarball-suffixed spec parts as file installs.
-        || version_spec.ends_with(".tgz")
-        || version_spec.ends_with(".tar.gz")
-        || version_spec.ends_with(".tar")
-    {
+    if version_spec.is_empty() || version_spec == "latest" || !is_registry_selector(version_spec) {
         None
     } else {
-        Some(version_spec)
+        Some(version_spec.to_owned())
     }
+}
+
+fn is_registry_selector(selector: &str) -> bool {
+    !selector.contains([':', '/', '\\']) && !is_tarball_spec(selector)
+}
+
+// npm also treats a bare tarball filename as a file install.
+fn is_tarball_spec(spec: &str) -> bool {
+    spec.ends_with(".tgz") || spec.ends_with(".tar.gz") || spec.ends_with(".tar")
 }
 
 /// Package name behind an npm alias version part (`npm:<target>[@<spec>]`).
@@ -342,7 +356,8 @@ pub(crate) fn alias_target(version_spec: &str) -> Option<String> {
     if is_local_package_spec(target) {
         return None;
     }
-    parse_package_spec(target).ok().map(|(name, _)| name).filter(|name| !name.is_empty())
+    let (name, _) = split_package_spec(target);
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Package an install from `spec` resolves to, when it goes through an npm alias.
@@ -360,14 +375,14 @@ pub(crate) fn exact_version_spec(package_name: &str, spec: &str, version: &str) 
 }
 
 /// `npm view` rejects alias specs, so query the aliased package itself.
-fn registry_query_spec(spec: &str) -> String {
+fn registry_query_spec(spec: &str) -> &str {
     if !is_local_package_spec(spec)
-        && let Ok((_, Some(version_spec))) = parse_package_spec(spec)
+        && let (_, Some(version_spec)) = split_package_spec(spec)
         && let Some(target) = version_spec.strip_prefix("npm:")
     {
-        return target.to_string();
+        return target;
     }
-    spec.to_string()
+    spec
 }
 
 fn resolve_local_package_path(spec: &str) -> Result<AbsolutePathBuf, Error> {
@@ -447,7 +462,7 @@ fn read_package_json_from_tarball(
     Err(Error::Other(format!("Package tarball {spec} must contain package/package.json").into()))
 }
 
-/// `npm view <spec> name version engines deprecated --json` prints one
+/// `npm view <spec> name version engines deprecated dist-tags.latest --json` prints one
 /// object for a single release and an array for several.
 fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
     let value = serde_json::from_slice::<serde_json::Value>(stdout)
@@ -461,6 +476,7 @@ fn parse_npm_view_releases(stdout: &[u8]) -> Result<Vec<Release>, Error> {
         .filter_map(|entry| {
             Some(Release {
                 version: entry["version"].as_str()?.to_string(),
+                is_latest: entry["dist-tags.latest"] == entry["version"],
                 node_engine: entry["engines"]["node"].as_str().map(ToString::to_string),
                 // An empty message withdraws a deprecation.
                 deprecated: entry["deprecated"]
@@ -479,6 +495,7 @@ mod tests {
     fn release(version: &str, node_engine: Option<&str>, deprecated: Option<&str>) -> Release {
         Release {
             version: version.to_string(),
+            is_latest: false,
             node_engine: node_engine.map(ToString::to_string),
             deprecated: deprecated.map(ToString::to_string),
         }
@@ -501,6 +518,19 @@ mod tests {
 
         let releases = parse_npm_view_releases(br#"{"name":"pkg","version":"1.0.1"}"#).unwrap();
         assert_eq!(releases, [release("1.0.1", None, None)]);
+    }
+
+    #[test]
+    fn install_prefers_a_compatible_latest_within_the_requested_range() {
+        let releases = parse_npm_view_releases(
+            br#"[
+                {"version":"1.0.0","engines":{"node":">=24"},"dist-tags.latest":"1.0.0"},
+                {"version":"1.1.0","dist-tags.latest":"1.0.0"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(preferred_install_release(&releases, "24.0.0"), Some(&releases[0]));
+        assert_eq!(preferred_install_release(&releases, "22.0.0"), Some(&releases[1]));
     }
 
     #[test]

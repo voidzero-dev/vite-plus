@@ -40,7 +40,7 @@ pub enum BinSource {
 }
 
 /// Config for a single binary, stored at `<DATA>/bins/{name}.json`
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinConfig {
     /// Binary name
