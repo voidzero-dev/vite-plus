@@ -277,7 +277,7 @@ after publication:
 1. The [updater](../.github/scripts/update-homebrew-formula.mjs) checks the release
    tag for the tap formula, verifies all release archives, and waits for matching
    npm packages. Automation opens `release/homebrew-vX.Y.Z` with the formula's
-   versioned URLs and checksums.
+   versioned URLs and checksums. It applies the `ci: homebrew-release` label.
 2. The PR runs [published-artifact checks](../.github/workflows/test-homebrew-published.yml)
    on all four platforms. They install its formula, check first use, then run
    `fmt`, `lint`, and `build` without project-local dependencies.
@@ -316,17 +316,22 @@ and synthetic credentials. In addition to the published-artifact checks, cover:
 - Upgrade and old-keg removal with both shim directories, including `pn` and `pnx`.
 - Independent account data, migration, `vp implode`, and Homebrew uninstall.
 
-When a PR changes only `HomebrewFormula/vp.rb` for a published release, CI tests
-the published artifacts on all four platforms. By default, it skips the full CLI
-test matrix and local builds. Local builds replace the release URLs and checksums
-with test archives.
-
-The installation workflow builds the CLI and tests upgrades on macOS ARM64 and
-Linux ARM64/x64 when a PR changes the formula alongside other files, disables
-the formula, or changes Homebrew integration code, tests, or workflows.
+PRs that change the formula, Homebrew integration code, or its tests and workflows
+build the CLI and test installation and upgrades on macOS ARM64 and Linux ARM64/x64.
 Maintainers can also run these checks with the `test: install-e2e` label or start
-the workflow manually. Pushes to `main` do not run the installation workflow.
-PR tests receive no publishing credentials.
+the workflow manually.
+
+For published releases, the `ci: homebrew-release` label skips the full CLI test
+matrix and local Homebrew builds only if `HomebrewFormula/vp.rb` is the sole
+changed file. All four published-artifact checks remain required. Remove the
+label to restore full testing for manual formula fixes.
+
+The `test: install-e2e` label restores the CLI matrix and local Homebrew builds.
+The `test: sfw` label restores the CLI matrix and runs the Socket Firewall tests.
+
+Pushes to `main` still run CI and Ecosystem CI for formula updates. The Homebrew
+installation workflow runs on PRs and manual requests. PR tests receive no
+publishing credentials.
 
 ## Tradeoffs
 

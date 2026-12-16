@@ -7,7 +7,7 @@ permissions:
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, labeled]
+    types: [opened, synchronize, labeled, unlabeled]
   push:
     branches:
       - main
@@ -17,7 +17,6 @@ on:
     paths:
       - '**'
       - '!**/*.md'
-      - '!HomebrewFormula/vp.rb'
       - 'crates/vp_cli_snapshots/**'
 
 concurrency:
@@ -41,12 +40,13 @@ jobs:
       pull-requests: read
     outputs:
       # PTY snapshots count as code even when stored as Markdown.
-      # For changes limited to vp.rb, the published checks suffice unless
-      # a label requests an installation test that needs a CLI build.
+      # Only labeled releases limited to vp.rb can skip the CLI build.
+      # Explicit installation tests still need the build.
       code-changed: >-
         ${{ steps.filter.outputs.snapshots == 'true' ||
             (steps.filter.outputs.code == 'true' && (
-              steps.filter.outputs.non-formula == 'true' ||
+              !contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') ||
+              steps.filter.outputs.non-formula != 'false' ||
               steps.homebrew.outputs.required != 'true' ||
               contains(github.event.pull_request.labels.*.name, 'test: install-e2e') ||
               contains(github.event.pull_request.labels.*.name, 'test: sfw')

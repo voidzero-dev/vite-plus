@@ -462,6 +462,7 @@ jobs:
           title: 'chore: update Homebrew vp to ${{ env.VERSION }}'
           branch: release/homebrew-v${{ env.VERSION }}
           base: main
+          labels: 'ci: homebrew-release'
           sign-commits: true
           body: |
             Update the official Homebrew tap to `vp@${{ env.VERSION }}`.
