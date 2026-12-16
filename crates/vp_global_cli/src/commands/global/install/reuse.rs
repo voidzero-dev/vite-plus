@@ -35,7 +35,7 @@ impl<'a> RegistrySpec<'a> {
         }
         let settings = RegistryInstall {
             ignore_scripts,
-            config_hash: vp_pm_cli::npm_global_install_fingerprint(&name),
+            config_hash: vp_pm_cli::npm_global_install_fingerprint(&name)?,
         };
         Some(Self { requested: spec, name, selector, settings })
     }
@@ -189,7 +189,21 @@ mod tests {
     #[tokio::test]
     async fn exact_alias_needs_no_npm_and_cannot_cross_targets_or_node_versions() {
         let temp = tempfile::tempdir().unwrap();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |env| async move {
+        // Developer npm policies can disable reuse even for an exact version.
+        let npmrc = temp.path().join("empty.npmrc");
+        std::fs::write(&npmrc, "").unwrap();
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            ("npm_config_userconfig", Some(npmrc.as_path())),
+            ("npm_config_globalconfig", Some(npmrc.as_path())),
+            ("npm_config_before", None),
+            ("NPM_CONFIG_BEFORE", None),
+            ("npm_config_min_release_age", None),
+            ("NPM_CONFIG_MIN_RELEASE_AGE", None),
+            ("npm_config_engine_strict", None),
+            ("NPM_CONFIG_ENGINE_STRICT", None),
+        ];
+        EnvConfig::with_vars_async(vars, |env| async move {
             let registry = NpmRegistry::new(env.dirs.data.join("no-npm"));
             let spec = RegistrySpec::parse("alias@npm:@scope/pkg@1.0.0", false).unwrap();
             let mut metadata = PackageMetadata::new(

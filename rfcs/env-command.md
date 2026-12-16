@@ -1174,10 +1174,11 @@ resolving and unpacking its dependencies and running its lifecycle scripts again
 
 ### Installation Flow
 
-1. Compare an exact version such as `typescript@5.7.3` directly with the installed version. For a bare name, tag, or range, look up the target version first. A newer release can satisfy the same range.
-2. Reuse the active installation only when the registry, package, resolved version, Node.js version, and script settings match. Check the installed `package.json`, binary entry points, owner records in `<DATA>/bins/`, and shims in `<BIN>` before skipping `npm install`.
-3. On reuse, record the new version specification for `vp update -g` even if only the tag or range changed. Keep the installation ID and timestamp.
-4. Otherwise, run `npm install -g` with a fresh prefix such as `<DATA>/packages/typescript/<install-id>/`. Activate the new copy through the package metadata, update the shims, then clean up the previous copy.
+1. Check npm's global settings before comparing versions. If `before`, `min-release-age`, or `engine-strict` applies, always run `npm install -g`. Even an exact version can fail these checks. Leave `registryInstall` unset for these installs.
+2. Compare an exact version such as `typescript@5.7.3` directly with the installed version. For a bare name, tag, or range, look up the target version first. A newer release can satisfy the same range.
+3. Reuse the active installation only when the registry, package, resolved version, Node.js version, and script settings match. Check the installed `package.json`, binary entry points, owner records in `<DATA>/bins/`, and shims in `<BIN>`.
+4. On reuse, record the new version specification for `vp update -g` even if only the tag or range changed. Keep the installation ID and timestamp.
+5. Otherwise, run `npm install -g` with a fresh prefix such as `<DATA>/packages/typescript/<install-id>/`. Activate the new copy through the package metadata, update the shims, then clean up the previous copy.
 
 The lookup uses the selected Node.js runtime's npm and queries the target of any
 npm alias. For a range, npm prefers a compatible, non-deprecated `latest` within

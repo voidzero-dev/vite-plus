@@ -25,6 +25,8 @@ When you repeat `vp install -g` or `vp add -g`, Vite+ checks the registry for th
 
 If the registry, package version, Node.js version, and script settings (including `--ignore-scripts`) match, Vite+ keeps the installed dependencies and skips lifecycle scripts. It still records your latest version specification for `vp update -g`.
 
+If you set a release cutoff with `before` or `min-release-age`, or enable `engine-strict`, Vite+ runs npm on every install. This lets npm enforce those settings even for an exact version.
+
 Vite+ always reinstalls local packages. It also reinstalls a registry package if command files or shims are missing, or if an older Vite+ release did not record the script setting.
 
 To reinstall the same version and resolve its dependencies again, use `--force`. If another managed package owns a conflicting command, `--force` also removes that package.

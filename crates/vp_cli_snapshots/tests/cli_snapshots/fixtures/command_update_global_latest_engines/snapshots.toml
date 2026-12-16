@@ -139,3 +139,24 @@ steps = [
   { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
   { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
 ]
+
+[[case]]
+name = "global_install_reuse_npm_engine_strict"
+vp = "global"
+comment = "Enabling engine-strict makes npm reject the same explicit tag that previously installed with a warning."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+  { argv = ["node", "install-error.mjs", "vp-test-engine-gate@latest"], envs = [["npm_config_engine_strict", "true"]], continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "The failed install keeps 2.0.0 active." },
+]
+
+[[case]]
+name = "global_install_reuse_npm_before"
+vp = "global"
+comment = "A release date cutoff excludes the installed pin. npm rejects the exact request and selects an older release for the bare name."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "yocto-queue@1.2.2"] },
+  { argv = ["node", "install-error.mjs", "yocto-queue@1.2.2"], envs = [["npm_config_before", "2024-01-01"]], continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "yocto-queue"], comment = "The failed install keeps 1.2.2 active." },
+  { tty = false, argv = ["vp", "i", "-g", "yocto-queue"], envs = [["npm_config_before", "2024-01-01"]] },
+]
