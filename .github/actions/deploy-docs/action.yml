@@ -35,8 +35,6 @@ runs:
         version: 1.11.0
         cache: true
         working-directory: docs
-        # Resolved relative to working-directory.
-        cache-dependency-path: pnpm-lock.yaml
 
     # Vite Task shares the docs build through the remote cache. Uploads
     # authenticate with a GitHub Actions OIDC token.
