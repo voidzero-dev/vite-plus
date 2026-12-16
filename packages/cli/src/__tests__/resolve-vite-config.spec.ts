@@ -12,7 +12,6 @@ import {
   resolveConfigFields,
   resolveViteConfig,
 } from '../resolve-vite-config.ts';
-import { parseJsonObject } from '../utils/json-value.ts';
 
 let tempDir: string;
 
@@ -167,9 +166,10 @@ describe('run config fallback', () => {
       })`,
     );
 
-    expect(parseJsonObject(await resolveConfigFields('run', tempDir))).toStrictEqual({
-      configFile: file,
-      run: { tasks: { probe: { command: 'echo build development production' } } },
+    expect(await resolveConfigFields('run', tempDir)).toStrictEqual({
+      path: file,
+      dependencies: [file],
+      config: { run: { tasks: { probe: { command: 'echo build development production' } } } },
     });
   });
 
@@ -181,7 +181,7 @@ describe('run config fallback', () => {
     );
     const child = path.join(tempDir, 'child');
     fs.mkdirSync(child);
-    expect(parseJsonObject(await resolveConfigFields('run', child))).toStrictEqual({});
+    expect(await resolveConfigFields('run', child)).toBeUndefined();
   });
 });
 

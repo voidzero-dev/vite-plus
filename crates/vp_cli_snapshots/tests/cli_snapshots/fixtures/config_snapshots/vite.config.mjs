@@ -7,7 +7,7 @@ function lint() {
 
 export default {
   run: { tasks: { verify: { command: 'vp check input.js && vp check --no-lint input.js' } } },
-  staged: { '*.js': 'vp check' },
-  fmt: { semi: false },
+  staged: Object.freeze({ '*.js': 'vp check' }),
+  fmt: Object.freeze({ semi: false }),
   lint: lint(),
 };

@@ -111,8 +111,8 @@ pub const VP_SETUP_SKIP_INSTALL_LOCKFILE: &str = "VP_SETUP_SKIP_INSTALL_LOCKFILE
 /// Load the Vite config through Vite instead of reading it statically when set to `1`.
 pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
 
-/// Temporary directory shared by tool config readers in one CLI invocation.
-pub const VP_CONFIG_SNAPSHOT_DIR: &str = "VP_CONFIG_SNAPSHOT_DIR";
+/// Runtime settings passed from vp check to its formatter and linter.
+pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 
 /// Override package manager and version for vp commands (for example, `pnpm@10.18.0`).
 /// Direct package-manager shims use their own version overrides instead.

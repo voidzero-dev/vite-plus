@@ -84,39 +84,6 @@ pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<S
     Some(serde_json::Value::Object(config.select(&fields)?).to_string())
 }
 
-#[napi(object, object_from_js = false)]
-pub struct StaticConfigSnapshot {
-    pub covered: Vec<String>,
-    pub config_json: String,
-}
-
-/// Extract all known fields in one pass. A missing field is covered only
-/// when the export cannot supply it through a spread or computed key.
-#[napi]
-pub fn read_static_config_snapshot(
-    config_file: String,
-    fields: Vec<String>,
-) -> Option<StaticConfigSnapshot> {
-    let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
-    let map = vp_static_config::read_static_config(&path);
-    let mut config = serde_json::Map::new();
-    let mut covered = Vec::new();
-    for field in fields {
-        match map.get(&field) {
-            Some(vp_static_config::FieldValue::NonStatic) => continue,
-            Some(vp_static_config::FieldValue::Json(value)) => {
-                config.insert(field.clone(), value);
-            }
-            None => {}
-        }
-        covered.push(field);
-    }
-    Some(StaticConfigSnapshot {
-        covered,
-        config_json: serde_json::Value::Object(config).to_string(),
-    })
-}
-
 /// Configuration options passed from JavaScript to Rust.
 #[napi(object, object_to_js = false)]
 pub struct CliOptions {
@@ -145,9 +112,9 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     /// Root directory of this vite-plus package.
     pub vite_plus_package_path: String,
-    /// Read check settings without running Vite plugin hooks.
+    /// Read dynamic check settings without running Vite plugin hooks.
     pub resolve_check_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
-    /// Read task settings without running Vite plugin hooks.
+    /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
 

@@ -335,24 +335,25 @@ impl PackageCli {
     }
 }
 
-/// With a shared snapshot, let loadUserConfig consult it before calling the
-/// same static extractor. Keep packages without a config on the Rust path.
+/// Resolve `fields` of the Vite config in `dir`. Static extraction answers when
+/// it accounts for every field, and `resolve_fn` loads the config in JavaScript
+/// otherwise or when `VP_SKIP_STATIC_CONFIG=1`. Fields not listed may be absent
+/// from the result.
 pub(super) async fn resolve_vite_config_fields(
     dir: &AbsolutePath,
     fields: &[&str],
     resolve_fn: &ViteConfigResolverFn,
 ) -> anyhow::Result<ResolvedUniversalViteConfig> {
-    if env::var_os(vp_shared::env_vars::VP_CONFIG_SNAPSHOT_DIR).is_some_and(|dir| !dir.is_empty()) {
-        if !vp_static_config::has_config_file(dir) {
-            return Ok(ResolvedUniversalViteConfig::default());
-        }
-    } else if !vp_shared::EnvConfig::get().skip_static_config
+    if !vp_shared::EnvConfig::get().skip_static_config
         && let Some(config) = static_vite_config_fields(dir, fields)
     {
         tracing::debug!("Using statically extracted {fields:?} for {}", dir.as_path().display());
         return Ok(config);
     }
-    tracing::debug!("Loading {fields:?} for {} through loadUserConfig", dir.as_path().display());
+    tracing::debug!(
+        "{fields:?} not statically read for {}, falling back to NAPI",
+        dir.as_path().display()
+    );
     let dir = dir
         .as_path()
         .to_str()

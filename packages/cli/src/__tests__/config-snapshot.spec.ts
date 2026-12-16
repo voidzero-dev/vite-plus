@@ -1,21 +1,11 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { readStaticConfigSnapshot } from '../../binding/index.js';
+import { writeCheckSnapshot } from '../config-snapshot.ts';
 import { loadUserConfig } from '../load-user-config.ts';
-
-vi.mock('../../binding/index.js', { spy: true });
 
 let cwd: string;
 let file: string;
@@ -23,133 +13,100 @@ let file: string;
 beforeEach(() => {
   cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vp-snapshots-')));
   file = join(cwd, 'vite.config.mjs');
-  vi.stubEnv('VP_CONFIG_SNAPSHOT_DIR', cwd);
-  vi.stubEnv('VP_SKIP_STATIC_CONFIG', undefined);
+  mkdirSync(join(cwd, 'node_modules'));
+  vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.clearAllMocks();
   rmSync(cwd, { recursive: true, force: true });
 });
 
-it('retains known fields and absences without requiring dynamic siblings', async () => {
-  writeFileSync(
-    file,
-    `
-    throw new Error('evaluated');
-    export default { staged: {}, lint: getLint(), fmt: null };
-  `,
-  );
-  expect((await loadUserConfig({ cwd, fields: ['staged'] }))?.config).toStrictEqual({ staged: {} });
-  expect((await loadUserConfig({ cwd, fields: ['check', 'fmt'] }))?.config).toStrictEqual({
-    fmt: null,
+async function publish(source: string) {
+  writeFileSync(file, source);
+  const result = await loadUserConfig({
+    cwd,
+    fields: ['check', 'fmt', 'lint'],
+    skipStaticExtraction: true,
   });
-  await expect(loadUserConfig({ cwd, fields: ['lint'] })).rejects.toThrow('evaluated');
-  expect(readStaticConfigSnapshot).toHaveBeenCalledTimes(1);
-  await expect(
-    loadUserConfig({ cwd, fields: ['fmt'], skipStaticExtraction: true }),
-  ).rejects.toThrow('evaluated');
-  vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
-  await expect(loadUserConfig({ cwd, fields: ['fmt'] })).rejects.toThrow('evaluated');
-});
-
-it('upgrades a partial static read and only shares plain runtime fields', async () => {
-  writeFileSync(
-    file,
-    `
-    import { appendFileSync } from 'node:fs';
-    appendFileSync(new URL('./calls', import.meta.url), 'x');
-    const rest = { lint: { rules: {} }, check: undefined };
-    export default {
-      ...rest,
-      staged: {},
-      fmt: { semi: false },
-      pack: { plugins: [{ name: 'plugin', transform() {} }] },
-      get run() { throw new Error('unrequested getter') },
-    };
-  `,
-  );
-  const calls = () => readFileSync(join(cwd, 'calls'), 'utf8');
-  await loadUserConfig({ cwd, fields: ['staged'] });
-  const loaded = await loadUserConfig({ cwd, fields: ['fmt', 'lint'] });
-  expect(loaded?.config).toStrictEqual({ fmt: { semi: false }, lint: { rules: {} } });
-  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config).toStrictEqual({
-    lint: { rules: {} },
-  });
-  expect(calls()).toBe('x');
-  expect((await loadUserConfig({ cwd, fields: ['pack'] }))?.config.pack).toMatchObject({
-    plugins: [{ transform: expect.any(Function) }],
-  });
-  expect((await loadUserConfig({ cwd, fields: ['check'] }))?.config).toStrictEqual({
-    check: undefined,
-  });
-  expect(calls()).toBe('xxx');
-  expect(readStaticConfigSnapshot).toHaveBeenCalledTimes(1);
-});
-
-it('isolates files, runtime contexts and watched dependencies', async () => {
-  const dep = join(cwd, 'settings.mjs');
-  writeFileSync(dep, 'export const dir = "first"');
-  writeFileSync(
-    file,
-    `
-    import { dir } from './settings.mjs';
-    export default ({mode}) => ({ pack: { outDir: [dir, mode, process.env.APP_TARGET].join('/') } });
-  `,
-  );
-  const load = (mode: string) =>
-    loadUserConfig({ cwd, configEnv: { command: 'build', mode }, fields: ['pack'] });
-  vi.stubEnv('APP_TARGET', 'a');
-  const first = await load('prod');
-  expect(first?.config.pack).toStrictEqual({ outDir: 'first/prod/a' });
-  expect((await load('prod'))?.dependencies).toContain(dep);
-  expect((await load('dev'))?.config.pack).toStrictEqual({ outDir: 'first/dev/a' });
-  vi.stubEnv('APP_TARGET', 'b');
-  expect((await load('prod'))?.config.pack).toStrictEqual({ outDir: 'first/prod/b' });
-  writeFileSync(dep, 'export const dir = "other"');
-  expect((await load('prod'))?.config.pack).toStrictEqual({ outDir: 'other/prod/b' });
-  writeFileSync(file, 'export default { pack: {} }');
-  expect((await load('prod'))?.config.pack).toStrictEqual({});
-  mkdirSync(join(cwd, 'pkg'));
-  writeFileSync(join(cwd, 'pkg/vite.config.mjs'), 'export default {}');
-  expect((await loadUserConfig({ cwd: join(cwd, 'pkg'), fields: ['pack'] }))?.config).toStrictEqual(
-    {},
-  );
-});
-
-it('keeps remote cache headers out of snapshots', async () => {
-  vi.stubEnv('TEST_TOKEN', 'private-value');
-  writeFileSync(
-    file,
-    `
-    export default {
-      run: { cache: { remote: { headers: { Authorization: process.env.TEST_TOKEN } } } },
-      lint: Object.freeze({}),
-    };
-  `,
-  );
-  const result = await loadUserConfig({ cwd, fields: ['run'] });
-  expect(result?.config.run).toMatchObject({
-    cache: { remote: { headers: { Authorization: 'private-value' } } },
-  });
-  for (const name of readdirSync(cwd).filter((name) => name.endsWith('.json'))) {
-    expect(readFileSync(join(cwd, name), 'utf8')).not.toContain('private-value');
+  if (!result) {
+    throw new Error('Missing test config');
   }
-  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config).toStrictEqual({ lint: {} });
+  const snapshot = writeCheckSnapshot(result, cwd);
+  expect(process.env.VP_CONFIG_SNAPSHOT_FILE).toBeUndefined();
+  vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', snapshot);
+  return snapshot;
+}
+
+it('shares only the requested tool field and preserves dependencies and known absences', async () => {
+  const dep = join(cwd, 'settings.mjs');
+  writeFileSync(dep, 'export const fmt = { semi: false }');
+  const snapshot = await publish(`
+    import { fmt } from './settings.mjs';
+    export default () => ({ check: { lint: false }, fmt, get run() { throw Error('unused') } });
+  `);
+  expect(snapshot).toBeDefined();
+  expect(dirname(snapshot!)).toBe(join(cwd, 'node_modules/.vite-temp'));
+  const json = readFileSync(snapshot!, 'utf8');
+  expect(json).not.toContain('"check"');
+  writeFileSync(file, "export default () => { throw Error('reloaded') }");
+  expect(await loadUserConfig({ cwd, fields: ['fmt'] })).toStrictEqual({
+    path: file,
+    dependencies: [file, dep],
+    config: { fmt: { semi: false } },
+  });
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config).toStrictEqual({});
+  expect(readFileSync(snapshot!, 'utf8')).toBe(json);
+  await expect(loadUserConfig({ cwd, fields: ['check'] })).rejects.toThrow('reloaded');
+  await expect(loadUserConfig({ cwd, fields: ['fmt', 'lint'] })).rejects.toThrow('reloaded');
 });
 
-it('falls back to the selected file if a snapshot is corrupt or the directory disappears', async () => {
-  const cache = join(cwd, 'cache');
-  mkdirSync(cache);
-  vi.stubEnv('VP_CONFIG_SNAPSHOT_DIR', cache);
-  writeFileSync(file, 'export default { fmt: { semi: false } }');
-  const load = () => loadUserConfig({ cwd, fields: ['fmt'] });
-  const first = await load();
-  const [name] = readdirSync(cache);
-  writeFileSync(join(cache, name), '{');
-  expect(await load()).toStrictEqual(first);
-  rmSync(cache, { recursive: true });
-  expect(await load()).toStrictEqual(first);
-  expect(readStaticConfigSnapshot).toHaveBeenCalledTimes(3);
+it('does not share settings across files, directories or custom config environments', async () => {
+  await publish('export default () => ({ fmt: { semi: false } })');
+  const other = join(cwd, 'other.mjs');
+  writeFileSync(other, 'export default () => ({ fmt: { semi: true } })');
+  writeFileSync(file, 'export default ({ mode }) => ({ fmt: { semi: mode === "production" } })');
+  const fields = ['fmt'] as const;
+  expect((await loadUserConfig({ cwd, fields, configFile: other }))?.config.fmt).toEqual({
+    semi: true,
+  });
+  expect(
+    (await loadUserConfig({ cwd, fields, configEnv: { command: 'build', mode: 'production' } }))
+      ?.config.fmt,
+  ).toEqual({ semi: true });
+  writeFileSync(file, "export default () => { throw Error('different cwd') }");
+  await expect(loadUserConfig({ cwd: dirname(cwd), configFile: file, fields })).rejects.toThrow(
+    'different cwd',
+  );
+});
+
+it('skips non-JSON settings independently without calling getters or proxy traps', async () => {
+  await publish(`
+    export default () => ({
+      fmt: { semi: false },
+      lint: { get rules() { throw Error('getter') } },
+    });
+  `);
+  writeFileSync(file, 'export default () => ({ fmt: {}, lint: { rules: {} } })');
+  expect((await loadUserConfig({ cwd, fields: ['fmt'] }))?.config.fmt).toEqual({ semi: false });
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toEqual({ rules: {} });
+  vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
+  expect(
+    await publish(`
+    export default () => ({
+      fmt: new Proxy({}, { ownKeys() { throw Error('trap') } }),
+      lint: { plugin() {} },
+    });
+  `),
+  ).toBeUndefined();
+});
+
+it('falls back to the source for a missing or corrupt file', async () => {
+  const snapshot = await publish('export default () => ({ fmt: { semi: false } })');
+  writeFileSync(file, 'export default () => ({ fmt: { semi: true } })');
+  const options = { cwd, fields: ['fmt'] } as const;
+  writeFileSync(snapshot!, '{');
+  expect((await loadUserConfig(options))?.config.fmt).toEqual({ semi: true });
+  rmSync(snapshot!);
+  expect((await loadUserConfig(options))?.config.fmt).toEqual({ semi: true });
 });

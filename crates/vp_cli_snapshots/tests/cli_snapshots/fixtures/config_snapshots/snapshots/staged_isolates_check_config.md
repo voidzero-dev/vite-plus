@@ -1,4 +1,4 @@
-# staged_shares_check_config
+# staged_isolates_check_config
 
 ## `git init --quiet`
 
@@ -11,9 +11,10 @@
 
 ## `vpt print-file evaluations.txt`
 
-Static staged rules delegate to check. Both tools reuse its runtime settings.
+Staged and check each evaluate the config once.
 
 ```
+evaluated
 evaluated
 ```
 
@@ -25,6 +26,7 @@ evaluated
 A separate invocation evaluates the config again.
 
 ```
+evaluated
 evaluated
 evaluated
 ```

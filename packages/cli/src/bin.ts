@@ -30,12 +30,26 @@ import { setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
 
+// A nested vp command starts its own invocation.
+delete process.env.VP_CONFIG_SNAPSHOT_FILE;
+let checkSnapshotFile: string | undefined;
+
+function checkTool(resolve: typeof lint) {
+  return async () => {
+    const tool = await resolve();
+    if (checkSnapshotFile) {
+      tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
+    }
+    return tool;
+  };
+}
+
 // Node.js sets O_NONBLOCK when pipe-backed stdio is first accessed. Materialize
 // the output streams before restoring the blocking semantics expected by Rust.
 const { stdout, stderr } = process;
 ensureBlockingStdio();
 
-// Load config code only for commands that request tool settings.
+// Load config code only when Rust needs the JavaScript fallback.
 async function loadCliConfig(
   command: 'check' | 'run',
   err: Error | null,
@@ -45,7 +59,12 @@ async function loadCliConfig(
   if (err) {
     throw err;
   }
-  const config = await resolveConfigFields(command, cwd);
+  const result = await resolveConfigFields(command, cwd);
+  const config = JSON.stringify({ configFile: result?.path, ...result?.config });
+  if (command === 'check' && result) {
+    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
+    checkSnapshotFile = writeCheckSnapshot(result, cwd);
+  }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();
   return config;
@@ -146,11 +165,6 @@ const command = args[0];
 const cliDistDir = import.meta.dirname;
 const vitePlusPackagePath = path.dirname(cliDistDir);
 
-if (command === 'check' || command === 'staged' || command === 'run') {
-  const { startConfigSnapshots } = await import('./config-snapshot.ts');
-  startConfigSnapshots();
-}
-
 if (maybePrintCommandHelp(args)) {
   // Help is rendered by the local CLI so it matches the installed toolchain.
 } else if (command === 'create') {
@@ -185,9 +199,9 @@ if (maybePrintCommandHelp(args)) {
 
     const { exitCode, devCommand } = await run({
       nodeExecPath: process.execPath,
-      lint,
+      lint: checkTool(lint),
       pack,
-      fmt,
+      fmt: checkTool(fmt),
       vite,
       test,
       doc,

@@ -21,18 +21,14 @@ const configFields = {
   run: ['run'],
 } as const;
 
-/** Read a shared snapshot or handle a Rust static extraction miss. */
-export async function resolveConfigFields(
-  command: keyof typeof configFields,
-  cwd: string,
-): Promise<string> {
+/** JavaScript fallback when the Rust CLI cannot read the requested settings directly. */
+export async function resolveConfigFields(command: keyof typeof configFields, cwd: string) {
   process.env.NODE_ENV = configNodeEnv();
   const { loadUserConfig } = await import('./load-user-config.ts');
-  // Without a shared snapshot Rust already tried the same extractor.
-  const result = await loadUserConfig({
+  // Rust already tried the same field extractor.
+  return loadUserConfig({
     cwd,
     fields: configFields[command],
-    skipStaticExtraction: !process.env.VP_CONFIG_SNAPSHOT_DIR,
+    skipStaticExtraction: true,
   });
-  return JSON.stringify({ configFile: result?.path, ...result?.config });
 }
