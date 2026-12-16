@@ -8,9 +8,9 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     StaticPropertyName,
     ast::{
-        AssignmentOperator, BindingPattern, ExportDefaultDeclarationKind, Expression,
-        ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program, Statement,
-        VariableDeclarationKind,
+        AssignmentOperator, BindingPattern, ExportDefaultDeclarationKind, ExportSpecifier,
+        Expression, ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program,
+        Statement, VariableDeclarationKind,
     },
 };
 use oxc_parser::Parser;
@@ -203,6 +203,24 @@ fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
     extract_config_fields(&result.program)
 }
 
+// Ignore erased declarations only. TypeScript enums and namespaces can run code.
+fn is_type_only_statement(stmt: &Statement<'_>) -> bool {
+    let all_types = |specifiers: &[ExportSpecifier<'_>]| {
+        !specifiers.is_empty() && specifiers.iter().all(|s| s.export_kind.is_type())
+    };
+    match stmt {
+        Statement::ExportDeclaration(export) => export.export_kind().is_type(),
+        Statement::ExportNamedDeclaration(export) => {
+            export.export_kind.is_type() || all_types(&export.specifiers)
+        }
+        Statement::ExportFromDeclaration(export) => {
+            export.export_kind.is_type() || all_types(&export.specifiers)
+        }
+        Statement::ExportAllDeclaration(export) => export.export_kind.is_type(),
+        _ => stmt.as_declaration().is_some_and(|decl| decl.is_type() || decl.declare()),
+    }
+}
+
 /// Look for a default export or a CommonJS assignment. Both can export an
 /// object or a factory, with or without a trusted defineConfig wrapper.
 fn extract_config_fields(program: &Program<'_>) -> FieldMap {
@@ -232,6 +250,7 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
             // A later call can mutate the export through a circular import.
             fields.overwritable = program.body[index + 1..].iter().any(|stmt| {
                 !matches!(stmt, Statement::EmptyStatement(_) | Statement::ImportDeclaration(_))
+                    && !is_type_only_statement(stmt)
             });
             return fields;
         }
@@ -273,6 +292,7 @@ fn extract_exported_const(
     for stmt in &program.body {
         match stmt {
             Statement::ImportDeclaration(_) | Statement::ExportDefaultDeclaration(_) => {}
+            _ if is_type_only_statement(stmt) => {}
             Statement::VariableDeclaration(decl)
                 if decl.kind == VariableDeclarationKind::Const && decl.declarations.len() == 1 =>
             {
@@ -750,6 +770,26 @@ mod tests {
         let result = parse("export default { foo: 'bar', num: 42 }");
         assert_json(&result, "foo", serde_json::json!("bar"));
         assert_json(&result, "num", serde_json::json!(42));
+    }
+
+    #[test]
+    fn type_only_statements_do_not_invalidate_static_fields() {
+        for source in [
+            "export default { fmt: {} }; export type Options = { flag: boolean };",
+            "export default { fmt: {} }; export interface Options {}",
+            "export default { fmt: {} }; type Options = string; export { type Options };",
+            "export default { fmt: {} }; export type { Options } from './options';",
+            "export default { fmt: {} }; export type * from './options';",
+            "const config = { fmt: {} }; export default config; export type Config = typeof config;",
+        ] {
+            let config = parse(source);
+            assert_json(&config, "fmt", serde_json::json!({}));
+            assert_eq!(config.get("run"), None);
+        }
+
+        // TypeScript declarations with initializers can still run code.
+        let config = parse("export default { fmt: {} }; export enum E { Value = patch() }");
+        assert_non_static(&config, "fmt");
     }
 
     #[test]
