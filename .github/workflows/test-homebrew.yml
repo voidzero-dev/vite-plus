@@ -26,6 +26,7 @@ jobs:
       pull-requests: read
     outputs:
       formula: ${{ steps.filter.outputs.formula }}
+      formula-only: ${{ steps.filter.outputs.formula == 'true' && steps.filter.outputs.non-formula == 'false' }}
       installation: ${{ steps.filter.outputs.installation }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -35,6 +36,8 @@ jobs:
           filters: |
             formula:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
             installation:
               - '.github/workflows/test-homebrew*.yml'
               - '.github/scripts/*homebrew*.mjs'
@@ -107,7 +110,12 @@ jobs:
 
   install:
     name: Homebrew (${{ matrix.target }})
-    needs: check-formula
+    needs: [detect-changes, check-formula]
+    # Local builds replace the formula's release URLs and checksums with test archives.
+    if: >-
+      needs.detect-changes.outputs.formula-only != 'true' ||
+      needs.check-formula.outputs.published != 'true' ||
+      contains(github.event.pull_request.labels.*.name, 'test: install-e2e')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:

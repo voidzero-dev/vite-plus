@@ -316,12 +316,17 @@ and synthetic credentials. In addition to the published-artifact checks, cover:
 - Upgrade and old-keg removal with both shim directories, including `pn` and `pnx`.
 - Independent account data, migration, `vp implode`, and Homebrew uninstall.
 
-PRs that change the formula, Homebrew integration code, or its tests and workflows
-automatically build the CLI and test installation and upgrades on macOS ARM64 and
-Linux ARM64/x64. Maintainers can also run these checks on other PRs with the
-`test: install-e2e` label or start the workflow manually. Formula-update PRs also
-test published artifacts on all four supported platforms. Pushes to `main` do not
-run the installation workflow. PR tests receive no publishing credentials.
+When a PR changes only `HomebrewFormula/vp.rb` for a published release, CI tests
+the published artifacts on all four platforms. By default, it skips the full CLI
+test matrix and local builds. Local builds replace the release URLs and checksums
+with test archives.
+
+The installation workflow builds the CLI and tests upgrades on macOS ARM64 and
+Linux ARM64/x64 when a PR changes the formula alongside other files, disables
+the formula, or changes Homebrew integration code, tests, or workflows.
+Maintainers can also run these checks with the `test: install-e2e` label or start
+the workflow manually. Pushes to `main` do not run the installation workflow.
+PR tests receive no publishing credentials.
 
 ## Tradeoffs
 

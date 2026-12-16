@@ -17,6 +17,7 @@ on:
     paths:
       - '**'
       - '!**/*.md'
+      - '!HomebrewFormula/vp.rb'
       - 'crates/vp_cli_snapshots/**'
 
 concurrency:
@@ -39,10 +40,18 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # snapshots is OR-ed in because the PTY runner stores its assertions
-      # as .md files (fixtures/**/snapshots/*.md), which the code filter's
-      # markdown exclusion would otherwise classify as docs-only.
-      code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      # PTY snapshots count as code even when stored as Markdown.
+      # For changes limited to vp.rb, the published checks suffice unless
+      # a label requests an installation test that needs a CLI build.
+      code-changed: >-
+        ${{ steps.filter.outputs.snapshots == 'true' ||
+            (steps.filter.outputs.code == 'true' && (
+              steps.filter.outputs.non-formula == 'true' ||
+              steps.homebrew.outputs.required != 'true' ||
+              contains(github.event.pull_request.labels.*.name, 'test: install-e2e') ||
+              contains(github.event.pull_request.labels.*.name, 'test: sfw')
+            )) }}
+      docs-only: ${{ steps.filter.outputs.code == 'false' && steps.filter.outputs.snapshots == 'false' }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
@@ -70,6 +79,8 @@ jobs:
               - 'crates/vp_cli_snapshots/**'
             homebrew:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
 
       - name: Check whether published Homebrew tests are required
         id: homebrew
@@ -101,7 +112,7 @@ jobs:
     # Docs-only changes skip the full CI matrix, so nothing else format-checks
     # them (code changes get `vp check` in cli-e2e-test). The required `done`
     # job waits for this check and propagates failures.
-    if: needs.detect-changes.outputs.code-changed == 'false'
+    if: needs.detect-changes.outputs.docs-only == 'true'
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     permissions:

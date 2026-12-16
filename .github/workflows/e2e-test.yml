@@ -12,6 +12,7 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      - 'HomebrewFormula/vp.rb'
   pull_request:
     types: [opened, synchronize, labeled]
 
