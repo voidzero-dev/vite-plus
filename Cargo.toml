@@ -190,10 +190,10 @@ event-listener = "5.4.2"
 fast-glob = "1.1.0"
 flate2 = { version = "1.1.10", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
-fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
 futures = "0.3.32"
 futures-util = "0.3.34"
-glob = "0.3.4"
+glob = "0.3.3"
 globstar = "0.0.7"
 heck = "0.5.0"
 hex = "0.4.3"
@@ -217,12 +217,12 @@ jiff = { version = "1.1.1", default-features = false, features = [
 ] }
 js-semver = "1.0.2"
 json-escape-simd = "3.1.1"
-json-strip-comments = "3.1.3"
-jsonschema = { version = "0.66.0", default-features = false }
+json-strip-comments = "3"
+jsonschema = { version = "0.64.0", default-features = false }
 junction = "2.1.0"
 libtest-mimic = "0.8.2"
 memchr = "2.8.2"
-mimalloc-safe = "0.1.71"
+mimalloc-safe = "0.2.0"
 mime = "0.3.17"
 napi = { version = "3.12.2", default-features = false, features = [
   "async",
@@ -244,7 +244,6 @@ nix = { version = "0.32.0", features = ["dir"] }
 nodejs-built-in-modules = "1.0.0"
 nom = "8.0.0"
 num-bigint = "0.5.1"
-num_cpus = "1.17"
 owo-colors = "4.4.0"
 parking_lot = "0.13.0"
 pathdiff = "0.2.3"
@@ -318,16 +317,16 @@ vp_setup = { path = "crates/vp_setup" }
 vp_shared = { path = "crates/vp_shared" }
 vp_static_config = { path = "crates/vp_static_config" }
 vp_toolchain = { path = "crates/vp_toolchain" }
-vt = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
-vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1b582d695c883b73b6839ec7c93482ac51ec8299" }
+vt = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_casefold = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_path = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_powershell = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_pty_terminal_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_pty_terminal_test_client = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_select = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_snapshot_test = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_str = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
+vt_workspace = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-1411dfa45bea832a8b90e1677d76b5d3f90f7aa5" }
 # Rolldown pins 2.5.0: with 2.5.1, Vite's serve-bundled HMR test on Windows times out waiting for the update.
 walkdir = "=2.5.0"
 wax = "0.7.0"
@@ -339,7 +338,7 @@ xxhash-rust = "0.8.16"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # oxc crates with the same version
-oxc = { version = "0.161.0", features = [
+oxc = { version = "0.162.0", features = [
   "ast_visit",
   "transformer",
   "minifier",
@@ -351,25 +350,25 @@ oxc = { version = "0.161.0", features = [
   "regular_expression",
   "cfg",
 ] }
-oxc_allocator = { version = "0.161.0", features = ["pool"] }
-oxc_ast = "0.161.0"
-oxc_ecmascript = "0.161.0"
+oxc_allocator = { version = "0.162.0", features = ["pool"] }
+oxc_ast = "0.162.0"
+oxc_ecmascript = "0.162.0"
 # Only `vp_static_config` uses the parser directly. It reads plain config values, so the
 # global `vp` skips the regular expression parser. The `oxc` crate enables it for the binding.
-oxc_parser = { version = "0.161.0", default-features = false }
-oxc_span = "0.161.0"
-oxc_napi = "0.161.0"
-oxc_str = "0.161.0"
-oxc_minify_napi = "0.161.0"
-oxc_parser_napi = "0.161.0"
-oxc_transform_napi = "0.161.0"
-oxc_traverse = "0.161.0"
+oxc_parser = { version = "0.162.0", default-features = false }
+oxc_span = "0.162.0"
+oxc_napi = "0.162.0"
+oxc_str = "0.162.0"
+oxc_minify_napi = "0.162.0"
+oxc_parser_napi = "0.162.0"
+oxc_transform_napi = "0.162.0"
+oxc_traverse = "0.162.0"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
-oxc_resolver = { version = "11.24.3", features = ["yarn_pnp"] }
-oxc_resolver_napi = { version = "11.24.3", default-features = false, features = ["yarn_pnp"] }
-oxc_sourcemap = "10.0.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+oxc_resolver_napi = { version = "11.25.0", default-features = false, features = ["yarn_pnp"] }
+oxc_sourcemap = "11.0.0"
 
 # vendored oxc-node, compiled into the native binding for `vpx <script>`; without its
 # `napi` feature it registers no exports and declares no global allocator, and
@@ -406,6 +405,7 @@ rolldown_plugin_isolated_declaration = { path = "./rolldown/crates/rolldown_plug
 rolldown_plugin_lazy_compilation = { path = "./rolldown/crates/rolldown_plugin_lazy_compilation" }
 rolldown_plugin_oxc_runtime = { path = "./rolldown/crates/rolldown_plugin_oxc_runtime" }
 rolldown_plugin_replace = { path = "./rolldown/crates/rolldown_plugin_replace" }
+rolldown_plugin_source_phase_wasm = { path = "./rolldown/crates/rolldown_plugin_source_phase_wasm" }
 rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
 rolldown_plugin_vite_alias = { path = "./rolldown/crates/rolldown_plugin_vite_alias" }
 rolldown_plugin_vite_build_import_analysis = { path = "./rolldown/crates/rolldown_plugin_vite_build_import_analysis" }

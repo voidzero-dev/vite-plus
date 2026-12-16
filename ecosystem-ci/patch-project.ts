@@ -131,6 +131,27 @@ if (project === 'vinext') {
     throw new Error(`vinext patch: \`minimumReleaseAge:\` not found in ${workspacePath}`);
   }
   await writeFile(workspacePath, patched, 'utf8');
+
+  // Rolldown 1.5 requires the import phase when calling load and transform
+  // hooks directly. Remove this patch once vinext supplies it in its tests.
+  for (const name of [
+    'css-module-imports',
+    'dynamic-requests-build',
+    'instrumentation',
+    'og-harfbuzz',
+    'require-condition-resolution',
+    'rsc-reference-validation-normalizer',
+    'tsconfig-paths-vite8',
+    'type-of-window',
+  ]) {
+    const testPath = join(repoRoot, 'tests', `${name}.test.ts`);
+    const source = await readFile(testPath, 'utf8');
+    const updated = source.replaceAll('rawId:', 'phase: "evaluation", rawId:');
+    if (updated === source || source.includes('phase:')) {
+      throw new Error(`vinext patch: expected hook options without a phase in ${testPath}`);
+    }
+    await writeFile(testPath, updated, 'utf8');
+  }
 }
 
 if (project === 'dify') {

@@ -177,17 +177,17 @@ catalogs:
       specifier: ^0.8.1
       version: 0.8.1
     '@emnapi/core':
-      specifier: 2.0.0-beta.3
-      version: 2.0.0-beta.3
+      specifier: 2.0.0-beta.6
+      version: 2.0.0-beta.6
     '@emnapi/runtime':
-      specifier: 2.0.0-beta.3
-      version: 2.0.0-beta.3
+      specifier: 2.0.0-beta.6
+      version: 2.0.0-beta.6
     '@napi-rs/cli':
       specifier: ^3.12.0
       version: 3.12.0
     '@napi-rs/wasm-runtime':
-      specifier: 1.2.7
-      version: 1.2.7
+      specifier: 1.3.0
+      version: 1.3.0
     '@nkzw/safe-word-list':
       specifier: ^3.1.0
       version: 3.1.0
@@ -198,11 +198,11 @@ catalogs:
       specifier: ^1.0.4
       version: 1.0.4
     '@oxc-project/runtime':
-      specifier: '=0.161.0'
-      version: 0.161.0
+      specifier: '=0.162.0'
+      version: 0.162.0
     '@oxc-project/types':
-      specifier: '=0.161.0'
-      version: 0.161.0
+      specifier: '=0.162.0'
+      version: 0.162.0
     '@oxlint/plugins':
       specifier: '=1.98.0'
       version: 1.98.0
@@ -210,11 +210,11 @@ catalogs:
       specifier: ^1.0.0
       version: 1.0.1
     '@tsdown/css':
-      specifier: '=0.23.9'
-      version: 0.23.9
+      specifier: '=0.23.10'
+      version: 0.23.10
     '@tsdown/exe':
-      specifier: '=0.23.9'
-      version: 0.23.9
+      specifier: '=0.23.10'
+      version: 0.23.10
     '@types/cross-spawn':
       specifier: ^6.0.6
       version: 6.0.6
@@ -260,9 +260,6 @@ catalogs:
     cac:
       specifier: ^7.1.0
       version: 7.1.1
-    consola:
-      specifier: ^3.4.2
-      version: 3.4.2
     cross-spawn:
       specifier: ^7.0.5
       version: 7.0.6
@@ -273,8 +270,8 @@ catalogs:
       specifier: ^4.0.1
       version: 4.0.1
     emnapi:
-      specifier: 2.0.0-beta.3
-      version: 2.0.0-beta.3
+      specifier: 2.0.0-beta.6
+      version: 2.0.0-beta.6
     execa:
       specifier: ^9.2.0
       version: 9.6.1
@@ -327,8 +324,8 @@ catalogs:
       specifier: ^2.60.0
       version: 2.62.0
     rolldown-plugin-dts:
-      specifier: ^0.30.5
-      version: 0.30.5
+      specifier: ^0.31.0
+      version: 0.31.1
     rollup:
       specifier: ^4.63.0
       version: 4.63.1
@@ -345,11 +342,11 @@ catalogs:
       specifier: ^0.2.15
       version: 0.2.17
     tsdown:
-      specifier: '=0.23.9'
-      version: 0.23.9
+      specifier: '=0.23.10'
+      version: 0.23.10
     tsrs:
-      specifier: '=7.1.0-rc.4'
-      version: 7.1.0-rc.4
+      specifier: '=7.1.0-rc.5'
+      version: 7.1.0-rc.5
     typescript:
       specifier: ~7.0.2
       version: 7.0.2
@@ -395,19 +392,19 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.4)(vite-plus@packages+cli)
+        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.5)(vite-plus@packages+cli)
       '@e18e/eslint-plugin':
         specifier: 'catalog:'
         version: 0.8.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@24.10.3)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
         version: 1.0.4
@@ -425,7 +422,7 @@ importers:
         version: 1.62.1
       tsrs:
         specifier: 'catalog:'
-        version: 7.1.0-rc.4
+        version: 7.1.0-rc.5
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -452,10 +449,10 @@ importers:
     dependencies:
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.161.0
+        version: 0.162.0
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.161.0
+        version: 0.162.0
       '@oxlint/plugins':
         specifier: 'catalog:'
         version: 1.98.0
@@ -491,7 +488,7 @@ importers:
         version: 1.62.1
       tsrs:
         specifier: 'catalog:'
-        version: 7.1.0-rc.4
+        version: 7.1.0-rc.5
       vite:
         specifier: workspace:@voidzero-dev/vite-plus-core@*
         version: link:../core
@@ -501,16 +498,16 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.4)(vite-plus@packages+cli)
+        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.5)(vite-plus@packages+cli)
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@24.10.3)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@nkzw/safe-word-list':
         specifier: 'catalog:'
         version: 3.1.0
@@ -570,7 +567,7 @@ importers:
         version: 0.2.17
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        version: 0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
       validate-npm-package-name:
         specifier: 'catalog:'
         version: 8.0.0
@@ -591,7 +588,7 @@ importers:
         version: 0.18.2
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.161.0
+        version: 0.162.0
       '@types/node':
         specifier: ^20.19.0 || >=22.12.0
         version: 26.6.12
@@ -636,7 +633,7 @@ importers:
         version: 5.51.4
       tsrs:
         specifier: 'catalog:'
-        version: 7.1.0-rc.4
+        version: 7.1.0-rc.5
       tsx:
         specifier: ^4.8.1
         version: 4.23.16
@@ -661,22 +658,22 @@ importers:
         version: 0.51.0
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@26.6.12)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@26.6.12)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
         version: 1.0.4
       '@tsdown/css':
         specifier: 'catalog:'
-        version: 0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.9)(tsx@4.23.16)(yaml@2.9.1)
+        version: 0.23.10(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.10)(tsx@4.23.16)(yaml@2.9.1)
       '@tsdown/exe':
         specifier: 'catalog:'
-        version: 0.23.9(tsdown@0.23.9)
+        version: 0.23.10(tsdown@0.23.10)
       '@vitejs/devtools':
         specifier: ^0.9.2
         version: 0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core)
@@ -706,7 +703,7 @@ importers:
         version: link:../../rolldown/packages/rolldown
       rolldown-plugin-dts:
         specifier: 'catalog:'
-        version: 0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
+        version: 0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
       rollup:
         specifier: 'catalog:'
         version: 4.63.1
@@ -724,7 +721,7 @@ importers:
         version: 1.2.2
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        version: 0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -774,7 +771,7 @@ importers:
         version: 4.1.0
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+        version: 0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
 
   packages/tools:
     devDependencies:
@@ -798,7 +795,7 @@ importers:
         version: 1.0.4
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.161.0
+        version: 0.162.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.3
@@ -806,7 +803,7 @@ importers:
         specifier: ^2.3.0
         version: 2.3.0
       knip:
-        specifier: ^6.48.0
+        specifier: ^6.51.0
         version: 6.55.0(@clack/prompts@1.9.0)
       playwright-chromium:
         specifier: ^1.63.0
@@ -828,23 +825,23 @@ importers:
     dependencies:
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.161.0
+        version: 0.162.0
       '@rolldown/pluginutils':
         specifier: 'catalog:'
         version: 1.0.1
     devDependencies:
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.3
+        version: 2.0.0-beta.6
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@24.10.3)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@napi-rs/wasm-runtime':
         specifier: 'catalog:'
-        version: 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
+        version: 1.3.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)
       '@oxc-node/cli':
         specifier: 'catalog:'
         version: 1.0.4
@@ -854,12 +851,9 @@ importers:
       cac:
         specifier: 'catalog:'
         version: 7.1.1
-      consola:
-        specifier: 'catalog:'
-        version: 3.4.2
       emnapi:
         specifier: 'catalog:'
-        version: 2.0.0-beta.3(node-addon-api@7.1.1)
+        version: 2.0.0-beta.6(node-addon-api@7.1.1)
       execa:
         specifier: 'catalog:'
         version: 9.6.1
@@ -883,7 +877,7 @@ importers:
         version: 'link:'
       rolldown-plugin-dts:
         specifier: 'catalog:'
-        version: 0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3))
+        version: 0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3))
       rollup:
         specifier: 'catalog:'
         version: 4.63.1
@@ -1153,8 +1147,8 @@ importers:
         specifier: ^2.0.4
         version: 2.0.4
       rolldown-plugin-dts:
-        specifier: ^0.30.4
-        version: 0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
+        specifier: ^0.31.0
+        version: 0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
       rollup:
         specifier: ^4.59.0
         version: 4.63.1
@@ -1580,17 +1574,26 @@ packages:
   '@emnapi/core@2.0.0-beta.3':
     resolution: {integrity: sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg==}
 
+  '@emnapi/core@2.0.0-beta.6':
+    resolution: {integrity: sha512-gy6sVz/5Zd8ng/46NqnYvef/vGK36Xl4u42VikNBXC2w+T2ISp8x2yRG7yhSEMKTAlAcih3wv4CttlRV8Mg3LA==}
+
   '@emnapi/runtime@2.0.0-alpha.4':
     resolution: {integrity: sha512-Wy1TQ99obRP3Ah7cf/OOtK1zD9t3pYTWz+G/SpAwTFMhG5hoMdlvfzBpYoHUigS/izu3q+VhYMKhJd7Ii/trpg==}
 
   '@emnapi/runtime@2.0.0-beta.3':
     resolution: {integrity: sha512-ayb/PyyLzpwRyFVxeC0uoEHu59QlB1iWGcGsOpXQcaB/Dc+uGfBmNmpCHp3HmTT0t8lSsMmg3j7+tdJW/TlHjQ==}
 
+  '@emnapi/runtime@2.0.0-beta.6':
+    resolution: {integrity: sha512-V2j0kebemt51/qkCE7vG9O+XERr8PGKExGEV1JiaCyF/l03+8hAD22gxZkb1YfOQmfcJnrg2WresbRIx3M+TiA==}
+
   '@emnapi/wasi-threads@2.0.1':
     resolution: {integrity: sha512-9DsSk+o5NBX0CCJT8s0EROGSGxjR/tKu6aBTaVyq+SjAEQH4XcdcRxPBRzsBLizTTJ49MJjF+jgu3qnO9GLQcQ==}
 
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+
+  '@emnapi/wasi-threads@2.3.0':
+    resolution: {integrity: sha512-fROxOJj+d7zgWn3oX53EV7ivZoHXQh6JxmtKKp5WmbiymusFC9aZSEujS1LjHHgxxCwxLhGn2Mtb+KknBq1ICw==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -2869,12 +2872,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@oxc-project/runtime@0.161.0':
-    resolution: {integrity: sha512-bK3QkFDrW8g9RW7AMzBdAMG9XIRDFEbyiH517AqIOEYcztlxuL3TdTPYb+wURmYn1EAmCGWRuqKAV8ZkrIM8VQ==}
+  '@oxc-project/runtime@0.162.0':
+    resolution: {integrity: sha512-o6+hnD1eCYuFzUm3I6gOKMgeodCgG3AbUm0I4DeK9XPZIlmKygDnw9M/1FBBKFoNmPrphUSxfcsSV6vg6XqcVw==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@oxc-project/types@0.161.0':
     resolution: {integrity: sha512-9vJdwWhmlmA/bqykS4fdREI7aDvCjoYucXAB8ARsIZWFLx/1NeNXhTPgQab6ZuDp99exJXBlY1mY/oJf7rXYqg==}
+
+  '@oxc-project/types@0.162.0':
+    resolution: {integrity: sha512-SVukuGasuFVkkizEZzNKauDslMfxkN7zxH/62XF81EBwOutSbuiR+ZfhUNB5ub3qPou2Wdr0Pho2Q5fGal2hLQ==}
 
   '@oxc-project/types@0.163.0':
     resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
@@ -3736,8 +3742,8 @@ packages:
   '@tootallnate/quickjs-emscripten@0.23.0':
     resolution: {integrity: sha512-C5Mc6rdnsaJDjO3UpGW/CQTHtCKaYlScZTly4JIu97Jxo/odCiH0ITnDXSJPTOrEKk/ycSZ0AOgTmkDtkOsvIA==}
 
-  '@tsdown/css@0.23.9':
-    resolution: {integrity: sha512-tl9gMS1kCFpqjeWLnzG+2vxvXIQL7tp1HuwRrK0bSzbb4DLqpoFQ/cDvJORkRnEA244DbUEvl3xXM4jTeIqlmQ==}
+  '@tsdown/css@0.23.10':
+    resolution: {integrity: sha512-yHwjJWIGBtq+uF4+AgmXQoWeUyO5Ob0eo6/1q9F3rIalYhZZ5/e8yGqH9B4qOI2C97Z70ticuR0Wg45EjdmHlw==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       postcss: ^8.4.0
@@ -3745,7 +3751,7 @@ packages:
       postcss-modules: ^6.0.0 || ^7.0.0 || ^8.0.0 || ^9.0.0
       sass: '*'
       sass-embedded: '*'
-      tsdown: 0.23.9
+      tsdown: 0.23.10
     peerDependenciesMeta:
       postcss:
         optional: true
@@ -3758,14 +3764,20 @@ packages:
       sass-embedded:
         optional: true
 
-  '@tsdown/exe@0.23.9':
-    resolution: {integrity: sha512-18Knox7yxnKUcrGSXG0xPDhXQmpBc7H1VyR6vVp2vc2rqcntiVu29QIKsHD5HsGtpPKpAWuacWo6llSFv9HLmA==}
+  '@tsdown/exe@0.23.10':
+    resolution: {integrity: sha512-nkBnXsbl8dN9/p83Kxk3pofT0u0024PVQ7VWWmyR8WYOLG9HcG/BWKqoREz5/XKQLxmyVnil0+jFdjyvnotIxA==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
-      tsdown: 0.23.9
+      tsdown: 0.23.10
 
   '@tsrs/darwin-arm64@7.1.0-rc.4':
     resolution: {integrity: sha512-lURTnUpShqa6uD23hEal3+IrQDLQ9D/0x2VI0k1lMremoIeDlN1Blu2KANz3uuHeanRgvtBMgwge5xHZz38nJA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@tsrs/darwin-arm64@7.1.0-rc.5':
+    resolution: {integrity: sha512-aQ3DaVQvjWqUvCOdnGQyn5bQyu5PqWWHp5jQUEpyy6u1CtZE5omlc9a9V+1HKTdA6B/mAyAKsMMFAT3LOvdWOA==}
     engines: {node: '>=16.20.0'}
     cpu: [arm64]
     os: [darwin]
@@ -3776,8 +3788,21 @@ packages:
     cpu: [x64]
     os: [darwin]
 
+  '@tsrs/darwin-x64@7.1.0-rc.5':
+    resolution: {integrity: sha512-ovs5JXIgkdLVsFMcUfENjwNWMGvSpDwhRtgxflfNh/0S7AhSzpz/TrAP0n5iHBWE8Vxku4bUG7dTISdC46bbrA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [darwin]
+
   '@tsrs/linux-arm64-gnu@7.1.0-rc.4':
     resolution: {integrity: sha512-fsO8XCuw7vhlem30YmRRWN/su6a4ExIS4yo1XfXzRYIsLf1xjgoowW8Z9fwyn1eDaoHhp0Gf8MJO2Z4Qo8uQ4A==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tsrs/linux-arm64-gnu@7.1.0-rc.5':
+    resolution: {integrity: sha512-NUwJuK+tzQJMTZdjn+70F0YN54Fzf1n06w3hZUOvVBQFVNeMX9qStZ/m9tRuhXzPvlyfks4nH/d5LbFcNaNlPw==}
     engines: {node: '>=16.20.0'}
     cpu: [arm64]
     os: [linux]
@@ -3790,8 +3815,22 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@tsrs/linux-arm64-musl@7.1.0-rc.5':
+    resolution: {integrity: sha512-4j7dMK2+y2wHBZ8uWSpK3I1EZKJ6oUcOgg1lCYTTSv7kgoOyFeD9ZA88JRu+Jplr27D9PvUbvNwFTWDZXJvmiA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
   '@tsrs/linux-x64-gnu@7.1.0-rc.4':
     resolution: {integrity: sha512-zhT4y88aiGjwR8uKEyHX59MvjedMwnFUHrjN+tpvb5FhU2x/pDeZMbX7is2eDR/M4rKCruDpb5ldq/xlXzUUMw==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tsrs/linux-x64-gnu@7.1.0-rc.5':
+    resolution: {integrity: sha512-3CCnVIg9t/1cZen3dHOrFQ1XI643Rs2e63I54o1Eiw3lfiuSKlovCr5UhdZTBJoXNnCABIX7iJePr2LOqYx2nA==}
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [linux]
@@ -3804,14 +3843,33 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@tsrs/linux-x64-musl@7.1.0-rc.5':
+    resolution: {integrity: sha512-RnbnCuO5l+/lXbqGpmcEyDYfEd91PQ/jPg3XwE1KCHTFCHBgAXe1rzaXuxmfTh4eLQcKbAuWSHhoi0IncI4fFA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@tsrs/win32-arm64@7.1.0-rc.4':
     resolution: {integrity: sha512-NAnnhiPTGvC6G/CKojbysfQxYQLVW9FgBuZgSfM98ZPVy0IOO6Tjl/lltY9JfOiQl0nHMlUxJ/fC3Coh4ORl8A==}
     engines: {node: '>=16.20.0'}
     cpu: [arm64]
     os: [win32]
 
+  '@tsrs/win32-arm64@7.1.0-rc.5':
+    resolution: {integrity: sha512-AarprvHG3wldRBsYp4X4Y6CYDmj16lMoumZyDcA1WxSdk2y3GbbDntyAuGazmiJdo1hBw8sgwOOqG+4BsZobJg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [win32]
+
   '@tsrs/win32-x64@7.1.0-rc.4':
     resolution: {integrity: sha512-TcazP783qpNvNZYO2Ps7tkC1KpoqabzQ3dYqZR6ywXVpRDoNA9HwJjvVN1jmEW64TmrTApGZcbRzGBMI/wPXhA==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@tsrs/win32-x64@7.1.0-rc.5':
+    resolution: {integrity: sha512-IM86k72cyhEzFz4SrNS2CvAeh+Psn2DulOOUW9OCKgzjv4hXfXDGTRZO6XoWnrgOPyp192Bhouc+LAR7HCzD3w==}
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
@@ -4618,10 +4676,6 @@ packages:
     resolution: {integrity: sha512-ZqRXc+tZukToSNmh5C2iWMSoV3X1YUcPbqEM4DkEG5tNQXrQUZCNVGGv3IuicnkMtPfGf3Xtp8WCXs295iQ1pQ==}
     engines: {node: '>= 0.10.0'}
 
-  consola@3.4.2:
-    resolution: {integrity: sha512-5IKcdX0nnYavi6G7TtOhwkYzyjfJlatbjMjuLSfE2kYT5pMDOilZ4OvMhi637CcDICTmz3wARPoyhqyX1Y+XvA==}
-    engines: {node: ^14.18.0 || >=16.10.0}
-
   content-disposition@2.0.1:
     resolution: {integrity: sha512-e+H0ZXHSWYrENhQzw1LPuP4oF5MzVKmDU6d3hxlvaPEYLLg62MxtQNPRx4SYSuYJSBUgnQIG4HIN2tEtNv7Dog==}
     engines: {node: '>=18'}
@@ -4859,16 +4913,6 @@ packages:
     resolution: {integrity: sha512-nI4U3TottKAcAD9LLud4Cb7b2QztQMUEfHbvhTH09bqXTxnSie8WnjPALV/WMCrJZ6UV/qHJ6L03OqO3LcdYZw==}
     engines: {node: '>=12'}
 
-  dts-resolver@3.0.0:
-    resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
-    engines: {node: ^22.18.0 || >=24.0.0}
-    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
-    peerDependencies:
-      oxc-resolver: '>=11.0.0'
-    peerDependenciesMeta:
-      oxc-resolver:
-        optional: true
-
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
     engines: {node: '>= 0.4'}
@@ -4888,8 +4932,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  emnapi@2.0.0-beta.3:
-    resolution: {integrity: sha512-Qf19h1+9LJgSYHMnQ2Us11AlAH9OaRlg9d3LBrP+4VirfbTcy3W9+muJUPFmmKx8K5kqfS58XuYY9wAJJXIAzQ==}
+  emnapi@2.0.0-beta.6:
+    resolution: {integrity: sha512-aRurLEYiKZpo8TyMd3IQk94UWf48JoUXO4cSPGK+hALcM1NCaqAdsm3SQC6wSr9UF2TFd9yBdjG1jwIUOX3fJg==}
     peerDependencies:
       node-addon-api: '>= 6.1.0'
     peerDependenciesMeta:
@@ -6483,15 +6527,15 @@ packages:
   rgb2hex@0.2.5:
     resolution: {integrity: sha512-22MOP1Rh7sAo1BZpDG6R5RFYzR2lYEgwq7HEmyW2qcsOqR2lQKmn+O//xV3YG/0rrhMC6KVX2hU+ZXuaw9a5bw==}
 
-  rolldown-plugin-dts@0.30.5:
-    resolution: {integrity: sha512-mG66KL/fHhHhzBjRgz7Qu15KIT+7jUpUAd3Mk0bGFNVAmQGjwXFTGgk1VmHXM/MnOiAkL6PdFuOV8cKj3Qy4zw==}
+  rolldown-plugin-dts@0.31.1:
+    resolution: {integrity: sha512-y8M6RUGpJkODf5+ROT8uXUNVFtarzchi5tMvrT+wBwqwbCebHPC86pYz7aDAc9nB5BPgsrZgzX2HY0Y+dr+cuQ==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       '@volar/typescript': ~2.4.0
       '@vue/language-core': ^3.2.0
       rolldown: workspace:rolldown@*
       tsrs: '*'
-      typescript: ^5.0.0 || ^6.0.0 || ~7.0.0 || ~7.1.0-0
+      typescript: ^5.0.0 || ^6.0.0 || ~7.0.0 || ~7.1.0-0 || ~7.1.1-0
       vue-tsc: ^3.2.0
     peerDependenciesMeta:
       '@volar/typescript':
@@ -7025,14 +7069,14 @@ packages:
     peerDependencies:
       typescript: '>=4.0.0'
 
-  tsdown@0.23.9:
-    resolution: {integrity: sha512-pbihVDEv/VoOfe1U1ub1/MA7ha42F1D5Q4HjQyGPRlmqp7Y6QuWDYzr/7DNg4h20M1DFVHsOQ5JBWjZ2mt/S4Q==}
+  tsdown@0.23.10:
+    resolution: {integrity: sha512-xNdB3cr1deeYZl6if1b4GUcRN+3wO6bJSUj04Fd0Qtm6jWjQX29oybtPGSgDSqjt8qCOW6/qSwweK0qovOJnCw==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@arethetypeswrong/core': ^0.18.1
-      '@tsdown/css': 0.23.9
-      '@tsdown/exe': 0.23.9
+      '@tsdown/css': 0.23.10
+      '@tsdown/exe': 0.23.10
       '@vitejs/devtools': '*'
       publint: ^0.3.8
       tsx: '*'
@@ -7064,6 +7108,11 @@ packages:
 
   tsrs@7.1.0-rc.4:
     resolution: {integrity: sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A==}
+    engines: {node: '>=16.20.0'}
+    hasBin: true
+
+  tsrs@7.1.0-rc.5:
+    resolution: {integrity: sha512-XUutShrkHulq1oWJQWldEAL7/R6Cgy3PZV3jroYygOjHdlJpql9rEbdPj/kflE/0lTeHXJDHYoyz7s42FIjmmw==}
     engines: {node: '>=16.20.0'}
     hasBin: true
 
@@ -7633,12 +7682,12 @@ snapshots:
       fast-wrap-ansi: 0.2.0
       sisteransi: 2.0.0
 
-  '@cloudflare/oxlint-config@0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.4)(vite-plus@packages+cli)':
+  '@cloudflare/oxlint-config@0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.5)(vite-plus@packages+cli)':
     dependencies:
-      '@nkzw/oxlint-config': 4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.4)(vite-plus@packages+cli)
+      '@nkzw/oxlint-config': 4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.5)(vite-plus@packages+cli)
     optionalDependencies:
       oxlint: 1.98.0(vite-plus@packages+cli)
-      tsrs: 7.1.0-rc.4
+      tsrs: 7.1.0-rc.5
       vite-plus: link:packages/cli
     transitivePeerDependencies:
       - eslint
@@ -7796,6 +7845,12 @@ snapshots:
     dependencies:
       '@emnapi/wasi-threads': 2.2.0
       tslib: 2.8.1
+    optional: true
+
+  '@emnapi/core@2.0.0-beta.6':
+    dependencies:
+      '@emnapi/wasi-threads': 2.3.0
+      tslib: 2.8.1
 
   '@emnapi/runtime@2.0.0-alpha.4':
     dependencies:
@@ -7804,12 +7859,22 @@ snapshots:
   '@emnapi/runtime@2.0.0-beta.3':
     dependencies:
       tslib: 2.8.1
+    optional: true
+
+  '@emnapi/runtime@2.0.0-beta.6':
+    dependencies:
+      tslib: 2.8.1
 
   '@emnapi/wasi-threads@2.0.1':
     dependencies:
       tslib: 2.8.1
 
   '@emnapi/wasi-threads@2.2.0':
+    dependencies:
+      tslib: 2.8.1
+    optional: true
+
+  '@emnapi/wasi-threads@2.3.0':
     dependencies:
       tslib: 2.8.1
 
@@ -8270,7 +8335,7 @@ snapshots:
       '@modelcontextprotocol/core': 2.4.0
       zod: 4.6.7
 
-  '@napi-rs/cli@3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@24.10.3)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)':
+  '@napi-rs/cli@3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)':
     dependencies:
       '@inquirer/prompts': 8.7.5(@types/node@24.10.3)
       '@napi-rs/cross-toolchain': 1.0.5(supports-color@8.1.1)
@@ -8285,9 +8350,9 @@ snapshots:
       typanion: 3.14.0
       typescript: 6.0.3
     optionalDependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      emnapi: 2.0.0-beta.3(node-addon-api@7.1.1)
+      '@emnapi/core': 2.0.0-beta.6
+      '@emnapi/runtime': 2.0.0-beta.6
+      emnapi: 2.0.0-beta.6(node-addon-api@7.1.1)
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -8302,7 +8367,7 @@ snapshots:
       - '@types/node'
       - supports-color
 
-  '@napi-rs/cli@3.12.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)(@types/node@26.6.12)(emnapi@2.0.0-beta.3(node-addon-api@7.1.1))(supports-color@8.1.1)':
+  '@napi-rs/cli@3.12.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@26.6.12)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)':
     dependencies:
       '@inquirer/prompts': 8.7.5(@types/node@26.6.12)
       '@napi-rs/cross-toolchain': 1.0.5(supports-color@8.1.1)
@@ -8317,9 +8382,9 @@ snapshots:
       typanion: 3.14.0
       typescript: 6.0.3
     optionalDependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      emnapi: 2.0.0-beta.3(node-addon-api@7.1.1)
+      '@emnapi/core': 2.0.0-beta.6
+      '@emnapi/runtime': 2.0.0-beta.6
+      emnapi: 2.0.0-beta.6(node-addon-api@7.1.1)
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -8502,6 +8567,7 @@ snapshots:
       '@emnapi/core': 2.0.0-beta.3
       '@emnapi/runtime': 2.0.0-beta.3
       '@tybys/wasm-util': 0.10.3
+    optional: true
 
   '@napi-rs/wasm-runtime@1.3.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)':
     dependencies:
@@ -8509,6 +8575,12 @@ snapshots:
       '@emnapi/runtime': 2.0.0-beta.3
       '@tybys/wasm-util': 0.10.3
     optional: true
+
+  '@napi-rs/wasm-runtime@1.3.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)':
+    dependencies:
+      '@emnapi/core': 2.0.0-beta.6
+      '@emnapi/runtime': 2.0.0-beta.6
+      '@tybys/wasm-util': 0.10.3
 
   '@napi-rs/wasm-tools-android-arm-eabi@1.1.2':
     optional: true
@@ -8573,13 +8645,13 @@ snapshots:
     optionalDependencies:
       eslint: 9.39.5(jiti@2.7.0)(supports-color@8.1.1)
 
-  '@nkzw/oxlint-config@4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.4)(vite-plus@packages+cli)':
+  '@nkzw/oxlint-config@4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0-rc.5)(vite-plus@packages+cli)':
     dependencies:
       '@nkzw/eslint-plugin': 3.0.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))
       eslint-plugin-no-only-tests: 3.4.0
     optionalDependencies:
       oxlint: 1.98.0(vite-plus@packages+cli)
-      tsrs: 7.1.0-rc.4
+      tsrs: 7.1.0-rc.5
       vite-plus: link:packages/cli
     transitivePeerDependencies:
       - eslint
@@ -8947,9 +9019,11 @@ snapshots:
   '@oxc-parser/binding-win32-x64-msvc@0.163.0':
     optional: true
 
-  '@oxc-project/runtime@0.161.0': {}
+  '@oxc-project/runtime@0.162.0': {}
 
   '@oxc-project/types@0.161.0': {}
+
+  '@oxc-project/types@0.162.0': {}
 
   '@oxc-project/types@0.163.0': {}
 
@@ -9468,12 +9542,12 @@ snapshots:
 
   '@tootallnate/quickjs-emscripten@0.23.0': {}
 
-  '@tsdown/css@0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.9)(tsx@4.23.16)(yaml@2.9.1)':
+  '@tsdown/css@0.23.10(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.10)(tsx@4.23.16)(yaml@2.9.1)':
     dependencies:
       lightningcss: 1.33.0
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.35)(tsx@4.23.16)(yaml@2.9.1)
       rolldown: link:rolldown/packages/rolldown
-      tsdown: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+      tsdown: 0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
     optionalDependencies:
       postcss: 8.5.35
       postcss-import: 16.2.0(postcss@8.5.35)
@@ -9485,35 +9559,59 @@ snapshots:
       - tsx
       - yaml
 
-  '@tsdown/exe@0.23.9(tsdown@0.23.9)':
+  '@tsdown/exe@0.23.10(tsdown@0.23.10)':
     dependencies:
       obug: 3.0.0
       tinyexec: 1.5.1
-      tsdown: 0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
+      tsdown: 0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2))
       verkit: 0.5.0
 
   '@tsrs/darwin-arm64@7.1.0-rc.4':
     optional: true
 
+  '@tsrs/darwin-arm64@7.1.0-rc.5':
+    optional: true
+
   '@tsrs/darwin-x64@7.1.0-rc.4':
+    optional: true
+
+  '@tsrs/darwin-x64@7.1.0-rc.5':
     optional: true
 
   '@tsrs/linux-arm64-gnu@7.1.0-rc.4':
     optional: true
 
+  '@tsrs/linux-arm64-gnu@7.1.0-rc.5':
+    optional: true
+
   '@tsrs/linux-arm64-musl@7.1.0-rc.4':
+    optional: true
+
+  '@tsrs/linux-arm64-musl@7.1.0-rc.5':
     optional: true
 
   '@tsrs/linux-x64-gnu@7.1.0-rc.4':
     optional: true
 
+  '@tsrs/linux-x64-gnu@7.1.0-rc.5':
+    optional: true
+
   '@tsrs/linux-x64-musl@7.1.0-rc.4':
+    optional: true
+
+  '@tsrs/linux-x64-musl@7.1.0-rc.5':
     optional: true
 
   '@tsrs/win32-arm64@7.1.0-rc.4':
     optional: true
 
+  '@tsrs/win32-arm64@7.1.0-rc.5':
+    optional: true
+
   '@tsrs/win32-x64@7.1.0-rc.4':
+    optional: true
+
+  '@tsrs/win32-x64@7.1.0-rc.5':
     optional: true
 
   '@tybys/wasm-util@0.10.3':
@@ -10371,8 +10469,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  consola@3.4.2: {}
-
   content-disposition@2.0.1: {}
 
   content-type@1.0.5: {}
@@ -10579,10 +10675,6 @@ snapshots:
 
   dotenv@17.4.2: {}
 
-  dts-resolver@3.0.0(oxc-resolver@11.25.0):
-    optionalDependencies:
-      oxc-resolver: 11.25.0
-
   dunder-proto@1.0.1:
     dependencies:
       call-bind-apply-helpers: 1.0.2
@@ -10611,7 +10703,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  emnapi@2.0.0-beta.3(node-addon-api@7.1.1):
+  emnapi@2.0.0-beta.6(node-addon-api@7.1.1):
     optionalDependencies:
       node-addon-api: 7.1.1
 
@@ -12329,9 +12421,8 @@ snapshots:
 
   rgb2hex@0.2.5: {}
 
-  rolldown-plugin-dts@0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2)):
+  rolldown-plugin-dts@0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3)):
     dependencies:
-      dts-resolver: 3.0.0(oxc-resolver@11.25.0)
       get-tsconfig: 5.0.0-beta.7
       obug: 3.0.0
       rolldown: link:rolldown/packages/rolldown
@@ -12339,29 +12430,26 @@ snapshots:
     optionalDependencies:
       '@volar/typescript': 2.4.28
       '@vue/language-core': 3.3.12
-      tsrs: 7.1.0-rc.4
-      typescript: 7.0.2
-      vue-tsc: 3.3.12(typescript@7.0.2)
-    transitivePeerDependencies:
-      - '@yuku-toolchain/wasm'
-      - oxc-resolver
-
-  rolldown-plugin-dts@0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@6.0.3)(vue-tsc@3.3.12(typescript@6.0.3)):
-    dependencies:
-      dts-resolver: 3.0.0(oxc-resolver@11.25.0)
-      get-tsconfig: 5.0.0-beta.7
-      obug: 3.0.0
-      rolldown: link:rolldown/packages/rolldown
-      yuku: 0.30.1
-    optionalDependencies:
-      '@volar/typescript': 2.4.28
-      '@vue/language-core': 3.3.12
-      tsrs: 7.1.0-rc.4
+      tsrs: 7.1.0-rc.5
       typescript: 6.0.3
       vue-tsc: 3.3.12(typescript@6.0.3)
     transitivePeerDependencies:
       - '@yuku-toolchain/wasm'
-      - oxc-resolver
+
+  rolldown-plugin-dts@0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2)):
+    dependencies:
+      get-tsconfig: 5.0.0-beta.7
+      obug: 3.0.0
+      rolldown: link:rolldown/packages/rolldown
+      yuku: 0.30.1
+    optionalDependencies:
+      '@volar/typescript': 2.4.28
+      '@vue/language-core': 3.3.12
+      tsrs: 7.1.0-rc.5
+      typescript: 7.0.2
+      vue-tsc: 3.3.12(typescript@7.0.2)
+    transitivePeerDependencies:
+      - '@yuku-toolchain/wasm'
 
   rollup-plugin-license@3.7.2(picomatch@4.0.7)(rollup@4.63.1):
     dependencies:
@@ -12900,7 +12988,7 @@ snapshots:
       typescript: 7.0.2
     optional: true
 
-  tsdown@0.23.9(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.9)(@tsdown/exe@0.23.9)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(publint@0.3.25)(tsrs@7.1.0-rc.4)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2)):
+  tsdown@0.23.10(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.10)(@tsdown/exe@0.23.10)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0-rc.5)(tsx@4.23.16)(typescript@7.0.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.0.2)):
     dependencies:
       cac: 7.1.1
       defu: 6.1.7
@@ -12910,7 +12998,7 @@ snapshots:
       obug: 3.0.0
       picomatch: 4.0.7
       rolldown: link:rolldown/packages/rolldown
-      rolldown-plugin-dts: 0.30.5(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(oxc-resolver@11.25.0)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.4)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
+      rolldown-plugin-dts: 0.31.1(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(rolldown@rolldown+packages+rolldown)(tsrs@7.1.0-rc.5)(typescript@7.0.2)(vue-tsc@3.3.12(typescript@7.0.2))
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyps: 0.5.2
@@ -12918,8 +13006,8 @@ snapshots:
       verkit: 0.5.0
     optionalDependencies:
       '@arethetypeswrong/core': 0.18.2
-      '@tsdown/css': 0.23.9(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.9)(tsx@4.23.16)(yaml@2.9.1)
-      '@tsdown/exe': 0.23.9(tsdown@0.23.9)
+      '@tsdown/css': 0.23.10(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.10)(tsx@4.23.16)(yaml@2.9.1)
+      '@tsdown/exe': 0.23.10(tsdown@0.23.10)
       '@vitejs/devtools': 0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core)
       publint: 0.3.25
       tsx: 4.23.16
@@ -12930,7 +13018,6 @@ snapshots:
       - '@volar/typescript'
       - '@vue/language-core'
       - '@yuku-toolchain/wasm'
-      - oxc-resolver
       - tsrs
       - vue-tsc
 
@@ -12946,6 +13033,17 @@ snapshots:
       '@tsrs/linux-x64-musl': 7.1.0-rc.4
       '@tsrs/win32-arm64': 7.1.0-rc.4
       '@tsrs/win32-x64': 7.1.0-rc.4
+
+  tsrs@7.1.0-rc.5:
+    optionalDependencies:
+      '@tsrs/darwin-arm64': 7.1.0-rc.5
+      '@tsrs/darwin-x64': 7.1.0-rc.5
+      '@tsrs/linux-arm64-gnu': 7.1.0-rc.5
+      '@tsrs/linux-arm64-musl': 7.1.0-rc.5
+      '@tsrs/linux-x64-gnu': 7.1.0-rc.5
+      '@tsrs/linux-x64-musl': 7.1.0-rc.5
+      '@tsrs/win32-arm64': 7.1.0-rc.5
+      '@tsrs/win32-x64': 7.1.0-rc.5
 
   tsx@4.23.16:
     dependencies:
