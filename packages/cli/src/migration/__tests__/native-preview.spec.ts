@@ -294,7 +294,7 @@ describe('native-preview declaration migration', () => {
     ],
     [
       'upgrades the compiler for',
-      '^5.0.0 || ~7.1.0-0',
+      `^5.0.0 || ~${upgraded}`,
       [],
       { typescript: upgraded, typedoc: '0.28.19' },
       nativeConfig,

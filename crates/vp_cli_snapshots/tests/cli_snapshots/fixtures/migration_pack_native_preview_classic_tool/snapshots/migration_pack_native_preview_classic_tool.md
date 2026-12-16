@@ -31,7 +31,7 @@ VITE+ - The Unified Toolchain for the Web
 • Dependencies:
     vite   → <version>
 ! Warnings:
-  - Changed vite.config.ts to build declarations with the classic tsc generator, because vp-test-classic-ts in package.json declares a TypeScript peer range that excludes 7.1.0-beta. To use tsgo, upgrade typescript to 7.1 or later and select generator: 'tsgo' again.
+  - Changed vite.config.ts to build declarations with the classic tsc generator, because vp-test-classic-ts in package.json declares a TypeScript peer range that excludes 7.1.1-rc. To use tsgo, upgrade typescript to 7.1 or later and select generator: 'tsgo' again.
 ```
 
 ## `vpt print-file package.json`
