@@ -422,7 +422,7 @@ mod tests {
         use vp_shared::{EnvConfig, env_vars};
 
         let home = tempfile::tempdir().unwrap();
-        let cwd = AbsolutePathBuf::new(home.path().to_path_buf()).unwrap();
+        let cwd = AbsolutePath::new(home.path()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let registry = format!("http://{}", listener.local_addr().unwrap());
         let mut config = config::Config::default();
@@ -457,7 +457,7 @@ mod tests {
             ],
             |_| async {
                 let resolve =
-                    resolve_package_manager_defaults(&cwd, &config, &PackageManagerType::ALL);
+                    resolve_package_manager_defaults(cwd, &config, &PackageManagerType::ALL);
                 let (defaults, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                     tokio::join!(resolve, serve)
                 })
