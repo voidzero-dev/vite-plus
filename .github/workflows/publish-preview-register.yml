@@ -448,12 +448,61 @@ jobs:
           pr-url: ${{ needs.authorize.outputs.pr-url }}
           workspace-packages: '@voidzero-dev/vite-plus-cli-*'
 
+  # Use trusted code and a read-only token. An optional report must not gate
+  # publication or prevent the existing binary size comment from updating.
+  preview-advisories:
+    name: Report existing Dependabot updates for bundled packages
+    needs: authorize
+    if: needs.authorize.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      vulnerability-alerts: read
+    outputs:
+      report: ${{ steps.updates.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned version parser
+        working-directory: .github/scripts/preview-advisories
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Download the inventory from this preview build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundled-sbom
+          path: ${{ runner.temp }}/bundled-sbom
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Prepare the dependency section
+        id: updates
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPORT_DIRECTORY: ${{ runner.temp }}/bundled-sbom
+        with:
+          result-encoding: string
+          script: |
+            const { previewAdvisories } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/report.mjs`
+            );
+            const alerts = await github.paginate(github.rest.dependabot.listAlertsForRepo, {
+              ...context.repo, ecosystem: 'npm', state: 'open', per_page: 100,
+            });
+            return await previewAdvisories({ directory: process.env.REPORT_DIRECTORY, alerts });
+
   # Read the triggering run's binaries as data using code from the default
   # branch. Never execute a preview binary in this write-enabled job.
   comment-binary-size:
     name: Compare preview binaries with latest release
-    needs: authorize
-    if: needs.authorize.outputs.eligible == 'true'
+    needs: [authorize, preview-advisories]
+    if: "!cancelled() && needs.authorize.outputs.eligible == 'true'"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -494,6 +543,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_DIRECTORY: ${{ runner.temp }}/preview-binary-size
+          DEPENDENCY_REPORT: ${{ needs.preview-advisories.outputs.report }}
           PR_NUMBER: ${{ needs.authorize.outputs.pr }}
           IS_FORK: ${{ needs.authorize.outputs.is-fork }}
         with:
@@ -503,12 +553,15 @@ jobs:
             );
             const { data: release } = await github.rest.repos.getLatestRelease(context.repo);
             const run = context.payload.workflow_run;
-            const body = await comparePreviewBinaries({
+            const sizes = await comparePreviewBinaries({
               release,
               artifactDirectory: process.env.ARTIFACT_DIRECTORY,
               headSha: run.head_sha,
               runUrl: run.html_url,
             });
+            const updates = process.env.DEPENDENCY_REPORT ||
+              '### Bundled dependency updates\n\nReport unavailable. See the preview registration run.';
+            const body = [sizes, updates].join('\n\n');
             await core.summary.addRaw(body).write();
             await postSizeComment({
               github, context, core, body,
