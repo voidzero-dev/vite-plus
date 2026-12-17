@@ -1,7 +1,8 @@
 import { defineConfig, normalizePath } from 'vite-plus';
 
 export default defineConfig(() => {
-  console.log(`config cwd: ${normalizePath(process.cwd())}`);
+  const cwd = normalizePath(process.cwd());
+  console.log(`config cwd: ${cwd}`);
   return {
     root: 'configured-root',
     plugins: [
@@ -14,7 +15,7 @@ export default defineConfig(() => {
     ],
     pack: {
       entry: ['src/index.js'],
-      outDir: 'dist',
+      outDir: cwd.endsWith('/packages/lib') ? 'dist' : 'unexpected',
       dts: false,
       format: 'esm',
     },

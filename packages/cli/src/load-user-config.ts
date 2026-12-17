@@ -8,6 +8,8 @@ import { rawConfigScope } from './raw-config-scope.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
+const staticFields = new Set<keyof UserConfig>(['check', 'lint', 'fmt', 'run', 'pack', 'staged']);
+
 export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserConfig> {
   /** Directory for config discovery and relative paths. Defaults to process.cwd(). */
   cwd?: string;
@@ -58,7 +60,8 @@ function selectFields(config: UserConfig, fields: LoadUserConfigOptions['fields'
 
 /**
  * Read the config as declared, without Vite plugin hooks or path normalization.
- * A dynamic file still runs its imports, top-level code and config function.
+ * Selected tool fields may skip imports, top-level code and the config function.
+ * If any requested field needs evaluation, read them all from the same export.
  */
 export function loadUserConfig<K extends keyof UserConfig = keyof UserConfig>(
   options?: LoadUserConfigOptions<K>,
@@ -81,8 +84,7 @@ export async function loadUserConfig(
     // asks for plugins or the full config, even when the source is literal.
     if (
       !skipStaticExtraction &&
-      fields &&
-      !fields.includes('plugins') &&
+      fields?.every((field) => staticFields.has(field)) &&
       process.env.VP_SKIP_STATIC_CONFIG !== '1'
     ) {
       const json = readLiteralConfig(file, [...fields]);

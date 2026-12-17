@@ -54,12 +54,37 @@ it('reads several fields from the selected file without importing Vite', async (
     dependencies: [file],
     config: {},
   });
-  writeFileSync(file, "export default { pack: { entry: ['index.ts'] } }");
+  writeFileSync(file, "export default { pack: [{ entry: ['index.ts'] }, { format: 'cjs' }] }");
   expect(await loadUserConfig({ configFile: file, fields: ['pack'] })).toStrictEqual({
     path: file,
     dependencies: [file],
-    config: { pack: { entry: ['index.ts'] } },
+    config: { pack: [{ entry: ['index.ts'] }, { format: 'cjs' }] },
   });
+  expect(viteImported).not.toHaveBeenCalled();
+});
+
+it('skips unrelated imports, plugin factories and dynamic siblings for selected tool fields', async () => {
+  const file = path.join(dir, 'vite.config.ts');
+  writeFileSync(
+    file,
+    `
+    import './not-built';
+    import { defineConfig } from 'vite';
+    export default defineConfig({
+      plugins: [plugin()],
+      lint: getLint(),
+      fmt: { semi: false },
+      staged: { '*.ts': ['vp check', 'vp fmt'], '*.js': 'vp lint' },
+    });
+  `,
+  );
+  const loaded = await loadUserConfig({ cwd: dir, fields: ['run', 'fmt', 'staged', 'fmt'] });
+  expect(loaded?.config).toStrictEqual({
+    fmt: { semi: false },
+    staged: { '*.ts': ['vp check', 'vp fmt'], '*.js': 'vp lint' },
+  });
+  expect(Object.keys(loaded?.config.staged ?? {})).toEqual(['*.ts', '*.js']);
+  expect(loaded?.dependencies).toEqual([file]);
   expect(viteImported).not.toHaveBeenCalled();
 });
 

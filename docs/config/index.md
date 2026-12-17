@@ -62,6 +62,10 @@ if (loaded) {
 
 By default, the loader looks only in the current directory. Set `cwd` to change that directory. Set `configFile` to select a file by absolute path or relative to `cwd`. The loader returns `undefined` if it finds no file during discovery. It throws if an explicit file is missing or cannot load.
 
-For selected fields, the loader first tries to read literals without running JavaScript. If that fails, it calls Vite's `loadConfigFromFile`. Set `skipStaticExtraction: true` to skip the literal read when your tool has already tried its own. Omit `fields` to evaluate the whole config. Evaluation runs imports, top-level code, and config functions, including async functions. It skips Vite plugin hooks and leaves paths as declared. Use `configEnv` to pass a different command or mode to a config function. The defaults are `build` and `development`.
+For `check`, `lint`, `fmt`, `run`, `pack`, and `staged`, the loader first tries to read only the requested fields without running JavaScript. For example, it can read `fmt` from `{ fmt: { semi: false }, plugins: [react()] }` without loading React. It can also tell that this object has no `run` block. Pass `fields: []` to get the file path and an empty config.
+
+A static read can skip imports, top-level code, and config functions, even if they would throw. Avoid relying on side effects or changing the exported object from another module. To compute a setting, return it from a config function or use an expression in the field itself.
+
+If any requested field needs JavaScript, the loader calls Vite's `loadConfigFromFile` once and reads all requested fields from that export. This also applies when you request other fields such as `plugins` or `test`, omit `fields`, set `skipStaticExtraction: true`, or set `VP_SKIP_STATIC_CONFIG=1`. Evaluation runs imports, top-level code, and config functions, including async functions. It skips Vite plugin hooks and leaves paths as declared. Use `configEnv` to pass a different command or mode to a config function. The defaults are `build` and `development`.
 
 Use `loaded.dependencies` to watch for config changes. It contains the absolute path of the config file and the local files Vite bundled with it, without duplicates. A static read returns only the config file. Refresh the watch list after each load because the set of imports can change.

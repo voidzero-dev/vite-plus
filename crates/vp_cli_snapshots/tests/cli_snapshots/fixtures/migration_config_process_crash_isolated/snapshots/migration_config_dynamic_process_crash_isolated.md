@@ -11,7 +11,7 @@ A crashing dynamic config preserves Vitest imports while migration still rewrite
 ## `vpt replace-file-content vite.config.ts 'import { defineConfig } from '\''vite'\'';' `
 
 
-## `vpt replace-file-content vite.config.ts 'export default defineConfig({});' 'export default () => ({});'`
+## `vpt replace-file-content vite.config.ts 'export default defineConfig({});' 'export default () => ({ lint: Object.freeze({}) });'`
 
 
 ## `vpt write-file unit.test.ts 'import { test } from '\''vitest'\'';
