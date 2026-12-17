@@ -310,36 +310,113 @@ const UPSTREAM_REGISTRY = resolveUpstreamRegistry();
 // a fresh TLS handshake per request multiplies into minutes of overhead.
 const upstreamAgent = new HttpsAgent({ keepAlive: true, maxSockets: 64 });
 
-// Minimal ustar walk. The manifest is always the `package/package.json` entry
-// in a pnpm-packed tarball, so long-name (pax header) handling is unnecessary.
-function readPackageJsonFromTarball(tgzBytes: Buffer, sourcePath: string): PackageManifest {
+interface LocalPackageTarball {
+  manifest: PackageManifest;
+  readme?: string;
+  readmeFilename?: string;
+}
+
+function readNullTerminatedUtf8(buf: Buffer, start: number, end: number): string {
+  const raw = buf.subarray(start, end);
+  const nulIndex = raw.indexOf(0);
+  return (nulIndex === -1 ? raw : raw.subarray(0, nulIndex)).toString('utf8');
+}
+
+function getTopLevelPackageFilename(entryName: string): string | null {
+  const normalized = entryName.startsWith('./') ? entryName.slice(2) : entryName;
+  if (!normalized.startsWith('package/')) {
+    return null;
+  }
+  const filename = normalized.slice('package/'.length);
+  return filename.includes('/') ? null : filename;
+}
+
+function parseTarOctalSize(raw: Buffer, sourcePath: string): number {
+  const nulIndex = raw.indexOf(0);
+  const slice = nulIndex === -1 ? raw : raw.subarray(0, nulIndex);
+  let start = 0;
+  let end = slice.length;
+  while (start < end && slice[start] === 0x20) {
+    start++;
+  }
+  while (end > start && slice[end - 1] === 0x20) {
+    end--;
+  }
+  if (start === end) {
+    throw new Error(`Invalid tar entry size in ${sourcePath}`);
+  }
+  let size = 0;
+  for (let i = start; i < end; i++) {
+    const byte = slice[i];
+    if (byte < 0x30 || byte > 0x37) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
+    }
+    size = size * 8 + (byte - 0x30);
+    if (!Number.isSafeInteger(size)) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
+    }
+  }
+  return size;
+}
+
+// Minimal ustar walk. The manifest and README are always top-level entries
+// under `package/` in a pnpm-packed tarball, so long-name (pax header)
+// handling is unnecessary.
+function readLocalPackageFromTarball(tgzBytes: Buffer, sourcePath: string): LocalPackageTarball {
   const tar = gunzipSync(tgzBytes);
   let offset = 0;
+  let pkg: PackageManifest | undefined;
+  let readme: string | undefined;
+  let readmeFilename: string | undefined;
+
   while (offset + 512 <= tar.length) {
-    const rawName = tar.subarray(offset, offset + 100).toString();
-    const nulIndex = rawName.indexOf('\0');
-    const name = nulIndex === -1 ? rawName : rawName.slice(0, nulIndex);
-    if (!name) {
+    const rawName = readNullTerminatedUtf8(tar, offset, offset + 100);
+    if (!rawName) {
       break; // end-of-archive marker
     }
-    const size =
-      Number.parseInt(
-        tar
-          .subarray(offset + 124, offset + 136)
-          .toString()
-          .trim(),
-        8,
-      ) || 0;
-    if (name === 'package/package.json') {
-      const manifest = parseJsonObject(tar.subarray(offset + 512, offset + 512 + size).toString());
-      if (typeof manifest.name !== 'string' || typeof manifest.version !== 'string') {
-        throw new Error(`Invalid package manifest in ${sourcePath}`);
-      }
-      return { ...manifest, name: manifest.name, version: manifest.version };
+    const isUstar = tar.subarray(offset + 257, offset + 263).toString('ascii') === 'ustar\0';
+    const prefix = isUstar ? readNullTerminatedUtf8(tar, offset + 345, offset + 500) : '';
+    const entryName = prefix ? `${prefix}/${rawName}` : rawName;
+    const typeFlag = tar[offset + 156];
+    const isRegularFile = typeFlag === 0 || typeFlag === 0x30;
+    const size = parseTarOctalSize(tar.subarray(offset + 124, offset + 136), sourcePath);
+    const contentStart = offset + 512;
+    const contentEnd = contentStart + size;
+    const nextOffset = contentStart + Math.ceil(size / 512) * 512;
+    if (contentEnd > tar.length || nextOffset <= offset) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
     }
-    offset += 512 + Math.ceil(size / 512) * 512;
+
+    if (isRegularFile) {
+      const filename = getTopLevelPackageFilename(entryName);
+      if (filename === 'package.json' && pkg === undefined) {
+        const parsed = parseJsonObject(tar.subarray(contentStart, contentEnd).toString('utf8'));
+        if (typeof parsed.name !== 'string' || typeof parsed.version !== 'string') {
+          throw new Error(`Invalid package manifest in ${sourcePath}`);
+        }
+        pkg = { ...parsed, name: parsed.name, version: parsed.version };
+      } else if (
+        filename !== null &&
+        filename.toLowerCase() === 'readme.md' &&
+        readme === undefined
+      ) {
+        readme = tar.subarray(contentStart, contentEnd).toString('utf8');
+        readmeFilename = filename;
+      }
+    }
+
+    if (pkg !== undefined && readme !== undefined) {
+      break;
+    }
+    offset = nextOffset;
   }
-  throw new Error(`package/package.json not found in ${sourcePath}`);
+
+  if (!pkg) {
+    throw new Error(`package/package.json not found in ${sourcePath}`);
+  }
+  return readme !== undefined && readmeFilename !== undefined
+    ? { manifest: pkg, readme, readmeFilename }
+    : { manifest: pkg };
 }
 
 interface Packument extends JsonObject {
@@ -347,6 +424,8 @@ interface Packument extends JsonObject {
   'dist-tags': Record<string, string>;
   versions: JsonObject;
   time: JsonObject;
+  readme?: string;
+  readmeFilename?: string;
 }
 
 function parsePackument(text: string): Packument | null {
@@ -358,13 +437,21 @@ function parsePackument(text: string): Packument | null {
   ) {
     return null;
   }
-  return {
-    ...data,
+  const { readme, readmeFilename, ...rest } = data;
+  const packument: Packument = {
+    ...rest,
     name: data.name,
     'dist-tags': data['dist-tags'],
     versions: data.versions,
     time: isObjectValue(data.time) ? data.time : {},
   };
+  if (typeof readme === 'string') {
+    packument.readme = readme;
+  }
+  if (typeof readmeFilename === 'string') {
+    packument.readmeFilename = readmeFilename;
+  }
+  return packument;
 }
 
 const localTarballs = new Map<string, string>(); // tarball basename -> absolute path
@@ -385,14 +472,18 @@ function loadLocalPackages(): void {
     }
     const tgzPath = path.join(packagesDir, basename);
     const bytes = readFileSync(tgzPath);
-    const pkg = readPackageJsonFromTarball(bytes, tgzPath);
+    const { manifest: pkg, readme, readmeFilename } = readLocalPackageFromTarball(bytes, tgzPath);
+    const readmeMetadata =
+      readme !== undefined && readmeFilename !== undefined ? { readme, readmeFilename } : {};
     localTarballs.set(basename, tgzPath);
     localPackuments.set(pkg.name, {
       name: pkg.name,
       'dist-tags': { latest: pkg.version },
+      ...readmeMetadata,
       versions: {
         [pkg.version]: {
           ...pkg,
+          ...readmeMetadata,
           dist: {
             tarball: `{REGISTRY}/${pkg.name}/-/${basename}`,
             // Integrity over the exact bytes served, so every package manager
@@ -503,6 +594,14 @@ async function resolveLocalPackument(name: string): Promise<Packument> {
         time: { ...local.time, ...upstream.time, [localVersion]: LOCAL_PACKAGE_TIME },
       }
     : local;
+  if (upstream && local.readme !== undefined) {
+    merged.readme = local.readme;
+    if (local.readmeFilename !== undefined) {
+      merged.readmeFilename = local.readmeFilename;
+    } else {
+      delete merged.readmeFilename;
+    }
+  }
   mergedPackuments.set(name, merged);
   return merged;
 }

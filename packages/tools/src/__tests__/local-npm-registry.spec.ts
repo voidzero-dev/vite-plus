@@ -1,13 +1,17 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 
 import { expect, it } from 'vitest';
 
+import type { JsonObject } from '../../../cli/src/utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from '../../../cli/src/utils/json-value.ts';
 import { RegistryCache } from '../registry-cache.ts';
 
 it('prewarms every generated archive once and picks up changed fixture versions', async () => {
@@ -259,3 +263,284 @@ it.each([false, true])(
     }
   },
 );
+
+function createTestTarball(
+  entries: ReadonlyArray<{ name: string; content: string; sizeField?: string }>,
+): Buffer {
+  const chunks: Array<Buffer> = [];
+  for (const entry of entries) {
+    const content = Buffer.from(entry.content, 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(entry.name, 0, 100, 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    const sizeField = entry.sizeField ?? `${content.length.toString(8).padStart(11, '0')}\0`;
+    header.write(sizeField, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (const byte of header) {
+      checksum += byte;
+    }
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    chunks.push(header, content);
+    const remainder = content.length % 512;
+    if (remainder !== 0) {
+      chunks.push(Buffer.alloc(512 - remainder));
+    }
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+function writeCachedPackument(cacheDir: string, url: string, packument: JsonObject): void {
+  mkdirSync(cacheDir, { recursive: true });
+  const key = createHash('sha256')
+    .update(JSON.stringify([url, 'application/json']))
+    .digest('hex');
+  const header = JSON.stringify({ status: 200, contentType: 'application/json' });
+  writeFileSync(path.join(cacheDir, key), `${header}\n${JSON.stringify(packument)}`);
+}
+
+it('exposes local tarball README metadata on packuments and overrides upstream readmes', () => {
+  const script = fileURLToPath(new URL('../local-npm-registry.ts', import.meta.url));
+  const root = mkdtempSync(path.join(tmpdir(), 'vp-registry-readme-test-'));
+  const packagesDir = path.join(root, 'packages');
+  const cacheDir = path.join(root, 'cache');
+  const upstream = 'https://127.0.0.1:9';
+  try {
+    mkdirSync(packagesDir, { recursive: true });
+    writeFileSync(path.join(root, '.npmrc'), `registry=${upstream}\n`);
+
+    writeFileSync(
+      path.join(packagesDir, 'local-only-pkg-1.0.0.tgz'),
+      createTestTarball([
+        { name: 'package/docs/README.md', content: '# Nested README\n' },
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'local-only-pkg', version: '1.0.0' }),
+        },
+        { name: 'package/README.md', content: '# Local Only README\n' },
+      ]),
+    );
+    writeFileSync(
+      path.join(packagesDir, 'empty-upstream-pkg-2.0.0.tgz'),
+      createTestTarball([
+        {
+          name: './package/package.json',
+          content: JSON.stringify({ name: 'empty-upstream-pkg', version: '2.0.0' }),
+        },
+        { name: './package/readme.md', content: '# Local Overlay README\n' },
+      ]),
+    );
+    writeFileSync(
+      path.join(packagesDir, 'existing-upstream-pkg-2.0.0.tgz'),
+      createTestTarball([
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'existing-upstream-pkg', version: '2.0.0' }),
+        },
+        { name: 'package/readme.md', content: '# Local Override README\n' },
+      ]),
+    );
+    writeFileSync(
+      path.join(packagesDir, 'empty-local-readme-pkg-2.0.0.tgz'),
+      createTestTarball([
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'empty-local-readme-pkg', version: '2.0.0' }),
+        },
+        { name: 'package/readme.md', content: '' },
+      ]),
+    );
+    writeFileSync(
+      path.join(packagesDir, 'fallback-upstream-pkg-2.0.0.tgz'),
+      createTestTarball([
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'fallback-upstream-pkg', version: '2.0.0' }),
+        },
+      ]),
+    );
+    writeFileSync(
+      path.join(packagesDir, 'no-readme-pkg-1.0.0.tgz'),
+      createTestTarball([
+        { name: 'package/docs/README.md', content: '# Nested Only\n' },
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'no-readme-pkg', version: '1.0.0' }),
+        },
+      ]),
+    );
+
+    writeCachedPackument(cacheDir, `${upstream}/empty-upstream-pkg`, {
+      name: 'empty-upstream-pkg',
+      'dist-tags': { latest: '1.0.0' },
+      versions: { '1.0.0': { name: 'empty-upstream-pkg', version: '1.0.0' } },
+      time: { created: '2020-01-01T00:00:00.000Z', '1.0.0': '2020-01-01T00:00:00.000Z' },
+      readme: '',
+      readmeFilename: '',
+    });
+    writeCachedPackument(cacheDir, `${upstream}/existing-upstream-pkg`, {
+      name: 'existing-upstream-pkg',
+      'dist-tags': { latest: '1.0.0' },
+      versions: { '1.0.0': { name: 'existing-upstream-pkg', version: '1.0.0' } },
+      time: { created: '2020-01-01T00:00:00.000Z', '1.0.0': '2020-01-01T00:00:00.000Z' },
+      readme: '# Upstream README\n',
+      readmeFilename: 'README.md',
+    });
+    writeCachedPackument(cacheDir, `${upstream}/empty-local-readme-pkg`, {
+      name: 'empty-local-readme-pkg',
+      'dist-tags': { latest: '1.0.0' },
+      versions: { '1.0.0': { name: 'empty-local-readme-pkg', version: '1.0.0' } },
+      time: { created: '2020-01-01T00:00:00.000Z', '1.0.0': '2020-01-01T00:00:00.000Z' },
+      readme: '# Upstream README\n',
+      readmeFilename: 'README.md',
+    });
+    writeCachedPackument(cacheDir, `${upstream}/fallback-upstream-pkg`, {
+      name: 'fallback-upstream-pkg',
+      'dist-tags': { latest: '1.0.0' },
+      versions: { '1.0.0': { name: 'fallback-upstream-pkg', version: '1.0.0' } },
+      time: { created: '2020-01-01T00:00:00.000Z', '1.0.0': '2020-01-01T00:00:00.000Z' },
+      readme: '# Upstream Fallback README\n',
+      readmeFilename: 'README.md',
+    });
+
+    const probe = `
+      (async () => {
+        const registry = process.env.NPM_CONFIG_REGISTRY;
+        const names = [
+          'local-only-pkg',
+          'empty-upstream-pkg',
+          'existing-upstream-pkg',
+          'empty-local-readme-pkg',
+          'fallback-upstream-pkg',
+          'no-readme-pkg',
+        ];
+        const result = {};
+        for (const name of names) {
+          result[name] = await (await fetch(registry + '/' + name)).json();
+        }
+        console.log(JSON.stringify(result));
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    `;
+
+    const output = execFileSync(
+      process.execPath,
+      [
+        script,
+        '--packages-dir',
+        packagesDir,
+        '--snapshot-cache',
+        cacheDir,
+        '--',
+        process.execPath,
+        '-e',
+        probe,
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, SNAP_LOCAL_VP_PACKAGES_DIR: '' },
+      },
+    );
+    const result = parseJsonObject(output);
+    const getPackument = (name: string) => {
+      const entry = result[name];
+      if (!isObjectValue(entry) || !isObjectValue(entry.versions)) {
+        throw new Error(`Expected packument for ${name}`);
+      }
+      return {
+        readme: entry.readme,
+        readmeFilename: entry.readmeFilename,
+        versions: entry.versions,
+      };
+    };
+    const getVersion = (name: string, version: string) => {
+      const entry = getPackument(name).versions[version];
+      if (!isObjectValue(entry)) {
+        throw new Error(`Expected version ${version} for ${name}`);
+      }
+      return entry;
+    };
+
+    const localOnly = getPackument('local-only-pkg');
+    expect(localOnly.readme).toBe('# Local Only README\n');
+    expect(localOnly.readmeFilename).toBe('README.md');
+    expect(getVersion('local-only-pkg', '1.0.0').readme).toBe('# Local Only README\n');
+    expect(getVersion('local-only-pkg', '1.0.0').readmeFilename).toBe('README.md');
+
+    const emptyUpstream = getPackument('empty-upstream-pkg');
+    expect(emptyUpstream.readme).toBe('# Local Overlay README\n');
+    expect(emptyUpstream.readmeFilename).toBe('readme.md');
+    expect(Object.keys(emptyUpstream.versions).toSorted()).toEqual(['1.0.0', '2.0.0']);
+    expect(getVersion('empty-upstream-pkg', '2.0.0').readme).toBe('# Local Overlay README\n');
+
+    const existingUpstream = getPackument('existing-upstream-pkg');
+    expect(existingUpstream.readme).toBe('# Local Override README\n');
+    expect(existingUpstream.readmeFilename).toBe('readme.md');
+    expect(getVersion('existing-upstream-pkg', '2.0.0').readme).toBe('# Local Override README\n');
+
+    const emptyLocalReadme = getPackument('empty-local-readme-pkg');
+    expect(emptyLocalReadme.readme).toBe('');
+    expect(emptyLocalReadme.readmeFilename).toBe('readme.md');
+    expect(getVersion('empty-local-readme-pkg', '2.0.0').readme).toBe('');
+    expect(getVersion('empty-local-readme-pkg', '2.0.0').readmeFilename).toBe('readme.md');
+
+    const fallbackUpstream = getPackument('fallback-upstream-pkg');
+    expect(fallbackUpstream.readme).toBe('# Upstream Fallback README\n');
+    expect(fallbackUpstream.readmeFilename).toBe('README.md');
+
+    const noReadme = getPackument('no-readme-pkg');
+    expect(noReadme.readme).toBeUndefined();
+    expect(noReadme.readmeFilename).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['negative size', '-0000001000\0'],
+  ['non-octal size', '00000000088\0'],
+])('rejects malformed tar header (%s) with an error naming the archive path', (_label, badSize) => {
+  const script = fileURLToPath(new URL('../local-npm-registry.ts', import.meta.url));
+  const root = mkdtempSync(path.join(tmpdir(), 'vp-registry-bad-tar-test-'));
+  const packagesDir = path.join(root, 'packages');
+  const tgzPath = path.join(packagesDir, 'bad-tar-1.0.0.tgz');
+  try {
+    mkdirSync(packagesDir, { recursive: true });
+    writeFileSync(
+      tgzPath,
+      createTestTarball([
+        {
+          name: 'package/package.json',
+          content: JSON.stringify({ name: 'bad-tar', version: '1.0.0' }),
+        },
+        {
+          name: 'package/corrupt.txt',
+          content: '',
+          sizeField: badSize,
+        },
+      ]),
+    );
+    const result = spawnSync(
+      process.execPath,
+      [script, '--packages-dir', packagesDir, '--', process.execPath, '-e', ''],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, SNAP_LOCAL_VP_PACKAGES_DIR: '' },
+      },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(`Invalid tar entry size in ${tgzPath}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
