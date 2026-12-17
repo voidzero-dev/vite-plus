@@ -203,6 +203,7 @@
         "json-escape-simd",
         "json-strip-comments",
         "jsonschema",
+        "libc",
         "memchr",
         "mimalloc-safe",
         "mime",
@@ -247,6 +248,7 @@
         "uuid",
         "vfs",
         "walkdir",
+        "windows-sys",
         "xxhash-rust"
       ],
       "enabled": false
