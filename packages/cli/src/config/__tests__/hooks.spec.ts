@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   HOOK_STUB_SCRIPT,
@@ -1158,12 +1158,21 @@ describe('enable / disable / status', () => {
       mkdirSync('.vite-hooks', { recursive: true });
       writeFileSync(join(tmp, '.vite-hooks', 'pre-commit'), 'vp staged\n');
 
+      const trace = join(tmp, 'git.trace');
+      vi.stubEnv('GIT_TRACE', trace);
       const unset = status();
       expect(unset.isError).toBe(false);
       expect(unset.message).toContain('Preference:     not set');
+      const calls = readFileSync(trace, 'utf8').split('\n');
+      for (const key of ['vp.hooks.dir', 'core.hooksPath']) {
+        expect(calls.filter((line) => line.endsWith(` ${key}`))).toHaveLength(1);
+      }
 
       expect(enable().isError).toBe(false);
+      writeFileSync(trace, '');
       const active = status();
+      const activeCalls = readFileSync(trace, 'utf8').split('\n');
+      expect(activeCalls.filter((line) => line.endsWith(' vp.hooks.dir'))).toHaveLength(1);
       expect(active.isError).toBe(false);
       expect(active.status?.userDisabled).toBe(false);
       expect(active.status?.dispatcherInstalled).toBe(true);
@@ -1177,6 +1186,7 @@ describe('enable / disable / status', () => {
       expect(inactive.status?.dispatcherInstalled).toBe(false);
       expect(inactive.message).toContain('Preference:     disabled (local)');
     } finally {
+      vi.unstubAllEnvs();
       process.chdir(originalCwd);
       rmSync(tmp, { recursive: true, force: true });
     }
