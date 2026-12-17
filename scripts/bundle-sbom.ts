@@ -1,7 +1,13 @@
 import { existsSync, globSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import type { Plugin, PluginContext, RolldownPluginOption } from 'rolldown';
+import type {
+  ModuleInfo,
+  OutputChunk,
+  Plugin,
+  PluginContext,
+  RolldownPluginOption,
+} from 'rolldown';
 
 import type { JsonObject } from '../packages/cli/src/utils/json-value.ts';
 import { readJsonObject } from './json.ts';
@@ -32,10 +38,29 @@ export function modulePackage(id: string) {
 // Output path -> bundled module ID -> files that import that module.
 export type BundleSources = Record<string, Record<string, Array<string>>>;
 
+export interface ExternalImport {
+  file: string;
+  importer: string;
+  specifier: string;
+}
+
 interface BundleOptions {
   // Upstream project that loads the bundled entries and prebuilt chunks.
   project?: string;
   entryImporters?: Map<string, Set<string>>;
+  externalImports?: Array<ExternalImport>;
+}
+
+// Rolldown does not list importers for externals. Match each module's resolved
+// imports against those still present in its output chunk.
+function externalSpecifiers(info: ModuleInfo | null, chunk: OutputChunk) {
+  if (!info) {
+    return [];
+  }
+  return [
+    ...info.importedIds.filter((id) => chunk.imports.includes(id)),
+    ...info.dynamicallyImportedIds.filter((id) => chunk.dynamicImports.includes(id)),
+  ];
 }
 
 // Follow tree-shaken re-exports within the same package. Crossing another
@@ -134,10 +159,15 @@ export function bundleSbom(name: string, sources: BundleOptions = {}): RolldownP
           const file = resolve(options.dir ?? '.', chunk.fileName);
           const ids = chunk.moduleIds.filter(isAbsolute);
           const modules: Record<string, Array<string>> = {};
+          const { project, externalImports } = sources;
           for (const id of ids) {
             modules[id] = moduleImporters(this, id, file, emitted, sources);
+            if (externalImports) {
+              for (const specifier of externalSpecifiers(this.getModuleInfo(id), chunk)) {
+                externalImports.push({ file, importer: id, specifier });
+              }
+            }
           }
-          const { project } = sources;
           if (!ids.length && project) {
             for (const id of prebuiltSource(project, file, chunk.code)) {
               modules[id] = [join(project, 'package.json')];

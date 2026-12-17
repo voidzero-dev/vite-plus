@@ -3,6 +3,7 @@ import { copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/prom
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
 import { format } from 'oxfmt';
@@ -18,7 +19,7 @@ import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
 import { findMinimumForRange, isRangeSubset } from 'verkit';
 
-import type { BundleSources } from '../../scripts/bundle-sbom.ts';
+import type { BundleSources, ExternalImport } from '../../scripts/bundle-sbom.ts';
 import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
@@ -62,6 +63,7 @@ const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 // chunk module IDs so the report can follow each final file to its source.
 const sbomDir = process.env.BUNDLE_SBOM_DIR;
 const copiedFiles: BundleSources = {};
+const externalImports: Array<ExternalImport> = [];
 function recordCopy(from: string, to: string) {
   if (sbomDir && /\.[cm]?js$/.test(to)) {
     copiedFiles[to] = { [realpathSync(from)]: [to] };
@@ -91,6 +93,17 @@ await bundleTsdown();
 await brandTsdown();
 await wireBundledTsdownExtensions();
 if (sbomDir) {
+  // Rewritten imports are external to the individual builds, but can resolve
+  // through Core's exports to a file we copied. Ignore chunks removed above.
+  for (const { file, importer, specifier } of externalImports) {
+    if (!specifier.startsWith(`${pkgJson.name}/`) || !existsSync(file)) {
+      continue;
+    }
+    const target = fileURLToPath(import.meta.resolve(specifier));
+    for (const importers of Object.values(copiedFiles[target] ?? {})) {
+      importers.push(importer);
+    }
+  }
   await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
 }
 generateLicenseFile({
@@ -271,7 +284,7 @@ async function buildVite() {
 
     config.plugins = [
       config.plugins,
-      bundleSbom(`core-vite-${index}`, { project: rolldownViteSourceDir }),
+      bundleSbom(`core-vite-${index}`, { project: rolldownViteSourceDir, externalImports }),
     ];
     if (!hasSingleOutput(config)) {
       throw new Error('The Vite build requires one output per Rolldown configuration');
@@ -545,7 +558,7 @@ async function bundleTsdown() {
     external: isExternal,
     plugins: [
       // wireBundledTsdownExtensions connects tsdown to the extension entries after bundling.
-      bundleSbom('core-tsdown', { project: tsdownSourceDir }),
+      bundleSbom('core-tsdown', { project: tsdownSourceDir, externalImports }),
       RewriteImportsPlugin,
       {
         name: 'find-third-party-cjs-requires',
