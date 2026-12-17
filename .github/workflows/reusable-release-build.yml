@@ -91,11 +91,13 @@ jobs:
           #   carries the core version, which encodes the bundled Vite
           #   version (rfcs/core-version-alignment.md). Release builds bake
           #   the CLI version into bundled Rolldown's binding version guards.
+          # - packages/prompts: use the registry bridge version in the preview
+          #   SBOM. Release builds already have the published version.
           # The list feeds the verify step below, so a stamped file cannot
           # silently drop out of verification.
           PKG_JSON_STAMP_FILES="packages/cli/package.json"
           if [[ "$VERSION" == 0.0.0-* ]]; then
-            PKG_JSON_STAMP_FILES="$PKG_JSON_STAMP_FILES packages/core/package.json"
+            PKG_JSON_STAMP_FILES="$PKG_JSON_STAMP_FILES packages/core/package.json packages/prompts/package.json"
           fi
           for f in $PKG_JSON_STAMP_FILES; do
             pnpm exec json-edit "$f" '_.version = process.env.VERSION'
