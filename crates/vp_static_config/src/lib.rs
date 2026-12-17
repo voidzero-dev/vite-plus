@@ -243,7 +243,11 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                             has_trusted_define_config_binding,
                         );
                     }
-                    extract_config_from_expr(expr, has_trusted_define_config_binding)
+                    extract_config_from_expr(
+                        expr,
+                        has_trusted_define_config_binding,
+                        ExportKind::Esm,
+                    )
                 }
             }
         } else if let Statement::ExpressionStatement(expr_stmt) = stmt
@@ -255,12 +259,11 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                     && m.static_property_name().is_some_and(|name| name == "exports")
             })
         {
-            let fields = extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
-            // Vite loads module.exports.default when __esModule is truthy, even if inherited.
-            if fields.get("__esModule").is_some() || fields.get("__proto__").is_some() {
-                return FieldMap::unanalyzable();
-            }
-            fields
+            extract_config_from_expr(
+                &assign.right,
+                has_trusted_define_config_binding,
+                ExportKind::CommonJs,
+            )
         } else {
             continue;
         };
@@ -299,14 +302,21 @@ fn extract_exported_const(
         }
     }
     initializer.map_or_else(FieldMap::unanalyzable, |expr| {
-        extract_config_from_expr(expr, has_trusted_define_config_binding)
+        extract_config_from_expr(expr, has_trusted_define_config_binding, ExportKind::Esm)
     })
+}
+
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Esm,
+    CommonJs,
 }
 
 /// A trusted defineConfig preserves tool fields on both objects and factories.
 fn extract_config_from_expr(
     expr: &Expression<'_>,
     has_trusted_define_config_binding: bool,
+    export_kind: ExportKind,
 ) -> FieldMap {
     let mut expr = expr.get_inner_expression();
     if let Expression::CallExpression(call) = expr {
@@ -319,7 +329,16 @@ fn extract_config_from_expr(
     }
 
     match expr {
-        Expression::ObjectExpression(obj) => extract_object_fields(obj),
+        Expression::ObjectExpression(obj) => {
+            let fields = extract_object_fields(obj);
+            // Vite checks module.exports.__esModule (even if inherited) before calling a factory.
+            if matches!(export_kind, ExportKind::CommonJs)
+                && (fields.get("__esModule").is_some() || fields.get("__proto__").is_some())
+            {
+                return FieldMap::unanalyzable();
+            }
+            fields
+        }
         Expression::ArrowFunctionExpression(arrow) => {
             if let Some(body) = arrow.body.as_function_body() {
                 return extract_config_from_function_body(body);
@@ -964,6 +983,32 @@ mod tests {
     fn module_exports_object() {
         let result = parse_js_ts_config("module.exports = { run: { cache: true } }", "cjs");
         assert_json(&result, "run", serde_json::json!({ "cache": true }));
+    }
+
+    #[test]
+    fn module_exports_checks_es_module_before_calling_the_factory() {
+        let direct = parse_js_ts_config(
+            r"
+            const { defineConfig } = require('vite-plus');
+            module.exports = defineConfig({ ...require('./shared.cjs'), defaultPackage: './web' });
+            ",
+            "cjs",
+        );
+        assert_eq!(direct.get_declared("defaultPackage"), None);
+
+        let factory = parse_js_ts_config(
+            r"
+            module.exports = function() {
+                return {
+                    __esModule: true,
+                    default: { defaultPackage: './other' },
+                    defaultPackage: './web',
+                };
+            };
+            ",
+            "cjs",
+        );
+        assert_json(&factory, "defaultPackage", serde_json::json!("./web"));
     }
 
     #[test]

@@ -61,6 +61,21 @@ honored: the wrapper on the defineConfig argument is unwrapped too.
 steps = [{ argv = ["vp", "build"], cwd = "dc_wrapper" }]
 
 [[case]]
+name = "default_package_cjs_factory"
+env = { VP_NODE_VERSION = "22.23.4" }
+vp = ["local", "global"]
+cwd = "cjs_factory"
+comment = """
+A CommonJS config factory can declare defaultPackage after a spread.
+Both directories have an index.html, so building the wrong one would also succeed.
+"""
+steps = [
+  ["vp", "build"],
+  ["vpt", "grep-file", "web/dist/index.html", "<h1>web</h1>"],
+  ["vpt", "stat-file", "dist/index.html", "--assert", "missing"],
+]
+
+[[case]]
 name = "default_package_per_command"
 vp = ["local", "global"]
 comment = """
