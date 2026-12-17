@@ -1,8 +1,7 @@
 import type { JsonObject } from '../packages/cli/src/utils/json-value.ts';
-import { isObjectValue } from '../packages/cli/src/utils/json-value.ts';
 import { requireJsonObject } from './json.ts';
 
-function identity(component: JsonObject) {
+export function componentId(component: JsonObject) {
   const { group, name, version } = component;
   if (typeof name !== 'string' || typeof version !== 'string') {
     throw new Error('Expected a versioned npm component');
@@ -32,9 +31,9 @@ export function readBundleBom(bom: JsonObject) {
   const components = new Map<string, JsonObject>();
   for (const entry of Array.isArray(bom.components) ? bom.components : []) {
     const component = requireJsonObject(entry, 'SBOM component');
-    components.set(identity(component), component);
+    components.set(componentId(component), component);
   }
-  return { bom, root, key: identity(root), components };
+  return { bom, root, key: componentId(root), components };
 }
 
 type BundleBom = ReturnType<typeof readBundleBom>;
@@ -46,8 +45,9 @@ export function normalizeBundleBom(
   inputs: Array<BundleBom>,
   catalog: Map<string, JsonObject>,
   included: Set<string>,
+  imports: Map<string, Set<string>>,
 ) {
-  const key = identity(manifest);
+  const key = componentId(manifest);
   const main = inputs.find((input) => input.key === key);
   if (!main) {
     throw new Error(`Missing root SBOM for ${key}`);
@@ -64,34 +64,30 @@ export function normalizeBundleBom(
   }
   const components = [...included].toSorted().map((id) => catalog.get(id) ?? npmComponent(id));
 
-  // Merge the input graphs, dropping both ends of references to removed
-  // components. Don't turn every transitive dependency into a direct one.
-  const graph = new Map<string, Set<string>>();
+  // Resolve observed imports to the final BOM references, including qualifiers.
+  // Omit unknown relationships instead of asserting that a package has no dependencies.
+  const refs = new Map<string, string>();
+  const seen = new Set<string>();
   for (const component of [main.root, ...components]) {
     const ref = component['bom-ref'];
-    if (typeof ref !== 'string' || graph.has(ref)) {
+    if (typeof ref !== 'string' || seen.has(ref)) {
       throw new Error(`Missing or duplicate component reference in ${key}`);
     }
-    graph.set(ref, new Set());
+    seen.add(ref);
+    refs.set(componentId(component), ref);
   }
-  for (const { bom } of inputs) {
-    for (const row of Array.isArray(bom.dependencies) ? bom.dependencies : []) {
-      if (!isObjectValue(row) || typeof row.ref !== 'string') {
-        throw new Error(`Invalid dependency in ${key}`);
-      }
-      const target = graph.get(row.ref);
-      if (target && Array.isArray(row.dependsOn)) {
-        for (const ref of row.dependsOn) {
-          if (typeof ref === 'string' && graph.has(ref)) {
-            target.add(ref);
-          }
-        }
+  const dependencies = [];
+  for (const [id, ref] of refs) {
+    const dependsOn = [];
+    for (const target of imports.get(id) ?? []) {
+      const dependency = refs.get(target);
+      if (dependency) {
+        dependsOn.push(dependency);
       }
     }
+    if (dependsOn.length) {
+      dependencies.push({ ref, dependsOn: dependsOn.toSorted() });
+    }
   }
-  const dependencies = Array.from(graph, ([ref, refs]) => ({
-    ref,
-    dependsOn: [...refs].toSorted(),
-  }));
   return { raw, bom: { ...main.bom, components, dependencies } };
 }

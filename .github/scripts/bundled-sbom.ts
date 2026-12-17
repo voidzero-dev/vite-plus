@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
-  existsSync,
   globSync,
   mkdirSync,
   readFileSync,
@@ -15,12 +14,17 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import type { JsonObject } from '../../packages/cli/src/utils/json-value.ts';
 import { isStringRecord } from '../../packages/cli/src/utils/json-value.ts';
-import { readJsonObject } from '../../scripts/json.ts';
-import { normalizeBundleBom, readBundleBom } from '../../scripts/normalize-bundle-sbom.ts';
+import { modulePackage } from '../../scripts/bundle-sbom.ts';
+import { readJsonObject, requireJsonObject } from '../../scripts/json.ts';
+import {
+  componentId,
+  normalizeBundleBom,
+  readBundleBom,
+} from '../../scripts/normalize-bundle-sbom.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const reportDir = join(root, 'tmp/bundled-sbom');
@@ -101,17 +105,21 @@ const changed = [...new Set([...before.keys(), ...after.keys()])]
 
 // Only the three normalized SBOMs and the reports leave this directory.
 // Absolute module paths are private build inputs.
-const chunks = new Map<string, Array<string>>();
+const chunks = new Map<string, Map<string, Array<string>>>();
 const boms = new Map<string, ReturnType<typeof readBundleBom>>();
 const catalog = new Map<string, JsonObject>();
 for (const file of readdirSync(inputDir).toSorted()) {
   const data = readJsonObject(join(inputDir, file));
   if (file.endsWith('.chunks.json')) {
-    for (const [output, ids] of Object.entries(data)) {
-      if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
-        throw new Error(`Invalid module IDs in ${file}`);
+    for (const [output, sources] of Object.entries(data)) {
+      const modules = new Map<string, Array<string>>();
+      for (const [id, importers] of Object.entries(requireJsonObject(sources, file))) {
+        if (!Array.isArray(importers) || !importers.every((path) => typeof path === 'string')) {
+          throw new Error(`Invalid importers in ${file}`);
+        }
+        modules.set(id, importers);
       }
-      chunks.set(output, ids);
+      chunks.set(output, modules);
     }
   } else if (file.endsWith('.cdx.json')) {
     const input = readBundleBom(data);
@@ -124,70 +132,71 @@ for (const file of readdirSync(inputDir).toSorted()) {
 }
 rmSync(inputDir, { recursive: true });
 
-const manifests = new Map<string, JsonObject>();
-function sourcePackage(id: string) {
-  // First-party sources, including generated shims, aren't third-party packages.
-  if (id.startsWith(join(root, 'packages') + '/') && !id.includes('/node_modules/')) {
-    return undefined;
-  }
-  // Walk up from the actual module, skipping nested type-only package.json
-  // files. This works for both vendored source and parallel pnpm versions.
-  for (let dir = dirname(id); dir !== root && dir !== dirname(dir); dir = dirname(dir)) {
-    if (basename(dir) === 'node_modules') {
-      break;
-    }
-    const path = join(dir, 'package.json');
-    if (!existsSync(path)) {
-      continue;
-    }
-    const manifest = manifests.get(path) ?? readJsonObject(path);
-    manifests.set(path, manifest);
-    if (typeof manifest.name === 'string' && typeof manifest.version === 'string') {
-      return { key: `${manifest.name}@${manifest.version}`, inlined: manifest.inlinedDependencies };
+// Expand copied and re-bundled chunks starting from a file that survived the build.
+function* sourceModules(file: string) {
+  const inputs = new Set([join(root, file)]);
+  for (const input of inputs) {
+    for (const entry of chunks.get(input) ?? []) {
+      const [id] = entry;
+      if (chunks.has(id)) {
+        inputs.add(id);
+      }
+      yield entry;
     }
   }
-  return undefined;
 }
 
-function collectEvidence(pkg: string) {
+function add(map: Map<string, Set<string>>, key: string, value: string) {
+  const values = map.get(key) ?? new Set<string>();
+  values.add(value);
+  map.set(key, values);
+}
+
+function collectEvidence(pkg: string, rootKey: string) {
   const evidence = new Map<string, Set<string>>();
+  const imports = new Map<string, Set<string>>();
   const nested = new Set<string>();
-  function add(key: string, file: string) {
-    const paths = evidence.get(key) ?? new Set<string>();
-    paths.add(file);
-    evidence.set(key, paths);
+
+  function sourcePackage(id: string) {
+    // First-party modules and generated shims belong to the published root.
+    if (id.startsWith(join(root, 'packages') + '/') && !id.includes('/node_modules/')) {
+      return { key: rootKey, inlined: undefined };
+    }
+    return modulePackage(id);
   }
 
-  // Start from surviving files, not all chunks ever emitted. Following the
-  // input paths also expands copied or re-bundled outputs of earlier builds.
   for (const file of after.keys()) {
     if (!file.startsWith(`packages/${pkg}/dist/`)) {
       continue;
     }
-    const sources = new Set(chunks.get(join(root, file)));
-    for (const id of sources) {
-      for (const source of chunks.get(id) ?? []) {
-        sources.add(source);
-      }
+    for (const [id, importers] of sourceModules(file)) {
       const owner = sourcePackage(id);
-      if (!owner) {
+      if (!owner || owner.key === rootKey) {
         continue;
       }
-      add(owner.key, file);
+      add(evidence, owner.key, file);
+      for (const importer of importers) {
+        const parent = sourcePackage(importer);
+        if (parent && parent.key !== owner.key) {
+          add(imports, parent.key, owner.key);
+        }
+      }
       // Upstream inlinedDependencies can include types. Only count entries
       // with a source marker in the JS module that reached this chunk.
       if (isStringRecord(owner.inlined)) {
         const code = readFileSync(id, 'utf8');
         for (const [dep, version] of Object.entries(owner.inlined)) {
           if (code.includes(`/node_modules/${dep}/`)) {
-            nested.add(`${dep}@${version} via ${owner.key}`);
-            add(`${dep}@${version}`, file);
+            const key = `${dep}@${version}`;
+            nested.add(`${key} via ${owner.key}`);
+            add(evidence, key, file);
+            add(imports, owner.key, key);
           }
         }
       }
     }
   }
-  return { evidence, nested };
+  return { evidence, nested, imports };
 }
 
 function difference(a: Set<string>, b: Set<string>) {
@@ -205,16 +214,18 @@ function compare(raw: Set<string>, final: Set<string>) {
 
 const results = [];
 for (const pkg of packages) {
-  const { evidence, nested } = collectEvidence(pkg);
+  const manifest = readJsonObject(join(root, 'packages', pkg, 'package.json'));
+  const { evidence, nested, imports } = collectEvidence(pkg, componentId(manifest));
   const inputs = [...boms].filter(
     ([file]) => file === `${pkg}.cdx.json` || file.startsWith(`${pkg}-`),
   );
   const included = new Set(evidence.keys());
   const { raw, bom } = normalizeBundleBom(
-    readJsonObject(join(root, 'packages', pkg, 'package.json')),
+    manifest,
     inputs.map(([, input]) => input),
     catalog,
     included,
+    imports,
   );
   const path = join(reportDir, `${pkg}.cdx.json`);
   writeFileSync(path, JSON.stringify(bom, null, 2) + '\n');

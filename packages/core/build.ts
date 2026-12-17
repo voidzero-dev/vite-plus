@@ -18,6 +18,7 @@ import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
 import { findMinimumForRange, isRangeSubset } from 'verkit';
 
+import type { BundleSources } from '../../scripts/bundle-sbom.ts';
 import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
@@ -60,10 +61,10 @@ const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 // Direct copies bypass generateBundle. Keep their input paths alongside the
 // chunk module IDs so the report can follow each final file to its source.
 const sbomDir = process.env.BUNDLE_SBOM_DIR;
-const copiedFiles: Record<string, Array<string>> = {};
+const copiedFiles: BundleSources = {};
 function recordCopy(from: string, to: string) {
   if (sbomDir && /\.[cm]?js$/.test(to)) {
-    copiedFiles[to] = [realpathSync(from)];
+    copiedFiles[to] = { [realpathSync(from)]: [to] };
   }
   return true;
 }
@@ -268,7 +269,10 @@ async function buildVite() {
       ];
     }
 
-    config.plugins = [config.plugins, bundleSbom(`core-vite-${index}`, rolldownViteSourceDir)];
+    config.plugins = [
+      config.plugins,
+      bundleSbom(`core-vite-${index}`, { project: rolldownViteSourceDir }),
+    ];
     if (!hasSingleOutput(config)) {
       throw new Error('The Vite build requires one output per Rolldown configuration');
     }
@@ -517,7 +521,7 @@ async function bundleTsdown() {
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
 
-  const thirdPartyCjsModules = new Set<string>();
+  const thirdPartyCjsModules = new Map<string, Set<string>>();
 
   // Re-build tsdown cli plus the bundled `@tsdown/exe` and `@tsdown/css`
   // extensions as stable named entries (`tsdown-exe.js`, `tsdown-css.js`).
@@ -540,7 +544,8 @@ async function bundleTsdown() {
     platform: 'node',
     external: isExternal,
     plugins: [
-      bundleSbom('core-tsdown'),
+      // wireBundledTsdownExtensions connects tsdown to the extension entries after bundling.
+      bundleSbom('core-tsdown', { project: tsdownSourceDir }),
       RewriteImportsPlugin,
       {
         name: 'find-third-party-cjs-requires',
@@ -549,7 +554,9 @@ async function bundleTsdown() {
             const { code: updatedCode, modules: thirdPartyModules } =
               await replaceThirdPartyCjsRequires(code, id, new Set(tsdownExternal));
             for (const module of thirdPartyModules) {
-              thirdPartyCjsModules.add(module);
+              const importers = thirdPartyCjsModules.get(module) ?? new Set<string>();
+              importers.add(id);
+              thirdPartyCjsModules.set(module, importers);
             }
             return { code: updatedCode };
           }

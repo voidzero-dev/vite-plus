@@ -11,20 +11,21 @@ export function createModuleEntryFileName(module: string) {
   return `npm_entry_${module.replaceAll('/', '_').replace('.js', '')}.cjs`;
 }
 
-export async function buildCjsDeps(modules: Set<string>, distDir: string) {
-  const distFiles = new Set<string>();
-  for (const module of modules) {
+export async function buildCjsDeps(modules: Map<string, Set<string>>, distDir: string) {
+  // Attribute each generated require() to its original callers in the ESM build.
+  const distFiles = new Map<string, Set<string>>();
+  for (const [module, importers] of modules) {
     const filename = createModuleEntryFileName(module);
     const distFile = join(distDir, `_${filename}`);
     await writeFile(distFile, `module.exports = require('${module}')\n`);
-    distFiles.add(distFile);
+    distFiles.set(distFile, importers);
   }
   if (distFiles.size === 0) {
     return;
   }
   await build({
-    input: Array.from(distFiles),
-    plugins: [bundleSbom('core-tsdown-cjs')],
+    input: Array.from(distFiles.keys()),
+    plugins: [bundleSbom('core-tsdown-cjs', { entryImporters: distFiles })],
     platform: 'node',
     treeshake: true,
     output: {
@@ -39,7 +40,7 @@ export async function buildCjsDeps(modules: Set<string>, distDir: string) {
     },
   });
 
-  for (const file of distFiles) {
+  for (const file of distFiles.keys()) {
     await rm(file);
   }
 }

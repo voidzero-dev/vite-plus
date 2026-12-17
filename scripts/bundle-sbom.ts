@@ -1,7 +1,83 @@
-import { globSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, globSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import type { Plugin, RolldownPluginOption } from 'rolldown';
+import type { Plugin, PluginContext, RolldownPluginOption } from 'rolldown';
+
+import type { JsonObject } from '../packages/cli/src/utils/json-value.ts';
+import { readJsonObject } from './json.ts';
+
+const root = resolve(import.meta.dirname, '..');
+const manifests = new Map<string, JsonObject>();
+
+export function modulePackage(id: string) {
+  // Walk up from the actual module, skipping nested type-only package.json
+  // files. This works for both vendored source and parallel pnpm versions.
+  for (let dir = dirname(id); dir !== root && dir !== dirname(dir); dir = dirname(dir)) {
+    if (basename(dir) === 'node_modules') {
+      break;
+    }
+    const path = join(dir, 'package.json');
+    if (!existsSync(path)) {
+      continue;
+    }
+    const manifest = manifests.get(path) ?? readJsonObject(path);
+    manifests.set(path, manifest);
+    if (typeof manifest.name === 'string' && typeof manifest.version === 'string') {
+      return { key: `${manifest.name}@${manifest.version}`, inlined: manifest.inlinedDependencies };
+    }
+  }
+  return undefined;
+}
+
+// Output path -> bundled module ID -> files that import that module.
+export type BundleSources = Record<string, Record<string, Array<string>>>;
+
+interface BundleOptions {
+  // Upstream project that loads the bundled entries and prebuilt chunks.
+  project?: string;
+  entryImporters?: Map<string, Set<string>>;
+}
+
+// Follow tree-shaken re-exports within the same package. Crossing another
+// package here would turn a transitive dependency into a direct one.
+function moduleImporters(
+  context: PluginContext,
+  id: string,
+  file: string,
+  emitted: Set<string>,
+  { project, entryImporters }: BundleOptions,
+) {
+  const sources = new Set([id]);
+  const importers = new Set<string>();
+  for (const source of sources) {
+    const info = context.getModuleInfo(source);
+    if (!info) {
+      continue;
+    }
+    if (info.isEntry) {
+      importers.add(file);
+      if (project) {
+        importers.add(join(project, 'package.json'));
+      }
+    }
+    for (const importer of [...info.importers, ...info.dynamicImporters]) {
+      const original = entryImporters?.get(importer);
+      if (original) {
+        for (const path of original) {
+          importers.add(path);
+        }
+      } else if (
+        emitted.has(importer) ||
+        (isAbsolute(importer) && modulePackage(importer)?.key !== modulePackage(id)?.key)
+      ) {
+        importers.add(importer);
+      } else {
+        sources.add(importer);
+      }
+    }
+  }
+  return [...importers];
+}
 
 // Prebuilt chunks emitted with emitFile can have no module IDs. Accept only
 // a unique byte-for-byte match in the upstream project's direct dependencies.
@@ -28,7 +104,7 @@ function prebuiltSource(project: string, file: string, code: string) {
 
 // Only the report pass loads the plugin. Ordinary builds and published packages
 // must not depend on a successful inventory or contain its output.
-export function bundleSbom(name: string, project?: string): RolldownPluginOption {
+export function bundleSbom(name: string, sources: BundleOptions = {}): RolldownPluginOption {
   const dir = process.env.BUNDLE_SBOM_DIR;
   if (!dir) {
     return;
@@ -47,12 +123,27 @@ export function bundleSbom(name: string, project?: string): RolldownPluginOption
 
       // Keep absolute paths in the private build inputs to follow chunks
       // through subsequent copies and bundles, including workspace packages.
-      const chunks: Record<string, Array<string>> = {};
+      const chunks: BundleSources = {};
+      const emitted = new Set(
+        Object.values(bundle).flatMap((chunk) =>
+          chunk.type === 'chunk' ? chunk.moduleIds.filter(isAbsolute) : [],
+        ),
+      );
       for (const chunk of Object.values(bundle)) {
         if (chunk.type === 'chunk' && /\.[cm]?js$/.test(chunk.fileName)) {
           const file = resolve(options.dir ?? '.', chunk.fileName);
           const ids = chunk.moduleIds.filter(isAbsolute);
-          chunks[file] = ids.length || !project ? ids : prebuiltSource(project, file, chunk.code);
+          const modules: Record<string, Array<string>> = {};
+          for (const id of ids) {
+            modules[id] = moduleImporters(this, id, file, emitted, sources);
+          }
+          const { project } = sources;
+          if (!ids.length && project) {
+            for (const id of prebuiltSource(project, file, chunk.code)) {
+              modules[id] = [join(project, 'package.json')];
+            }
+          }
+          chunks[file] = modules;
         }
       }
       writeFileSync(join(dir, `${name}.chunks.json`), JSON.stringify(chunks));
