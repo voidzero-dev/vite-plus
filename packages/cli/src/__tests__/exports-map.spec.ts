@@ -183,11 +183,23 @@ full?.config.run?.tasks;
     ).toEqual([]);
   });
 
-  it('gives defineConfig object literals documented Vite and Vite+ properties', () => {
+  it.each([
+    ['plain options', 'lint: {}'],
+    [
+      'generated lint rules',
+      "lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) }",
+    ],
+    [
+      'an inline plugin',
+      "plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }]",
+    ],
+    ['extra options', 'custom: true, test: { globals: true, custom: true }'],
+  ])('keeps documented defineConfig properties with %s', (_, options) => {
     const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
     const source = `
 import { defineConfig } from 'vite-plus';
-export default defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} });
+const rules = ['no-alert', 'no-console'];
+export default defineConfig({ server: { port: 3000 }, appType: 'spa', ${options} });
 `;
     withTypeProject(
       [file],
@@ -199,10 +211,10 @@ export default defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} }
         // Hover uses the documented properties of the contextual UserConfig type.
         const config = checker.getContextualType(statement.expression.arguments[0]);
         assert(config);
-        expect(config.getSymbol()?.name).toBe('UserConfig');
-        for (const key of ['server', 'appType', 'lint']) {
+        for (const key of ['server', 'appType', 'lint', 'plugins']) {
           const property = checker.getPropertyOfType(config, key);
           assert(property);
+          expect(property.getParent()?.name, key).toBe('UserConfig');
           expect(checker.getDocumentationCommentOfSymbol(property), key).toMatch(/\S/);
         }
       },
@@ -235,6 +247,8 @@ defineConfig<UserConfig>({
 });
 // @ts-expect-error An explicit type argument still restricts the config.
 defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
+// @ts-expect-error Extra fields do not change the type of a declared option.
+defineConfig({ server: { port: '3000', custom: true } });
 // @ts-expect-error Async callbacks must also return a valid config.
 defineConfig(async () => ({ appType: 'invalid' }));
 `),

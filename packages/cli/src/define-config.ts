@@ -992,17 +992,27 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Keep the full constraint for contextual typing of conditional plugins,
-// generated lint rules and async callback returns (#2802). A rest parameter
-// of `never` rules out this overload for objects after inference, so the
-// UserConfig overload can supply hover docs (#3923). `[]` adds no arguments.
-export function defineConfig<T extends ViteUserConfigExport>(
-  config: T,
-  ...rest: T extends UserConfig ? never : []
+// Keep inline plugin types intact. For option objects, add only extra fields
+// so the declared properties still supply their hover documentation (#3923).
+type ExtraOptions<T, Base> =
+  T extends ReadonlyArray<unknown> ? T : keyof T extends keyof Base ? unknown : Omit<T, keyof Base>;
+
+type ConfigInput<T, Base> = T extends UserConfig
+  ? UserConfig & {
+      [K in keyof T]?: K extends keyof Base ? ExtraOptions<T[K], NonNullable<Base[K]>> : T[K];
+    }
+  : T extends ViteUserConfigFn
+    ? ViteUserConfigFn
+    : T;
+
+export function defineConfig<T extends ViteUserConfigExport, Base extends UserConfig>(
+  config: ConfigInput<T, Base>,
 ): DefinedViteUserConfig<T>;
-export function defineConfig(config: UserConfig): UserConfig;
-// Keep the generic fallback for unions and plugins with extra properties.
-export function defineConfig<T extends ViteUserConfigExport>(config: T): DefinedViteUserConfig<T>;
+// Preserve explicit type arguments and generic wrappers without losing the
+// contextual types of conditional plugins and generated rules.
+export function defineConfig<T extends ViteUserConfigExport>(
+  config: T & ViteUserConfigExport,
+): DefinedViteUserConfig<T>;
 export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   return viteDefineConfig(injectPluginIntoConfig(config));
 }
