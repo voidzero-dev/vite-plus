@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
@@ -15,6 +16,7 @@ import {
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
+  parseLiteralCommands,
   readStaticLintConfig,
   rewriteImportsInDirectory,
   rewriteScripts,
@@ -27,7 +29,11 @@ import {
   PREFER_VITE_PLUS_IMPORTS_RULE,
 } from '../../oxlint-plugin-config.ts';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
-import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from '../../utils/constants.ts';
+import {
+  BASEURL_TSCONFIG_WARNING,
+  VITE_CONFIG_FILES,
+  VITE_PLUS_NAME,
+} from '../../utils/constants.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
@@ -64,9 +70,11 @@ import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
 import {
+  getCommandStartIndex,
   packageDeclaresRuntimeDependency,
   readPackageJsonIfExists,
   rewriteScriptMap,
+  SHELL_STATE_COMMANDS,
 } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
@@ -260,38 +268,302 @@ function tryConfigImports(
   }
 }
 
-function matchesRelativeConfigPath(specifier: string, jsonConfig: string): boolean {
-  let trimmed = specifier.replaceAll('\\', '/');
-  while (trimmed.startsWith('./')) {
-    trimmed = trimmed.slice(2);
+function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
   }
-  return trimmed === jsonConfig;
 }
 
-function isStringLiteralNode(
+export interface ExistingOxcConfigReferenceContext {
+  workspaceRoot?: string;
+  packages?: ReadonlyArray<WorkspacePackage>;
+  workspacePatterns?: ReadonlyArray<string>;
+}
+
+function collectWorkspaceDirs(
+  projectPath: string,
+  context?: ExistingOxcConfigReferenceContext,
+): Array<string> {
+  const rootDir = context?.workspaceRoot ?? projectPath;
+  const candidates: Array<string> = [projectPath];
+  if (rootDir !== projectPath) {
+    candidates.push(rootDir);
+  }
+  for (const pkg of context?.packages ?? []) {
+    candidates.push(path.join(rootDir, pkg.path));
+  }
+  if (context?.workspacePatterns?.length) {
+    try {
+      for (const manifest of findPackageJsonFilesFromPatterns(
+        [...context.workspacePatterns],
+        rootDir,
+      )) {
+        candidates.push(path.dirname(manifest));
+      }
+    } catch {
+      // Ignore invalid or unreadable workspace patterns.
+    }
+  }
+  const dirs: Array<string> = [];
+  const seen = new Set<string>();
+  for (const dir of candidates) {
+    const realDir = safeRealpath(dir);
+    if (seen.has(realDir)) {
+      continue;
+    }
+    seen.add(realDir);
+    dirs.push(dir);
+  }
+  return dirs;
+}
+
+function stripSpecifierQueryAndHash(specifier: string): string {
+  let end = specifier.length;
+  const queryIndex = specifier.indexOf('?');
+  if (queryIndex !== -1 && queryIndex < end) {
+    end = queryIndex;
+  }
+  const hashIndex = specifier.indexOf('#');
+  if (hashIndex !== -1 && hashIndex < end) {
+    end = hashIndex;
+  }
+  return specifier.slice(0, end);
+}
+
+function matchesResolvedConfigPath(
+  baseDir: string,
+  specifier: string,
+  targetRealPath: string,
+): boolean {
+  const stripped = stripSpecifierQueryAndHash(specifier).trim();
+  if (!stripped) {
+    return false;
+  }
+  if (stripped.startsWith('file://')) {
+    try {
+      return safeRealpath(fileURLToPath(stripped)) === targetRealPath;
+    } catch {
+      return false;
+    }
+  }
+  const normalized = stripped.replaceAll('\\', '/');
+  if (safeRealpath(path.resolve(baseDir, normalized)) === targetRealPath) {
+    return true;
+  }
+  const realBaseDir = safeRealpath(baseDir);
+  return (
+    realBaseDir !== baseDir &&
+    safeRealpath(path.resolve(realBaseDir, normalized)) === targetRealPath
+  );
+}
+
+function matchesJoinedConfigPath(
+  baseDir: string,
+  segments: ReadonlyArray<string>,
+  targetRealPath: string,
+  kind: 'join' | 'resolve' = 'resolve',
+): boolean {
+  if (segments.length === 0) {
+    return false;
+  }
+  const normalizedSegments = segments.map((segment, index) => {
+    const cleaned = index === segments.length - 1 ? stripSpecifierQueryAndHash(segment) : segment;
+    return cleaned.replaceAll('\\', '/');
+  });
+  const combine =
+    kind === 'join'
+      ? (dir: string) => path.join(dir, ...normalizedSegments)
+      : (dir: string) => path.resolve(dir, ...normalizedSegments);
+  if (safeRealpath(combine(baseDir)) === targetRealPath) {
+    return true;
+  }
+  const realBaseDir = safeRealpath(baseDir);
+  return realBaseDir !== baseDir && safeRealpath(combine(realBaseDir)) === targetRealPath;
+}
+
+function getStaticStringValue(node: JsonValue | undefined): string | undefined {
+  let current = node;
+  while (
+    isObjectValue(current) &&
+    (current.type === 'TSAsExpression' ||
+      current.type === 'TSSatisfiesExpression' ||
+      current.type === 'TSNonNullExpression' ||
+      current.type === 'TSTypeAssertion')
+  ) {
+    current = current.expression;
+  }
+  if (!isObjectValue(current)) {
+    return undefined;
+  }
+  if (current.type === 'Literal' && typeof current.value === 'string') {
+    return current.value;
+  }
+  if (
+    current.type === 'TemplateLiteral' &&
+    Array.isArray(current.expressions) &&
+    current.expressions.length === 0 &&
+    Array.isArray(current.quasis) &&
+    current.quasis.length === 1 &&
+    isObjectValue(current.quasis[0]) &&
+    isObjectValue(current.quasis[0].value)
+  ) {
+    const cooked = current.quasis[0].value.cooked;
+    if (typeof cooked === 'string') {
+      return cooked;
+    }
+    const raw = current.quasis[0].value.raw;
+    if (typeof raw === 'string') {
+      return raw;
+    }
+  }
+  return undefined;
+}
+
+function getPathCallKind(callee: JsonValue | undefined): 'join' | 'resolve' | undefined {
+  if (!isObjectValue(callee)) {
+    return undefined;
+  }
+  if (callee.type === 'Identifier') {
+    if (callee.name === 'join' || callee.name === 'resolve') {
+      return callee.name;
+    }
+    return undefined;
+  }
+  if (
+    callee.type === 'MemberExpression' &&
+    callee.computed === false &&
+    isObjectValue(callee.property) &&
+    callee.property.type === 'Identifier'
+  ) {
+    if (callee.property.name === 'join' || callee.property.name === 'resolve') {
+      return callee.property.name;
+    }
+  }
+  return undefined;
+}
+
+function isCurrentDirExpression(node: JsonValue | undefined): boolean {
+  if (!isObjectValue(node)) {
+    return false;
+  }
+  if (node.type === 'Identifier') {
+    return node.name === '__dirname';
+  }
+  if (
+    node.type === 'MemberExpression' &&
+    node.computed === false &&
+    isObjectValue(node.object) &&
+    node.object.type === 'MetaProperty' &&
+    isObjectValue(node.property) &&
+    node.property.type === 'Identifier' &&
+    node.property.name === 'dirname'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function collectPathCallSegments(args: ReadonlyArray<JsonValue>): Array<string> | undefined {
+  if (args.length === 0) {
+    return undefined;
+  }
+  const first = getStaticStringValue(args[0]);
+  let start = 0;
+  if (first === undefined) {
+    if (!isCurrentDirExpression(args[0])) {
+      return undefined;
+    }
+    start = 1;
+  }
+  if (start >= args.length) {
+    return undefined;
+  }
+  const segments: Array<string> = [];
+  for (let i = start; i < args.length; i++) {
+    const value = getStaticStringValue(args[i]);
+    if (value === undefined) {
+      return undefined;
+    }
+    segments.push(value);
+  }
+  return segments;
+}
+
+function matchesConfigBasename(specifier: string, targetBaseName: string): boolean {
+  const cleaned = stripSpecifierQueryAndHash(specifier).replaceAll('\\', '/');
+  if (!cleaned) {
+    return false;
+  }
+  return path.posix.basename(cleaned) === targetBaseName;
+}
+
+function astReferencesJsonConfig(
   node: JsonValue | undefined,
-): node is { type: 'Literal'; value: string } {
-  return isObjectValue(node) && node.type === 'Literal' && typeof node.value === 'string';
-}
-
-function astReferencesJsonConfig(node: JsonValue | undefined, jsonConfig: string): boolean {
+  configDir: string,
+  targetRealPath: string,
+): boolean {
   if (Array.isArray(node)) {
-    return node.some((item) => astReferencesJsonConfig(item, jsonConfig));
+    return node.some((item) => astReferencesJsonConfig(item, configDir, targetRealPath));
   }
   if (!isObjectValue(node)) {
     return false;
   }
   const type = node.type;
   if (
-    (type === 'ImportDeclaration' || type === 'ImportExpression') &&
-    isStringLiteralNode(node.source) &&
-    matchesRelativeConfigPath(node.source.value, jsonConfig)
+    type === 'ImportDeclaration' ||
+    type === 'ImportExpression' ||
+    type === 'ExportNamedDeclaration' ||
+    type === 'ExportAllDeclaration'
   ) {
-    return true;
+    const sourceValue = getStaticStringValue(node.source);
+    if (
+      sourceValue !== undefined &&
+      matchesResolvedConfigPath(configDir, sourceValue, targetRealPath)
+    ) {
+      return true;
+    }
   }
-  if (type === 'CallExpression' && Array.isArray(node.arguments)) {
-    for (const arg of node.arguments) {
-      if (isStringLiteralNode(arg) && matchesRelativeConfigPath(arg.value, jsonConfig)) {
+  if ((type === 'CallExpression' || type === 'NewExpression') && Array.isArray(node.arguments)) {
+    const pathCallKind = getPathCallKind(node.callee);
+    if (pathCallKind !== undefined) {
+      const segments = collectPathCallSegments(node.arguments);
+      if (segments !== undefined) {
+        if (matchesJoinedConfigPath(configDir, segments, targetRealPath, pathCallKind)) {
+          return true;
+        }
+      } else {
+        // Dynamic segments (e.g. `path.resolve(import.meta.dirname, dir, './.oxfmtrc.json')`)
+        // cannot be statically resolved, so conservatively preserve when an argument names the file.
+        const targetBaseName = path.basename(targetRealPath);
+        for (const arg of node.arguments) {
+          const argValue = getStaticStringValue(arg);
+          if (
+            argValue !== undefined &&
+            (matchesResolvedConfigPath(configDir, argValue, targetRealPath) ||
+              matchesConfigBasename(argValue, targetBaseName))
+          ) {
+            return true;
+          }
+        }
+      }
+    } else {
+      for (const arg of node.arguments) {
+        const argValue = getStaticStringValue(arg);
+        if (
+          argValue !== undefined &&
+          matchesResolvedConfigPath(configDir, argValue, targetRealPath)
+        ) {
+          return true;
+        }
+      }
+      const segments = collectPathCallSegments(node.arguments);
+      if (
+        segments &&
+        segments.length > 1 &&
+        matchesJoinedConfigPath(configDir, segments, targetRealPath)
+      ) {
         return true;
       }
     }
@@ -300,7 +572,7 @@ function astReferencesJsonConfig(node: JsonValue | undefined, jsonConfig: string
     if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') {
       continue;
     }
-    if (astReferencesJsonConfig(value, jsonConfig)) {
+    if (astReferencesJsonConfig(value, configDir, targetRealPath)) {
       return true;
     }
   }
@@ -308,23 +580,807 @@ function astReferencesJsonConfig(node: JsonValue | undefined, jsonConfig: string
 }
 
 function viteConfigReferencesJsonFile(
-  filename: string,
+  configFilePath: string,
   source: string,
-  jsonConfig: string,
+  fullJsonConfigPath: string,
 ): boolean {
+  const targetRealPath = safeRealpath(fullJsonConfigPath);
+  const configDir = path.dirname(configFilePath);
   try {
-    const analysis = parseJsonValue(analyzeMigrationSource(filename, source));
+    const analysis = parseJsonValue(analyzeMigrationSource(configFilePath, source));
     const astNode =
       isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
-    return astReferencesJsonConfig(astNode, jsonConfig);
+    return astReferencesJsonConfig(astNode, configDir, targetRealPath);
   } catch {
     // CommonJS configs with top-level `return` cannot be parsed as modules;
     // conservatively preserve the JSON file if its filename appears in source.
-    return source.includes(jsonConfig);
+    return source.includes(path.basename(fullJsonConfigPath));
   }
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isEnvAssignment(token: string): boolean {
+  const eqIndex = token.indexOf('=');
+  if (eqIndex <= 0) {
+    return false;
+  }
+  const first = token.charCodeAt(0);
+  if (!isAsciiLetter(first) && first !== 95) {
+    return false;
+  }
+  for (let i = 1; i < eqIndex; i++) {
+    const code = token.charCodeAt(i);
+    if (!isAsciiLetter(code) && !isAsciiDigit(code) && code !== 95) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isShellCommandFlag(arg: string): boolean {
+  if (arg.length < 2 || arg[0] !== '-' || !arg.endsWith('c')) {
+    return false;
+  }
+  for (let i = 1; i < arg.length; i++) {
+    const code = arg.charCodeAt(i);
+    if (code < 97 || code > 122) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function commandBaseName(command: string): string {
+  const normalized = command.replaceAll('\\', '/');
+  const slashIndex = normalized.lastIndexOf('/');
+  return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
+}
+
+function matchesCommandName(token: string, name: string): boolean {
+  const base = commandBaseName(token);
+  return base === name || base === `${name}.cmd` || base === `${name}.exe`;
+}
+
+function isDynamicShellPath(value: string): boolean {
+  return value.includes('$') || value.includes('%') || value.includes('`');
+}
+
+function configArgMatchesTarget(
+  configArg: string,
+  effectiveCwd: string | undefined,
+  targetRealPath: string,
+  targetBasename: string,
+): boolean {
+  const normalized = configArg.replaceAll('\\', '/');
+  if (normalized.length === 0) {
+    return false;
+  }
+  if (effectiveCwd === undefined || isDynamicShellPath(normalized)) {
+    return commandBaseName(normalized) === targetBasename;
+  }
+  return matchesResolvedConfigPath(effectiveCwd, normalized, targetRealPath);
+}
+
+function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
+  const configPaths: Array<string> = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      break;
+    }
+    if (arg === '-c' || arg === '--config') {
+      if (i + 1 < args.length) {
+        configPaths.push(args[i + 1]);
+        i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('--config=')) {
+      const value = arg.slice('--config='.length);
+      if (value.length > 0) {
+        configPaths.push(value);
+      }
+      continue;
+    }
+    if (arg.startsWith('-c=')) {
+      const value = arg.slice('-c='.length);
+      if (value.length > 0) {
+        configPaths.push(value);
+      }
+      continue;
+    }
+    // `-c<path>` short attached value: `arg.startsWith('-c')` never matches long flags like `--check`.
+    if (arg.startsWith('-c') && arg.length > 2) {
+      configPaths.push(arg.slice(2));
+    }
+  }
+  return configPaths;
+}
+
+function applyCdDirectory(
+  args: ReadonlyArray<string>,
+  currentCwd: string | undefined,
+): string | undefined {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--') {
+      i++;
+      break;
+    }
+    if (arg === '-L' || arg === '-P') {
+      i++;
+      continue;
+    }
+    break;
+  }
+  const dirArg = args[i];
+  if (
+    dirArg === undefined ||
+    i + 1 < args.length ||
+    dirArg === '-' ||
+    dirArg.startsWith('~') ||
+    isDynamicShellPath(dirArg)
+  ) {
+    return undefined;
+  }
+  if (currentCwd === undefined) {
+    return undefined;
+  }
+  return path.resolve(currentCwd, dirArg.replaceAll('\\', '/'));
+}
+
+interface PackageManagerWrapperResult {
+  start: number;
+  cwd: string | undefined;
+}
+
+const PM_SCOPE_FLAGS_WITH_VALUE = new Set(['-F', '--filter', '--filter-prod', '--workspace', '-w']);
+
+const PM_DIR_FLAGS_WITH_VALUE = new Set(['-C', '--dir', '--prefix']);
+
+function resolvePmDirArg(
+  dirArg: string | undefined,
+  currentCwd: string | undefined,
+): string | undefined {
+  if (
+    dirArg === undefined ||
+    dirArg.length === 0 ||
+    dirArg.startsWith('~') ||
+    isDynamicShellPath(dirArg) ||
+    currentCwd === undefined
+  ) {
+    return undefined;
+  }
+  return path.resolve(currentCwd, dirArg.replaceAll('\\', '/'));
+}
+
+function skipLeadingPackageManagerWrapper(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+): PackageManagerWrapperResult {
+  const pm = values[startIndex];
+  if (pm === 'pnpx') {
+    let next = startIndex + 1;
+    if (values[next] === '-y' || values[next] === '--yes') {
+      next++;
+    }
+    if (values[next] === '--') {
+      next++;
+    }
+    return { start: next, cwd: currentCwd };
+  }
+  if (pm === 'pnpm' || pm === 'npm' || pm === 'yarn') {
+    let i = startIndex + 1;
+    let cwd = currentCwd;
+    let sawFlags = false;
+    while (i < values.length && values[i].startsWith('-')) {
+      sawFlags = true;
+      const flag = values[i];
+      if (flag === '--') {
+        i++;
+        break;
+      }
+      if (PM_DIR_FLAGS_WITH_VALUE.has(flag)) {
+        cwd = resolvePmDirArg(values[i + 1], cwd);
+        i += 2;
+        continue;
+      }
+      if (flag.startsWith('-C=') || flag.startsWith('--dir=') || flag.startsWith('--prefix=')) {
+        const eqIdx = flag.indexOf('=');
+        cwd = resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
+        i++;
+        continue;
+      }
+      if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
+        cwd = undefined;
+        i += 2;
+        continue;
+      }
+      if (
+        flag === '--workspaces' ||
+        flag === '-r' ||
+        flag === '--recursive' ||
+        flag.startsWith('--filter=') ||
+        flag.startsWith('--filter-prod=') ||
+        flag.startsWith('--workspace=') ||
+        flag.startsWith('-F=') ||
+        flag.startsWith('-w=')
+      ) {
+        cwd = undefined;
+        i++;
+        continue;
+      }
+      i++;
+    }
+    if (sawFlags) {
+      if (values[i] === 'exec') {
+        i++;
+        if (values[i] === '--') {
+          i++;
+        }
+        return { start: i, cwd };
+      }
+      if (i < values.length && values[i] !== 'run' && values[i] !== 'run-script') {
+        return { start: i, cwd };
+      }
+    }
+  }
+  return {
+    start: startIndex + getCommandStartIndex(values.slice(startIndex)),
+    cwd: currentCwd,
+  };
+}
+
+function isAllAsciiDigits(value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!isAsciiDigit(value.charCodeAt(i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function scanFallbackShellSegments(script: string): Array<Array<string>> {
+  const segments: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let token = '';
+  let hasToken = false;
+  let skipRedirectTarget = false;
+  let quote: "'" | '"' | undefined;
+  let braceDepth = 0;
+  let parenDepth = 0;
+
+  const flushToken = () => {
+    if (!hasToken) {
+      return;
+    }
+    if (skipRedirectTarget) {
+      skipRedirectTarget = false;
+    } else {
+      current.push(token);
+    }
+    token = '';
+    hasToken = false;
+  };
+
+  const flushSegment = () => {
+    flushToken();
+    skipRedirectTarget = false;
+    if (current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+  };
+
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+    if (quote !== undefined) {
+      if (ch === quote) {
+        quote = undefined;
+      } else {
+        token += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (braceDepth > 0) {
+      if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth--;
+      }
+      token += ch;
+      hasToken = true;
+      continue;
+    }
+    if (parenDepth > 0) {
+      if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth--;
+      }
+      token += ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '{' && token.endsWith('$')) {
+      braceDepth = 1;
+      token += ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '(' && token.endsWith('$')) {
+      parenDepth = 1;
+      token += ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      flushToken();
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+      flushSegment();
+      if ((ch === '|' || ch === '&') && script[i + 1] === ch) {
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+      flushSegment();
+      continue;
+    }
+    if (ch === '>' || ch === '<') {
+      if (hasToken && isAllAsciiDigits(token)) {
+        token = '';
+        hasToken = false;
+      } else {
+        flushToken();
+      }
+      if (script[i + 1] === ch || script[i + 1] === '&') {
+        i++;
+      }
+      skipRedirectTarget = true;
+      continue;
+    }
+    token += ch;
+    hasToken = true;
+  }
+
+  flushSegment();
+  return segments;
+}
+
+const SHELL_PREFIX_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', '!']);
+const MAX_SCRIPT_RECURSION_DEPTH = 8;
+
+function segmentReferencesOxcConfig(
+  rawValues: ReadonlyArray<string>,
+  currentCwd: string | undefined,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  depth: number,
+): boolean {
+  let index = 0;
+  while (index < rawValues.length && SHELL_PREFIX_KEYWORDS.has(rawValues[index])) {
+    index++;
+  }
+  const values = index > 0 ? rawValues.slice(index) : rawValues;
+  if (values.length === 0) {
+    return false;
+  }
+
+  let start = 0;
+  const skipAssignments = () => {
+    while (start < values.length && isEnvAssignment(values[start])) {
+      start++;
+    }
+  };
+  skipAssignments();
+
+  const isCrossEnvShell = values[start] === 'cross-env-shell';
+  if (values[start] === 'cross-env' || isCrossEnvShell) {
+    start++;
+    skipAssignments();
+  }
+  while (start < values.length && commandBaseName(values[start]) === 'env') {
+    start++;
+    if (values[start] === '--') {
+      start++;
+    }
+    if (values[start]?.startsWith('-')) {
+      break;
+    }
+    skipAssignments();
+  }
+  if (start >= values.length) {
+    return false;
+  }
+
+  if (isCrossEnvShell) {
+    const remaining = values.slice(start);
+    if (
+      remaining.some((cmd) =>
+        scriptReferencesOxcConfig(
+          cmd,
+          currentCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+        ),
+      )
+    ) {
+      return true;
+    }
+    return (
+      remaining.length > 1 &&
+      scriptReferencesOxcConfig(
+        remaining.join(' '),
+        currentCwd,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        depth + 1,
+      )
+    );
+  }
+
+  const wrapper = skipLeadingPackageManagerWrapper(values, start, currentCwd);
+  start = wrapper.start;
+  currentCwd = wrapper.cwd;
+  if (start >= values.length) {
+    return false;
+  }
+
+  if (values[start] === 'cross-env-shell') {
+    let nested = start + 1;
+    while (nested < values.length && isEnvAssignment(values[nested])) {
+      nested++;
+    }
+    const remaining = values.slice(nested);
+    return (
+      remaining.some((cmd) =>
+        scriptReferencesOxcConfig(
+          cmd,
+          currentCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+        ),
+      ) ||
+      (remaining.length > 1 &&
+        scriptReferencesOxcConfig(
+          remaining.join(' '),
+          currentCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+        ))
+    );
+  }
+  if (values[start] === 'cross-env') {
+    start++;
+    skipAssignments();
+    if (start >= values.length) {
+      return false;
+    }
+  }
+
+  const executable = values[start];
+  const baseName = commandBaseName(executable);
+
+  if (baseName === 'sh' || baseName === 'bash' || baseName === 'zsh') {
+    for (let i = start + 1; i < values.length; i++) {
+      if (values[i] === '--') {
+        break;
+      }
+      if (isShellCommandFlag(values[i]) && i + 1 < values.length) {
+        return scriptReferencesOxcConfig(
+          values[i + 1],
+          currentCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+        );
+      }
+    }
+    return false;
+  }
+  if (baseName === 'concurrently') {
+    for (let i = start + 1; i < values.length; i++) {
+      if (
+        scriptReferencesOxcConfig(
+          values[i],
+          currentCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (baseName === 'nodemon') {
+    for (let i = start + 1; i < values.length; i++) {
+      const arg = values[i];
+      if ((arg === '-x' || arg === '--exec') && i + 1 < values.length) {
+        if (
+          scriptReferencesOxcConfig(
+            values[i + 1],
+            currentCwd,
+            configKey,
+            targetRealPath,
+            targetBasename,
+            depth + 1,
+          )
+        ) {
+          return true;
+        }
+        i++;
+      } else if (arg.startsWith('--exec=')) {
+        if (
+          scriptReferencesOxcConfig(
+            arg.slice('--exec='.length),
+            currentCwd,
+            configKey,
+            targetRealPath,
+            targetBasename,
+            depth + 1,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const directTool = configKey === 'lint' ? 'oxlint' : 'oxfmt';
+  if (matchesCommandName(executable, directTool)) {
+    return extractConfigPaths(values.slice(start + 1)).some((configArg) =>
+      configArgMatchesTarget(configArg, currentCwd, targetRealPath, targetBasename),
+    );
+  }
+
+  if (matchesCommandName(executable, 'vp')) {
+    let effectiveCwd = currentCwd;
+    let argIndex = start + 1;
+    while (argIndex < values.length) {
+      const arg = values[argIndex];
+      if (arg === '-C' || arg === '--cwd') {
+        const dirArg = values[argIndex + 1];
+        if (dirArg === undefined) {
+          return false;
+        }
+        effectiveCwd =
+          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
+            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
+            : undefined;
+        argIndex += 2;
+        continue;
+      }
+      if (arg.startsWith('-C=')) {
+        const dirArg = arg.slice(3);
+        effectiveCwd =
+          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
+            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
+            : undefined;
+        argIndex++;
+        continue;
+      }
+      if (arg.startsWith('--cwd=')) {
+        const dirArg = arg.slice(6);
+        effectiveCwd =
+          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
+            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
+            : undefined;
+        argIndex++;
+        continue;
+      }
+      if (arg === '--') {
+        argIndex++;
+        break;
+      }
+      if (arg.startsWith('-')) {
+        argIndex++;
+        continue;
+      }
+      break;
+    }
+    if (values[argIndex] === configKey) {
+      return extractConfigPaths(values.slice(argIndex + 1)).some((configArg) =>
+        configArgMatchesTarget(configArg, effectiveCwd, targetRealPath, targetBasename),
+      );
+    }
+  }
+
+  return false;
+}
+
+function scriptReferencesOxcConfig(
+  script: string,
+  cwd: string | undefined,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  depth = 0,
+): boolean {
+  if (depth > MAX_SCRIPT_RECURSION_DEPTH || !script.includes(targetBasename)) {
+    return false;
+  }
+  const parsedSegments = parseLiteralCommands(script, true);
+  const segmentValues: Array<Array<string>> = parsedSegments
+    ? parsedSegments.map((tokens) => tokens.map((token) => token.value))
+    : scanFallbackShellSegments(script);
+
+  let currentCwd = cwd;
+  let hasDirectoryChange = false;
+  for (const [index, values] of segmentValues.entries()) {
+    if (index > 0 && hasDirectoryChange) {
+      if (!parsedSegments) {
+        currentCwd = undefined;
+      } else {
+        const prevEnd = parsedSegments[index - 1]?.at(-1)?.end;
+        const currStart = parsedSegments[index]?.[0]?.start;
+        if (
+          prevEnd !== undefined &&
+          currStart !== undefined &&
+          script.slice(prevEnd, currStart).trim() !== '&&'
+        ) {
+          currentCwd = undefined;
+        }
+      }
+    }
+    let headIndex = 0;
+    while (headIndex < values.length && SHELL_PREFIX_KEYWORDS.has(values[headIndex])) {
+      headIndex++;
+    }
+    const name = values[headIndex];
+    if (name === undefined) {
+      continue;
+    }
+    if (name === 'cd') {
+      hasDirectoryChange = true;
+      currentCwd = applyCdDirectory(values.slice(headIndex + 1), currentCwd);
+      continue;
+    }
+    if (SHELL_STATE_COMMANDS.includes(name) || name === 'chdir') {
+      hasDirectoryChange = true;
+      currentCwd = undefined;
+      continue;
+    }
+    if (
+      segmentReferencesOxcConfig(
+        values,
+        currentCwd,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        depth,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectPackageCommandStrings(pkg: JsonObject): Array<string> {
+  const commands: Array<string> = [];
+  if (isObjectValue(pkg.scripts)) {
+    for (const value of Object.values(pkg.scripts)) {
+      if (typeof value === 'string') {
+        commands.push(value);
+      }
+    }
+  }
+  if (isObjectValue(pkg['lint-staged'])) {
+    for (const value of Object.values(pkg['lint-staged'])) {
+      if (typeof value === 'string') {
+        commands.push(value);
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string') {
+            commands.push(item);
+          }
+        }
+      }
+    }
+  }
+  return commands;
+}
+
+function findReferencingViteConfig(
+  fullViteConfigPath: string | undefined,
+  workspaceDirs: ReadonlyArray<string>,
+  fullJsonConfigPath: string,
+): string | undefined {
+  const checked = new Set<string>();
+  const checkFile = (configPath: string): boolean => {
+    const realPath = safeRealpath(configPath);
+    if (checked.has(realPath) || !fs.existsSync(configPath)) {
+      return false;
+    }
+    checked.add(realPath);
+    try {
+      const source = fs.readFileSync(configPath, 'utf8');
+      return viteConfigReferencesJsonFile(configPath, source, fullJsonConfigPath);
+    } catch {
+      return false;
+    }
+  };
+
+  if (fullViteConfigPath && checkFile(fullViteConfigPath)) {
+    return fullViteConfigPath;
+  }
+  for (const dir of workspaceDirs) {
+    for (const filename of VITE_CONFIG_FILES) {
+      const configPath = path.join(dir, filename);
+      if (checkFile(configPath)) {
+        return configPath;
+      }
+    }
+  }
+  return undefined;
+}
+
+function findReferencingPackageJson(
+  workspaceDirs: ReadonlyArray<string>,
+  configKey: 'lint' | 'fmt',
+  fullJsonConfigPath: string,
+): string | undefined {
+  const targetRealPath = safeRealpath(fullJsonConfigPath);
+  const targetBasename = path.basename(fullJsonConfigPath);
+  for (const dir of workspaceDirs) {
+    const packageJsonPath = path.join(dir, 'package.json');
+    const pkg = readPackageJsonIfExists(packageJsonPath) as JsonObject | undefined;
+    if (!pkg) {
+      continue;
+    }
+    for (const command of collectPackageCommandStrings(pkg)) {
+      if (scriptReferencesOxcConfig(command, dir, configKey, targetRealPath, targetBasename)) {
+        return packageJsonPath;
+      }
+    }
+  }
+  return undefined;
+}
+
 export type ExistingOxcConfigPreserveReason = 'referenced' | 'migrated' | 'existing-config';
+
+type ExistingOxcConfigPreserveDetails =
+  | {
+      reason: 'referenced';
+      reference:
+        | { kind: 'vite-config'; filePath: string }
+        | { kind: 'script'; packageJsonPath: string };
+    }
+  | { reason: 'migrated' }
+  | { reason: 'existing-config' };
 
 function hasMigratedOxlintMarker(
   viteConfigSource: string,
@@ -351,64 +1407,121 @@ function tryReadInjectedDefaults(
   }
 }
 
-export function getExistingOxcConfigPreserveReason(
-  fullViteConfigPath: string,
+function inspectExistingOxcConfigPreserve(
+  projectPath: string,
+  fullViteConfigPath: string | undefined,
   jsonConfig: string,
   configKey: 'lint' | 'fmt',
-): ExistingOxcConfigPreserveReason | undefined {
-  // Check live imports, require(), and file-read references before `hasConfigKey`
-  // so standalone configs loaded via CommonJS `require('./.oxfmtrc.json')`,
-  // `createRequire`, or opaque callback variables are never deleted out from
-  // under `vite.config.*`.
-  const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-  if (viteConfigReferencesJsonFile(fullViteConfigPath, viteConfigSource, jsonConfig)) {
-    return 'referenced';
+  context?: ExistingOxcConfigReferenceContext,
+): ExistingOxcConfigPreserveDetails | undefined {
+  // Check live imports, require(), `new URL()`, workspace Vite configs, and
+  // package scripts passing `-c`/`--config` before `hasConfigKey` so standalone
+  // configs are never deleted while still actively referenced.
+  const fullJsonConfigPath = path.join(projectPath, jsonConfig);
+  const workspaceDirs = collectWorkspaceDirs(projectPath, context);
+  const referencingViteConfig = findReferencingViteConfig(
+    fullViteConfigPath,
+    workspaceDirs,
+    fullJsonConfigPath,
+  );
+  if (referencingViteConfig) {
+    return {
+      reason: 'referenced',
+      reference: { kind: 'vite-config', filePath: referencingViteConfig },
+    };
   }
-  if (!hasConfigKey(fullViteConfigPath, configKey)) {
+  const referencingPackageJson = findReferencingPackageJson(
+    workspaceDirs,
+    configKey,
+    fullJsonConfigPath,
+  );
+  if (referencingPackageJson) {
+    return {
+      reason: 'referenced',
+      reference: { kind: 'script', packageJsonPath: referencingPackageJson },
+    };
+  }
+  if (!fullViteConfigPath || !hasConfigKey(fullViteConfigPath, configKey)) {
     return undefined;
   }
-  const projectPath = path.dirname(fullViteConfigPath);
+  const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
   if (
     configKey === 'lint' &&
-    hasMigratedOxlintMarker(viteConfigSource, path.join(projectPath, jsonConfig), projectPath)
+    hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
   ) {
-    return 'migrated';
+    return { reason: 'migrated' };
   }
   if (tryReadInjectedDefaults(fullViteConfigPath, configKey)) {
     return undefined;
   }
-  return 'existing-config';
+  return { reason: 'existing-config' };
+}
+
+export function getExistingOxcConfigPreserveReason(
+  projectPath: string,
+  fullViteConfigPath: string | undefined,
+  jsonConfig: string,
+  configKey: 'lint' | 'fmt',
+  context?: ExistingOxcConfigReferenceContext,
+): ExistingOxcConfigPreserveReason | undefined {
+  return inspectExistingOxcConfigPreserve(
+    projectPath,
+    fullViteConfigPath,
+    jsonConfig,
+    configKey,
+    context,
+  )?.reason;
 }
 
 function shouldPreserveExistingOxcConfig(
-  fullViteConfigPath: string,
-  viteConfig: string,
+  projectPath: string,
+  fullViteConfigPath: string | undefined,
+  viteConfig: string | undefined,
   fullJsonConfigPath: string,
   jsonConfig: string,
   configKey: 'lint' | 'fmt',
   silent: boolean,
   report?: MigrationReport,
+  context?: ExistingOxcConfigReferenceContext,
 ): boolean {
-  const reason = getExistingOxcConfigPreserveReason(fullViteConfigPath, jsonConfig, configKey);
-  if (reason === 'referenced') {
+  const details = inspectExistingOxcConfigPreserve(
+    projectPath,
+    fullViteConfigPath,
+    jsonConfig,
+    configKey,
+    context,
+  );
+  if (!details) {
+    return false;
+  }
+  if (details.reason === 'referenced') {
     if (!silent) {
-      promptLog.info(
-        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} imports it`,
-      );
+      if (details.reference.kind === 'vite-config') {
+        const refDisplay =
+          fullViteConfigPath &&
+          viteConfig &&
+          safeRealpath(details.reference.filePath) === safeRealpath(fullViteConfigPath)
+            ? viteConfig
+            : displayRelative(details.reference.filePath, projectPath);
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${refDisplay} imports it`,
+        );
+      } else {
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because scripts in ${displayRelative(details.reference.packageJsonPath, projectPath)} reference it`,
+        );
+      }
     }
     return true;
   }
-  if (reason === 'migrated') {
+  if (details.reason === 'migrated') {
     return true;
   }
-  if (reason === 'existing-config') {
-    warnMigration(
-      `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} already has a ${configKey} config. Merge it manually.`,
-      report,
-    );
-    return true;
-  }
-  return false;
+  warnMigration(
+    `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig ?? 'vite.config'} already has a ${configKey} config. Merge it manually.`,
+    report,
+  );
+  return true;
 }
 
 /** Whether the `configKey` value is the default binding of one of `imports`, so it reads the whole file. */
@@ -537,6 +1650,8 @@ export interface MergeViteConfigOptions {
   preserveExistingFmt?: boolean;
   /** Preserve converted `.oxlintrc.*` on conflict even when no `MigrationReport` is passed. */
   eslintMigrated?: boolean;
+  /** Workspace glob patterns for discovering member directories whose Vite configs or scripts may reference root Oxc configs. */
+  workspacePatterns?: ReadonlyArray<string>;
 }
 
 /**
@@ -571,12 +1686,16 @@ export function mergeViteConfigFiles(
   const existingViteConfigPath = existingViteConfig
     ? path.join(projectPath, existingViteConfig)
     : undefined;
+  const referenceContext: ExistingOxcConfigReferenceContext = {
+    workspaceRoot,
+    packages,
+    workspacePatterns: options?.workspacePatterns,
+  };
   const skipOxlint =
     !!oxlintConfig &&
-    !!existingViteConfig &&
-    !!existingViteConfigPath &&
     options?.preserveExistingLint === true &&
     shouldPreserveExistingOxcConfig(
+      projectPath,
       existingViteConfigPath,
       existingViteConfig,
       path.join(projectPath, oxlintConfig),
@@ -584,13 +1703,13 @@ export function mergeViteConfigFiles(
       'lint',
       silent,
       report,
+      referenceContext,
     );
   const skipOxfmt =
     !!oxfmtConfig &&
-    !!existingViteConfig &&
-    !!existingViteConfigPath &&
     options?.preserveExistingFmt === true &&
     shouldPreserveExistingOxcConfig(
+      projectPath,
       existingViteConfigPath,
       existingViteConfig,
       path.join(projectPath, oxfmtConfig),
@@ -598,6 +1717,7 @@ export function mergeViteConfigFiles(
       'fmt',
       silent,
       report,
+      referenceContext,
     );
   if ((!oxlintConfig || skipOxlint) && (!oxfmtConfig || skipOxfmt)) {
     return;
