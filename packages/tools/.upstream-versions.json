@@ -2,7 +2,7 @@
   "rolldown": {
     "repo": "https://github.com/rolldown/rolldown.git",
     "branch": "main",
-    "hash": "8f03933d7466b036ff7894d4a1aab8052a5677dd"
+    "hash": "c2591e1ce0bcc1ec828fbdbbba338429e0c7b2c7"
   },
   "vite": {
     "repo": "https://github.com/vitejs/vite.git",
