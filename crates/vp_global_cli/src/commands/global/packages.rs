@@ -10,7 +10,7 @@ use crate::{commands::env::package_metadata::PackageMetadata, error::Error};
 pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Error> {
     let all_packages = PackageMetadata::list_all().await?;
 
-    let packages: Vec<_> = if let Some(pat) = pattern {
+    let mut packages: Vec<_> = if let Some(pat) = pattern {
         let pat_lower = pat.to_lowercase();
         all_packages.into_iter().filter(|p| p.name.to_lowercase().contains(&pat_lower)).collect()
     } else {
@@ -40,6 +40,10 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
     }
 
     if json {
+        // The installer's configuration fingerprint is private to the package store.
+        for package in &mut packages {
+            package.registry_install = None;
+        }
         let json_output = serde_json::to_string_pretty(&packages).map_err(Error::JsonError)?;
         vp_shared::output::print_stdout_line(format_args!("{json_output}"));
     } else {

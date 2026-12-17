@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Version};
 use vt_path::AbsolutePathBuf;
 
-use super::config::get_packages_dir;
+use super::{bin_config::BinConfig, config::get_packages_dir};
 use crate::{commands::global, error::Error};
 
 // This is legacy, for old Vite+ version's compatibility
@@ -24,7 +24,7 @@ pub(crate) fn is_legacy_install_id(value: &str) -> bool {
 }
 
 /// Reject names that would resolve outside the packages directory.
-fn validate_package_name(name: &str) -> Result<(), Error> {
+pub(crate) fn validate_package_name(name: &str) -> Result<(), Error> {
     // npm's URL-safe name segments, without a leading `.` so `.` and `..` cannot appear.
     let is_valid_segment = |segment: &str| {
         !segment.is_empty()
@@ -71,10 +71,20 @@ pub struct PackageMetadata {
     /// `None` means the implicit `latest` tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_spec: Option<String>,
+    /// Absent for local sources and older installs whose script policy is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_install: Option<RegistryInstall>,
     /// Package manager used for installation (npm, yarn, pnpm)
     pub manager: String,
     /// Installation timestamp
     pub installed_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryInstall {
+    pub ignore_scripts: bool,
+    pub config_hash: String,
 }
 
 /// Platform versions pinned to this package.
@@ -106,6 +116,7 @@ impl PackageMetadata {
             bins,
             js_bins,
             version_spec: None,
+            registry_install: None,
             manager,
             installed_at: Timestamp::now(),
         }
@@ -143,6 +154,11 @@ impl PackageMetadata {
     /// Check if a binary requires Node.js to run.
     pub fn is_js_binary(&self, bin_name: &str) -> bool {
         self.js_bins.contains(bin_name)
+    }
+
+    /// Ownership record written at activation and checked before reuse.
+    pub(crate) fn bin_config(&self, name: String) -> BinConfig {
+        BinConfig::new(name, self.name.clone(), self.version.clone(), self.platform.node.clone())
     }
 
     /// Get the package installation prefix.
@@ -313,6 +329,7 @@ mod tests {
 
         assert!(metadata.install_id.is_empty());
         assert_eq!(metadata.version_spec, None);
+        assert_eq!(metadata.registry_install, None);
         assert_eq!(
             serde_json::to_value(&metadata).unwrap()["installedAt"],
             "2026-01-01T00:00:00.123456789Z"

@@ -39,10 +39,11 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # snapshots is OR-ed in because the PTY runner stores its assertions
-      # as .md files (fixtures/**/snapshots/*.md), which the code filter's
-      # markdown exclusion would otherwise classify as docs-only.
-      code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      # PTY snapshots count as code even when stored as Markdown.
+      code-changed: >-
+        ${{ steps.filter.outputs.snapshots == 'true' ||
+            (steps.filter.outputs.code == 'true' && steps.homebrew.outputs.published-only != 'true') }}
+      docs-only: ${{ steps.filter.outputs.code == 'false' && steps.filter.outputs.snapshots == 'false' }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
@@ -70,21 +71,30 @@ jobs:
               - 'crates/vp_cli_snapshots/**'
             homebrew:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
 
-      - name: Check whether published Homebrew tests are required
+      - name: Select Homebrew release checks
         id: homebrew
         if: github.event_name == 'pull_request'
         env:
-          RELEASE_PR: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
+          RELEASE_BRANCH: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
+          # Explicit installation tests need the CLI build even on release PRs.
+          PUBLISHED_ONLY_REQUESTED: >-
+            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+                steps.filter.outputs.non-formula == 'false' &&
+                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
+                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const formula = fs.readFileSync('HomebrewFormula/vp.rb', 'utf8');
           const enabled = !/^\s*disable!\s/m.test(formula);
-          const required = process.env.RELEASE_PR === 'true' ||
+          const required = process.env.RELEASE_BRANCH === 'true' ||
             (process.env.FORMULA_CHANGED === 'true' && enabled);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+          const publishedOnly = required && process.env.PUBLISHED_ONLY_REQUESTED === 'true';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\npublished-only=${publishedOnly}\n`);
           JS
 
   homebrew-published:
@@ -101,7 +111,7 @@ jobs:
     # Docs-only changes skip the full CI matrix, so nothing else format-checks
     # them (code changes get `vp check` in cli-e2e-test). The required `done`
     # job waits for this check and propagates failures.
-    if: needs.detect-changes.outputs.code-changed == 'false'
+    if: needs.detect-changes.outputs.docs-only == 'true'
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     permissions:

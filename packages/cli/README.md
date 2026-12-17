@@ -192,6 +192,8 @@ See [Automatic Version Updates](https://viteplus.dev/guide/ci#automatic-version-
 
 #### Manual Installation & Migration
 
+Full bundled documentation lives in `node_modules/vite-plus/docs/` — start with `docs/guide/migrate.md` for the manual migration checklist. Rewrite `vite` config imports to `vite-plus` and `vitest` test imports to `vite-plus/test`.
+
 If you are manually migrating a project to Vite+, install these dev dependencies first:
 
 ```bash

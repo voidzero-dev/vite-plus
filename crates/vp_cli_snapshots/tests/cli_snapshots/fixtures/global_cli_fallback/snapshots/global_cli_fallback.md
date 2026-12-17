@@ -94,8 +94,8 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp test [COMMAND] [FILTERS]... [OPTIONS]
 
-Run tests once by default.
-Options are forwarded to Vitest.
+Run tests once by default. Import test APIs from `vite-plus/test` instead of `vitest`.
+Configure under `test` in `vite.config.ts`. Options are forwarded to Vitest.
 
 Commands:
   run      Run tests once

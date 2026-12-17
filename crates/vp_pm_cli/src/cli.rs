@@ -284,7 +284,7 @@ impl PackageManagerCommand {
             Self::Add(args) if args.global => Some(ManagedGlobalCommand::Install {
                 packages: &args.packages,
                 node: args.node.as_deref(),
-                force: false,
+                force: args.force,
                 ignore_scripts: args.ignore_scripts,
                 concurrency: args.concurrency,
             }),
@@ -937,20 +937,22 @@ mod tests {
     }
 
     #[test]
-    fn managed_global_install_preserves_ignore_scripts() {
+    fn managed_global_install_preserves_install_flags() {
         for command in ["install", "i", "add"] {
             for input in [
                 vec![command, "-g", "react"],
                 vec![command, "-g", "--ignore-scripts", "react"],
                 vec![command, "-g", "react", "--ignore-scripts"],
+                vec![command, "-g", "--force", "react"],
             ] {
                 let parsed = parse(&input).unwrap();
-                let Some(ManagedGlobalCommand::Install { ignore_scripts, .. }) =
+                let Some(ManagedGlobalCommand::Install { ignore_scripts, force, .. }) =
                     parsed.managed_global_command()
                 else {
                     panic!("expected managed install command: {input:?}");
                 };
                 assert_eq!(ignore_scripts, input.contains(&"--ignore-scripts"), "{input:?}");
+                assert_eq!(force, input.contains(&"--force"), "{input:?}");
             }
         }
     }

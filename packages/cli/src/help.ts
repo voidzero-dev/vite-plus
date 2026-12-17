@@ -1,8 +1,12 @@
 import { documentationUrl } from './utils/documentation.ts';
 import type { CliDoc } from './utils/help.ts';
-import { renderCliDoc } from './utils/help.ts';
+import { findLocalDocumentation, renderCliDoc } from './utils/help.ts';
 import { hasOwnKey } from './utils/object.ts';
 import { log, printHeader } from './utils/terminal.ts';
+
+type CommandHelpDoc = Omit<CliDoc, 'documentationUrl' | 'localDocumentation'> & {
+  docPath: `/${string}`;
+};
 
 // Tool-backed docs mirror upstream even when Vite+ overrides the documented behavior.
 const commandHelpDocs = {
@@ -57,7 +61,7 @@ const commandHelpDocs = {
         lines: ['  vp dev', '  vp dev --open', '  vp dev --host localhost --port 5173'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/dev'),
+    docPath: '/guide/dev',
   },
   build: {
     usage: 'vp build [ROOT] [OPTIONS]',
@@ -137,7 +141,7 @@ const commandHelpDocs = {
         lines: ['  vp build', '  vp build --watch', '  vp build --sourcemap'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/build'),
+    docPath: '/guide/build',
   },
   preview: {
     usage: 'vp preview [ROOT] [OPTIONS]',
@@ -178,11 +182,14 @@ const commandHelpDocs = {
       },
       { title: 'Examples', lines: ['  vp preview', '  vp preview --port 4173'] },
     ],
-    documentationUrl: documentationUrl('/guide/build'),
+    docPath: '/guide/build',
   },
   test: {
     usage: 'vp test [COMMAND] [FILTERS]... [OPTIONS]',
-    summary: ['Run tests once by default.', 'Options are forwarded to Vitest.'],
+    summary: [
+      'Run tests once by default. Import test APIs from `vite-plus/test` instead of `vitest`.',
+      'Configure under `test` in `vite.config.ts`. Options are forwarded to Vitest.',
+    ],
     sections: [
       {
         title: 'Commands',
@@ -510,11 +517,14 @@ const commandHelpDocs = {
         lines: ['  vp test', '  vp test src/foo.test.ts', '  vp test watch --coverage'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/test'),
+    docPath: '/guide/test',
   },
   lint: {
     usage: 'vp lint [PATH]... [OPTIONS]',
-    summary: ['Lint code.', 'Options are forwarded to Oxlint.'],
+    summary: [
+      'Lint code. Configure under `lint` in `vite.config.ts` (including `categories`, `rules`, `options.typeAware`, `options.typeCheck`).',
+      'Options are forwarded to Oxlint.',
+    ],
     sections: [
       {
         title: 'Available positional items',
@@ -541,7 +551,7 @@ const commandHelpDocs = {
           '  Accumulate rules and categories from left to right on the command-line.',
           '  For example `-D correctness -A no-debugger` or `-A all -D no-debugger`.',
           '  The categories are:',
-          '  * `correctness` - Code that is outright wrong or useless (default)',
+          '  * `correctness` - Code that is outright wrong or useless (default: warn)',
           '  * `suspicious`  - Code that is most likely wrong or useless',
           '  * `pedantic`    - Lints which are rather strict or have occasional false positives',
           '  * `perf`        - Code that could be written in a more performant way',
@@ -755,11 +765,14 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/lint'),
+    docPath: '/guide/lint',
   },
   fmt: {
     usage: 'vp fmt [PATH]... [OPTIONS]',
-    summary: ['Format code.', 'Options are forwarded to Oxfmt.'],
+    summary: [
+      'Format code. Configure under `fmt` in `vite.config.ts`.',
+      'Options are forwarded to Oxfmt.',
+    ],
     sections: [
       {
         title: 'Available positional items',
@@ -777,6 +790,10 @@ const commandHelpDocs = {
           {
             label: '--stdin-filepath=PATH',
             description: 'Specify the file name to use to infer which parser to use',
+          },
+          {
+            label: '--migrate=prettier',
+            description: 'Migrate Prettier config into `fmt` in `vite.config.ts`',
           },
         ],
       },
@@ -834,7 +851,7 @@ const commandHelpDocs = {
       },
       { title: 'Examples', lines: ['  vp fmt', '  vp fmt src --check', '  vp fmt . --write'] },
     ],
-    documentationUrl: documentationUrl('/guide/fmt'),
+    docPath: '/guide/fmt',
   },
   check: {
     usage: 'vp check [OPTIONS] [PATHS]...',
@@ -885,7 +902,7 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/check'),
+    docPath: '/guide/check',
   },
   pack: {
     usage: 'vp pack [...files] [OPTIONS]',
@@ -984,7 +1001,7 @@ const commandHelpDocs = {
         lines: ['  vp pack', '  vp pack src/index.ts --dts', '  vp pack --watch'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/pack'),
+    docPath: '/guide/pack',
   },
   run: {
     usage: 'vp run [OPTIONS] [TASK_SPECIFIER] [ADDITIONAL_ARGS]...',
@@ -1090,7 +1107,7 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/run'),
+    docPath: '/guide/run',
   },
   exec: {
     usage: 'vp exec [OPTIONS] [COMMAND]...',
@@ -1154,7 +1171,7 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/vpx'),
+    docPath: '/guide/vpx',
   },
   cache: {
     usage: 'vp cache <COMMAND>',
@@ -1163,9 +1180,9 @@ const commandHelpDocs = {
       { title: 'Commands', rows: [{ label: 'clean', description: 'Clean up all the cache' }] },
       { title: 'Options', rows: [{ label: '-h, --help', description: 'Print help' }] },
     ],
-    documentationUrl: documentationUrl('/guide/cache'),
+    docPath: '/guide/cache',
   },
-} satisfies Record<string, CliDoc>;
+} satisfies Record<string, CommandHelpDoc>;
 
 export function maybePrintCommandHelp(args: ReadonlyArray<string>): boolean {
   const command = args[0] === 'format' ? 'fmt' : args[0];
@@ -1173,7 +1190,7 @@ export function maybePrintCommandHelp(args: ReadonlyArray<string>): boolean {
     return false;
   }
 
-  const doc = commandHelpDocs[command];
+  const { docPath, ...doc } = commandHelpDocs[command];
   const commandArgs = args.slice(1);
   const isTopLevelHelp =
     commandArgs.length === 1 && (commandArgs[0] === '-h' || commandArgs[0] === '--help');
@@ -1182,6 +1199,12 @@ export function maybePrintCommandHelp(args: ReadonlyArray<string>): boolean {
   }
 
   printHeader();
-  log(renderCliDoc(doc));
+  log(
+    renderCliDoc({
+      ...doc,
+      documentationUrl: documentationUrl(docPath),
+      localDocumentation: findLocalDocumentation(docPath),
+    }),
+  );
   return true;
 }

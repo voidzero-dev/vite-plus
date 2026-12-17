@@ -9,7 +9,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp lint [PATH]... [OPTIONS]
 
-Lint code.
+Lint code. Configure under `lint` in `vite.config.ts` (including `categories`, `rules`, `options.typeAware`, `options.typeCheck`).
 Options are forwarded to Oxlint.
 
 Available positional items:
@@ -22,7 +22,7 @@ Allowing / Denying Multiple Lints:
   Accumulate rules and categories from left to right on the command-line.
   For example `-D correctness -A no-debugger` or `-A all -D no-debugger`.
   The categories are:
-  * `correctness` - Code that is outright wrong or useless (default)
+  * `correctness` - Code that is outright wrong or useless (default: warn)
   * `suspicious`  - Code that is most likely wrong or useless
   * `pedantic`    - Lints which are rather strict or have occasional false positives
   * `perf`        - Code that could be written in a more performant way
