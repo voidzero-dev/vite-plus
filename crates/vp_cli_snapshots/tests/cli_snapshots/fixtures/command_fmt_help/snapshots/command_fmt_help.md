@@ -7,7 +7,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -15,6 +15,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -52,7 +53,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -60,6 +61,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -97,7 +99,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -105,6 +107,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -142,7 +145,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -150,6 +153,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
