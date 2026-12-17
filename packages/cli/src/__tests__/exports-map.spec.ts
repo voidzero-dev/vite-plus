@@ -210,6 +210,37 @@ export default defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} }
     );
   });
 
+  it('contextually types conditional plugins and generated rules in defineConfig', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig } from 'vite-plus';
+declare const enabled: boolean;
+defineConfig({
+  plugins: [
+    enabled && {
+      name: 'demo',
+      transform(code, id) {
+        this.warn(id);
+        return code;
+      },
+    },
+  ],
+});
+const rules = ['no-alert', 'no-console'];
+defineConfig({
+  lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
+});
+defineConfig<UserConfig>({
+  lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
+});
+// @ts-expect-error An explicit type argument still restricts the config.
+defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
+// @ts-expect-error Async callbacks must also return a valid config.
+defineConfig(async () => ({ appType: 'invalid' }));
+`),
+    ).toEqual([]);
+  });
+
   it('preserves promise and union types passed to defineConfig', () => {
     expect(
       typeDiagnostics(`

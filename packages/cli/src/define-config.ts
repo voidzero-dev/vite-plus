@@ -992,12 +992,14 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Contextually type callbacks and promises first so nested literals like an
-// Oxlint severity of 'warn' don't widen to string (#2802).
-export function defineConfig<T extends ViteUserConfigFn | Promise<UserConfig>>(
+// Keep the full constraint for contextual typing of conditional plugins,
+// generated lint rules and async callback returns (#2802). A rest parameter
+// of `never` rules out this overload for objects after inference, so the
+// UserConfig overload can supply hover docs (#3923). `[]` adds no arguments.
+export function defineConfig<T extends ViteUserConfigExport>(
   config: T,
+  ...rest: T extends UserConfig ? never : []
 ): DefinedViteUserConfig<T>;
-// A concrete parameter gives object keys their UserConfig hover docs (#3923).
 export function defineConfig(config: UserConfig): UserConfig;
 // Keep the generic fallback for unions and plugins with extra properties.
 export function defineConfig<T extends ViteUserConfigExport>(config: T): DefinedViteUserConfig<T>;
