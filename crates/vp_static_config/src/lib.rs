@@ -95,6 +95,24 @@ impl FieldMap {
         self.map.get(key).cloned().or_else(|| self.open.then_some(FieldValue::NonStatic))
     }
 
+    /// Project one request without discarding other fields from the analysis.
+    /// A missing key is omitted. An unknown key requires runtime evaluation.
+    #[must_use]
+    #[expect(clippy::disallowed_types)] // serde_json::Map requires String keys.
+    pub fn select(&self, fields: &[&str]) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let mut object = serde_json::Map::new();
+        for &field in fields {
+            match self.get(field) {
+                Some(FieldValue::Json(value)) => {
+                    object.insert(field.to_owned(), value);
+                }
+                Some(FieldValue::NonStatic) => return None,
+                None => {}
+            }
+        }
+        Some(object)
+    }
+
     /// Like [`get`](Self::get), but only for fields the config explicitly
     /// declares. Unlike `get`, an open map (spread, computed keys, or an
     /// unanalyzable config) does NOT report undeclared keys as `NonStatic`:
@@ -150,7 +168,14 @@ pub fn resolve_static_config(dir: &AbsolutePath) -> FieldMap {
         // No config file found — closed empty map; get() returns None for any key.
         return FieldMap::no_config();
     };
-    let mut fields = match std::fs::read_to_string(&config_path) {
+    read_static_config(&config_path)
+}
+
+/// Analyze exactly this file, even when a higher-priority sibling exists.
+/// An unreadable file is unknown, unlike a directory with no config.
+#[must_use]
+pub fn read_static_config(config_path: &AbsolutePath) -> FieldMap {
+    let mut fields = match std::fs::read_to_string(config_path) {
         Ok(source) => {
             let extension =
                 config_path.as_path().extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -158,7 +183,7 @@ pub fn resolve_static_config(dir: &AbsolutePath) -> FieldMap {
         }
         Err(_) => FieldMap::unanalyzable(),
     };
-    fields.config_path = Some(config_path);
+    fields.config_path = Some(config_path.to_absolute_path_buf());
     fields
 }
 
@@ -693,6 +718,23 @@ mod tests {
         let result = resolve_static_config(&dir_path);
         assert!(result.get("fromJs").is_some());
         assert!(result.get("fromTs").is_none());
+    }
+
+    #[test]
+    fn selects_independent_fields_from_the_exact_file() {
+        let dir = TempDir::new().unwrap();
+        let root = vt_path::AbsolutePathBuf::new(dir.path().to_path_buf()).unwrap();
+        std::fs::write(root.join("vite.config.js"), "export default {}").unwrap();
+        let file = root.join("vite.config.ts");
+        assert!(read_static_config(&file).select(&["fmt"]).is_none());
+        std::fs::write(&file, "export default { lint: getLint(), fmt: null }").unwrap();
+        let config = read_static_config(&file);
+        assert_eq!(config.config_path(), Some(file.as_ref()));
+        assert!(config.select(&["fmt", "lint"]).is_none());
+        assert_eq!(
+            serde_json::Value::Object(config.select(&["fmt", "check"]).unwrap()),
+            serde_json::json!({ "fmt": null })
+        );
     }
 
     #[test]
