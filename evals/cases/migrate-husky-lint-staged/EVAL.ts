@@ -828,9 +828,26 @@ void test('pre-commit hook blocks git commit on unfixable TypeScript and JavaScr
   }
 });
 
-void test('commit-msg hook rejects invalid messages and accepts Conventional Commits', () => {
+const ALLOWED_COMMIT_MESSAGES = [
+  'feat: add feature\n',
+  'fix: resolve issue\n',
+  'chore: update config\n',
+  'docs: document usage\n',
+  'refactor: simplify helper\n',
+  'test: cover hook\n',
+] as const;
+
+const DISALLOWED_COMMIT_MESSAGES = [
+  'perf: forbidden by this fixture\n',
+  'build: forbidden by this fixture\n',
+  'ci: forbidden by this fixture\n',
+  'style: forbidden by this fixture\n',
+] as const;
+
+void test('commit-msg hook enforces the exact allowed commit prefixes', () => {
   const baseSha = ensureGitSnapshot();
   const msgProbe = 'src/eval-msg-probe.ts';
+  const commitMsgProbe = '.eval-commit-msg-probe.txt';
 
   try {
     withFile(msgProbe, "export const validProbe = 'ok'\n", () => {
@@ -853,7 +870,29 @@ void test('commit-msg hook rejects invalid messages and accepts Conventional Com
       );
       assert.notEqual(gitHead(), baseSha, 'HEAD should advance when commit-msg accepts the commit');
     });
+
+    for (const message of ALLOWED_COMMIT_MESSAGES) {
+      withFile(commitMsgProbe, message, () => {
+        const result = run('git', ['hook', 'run', 'commit-msg', '--', commitMsgProbe]);
+        assert.equal(
+          result.code,
+          0,
+          explain(`commit-msg hook should accept "${message.trim()}"`, result),
+        );
+      });
+    }
+
+    for (const message of DISALLOWED_COMMIT_MESSAGES) {
+      withFile(commitMsgProbe, message, () => {
+        const result = run('git', ['hook', 'run', 'commit-msg', '--', commitMsgProbe]);
+        assert.notEqual(
+          result.code,
+          0,
+          explain(`commit-msg hook should reject "${message.trim()}"`, result),
+        );
+      });
+    }
   } finally {
-    restoreGitSnapshot(baseSha, [msgProbe]);
+    restoreGitSnapshot(baseSha, [msgProbe, commitMsgProbe]);
   }
 });

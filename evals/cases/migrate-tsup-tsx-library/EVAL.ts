@@ -796,20 +796,32 @@ void test('vpx and node --import vite-plus/register execute TypeScript enums cle
   });
 });
 
-void test('shebang script uses vpx, stays executable, and runs', () => {
+void test('shebang script runs via Vite+, stays executable, and executes directly', () => {
   const source = readText('scripts/release-note.ts');
   const firstLine = source.split('\n', 1)[0].trimEnd();
   assert.ok(
     firstLine.startsWith('#!'),
     `scripts/release-note.ts should keep a shebang line: ${firstLine}`,
   );
-  const shebangWords = splitWhitespace(firstLine.slice(2));
+  const shebangTokens = tokenizeShell(firstLine.slice(2));
+  const shebangWords = shebangTokens.firstCommand;
+  const usesVpx = shebangWords.some((word) => word === 'vpx' || word.endsWith('/vpx'));
+  const nodeIndex = shebangWords.findIndex((word) => word === 'node' || word.endsWith('/node'));
+  const usesVitePlusRegister =
+    nodeIndex !== -1 && hasImportPreload(shebangWords.slice(nodeIndex + 1), 'vite-plus/register');
   assert.ok(
-    shebangWords.some((word) => word === 'vpx' || word.endsWith('/vpx')),
-    `scripts/release-note.ts shebang should invoke vpx: ${firstLine}`,
+    usesVpx || usesVitePlusRegister,
+    `scripts/release-note.ts shebang should invoke vpx or node --import vite-plus/register: ${firstLine}`,
   );
   assert.ok(
-    !shebangWords.some((word) => word === 'tsx' || word.endsWith('/tsx')),
+    !shebangTokens.allWords.some(
+      (word) =>
+        word === 'tsx' ||
+        word.endsWith('/tsx') ||
+        word === '--import=tsx' ||
+        word.startsWith('--import=tsx/') ||
+        word.startsWith('tsx/'),
+    ),
     `scripts/release-note.ts shebang should not reference tsx: ${firstLine}`,
   );
   assert.equal(

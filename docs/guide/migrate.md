@@ -25,7 +25,7 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    - **From Prettier ([details](#prettier)):** Copy options into `fmt` (or run `vp fmt --migrate=prettier`, then verify `fmt` before deleting Prettier files). Set `printWidth` and `sortPackageJson` explicitly when matching Prettier defaults (Oxfmt defaults to `100` and `true` vs. Prettier's `80` and `false`), and move `.prettierignore` entries into `fmt.ignorePatterns`.
    - **From tsup ([details](#tsup)):** Move `noExternal` → `deps.alwaysBundle` and `external` → `deps.neverBundle`; set `fixedExtension: false` when `"type": "module"` `package.json` exports point to `.js`/`.d.ts`; update `tsconfig.json` `include`.
    - **From tsx ([details](#tsx)):** Use `vpx <file>`, `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import vite-plus/register`, and keep `#!/usr/bin/env vpx` in shebangs.
-   - **From Husky / lint-staged ([details](#git-hook-tools)):** Move hooks to `.vite-hooks/` (`vp staged`), move staged rules to `staged` in `vite.config.ts`, and remove `husky` from `package.json` **before** running `vp hooks enable --replace-husky` (or remove `.husky/` and run `vp config`).
+   - **From Husky / lint-staged ([details](#git-hook-tools)):** Copy staged rules into `staged` in `vite.config.ts` and hooks from `.husky/` into `.vite-hooks/` (updating `lint-staged` to `vp staged`), remove `husky` from `package.json` and update `"prepare": "vp config"`, run `vp hooks enable --replace-husky`, verify with `vp hooks status` and `git hook run`, and only then delete `.husky/`, `.lintstagedrc*`, and `lint-staged`.
 4. **Import check:** Enable the Vite+ lint rule so that `vp lint` reports any `vitest` import that remains:
 
    ```ts
@@ -412,11 +412,12 @@ If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp 
 
 To migrate from Husky (or another hook tool) manually, follow these steps in order:
 
-1. Move staged-file commands into `staged` in `vite.config.ts` (updating `oxlint`, `oxfmt`, `eslint`, or `prettier` commands to `vp lint --fix`, `vp fmt`, or `vp check --fix`) and remove `.lintstagedrc*`, `lint-staged.config.*`, or `package.json#lint-staged`.
-2. Move hook scripts from `.husky/` into `.vite-hooks/` (replace `lint-staged` with `vp staged`; other POSIX `sh` hooks such as `commit-msg` move over unchanged with Git arguments like `$1` forwarded).
-3. Remove `husky` and `lint-staged` from `package.json` and update `"prepare": "vp config"` (never put `--replace-husky` in `prepare`).
-4. Run `vp hooks enable --replace-husky` (requires removing `husky` from `package.json` and creating `.vite-hooks/<hook>` first), then delete `.husky/` — or delete `.husky/` first and run `vp config`.
-5. Verify with `vp hooks status`, `vp staged`, and `git hook run pre-commit` / `git hook run commit-msg -- <file>` without creating test commits.
+1. Copy staged-file commands into `staged` in `vite.config.ts` (updating `oxlint`, `oxfmt`, `eslint`, or `prettier` commands to `vp lint --fix`, `vp fmt`, or `vp check --fix`). Keep `.lintstagedrc*`, `lint-staged.config.*`, `package.json#lint-staged`, and the `lint-staged` dependency intact until the hook switch is verified.
+2. Copy hook scripts from `.husky/` into `.vite-hooks/` (replace `lint-staged` with `vp staged`; other POSIX `sh` hooks such as `commit-msg` copy over unchanged with Git arguments like `$1` forwarded). Keep `.husky/` intact as a fallback until the switch is verified.
+3. Remove `husky` from `package.json` and update `"prepare": "vp config"` (never put `--replace-husky` in `prepare`). Removing `husky` from `package.json` is required before running `--replace-husky`.
+4. Run `vp hooks enable --replace-husky` to switch `core.hooksPath` to `.vite-hooks/_`. Note that `--replace-husky` skips without switching—while still exiting `0`—when safeguards such as linked worktrees apply; if it skips, restore `husky` and `"prepare"` in `package.json` or resolve the reported safeguard before retrying.
+5. Verify that `vp hooks status` reports `.vite-hooks/_`, then test the hooks with `vp staged` and `git hook run pre-commit` (and `git hook run commit-msg -- <file>` if applicable) without creating test commits.
+6. Remove `.husky/`, legacy lint-staged config files (`.lintstagedrc*`, `lint-staged.config.*`, or `package.json#lint-staged`), and the `lint-staged` dependency only after verification passes.
 
 Use `vp hooks disable` if you need to turn hooks off again in this clone. You can find more details about the full Vite+ hook setup in [Commit Hooks](/guide/commit-hooks).
 

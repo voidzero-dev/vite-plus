@@ -18,6 +18,7 @@ import {
   migrateTaskCacheConfig,
   parseLiteralCommands,
   readStaticLintConfig,
+  ResolverFactory,
   rewriteImportsInDirectory,
   rewriteScripts,
   upsertJsonConfig,
@@ -43,6 +44,8 @@ import { displayRelative } from '../../utils/path.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import type { YamlMapping } from '../../utils/yaml.ts';
+import { readYamlFile } from '../../utils/yaml.ts';
 import {
   isString,
   lookupProperty,
@@ -78,6 +81,7 @@ import {
 } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
+  LINT_STAGED_ALL_CONFIG_FILES,
   OXLINT_OWNER_CONFIG_KEYS,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
@@ -383,93 +387,515 @@ function matchesJoinedConfigPath(
   return realBaseDir !== baseDir && safeRealpath(combine(realBaseDir)) === targetRealPath;
 }
 
-function getStaticStringValue(node: JsonValue | undefined): string | undefined {
+const MAX_STATIC_STRING_LENGTH = 8192;
+const MAX_LOCAL_IMPORT_DEPTH = 10;
+const LOCAL_MODULE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.mts',
+  '.cts',
+  '.jsx',
+  '.tsx',
+]);
+const DYNAMIC_PLACEHOLDER = '$__DYNAMIC__';
+
+function unwrapStaticExpression(node: JsonValue | undefined): JsonValue | undefined {
   let current = node;
   while (
     isObjectValue(current) &&
     (current.type === 'TSAsExpression' ||
       current.type === 'TSSatisfiesExpression' ||
       current.type === 'TSNonNullExpression' ||
-      current.type === 'TSTypeAssertion')
+      current.type === 'TSTypeAssertion' ||
+      current.type === 'ParenthesizedExpression')
   ) {
     current = current.expression;
   }
+  return current;
+}
+
+function getTemplateQuasiText(quasi: JsonValue | undefined): string | undefined {
+  if (!isObjectValue(quasi) || !isObjectValue(quasi.value)) {
+    return undefined;
+  }
+  if (typeof quasi.value.cooked === 'string') {
+    return quasi.value.cooked;
+  }
+  if (typeof quasi.value.raw === 'string') {
+    return quasi.value.raw;
+  }
+  return undefined;
+}
+
+function getStaticStringValue(
+  node: JsonValue | undefined,
+  stringBindings?: ReadonlyMap<string, string>,
+): string | undefined {
+  const current = unwrapStaticExpression(node);
   if (!isObjectValue(current)) {
     return undefined;
   }
   if (current.type === 'Literal' && typeof current.value === 'string') {
     return current.value;
   }
+  if (current.type === 'Identifier' && typeof current.name === 'string') {
+    return stringBindings?.get(current.name);
+  }
+  if (current.type === 'BinaryExpression' && current.operator === '+') {
+    const left = getStaticStringValue(current.left, stringBindings);
+    if (left === undefined) {
+      return undefined;
+    }
+    const right = getStaticStringValue(current.right, stringBindings);
+    if (right === undefined || left.length + right.length > MAX_STATIC_STRING_LENGTH) {
+      return undefined;
+    }
+    return left + right;
+  }
   if (
     current.type === 'TemplateLiteral' &&
-    Array.isArray(current.expressions) &&
-    current.expressions.length === 0 &&
     Array.isArray(current.quasis) &&
-    current.quasis.length === 1 &&
-    isObjectValue(current.quasis[0]) &&
-    isObjectValue(current.quasis[0].value)
+    Array.isArray(current.expressions) &&
+    current.quasis.length === current.expressions.length + 1
   ) {
-    const cooked = current.quasis[0].value.cooked;
-    if (typeof cooked === 'string') {
-      return cooked;
+    let result = '';
+    for (let i = 0; i < current.quasis.length; i++) {
+      const quasiText = getTemplateQuasiText(current.quasis[i]);
+      if (quasiText === undefined) {
+        return undefined;
+      }
+      result += quasiText;
+      if (i < current.expressions.length) {
+        const exprValue = getStaticStringValue(current.expressions[i], stringBindings);
+        if (exprValue === undefined) {
+          return undefined;
+        }
+        result += exprValue;
+      }
+      if (result.length > MAX_STATIC_STRING_LENGTH) {
+        return undefined;
+      }
     }
-    const raw = current.quasis[0].value.raw;
-    if (typeof raw === 'string') {
-      return raw;
-    }
+    return result;
   }
   return undefined;
 }
 
-function getPathCallKind(callee: JsonValue | undefined): 'join' | 'resolve' | undefined {
-  if (!isObjectValue(callee)) {
+function containsAsciiWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function flattenAdditiveOperands(node: JsonValue | undefined, out: Array<JsonValue>): void {
+  const current = unwrapStaticExpression(node);
+  if (isObjectValue(current) && current.type === 'BinaryExpression' && current.operator === '+') {
+    flattenAdditiveOperands(current.left, out);
+    flattenAdditiveOperands(current.right, out);
+    return;
+  }
+  if (current !== undefined) {
+    out.push(current);
+  }
+}
+
+function synthesizeDynamicString(
+  node: JsonValue | undefined,
+  stringBindings?: ReadonlyMap<string, string>,
+): string | undefined {
+  const current = unwrapStaticExpression(node);
+  if (!isObjectValue(current)) {
     return undefined;
   }
-  if (callee.type === 'Identifier') {
-    if (callee.name === 'join' || callee.name === 'resolve') {
-      return callee.name;
+  if (
+    current.type === 'TemplateLiteral' &&
+    Array.isArray(current.quasis) &&
+    Array.isArray(current.expressions) &&
+    current.quasis.length === current.expressions.length + 1
+  ) {
+    let result = '';
+    for (let i = 0; i < current.quasis.length; i++) {
+      const quasiText = getTemplateQuasiText(current.quasis[i]);
+      if (quasiText === undefined) {
+        return undefined;
+      }
+      result += quasiText;
+      if (i < current.expressions.length) {
+        const exprValue = getStaticStringValue(current.expressions[i], stringBindings);
+        result += exprValue ?? DYNAMIC_PLACEHOLDER;
+      }
+      if (result.length > MAX_STATIC_STRING_LENGTH) {
+        return undefined;
+      }
+    }
+    return result;
+  }
+  if (current.type === 'BinaryExpression' && current.operator === '+') {
+    const operands: Array<JsonValue> = [];
+    flattenAdditiveOperands(current, operands);
+    let result = '';
+    let hasStaticString = false;
+    for (const operand of operands) {
+      const staticVal = getStaticStringValue(operand, stringBindings);
+      if (staticVal !== undefined) {
+        hasStaticString = true;
+        result += staticVal;
+      } else if (isObjectValue(operand) && operand.type === 'TemplateLiteral') {
+        const nested = synthesizeDynamicString(operand, stringBindings);
+        if (nested !== undefined) {
+          hasStaticString = true;
+          result += nested;
+        } else {
+          result += DYNAMIC_PLACEHOLDER;
+        }
+      } else {
+        result += DYNAMIC_PLACEHOLDER;
+      }
+      if (result.length > MAX_STATIC_STRING_LENGTH) {
+        return undefined;
+      }
+    }
+    return hasStaticString ? result : undefined;
+  }
+  return undefined;
+}
+
+function hasDynamicBasenameReference(
+  node: JsonValue | undefined,
+  stringBindings: ReadonlyMap<string, string>,
+  targetBasename: string,
+): boolean {
+  const current = unwrapStaticExpression(node);
+  if (!isObjectValue(current)) {
+    return false;
+  }
+  if (current.type === 'TemplateLiteral' && Array.isArray(current.quasis)) {
+    for (const quasi of current.quasis) {
+      const text = getTemplateQuasiText(quasi);
+      if (
+        text !== undefined &&
+        text.includes(targetBasename) &&
+        matchesConfigBasename(text, targetBasename)
+      ) {
+        return true;
+      }
+    }
+  }
+  const synthesized = synthesizeDynamicString(current, stringBindings);
+  if (synthesized !== undefined && synthesized.includes(targetBasename)) {
+    return matchesConfigBasename(synthesized.trim(), targetBasename);
+  }
+  return false;
+}
+
+function collectPatternIdentifierNames(pattern: JsonValue | undefined, out: Set<string>): void {
+  if (!isObjectValue(pattern)) {
+    return;
+  }
+  switch (pattern.type) {
+    case 'Identifier': {
+      if (typeof pattern.name === 'string') {
+        out.add(pattern.name);
+      }
+      return;
+    }
+    case 'AssignmentPattern': {
+      collectPatternIdentifierNames(pattern.left, out);
+      return;
+    }
+    case 'RestElement': {
+      collectPatternIdentifierNames(pattern.argument, out);
+      return;
+    }
+    case 'ArrayPattern': {
+      if (Array.isArray(pattern.elements)) {
+        for (const element of pattern.elements) {
+          collectPatternIdentifierNames(element, out);
+        }
+      }
+      return;
+    }
+    case 'ObjectPattern': {
+      if (Array.isArray(pattern.properties)) {
+        for (const prop of pattern.properties) {
+          if (!isObjectValue(prop)) {
+            continue;
+          }
+          if (prop.type === 'RestElement') {
+            collectPatternIdentifierNames(prop.argument, out);
+          } else if (prop.type === 'Property') {
+            collectPatternIdentifierNames(prop.value, out);
+          }
+        }
+      }
+      return;
+    }
+    case 'VariableDeclaration': {
+      if (Array.isArray(pattern.declarations)) {
+        for (const declarator of pattern.declarations) {
+          if (isObjectValue(declarator)) {
+            collectPatternIdentifierNames(declarator.id, out);
+          }
+        }
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+function collectStaticStringBindings(rootNode: JsonValue | undefined): Map<string, string> {
+  const candidates: Array<{ name: string; init: JsonValue }> = [];
+  const seenDeclarators = new Set<string>();
+  const disqualified = new Set<string>();
+
+  const visit = (node: JsonValue | undefined): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item);
+      }
+      return;
+    }
+    if (!isObjectValue(node)) {
+      return;
+    }
+    switch (node.type) {
+      case 'VariableDeclarator': {
+        if (
+          isObjectValue(node.id) &&
+          node.id.type === 'Identifier' &&
+          typeof node.id.name === 'string'
+        ) {
+          const name = node.id.name;
+          if (seenDeclarators.has(name)) {
+            disqualified.add(name);
+          } else {
+            seenDeclarators.add(name);
+            if (node.init !== undefined && node.init !== null) {
+              candidates.push({ name, init: node.init });
+            } else {
+              disqualified.add(name);
+            }
+          }
+        } else {
+          collectPatternIdentifierNames(node.id, disqualified);
+        }
+        visit(node.init);
+        return;
+      }
+      case 'AssignmentExpression': {
+        collectPatternIdentifierNames(node.left, disqualified);
+        visit(node.left);
+        visit(node.right);
+        return;
+      }
+      case 'UpdateExpression': {
+        collectPatternIdentifierNames(node.argument, disqualified);
+        visit(node.argument);
+        return;
+      }
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        collectPatternIdentifierNames(node.left, disqualified);
+        visit(node.left);
+        visit(node.right);
+        visit(node.body);
+        return;
+      }
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression': {
+        if (
+          isObjectValue(node.id) &&
+          node.id.type === 'Identifier' &&
+          typeof node.id.name === 'string'
+        ) {
+          disqualified.add(node.id.name);
+        }
+        if (Array.isArray(node.params)) {
+          for (const param of node.params) {
+            collectPatternIdentifierNames(param, disqualified);
+            visit(param);
+          }
+        }
+        visit(node.body);
+        return;
+      }
+      case 'CatchClause': {
+        collectPatternIdentifierNames(node.param, disqualified);
+        visit(node.body);
+        return;
+      }
+      case 'ImportDefaultSpecifier':
+      case 'ImportSpecifier':
+      case 'ImportNamespaceSpecifier': {
+        if (
+          isObjectValue(node.local) &&
+          node.local.type === 'Identifier' &&
+          typeof node.local.name === 'string'
+        ) {
+          disqualified.add(node.local.name);
+        }
+        return;
+      }
+      default: {
+        for (const [key, value] of Object.entries(node)) {
+          if (
+            key === 'type' ||
+            key === 'start' ||
+            key === 'end' ||
+            key === 'loc' ||
+            key === 'raw'
+          ) {
+            continue;
+          }
+          visit(value);
+        }
+      }
+    }
+  };
+
+  visit(rootNode);
+
+  const bindings = new Map<string, string>();
+  let changed = true;
+  let passes = 0;
+  while (changed && passes < 8) {
+    changed = false;
+    passes++;
+    for (const candidate of candidates) {
+      if (disqualified.has(candidate.name) || bindings.has(candidate.name)) {
+        continue;
+      }
+      const value = getStaticStringValue(candidate.init, bindings);
+      if (value !== undefined) {
+        bindings.set(candidate.name, value);
+        changed = true;
+      }
+    }
+  }
+  return bindings;
+}
+
+function getStaticPropertyKeyName(prop: JsonObject): string | undefined {
+  if (prop.computed === true) {
+    return undefined;
+  }
+  if (!isObjectValue(prop.key)) {
+    return undefined;
+  }
+  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
+    return prop.key.name;
+  }
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
+    return prop.key.value;
+  }
+  return undefined;
+}
+
+function isTypeOnlyImport(node: JsonObject): boolean {
+  if (node.importKind === 'type') {
+    return true;
+  }
+  if (!Array.isArray(node.specifiers) || node.specifiers.length === 0) {
+    return false;
+  }
+  return node.specifiers.every(
+    (spec) => isObjectValue(spec) && spec.type === 'ImportSpecifier' && spec.importKind === 'type',
+  );
+}
+
+function isTypeOnlyExportNamed(node: JsonObject): boolean {
+  if (node.exportKind === 'type') {
+    return true;
+  }
+  if (!Array.isArray(node.specifiers) || node.specifiers.length === 0) {
+    return false;
+  }
+  return node.specifiers.every((spec) => isObjectValue(spec) && spec.exportKind === 'type');
+}
+
+function isRequireCallCallee(callee: JsonValue | undefined): boolean {
+  const current = unwrapStaticExpression(callee);
+  if (!isObjectValue(current)) {
+    return false;
+  }
+  if (current.type === 'Identifier' && current.name === 'require') {
+    return true;
+  }
+  return (
+    current.type === 'MemberExpression' &&
+    current.computed === false &&
+    isObjectValue(current.object) &&
+    current.object.type === 'Identifier' &&
+    current.object.name === 'require' &&
+    isObjectValue(current.property) &&
+    current.property.type === 'Identifier' &&
+    current.property.name === 'resolve'
+  );
+}
+
+function getPathCallKind(callee: JsonValue | undefined): 'join' | 'resolve' | undefined {
+  const current = unwrapStaticExpression(callee);
+  if (!isObjectValue(current)) {
+    return undefined;
+  }
+  if (current.type === 'Identifier') {
+    if (current.name === 'join' || current.name === 'resolve') {
+      return current.name;
     }
     return undefined;
   }
   if (
-    callee.type === 'MemberExpression' &&
-    callee.computed === false &&
-    isObjectValue(callee.property) &&
-    callee.property.type === 'Identifier'
+    current.type === 'MemberExpression' &&
+    current.computed === false &&
+    isObjectValue(current.property) &&
+    current.property.type === 'Identifier'
   ) {
-    if (callee.property.name === 'join' || callee.property.name === 'resolve') {
-      return callee.property.name;
+    if (current.property.name === 'join' || current.property.name === 'resolve') {
+      return current.property.name;
     }
   }
   return undefined;
 }
 
 function isCurrentDirExpression(node: JsonValue | undefined): boolean {
-  if (!isObjectValue(node)) {
+  const current = unwrapStaticExpression(node);
+  if (!isObjectValue(current)) {
     return false;
   }
-  if (node.type === 'Identifier') {
-    return node.name === '__dirname';
+  if (current.type === 'Identifier') {
+    return current.name === '__dirname';
   }
   if (
-    node.type === 'MemberExpression' &&
-    node.computed === false &&
-    isObjectValue(node.object) &&
-    node.object.type === 'MetaProperty' &&
-    isObjectValue(node.property) &&
-    node.property.type === 'Identifier' &&
-    node.property.name === 'dirname'
+    current.type === 'MemberExpression' &&
+    current.computed === false &&
+    isObjectValue(current.object) &&
+    current.object.type === 'MetaProperty' &&
+    isObjectValue(current.property) &&
+    current.property.type === 'Identifier' &&
+    current.property.name === 'dirname'
   ) {
     return true;
   }
   return false;
 }
 
-function collectPathCallSegments(args: ReadonlyArray<JsonValue>): Array<string> | undefined {
+function collectPathCallSegments(
+  args: ReadonlyArray<JsonValue>,
+  stringBindings?: ReadonlyMap<string, string>,
+): Array<string> | undefined {
   if (args.length === 0) {
     return undefined;
   }
-  const first = getStaticStringValue(args[0]);
+  const first = getStaticStringValue(args[0], stringBindings);
   let start = 0;
   if (first === undefined) {
     if (!isCurrentDirExpression(args[0])) {
@@ -482,7 +908,7 @@ function collectPathCallSegments(args: ReadonlyArray<JsonValue>): Array<string> 
   }
   const segments: Array<string> = [];
   for (let i = start; i < args.length; i++) {
-    const value = getStaticStringValue(args[i]);
+    const value = getStaticStringValue(args[i], stringBindings);
     if (value === undefined) {
       return undefined;
     }
@@ -499,50 +925,381 @@ function matchesConfigBasename(specifier: string, targetBaseName: string): boole
   return path.posix.basename(cleaned) === targetBaseName;
 }
 
+interface WorkspaceTaskInfo {
+  command: string;
+  cwd?: string;
+}
+
+interface WorkspaceScriptContext {
+  workspaceRootDir: string;
+  scriptsByDir: Map<string, Record<string, string>>;
+  dirByPackageName: Map<string, string>;
+  tasksByDir: Map<string, Map<string, WorkspaceTaskInfo>>;
+}
+
+interface ModuleScanContext {
+  fileDir: string;
+  ownerDir: string;
+  configKey: 'lint' | 'fmt';
+  targetRealPath: string;
+  targetBasename: string;
+  stringBindings: ReadonlyMap<string, string>;
+  scriptContext: WorkspaceScriptContext;
+  localSpecifiers: Array<string>;
+}
+
+function matchesPathInFileOrOwnerDir(value: string, ctx: ModuleScanContext): boolean {
+  if (matchesResolvedConfigPath(ctx.fileDir, value, ctx.targetRealPath)) {
+    return true;
+  }
+  return (
+    ctx.ownerDir !== ctx.fileDir &&
+    matchesResolvedConfigPath(ctx.ownerDir, value, ctx.targetRealPath)
+  );
+}
+
+function stringValueReferencesConfig(
+  value: string,
+  commandCwd: string,
+  ctx: ModuleScanContext,
+): boolean {
+  if (
+    (value.includes('.') || value.includes('/') || value.includes('\\')) &&
+    matchesPathInFileOrOwnerDir(value, ctx)
+  ) {
+    return true;
+  }
+  if (
+    value.includes(ctx.targetBasename) &&
+    scriptReferencesOxcConfig(
+      value,
+      commandCwd,
+      ctx.configKey,
+      ctx.targetRealPath,
+      ctx.targetBasename,
+      0,
+      ctx.scriptContext,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function astPatternDefaultsReferenceConfig(
+  pattern: JsonValue | undefined,
+  commandCwd: string,
+  ctx: ModuleScanContext,
+): boolean {
+  if (!isObjectValue(pattern)) {
+    return false;
+  }
+  switch (pattern.type) {
+    case 'AssignmentPattern':
+      return (
+        astPatternDefaultsReferenceConfig(pattern.left, commandCwd, ctx) ||
+        astReferencesJsonConfig(pattern.right, commandCwd, ctx)
+      );
+    case 'RestElement':
+      return astPatternDefaultsReferenceConfig(pattern.argument, commandCwd, ctx);
+    case 'ArrayPattern':
+      return (
+        Array.isArray(pattern.elements) &&
+        pattern.elements.some((el) => astPatternDefaultsReferenceConfig(el, commandCwd, ctx))
+      );
+    case 'ObjectPattern':
+      if (!Array.isArray(pattern.properties)) {
+        return false;
+      }
+      for (const prop of pattern.properties) {
+        if (!isObjectValue(prop)) {
+          continue;
+        }
+        if (prop.type === 'RestElement') {
+          if (astPatternDefaultsReferenceConfig(prop.argument, commandCwd, ctx)) {
+            return true;
+          }
+        } else if (prop.type === 'Property') {
+          if (prop.computed === true && astReferencesJsonConfig(prop.key, commandCwd, ctx)) {
+            return true;
+          }
+          if (astPatternDefaultsReferenceConfig(prop.value, commandCwd, ctx)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
+function astIgnorePatternsValueReferencesConfig(
+  value: JsonValue | undefined,
+  commandCwd: string,
+  ctx: ModuleScanContext,
+): boolean {
+  if (!isObjectValue(value)) {
+    return false;
+  }
+  if (value.type === 'Literal' && typeof value.value === 'string') {
+    return false;
+  }
+  if (
+    value.type === 'TemplateLiteral' &&
+    Array.isArray(value.expressions) &&
+    value.expressions.length === 0
+  ) {
+    return false;
+  }
+  if (value.type === 'ArrayExpression' && Array.isArray(value.elements)) {
+    return value.elements.some((element) =>
+      astIgnorePatternsValueReferencesConfig(element, commandCwd, ctx),
+    );
+  }
+  return astReferencesJsonConfig(value, commandCwd, ctx);
+}
+
 function astReferencesJsonConfig(
   node: JsonValue | undefined,
-  configDir: string,
-  targetRealPath: string,
+  commandCwd: string,
+  ctx: ModuleScanContext,
 ): boolean {
   if (Array.isArray(node)) {
-    return node.some((item) => astReferencesJsonConfig(item, configDir, targetRealPath));
+    return node.some((item) => astReferencesJsonConfig(item, commandCwd, ctx));
   }
   if (!isObjectValue(node)) {
     return false;
   }
   const type = node.type;
-  if (
-    type === 'ImportDeclaration' ||
-    type === 'ImportExpression' ||
-    type === 'ExportNamedDeclaration' ||
-    type === 'ExportAllDeclaration'
-  ) {
-    const sourceValue = getStaticStringValue(node.source);
+  if (type === 'ImportDeclaration') {
+    if (isTypeOnlyImport(node)) {
+      return false;
+    }
+    const sourceValue = getStaticStringValue(node.source, ctx.stringBindings);
+    if (sourceValue !== undefined) {
+      if (matchesResolvedConfigPath(ctx.fileDir, sourceValue, ctx.targetRealPath)) {
+        return true;
+      }
+      ctx.localSpecifiers.push(sourceValue);
+    }
+    return false;
+  }
+  if (type === 'ExportAllDeclaration') {
+    if (node.exportKind === 'type') {
+      return false;
+    }
+    const sourceValue = getStaticStringValue(node.source, ctx.stringBindings);
+    if (sourceValue !== undefined) {
+      if (matchesResolvedConfigPath(ctx.fileDir, sourceValue, ctx.targetRealPath)) {
+        return true;
+      }
+      ctx.localSpecifiers.push(sourceValue);
+    }
+    return false;
+  }
+  if (type === 'ExportNamedDeclaration') {
+    if (node.source !== undefined && node.source !== null) {
+      if (isTypeOnlyExportNamed(node)) {
+        return false;
+      }
+      const sourceValue = getStaticStringValue(node.source, ctx.stringBindings);
+      if (sourceValue !== undefined) {
+        if (matchesResolvedConfigPath(ctx.fileDir, sourceValue, ctx.targetRealPath)) {
+          return true;
+        }
+        ctx.localSpecifiers.push(sourceValue);
+      }
+      return false;
+    }
+    if (node.exportKind === 'type') {
+      return false;
+    }
+    return astReferencesJsonConfig(node.declaration, commandCwd, ctx);
+  }
+  if (type === 'ImportExpression') {
+    const sourceValue = getStaticStringValue(node.source, ctx.stringBindings);
+    if (sourceValue !== undefined) {
+      if (matchesResolvedConfigPath(ctx.fileDir, sourceValue, ctx.targetRealPath)) {
+        return true;
+      }
+      ctx.localSpecifiers.push(sourceValue);
+      return false;
+    }
+    if (hasDynamicBasenameReference(node.source, ctx.stringBindings, ctx.targetBasename)) {
+      return true;
+    }
+    return astReferencesJsonConfig(node.source, commandCwd, ctx);
+  }
+  if (type === 'Property') {
+    const keyName = getStaticPropertyKeyName(node);
+    if (node.computed === true && astReferencesJsonConfig(node.key, commandCwd, ctx)) {
+      return true;
+    }
+    if (keyName === 'ignorePatterns') {
+      return astIgnorePatternsValueReferencesConfig(node.value, commandCwd, ctx);
+    }
+    return astReferencesJsonConfig(node.value, commandCwd, ctx);
+  }
+  if (type === 'MethodDefinition' || type === 'PropertyDefinition') {
+    if (node.computed === true && astReferencesJsonConfig(node.key, commandCwd, ctx)) {
+      return true;
+    }
+    return astReferencesJsonConfig(node.value, commandCwd, ctx);
+  }
+  if (type === 'ObjectExpression' && Array.isArray(node.properties)) {
+    let cwdPropValue: JsonValue | undefined;
+    let commandProp: JsonObject | undefined;
+    for (const prop of node.properties) {
+      if (!isObjectValue(prop) || prop.type !== 'Property') {
+        continue;
+      }
+      const keyName = getStaticPropertyKeyName(prop);
+      if (keyName === 'cwd') {
+        cwdPropValue = prop.value;
+      } else if (keyName === 'command') {
+        commandProp = prop;
+      }
+    }
+    const staticTaskCwd =
+      cwdPropValue !== undefined && commandProp !== undefined
+        ? getStaticStringValue(cwdPropValue, ctx.stringBindings)
+        : undefined;
+    const taskCwd =
+      staticTaskCwd !== undefined
+        ? path.resolve(ctx.ownerDir, staticTaskCwd.replaceAll('\\', '/'))
+        : undefined;
+    for (const prop of node.properties) {
+      if (taskCwd !== undefined && prop === commandProp && isObjectValue(prop)) {
+        if (astReferencesJsonConfig(prop.value, taskCwd, ctx)) {
+          return true;
+        }
+        continue;
+      }
+      if (astReferencesJsonConfig(prop, commandCwd, ctx)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (type === 'VariableDeclarator') {
     if (
-      sourceValue !== undefined &&
-      matchesResolvedConfigPath(configDir, sourceValue, targetRealPath)
+      isObjectValue(node.id) &&
+      node.id.type !== 'Identifier' &&
+      astPatternDefaultsReferenceConfig(node.id, commandCwd, ctx)
     ) {
       return true;
     }
+    return astReferencesJsonConfig(node.init, commandCwd, ctx);
+  }
+  if (type === 'MemberExpression') {
+    if (astReferencesJsonConfig(node.object, commandCwd, ctx)) {
+      return true;
+    }
+    return node.computed === true && astReferencesJsonConfig(node.property, commandCwd, ctx);
+  }
+  if (type === 'LabeledStatement') {
+    return astReferencesJsonConfig(node.body, commandCwd, ctx);
+  }
+  if (type === 'BreakStatement' || type === 'ContinueStatement') {
+    return false;
+  }
+  if (
+    type === 'FunctionDeclaration' ||
+    type === 'FunctionExpression' ||
+    type === 'ArrowFunctionExpression'
+  ) {
+    if (Array.isArray(node.params)) {
+      for (const param of node.params) {
+        if (astPatternDefaultsReferenceConfig(param, commandCwd, ctx)) {
+          return true;
+        }
+      }
+    }
+    return astReferencesJsonConfig(node.body, commandCwd, ctx);
+  }
+  if (type === 'ClassDeclaration' || type === 'ClassExpression') {
+    return (
+      astReferencesJsonConfig(node.superClass, commandCwd, ctx) ||
+      astReferencesJsonConfig(node.body, commandCwd, ctx)
+    );
+  }
+  if (type === 'CatchClause') {
+    return astReferencesJsonConfig(node.body, commandCwd, ctx);
+  }
+  if (type === 'AssignmentExpression') {
+    if (
+      isObjectValue(node.left) &&
+      node.left.type === 'MemberExpression' &&
+      astReferencesJsonConfig(node.left, commandCwd, ctx)
+    ) {
+      return true;
+    }
+    return astReferencesJsonConfig(node.right, commandCwd, ctx);
+  }
+  if (type === 'UpdateExpression') {
+    return (
+      isObjectValue(node.argument) &&
+      node.argument.type === 'MemberExpression' &&
+      astReferencesJsonConfig(node.argument, commandCwd, ctx)
+    );
+  }
+  if (type === 'AssignmentPattern') {
+    return astReferencesJsonConfig(node.right, commandCwd, ctx);
   }
   if ((type === 'CallExpression' || type === 'NewExpression') && Array.isArray(node.arguments)) {
+    if (
+      type === 'CallExpression' &&
+      isRequireCallCallee(node.callee) &&
+      node.arguments.length > 0
+    ) {
+      const firstArg = node.arguments[0];
+      const argValue = getStaticStringValue(firstArg, ctx.stringBindings);
+      if (argValue !== undefined) {
+        if (matchesResolvedConfigPath(ctx.fileDir, argValue, ctx.targetRealPath)) {
+          return true;
+        }
+        ctx.localSpecifiers.push(argValue);
+        for (let i = 1; i < node.arguments.length; i++) {
+          if (astReferencesJsonConfig(node.arguments[i], commandCwd, ctx)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (hasDynamicBasenameReference(firstArg, ctx.stringBindings, ctx.targetBasename)) {
+        return true;
+      }
+    }
     const pathCallKind = getPathCallKind(node.callee);
     if (pathCallKind !== undefined) {
-      const segments = collectPathCallSegments(node.arguments);
+      const segments = collectPathCallSegments(node.arguments, ctx.stringBindings);
       if (segments !== undefined) {
-        if (matchesJoinedConfigPath(configDir, segments, targetRealPath, pathCallKind)) {
+        if (matchesJoinedConfigPath(ctx.fileDir, segments, ctx.targetRealPath, pathCallKind)) {
+          return true;
+        }
+        if (
+          ctx.ownerDir !== ctx.fileDir &&
+          !isCurrentDirExpression(node.arguments[0]) &&
+          matchesJoinedConfigPath(ctx.ownerDir, segments, ctx.targetRealPath, pathCallKind)
+        ) {
           return true;
         }
       } else {
         // Dynamic segments (e.g. `path.resolve(import.meta.dirname, dir, './.oxfmtrc.json')`)
         // cannot be statically resolved, so conservatively preserve when an argument names the file.
-        const targetBaseName = path.basename(targetRealPath);
         for (const arg of node.arguments) {
-          const argValue = getStaticStringValue(arg);
+          const argValue = getStaticStringValue(arg, ctx.stringBindings);
           if (
             argValue !== undefined &&
-            (matchesResolvedConfigPath(configDir, argValue, targetRealPath) ||
-              matchesConfigBasename(argValue, targetBaseName))
+            (matchesPathInFileOrOwnerDir(argValue, ctx) ||
+              matchesConfigBasename(argValue, ctx.targetBasename))
+          ) {
+            return true;
+          }
+          if (
+            argValue === undefined &&
+            hasDynamicBasenameReference(arg, ctx.stringBindings, ctx.targetBasename)
           ) {
             return true;
           }
@@ -550,29 +1307,222 @@ function astReferencesJsonConfig(
       }
     } else {
       for (const arg of node.arguments) {
-        const argValue = getStaticStringValue(arg);
+        const argValue = getStaticStringValue(arg, ctx.stringBindings);
+        if (argValue !== undefined && matchesPathInFileOrOwnerDir(argValue, ctx)) {
+          return true;
+        }
+      }
+      const segments = collectPathCallSegments(node.arguments, ctx.stringBindings);
+      if (segments && segments.length > 1) {
+        if (matchesJoinedConfigPath(ctx.fileDir, segments, ctx.targetRealPath)) {
+          return true;
+        }
         if (
-          argValue !== undefined &&
-          matchesResolvedConfigPath(configDir, argValue, targetRealPath)
+          ctx.ownerDir !== ctx.fileDir &&
+          !isCurrentDirExpression(node.arguments[0]) &&
+          matchesJoinedConfigPath(ctx.ownerDir, segments, ctx.targetRealPath)
         ) {
           return true;
         }
       }
-      const segments = collectPathCallSegments(node.arguments);
-      if (
-        segments &&
-        segments.length > 1 &&
-        matchesJoinedConfigPath(configDir, segments, targetRealPath)
-      ) {
-        return true;
+    }
+    return (
+      astReferencesJsonConfig(node.callee, commandCwd, ctx) ||
+      astReferencesJsonConfig(node.arguments, commandCwd, ctx)
+    );
+  }
+  if (
+    type === 'Literal' ||
+    type === 'Identifier' ||
+    type === 'TemplateLiteral' ||
+    (type === 'BinaryExpression' && node.operator === '+')
+  ) {
+    const staticValue = getStaticStringValue(node, ctx.stringBindings);
+    if (staticValue !== undefined) {
+      return stringValueReferencesConfig(staticValue, commandCwd, ctx);
+    }
+    if (type === 'TemplateLiteral' || (type === 'BinaryExpression' && node.operator === '+')) {
+      const dynamicStr = synthesizeDynamicString(node, ctx.stringBindings);
+      if (dynamicStr !== undefined && dynamicStr.includes(ctx.targetBasename)) {
+        const trimmed = dynamicStr.trim();
+        if (
+          !containsAsciiWhitespace(trimmed) &&
+          matchesConfigBasename(trimmed, ctx.targetBasename)
+        ) {
+          return true;
+        }
+        if (
+          scriptReferencesOxcConfig(
+            dynamicStr,
+            commandCwd,
+            ctx.configKey,
+            ctx.targetRealPath,
+            ctx.targetBasename,
+            0,
+            ctx.scriptContext,
+          )
+        ) {
+          return true;
+        }
       }
     }
   }
   for (const [key, value] of Object.entries(node)) {
-    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') {
+    if (
+      key === 'type' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'loc' ||
+      key === 'raw' ||
+      key === 'typeAnnotation' ||
+      key === 'typeParameters' ||
+      key === 'returnType'
+    ) {
       continue;
     }
-    if (astReferencesJsonConfig(value, configDir, targetRealPath)) {
+    if (astReferencesJsonConfig(value, commandCwd, ctx)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBareModuleSpecifier(specifier: string): boolean {
+  if (
+    specifier.startsWith('.') ||
+    specifier.startsWith('/') ||
+    specifier.startsWith('#') ||
+    specifier.startsWith('file://')
+  ) {
+    return false;
+  }
+  if (
+    specifier.length >= 3 &&
+    isAsciiLetter(specifier.charCodeAt(0)) &&
+    specifier[1] === ':' &&
+    (specifier[2] === '/' || specifier[2] === '\\')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isPathWithinDir(targetPath: string, dirPath: string): boolean {
+  const rel = path.relative(dirPath, targetPath);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function resolveLocalSpecifierPath(
+  fileDir: string,
+  specifier: string,
+  getResolver: () => ResolverFactory,
+): string | undefined {
+  const stripped = stripSpecifierQueryAndHash(specifier).trim();
+  if (
+    !stripped ||
+    stripped.startsWith('node:') ||
+    stripped === 'vite-plus' ||
+    stripped.startsWith('vite-plus/')
+  ) {
+    return undefined;
+  }
+  if (stripped.startsWith('file://')) {
+    try {
+      return fileURLToPath(stripped);
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    const result = getResolver().sync(fileDir, stripped);
+    if (result.path) {
+      return result.path;
+    }
+  } catch {
+    // Ignore resolver failures for unresolved or external specifiers.
+  }
+  return undefined;
+}
+
+function moduleReferencesJsonFile(
+  filePath: string,
+  source: string,
+  ownerDir: string,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
+  getResolver: () => ResolverFactory,
+  visited: Set<string>,
+  depth = 0,
+): boolean {
+  let astNode: JsonValue | undefined;
+  try {
+    const analysis = parseJsonValue(analyzeMigrationSource(filePath, source));
+    astNode =
+      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
+  } catch {
+    // CommonJS configs with top-level `return` cannot be parsed as modules;
+    // conservatively preserve the JSON file if its filename appears in source.
+    return source.includes(targetBasename);
+  }
+  const fileDir = path.dirname(filePath);
+  const stringBindings = collectStaticStringBindings(astNode);
+  const localSpecifiers: Array<string> = [];
+  const scanCtx: ModuleScanContext = {
+    fileDir,
+    ownerDir,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    stringBindings,
+    scriptContext,
+    localSpecifiers,
+  };
+  if (astReferencesJsonConfig(astNode, ownerDir, scanCtx)) {
+    return true;
+  }
+  for (const specifier of localSpecifiers) {
+    const resolvedPath = resolveLocalSpecifierPath(fileDir, specifier, getResolver);
+    if (!resolvedPath) {
+      continue;
+    }
+    const resolvedRealPath = safeRealpath(resolvedPath);
+    if (resolvedRealPath === targetRealPath) {
+      return true;
+    }
+    const strippedSpecifier = stripSpecifierQueryAndHash(specifier).trim();
+    if (
+      depth >= MAX_LOCAL_IMPORT_DEPTH ||
+      visited.has(resolvedRealPath) ||
+      !LOCAL_MODULE_EXTENSIONS.has(path.extname(resolvedRealPath).toLowerCase()) ||
+      resolvedRealPath.replaceAll('\\', '/').split('/').includes('node_modules') ||
+      (isBareModuleSpecifier(strippedSpecifier) &&
+        !isPathWithinDir(resolvedRealPath, scriptContext.workspaceRootDir))
+    ) {
+      continue;
+    }
+    visited.add(resolvedRealPath);
+    let nestedSource: string;
+    try {
+      nestedSource = fs.readFileSync(resolvedPath, 'utf8');
+    } catch {
+      continue;
+    }
+    if (
+      moduleReferencesJsonFile(
+        resolvedPath,
+        nestedSource,
+        ownerDir,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+        getResolver,
+        visited,
+        depth + 1,
+      )
+    ) {
       return true;
     }
   }
@@ -582,20 +1532,26 @@ function astReferencesJsonConfig(
 function viteConfigReferencesJsonFile(
   configFilePath: string,
   source: string,
-  fullJsonConfigPath: string,
+  ownerDir: string,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
+  getResolver: () => ResolverFactory,
 ): boolean {
-  const targetRealPath = safeRealpath(fullJsonConfigPath);
-  const configDir = path.dirname(configFilePath);
-  try {
-    const analysis = parseJsonValue(analyzeMigrationSource(configFilePath, source));
-    const astNode =
-      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
-    return astReferencesJsonConfig(astNode, configDir, targetRealPath);
-  } catch {
-    // CommonJS configs with top-level `return` cannot be parsed as modules;
-    // conservatively preserve the JSON file if its filename appears in source.
-    return source.includes(path.basename(fullJsonConfigPath));
-  }
+  const visited = new Set<string>([safeRealpath(configFilePath)]);
+  return moduleReferencesJsonFile(
+    configFilePath,
+    source,
+    ownerDir,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    scriptContext,
+    getResolver,
+    visited,
+    0,
+  );
 }
 
 function isAsciiLetter(code: number): boolean {
@@ -744,7 +1700,26 @@ interface PackageManagerWrapperResult {
 
 const PM_SCOPE_FLAGS_WITH_VALUE = new Set(['-F', '--filter', '--filter-prod', '--workspace', '-w']);
 
-const PM_DIR_FLAGS_WITH_VALUE = new Set(['-C', '--dir', '--prefix']);
+const PM_DIR_FLAGS_WITH_VALUE = new Set(['-C', '--dir', '--prefix', '--cwd']);
+
+const NPM_VALUE_FLAGS = new Set([
+  '--loglevel',
+  '--script-shell',
+  '--userconfig',
+  '--cache',
+  '--registry',
+]);
+
+const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
+const HOOK_DIRS = ['.vite-hooks', '.husky'] as const;
+
+function normalizeCommandName(token: string): string {
+  const base = commandBaseName(token);
+  if (base.endsWith('.cmd') || base.endsWith('.exe')) {
+    return base.slice(0, -4);
+  }
+  return base;
+}
 
 function resolvePmDirArg(
   dirArg: string | undefined,
@@ -762,12 +1737,59 @@ function resolvePmDirArg(
   return path.resolve(currentCwd, dirArg.replaceAll('\\', '/'));
 }
 
+type WorkspaceFilterResolution = { kind: 'dir'; dir: string } | { kind: 'all' } | { kind: 'none' };
+
+function resolveWorkspaceFilter(
+  rawFilter: string | undefined,
+  currentCwd: string | undefined,
+  scriptContext: WorkspaceScriptContext,
+): WorkspaceFilterResolution {
+  if (!rawFilter) {
+    return { kind: 'none' };
+  }
+  const filter = rawFilter.trim();
+  if (!filter) {
+    return { kind: 'none' };
+  }
+  if (filter.startsWith('{') && filter.endsWith('}') && filter.length > 2) {
+    const inner = filter.slice(1, -1);
+    const resolved = resolvePmDirArg(inner, currentCwd);
+    if (resolved !== undefined) {
+      const realDir = safeRealpath(resolved);
+      if (scriptContext.scriptsByDir.has(realDir) || scriptContext.tasksByDir.has(realDir)) {
+        return { kind: 'dir', dir: realDir };
+      }
+    }
+  }
+  const byName = scriptContext.dirByPackageName.get(filter);
+  if (byName !== undefined) {
+    return { kind: 'dir', dir: byName };
+  }
+  const byPath = resolvePmDirArg(filter, currentCwd);
+  if (byPath !== undefined) {
+    const realDir = safeRealpath(byPath);
+    if (scriptContext.scriptsByDir.has(realDir) || scriptContext.tasksByDir.has(realDir)) {
+      return { kind: 'dir', dir: realDir };
+    }
+  }
+  if (
+    filter.includes('*') ||
+    filter.includes('...') ||
+    filter.includes('!') ||
+    filter.includes('^')
+  ) {
+    return { kind: 'all' };
+  }
+  return { kind: 'none' };
+}
+
 function skipLeadingPackageManagerWrapper(
   values: ReadonlyArray<string>,
   startIndex: number,
   currentCwd: string | undefined,
+  scriptContext?: WorkspaceScriptContext,
 ): PackageManagerWrapperResult {
-  const pm = values[startIndex];
+  const pm = normalizeCommandName(values[startIndex]);
   if (pm === 'pnpx') {
     let next = startIndex + 1;
     if (values[next] === '-y' || values[next] === '--yes') {
@@ -778,10 +1800,11 @@ function skipLeadingPackageManagerWrapper(
     }
     return { start: next, cwd: currentCwd };
   }
-  if (pm === 'pnpm' || pm === 'npm' || pm === 'yarn') {
+  if (pm === 'pnpm' || pm === 'npm' || pm === 'yarn' || pm === 'bun') {
     let i = startIndex + 1;
     let cwd = currentCwd;
     let sawFlags = false;
+    let scopeFilterCount = 0;
     while (i < values.length && values[i].startsWith('-')) {
       sawFlags = true;
       const flag = values[i];
@@ -790,39 +1813,70 @@ function skipLeadingPackageManagerWrapper(
         break;
       }
       if (PM_DIR_FLAGS_WITH_VALUE.has(flag)) {
-        cwd = resolvePmDirArg(values[i + 1], cwd);
-        i += 2;
-        continue;
-      }
-      if (flag.startsWith('-C=') || flag.startsWith('--dir=') || flag.startsWith('--prefix=')) {
-        const eqIdx = flag.indexOf('=');
-        cwd = resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
-        i++;
-        continue;
-      }
-      if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
-        cwd = undefined;
+        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(values[i + 1], cwd);
         i += 2;
         continue;
       }
       if (
-        flag === '--workspaces' ||
-        flag === '-r' ||
-        flag === '--recursive' ||
+        flag.startsWith('-C=') ||
+        flag.startsWith('--dir=') ||
+        flag.startsWith('--prefix=') ||
+        flag.startsWith('--cwd=')
+      ) {
+        const eqIdx = flag.indexOf('=');
+        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
+        i++;
+        continue;
+      }
+      if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
+        scopeFilterCount++;
+        if (scopeFilterCount === 1 && scriptContext) {
+          const resolved = resolveWorkspaceFilter(values[i + 1], cwd, scriptContext);
+          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
+        } else {
+          cwd = undefined;
+        }
+        i += 2;
+        continue;
+      }
+      if (flag === '--workspaces' || flag === '-ws' || flag === '-r' || flag === '--recursive') {
+        scopeFilterCount++;
+        cwd = undefined;
+        i++;
+        continue;
+      }
+      if (
         flag.startsWith('--filter=') ||
         flag.startsWith('--filter-prod=') ||
         flag.startsWith('--workspace=') ||
         flag.startsWith('-F=') ||
         flag.startsWith('-w=')
       ) {
-        cwd = undefined;
+        scopeFilterCount++;
+        const eqIdx = flag.indexOf('=');
+        if (scopeFilterCount === 1 && scriptContext) {
+          const resolved = resolveWorkspaceFilter(flag.slice(eqIdx + 1), cwd, scriptContext);
+          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
+        } else {
+          cwd = undefined;
+        }
         i++;
         continue;
       }
       i++;
     }
+    if (pm === 'yarn' && values[i] === 'workspace' && i + 1 < values.length) {
+      sawFlags = true;
+      if (scriptContext) {
+        const resolved = resolveWorkspaceFilter(values[i + 1], cwd, scriptContext);
+        cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
+      } else {
+        cwd = undefined;
+      }
+      i += 2;
+    }
     if (sawFlags) {
-      if (values[i] === 'exec') {
+      if (values[i] === 'exec' || values[i] === 'x' || values[i] === 'dlx') {
         i++;
         if (values[i] === '--') {
           i++;
@@ -834,10 +1888,542 @@ function skipLeadingPackageManagerWrapper(
       }
     }
   }
+  const normalizedStart = [pm, ...values.slice(startIndex + 1)];
   return {
-    start: startIndex + getCommandStartIndex(values.slice(startIndex)),
+    start: startIndex + getCommandStartIndex(normalizedStart),
     cwd: currentCwd,
   };
+}
+
+interface PackageScriptInvocation {
+  scriptName: string;
+  forwardedArgs: Array<string>;
+  targetDir: string | undefined;
+  workspaceFilters: Array<string>;
+  targetAllWorkspaces: boolean;
+  explicitRun: boolean;
+}
+
+function consumeNpmScriptFlags(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  state: {
+    targetDir: string | undefined;
+    workspaceFilters: Array<string>;
+    targetAllWorkspaces: boolean;
+  },
+): number {
+  let i = startIndex;
+  while (i < values.length && values[i].startsWith('-')) {
+    const flag = values[i];
+    if (flag === '--') {
+      i++;
+      break;
+    }
+    if (flag === '-C' || flag === '--prefix') {
+      state.targetDir = resolvePmDirArg(values[i + 1], state.targetDir);
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('-C=') || flag.startsWith('--prefix=')) {
+      state.targetDir = resolvePmDirArg(flag.slice(flag.indexOf('=') + 1), state.targetDir);
+      i++;
+      continue;
+    }
+    if (flag === '-w' || flag === '--workspace') {
+      state.workspaceFilters.push(values[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('-w=') || flag.startsWith('--workspace=')) {
+      state.workspaceFilters.push(flag.slice(flag.indexOf('=') + 1));
+      i++;
+      continue;
+    }
+    if (flag === '--workspaces' || flag === '-ws') {
+      state.targetAllWorkspaces = true;
+      i++;
+      continue;
+    }
+    if (NPM_VALUE_FLAGS.has(flag)) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return i;
+}
+
+function consumePnpmScriptFlags(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  state: {
+    targetDir: string | undefined;
+    workspaceFilters: Array<string>;
+    targetAllWorkspaces: boolean;
+  },
+): number {
+  let i = startIndex;
+  while (i < values.length && values[i].startsWith('-')) {
+    const flag = values[i];
+    if (flag === '--') {
+      i++;
+      break;
+    }
+    if (flag === '-C' || flag === '--dir' || flag === '--prefix') {
+      state.targetDir = resolvePmDirArg(values[i + 1], state.targetDir);
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('-C=') || flag.startsWith('--dir=') || flag.startsWith('--prefix=')) {
+      state.targetDir = resolvePmDirArg(flag.slice(flag.indexOf('=') + 1), state.targetDir);
+      i++;
+      continue;
+    }
+    if (flag === '-F' || flag === '--filter' || flag === '--filter-prod') {
+      state.workspaceFilters.push(values[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (
+      flag.startsWith('-F=') ||
+      flag.startsWith('--filter=') ||
+      flag.startsWith('--filter-prod=')
+    ) {
+      state.workspaceFilters.push(flag.slice(flag.indexOf('=') + 1));
+      i++;
+      continue;
+    }
+    if (flag === '-r' || flag === '--recursive') {
+      state.targetAllWorkspaces = true;
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return i;
+}
+
+function consumeBunScriptFlags(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  state: {
+    targetDir: string | undefined;
+    workspaceFilters: Array<string>;
+    targetAllWorkspaces: boolean;
+  },
+): number {
+  let i = startIndex;
+  while (i < values.length && values[i].startsWith('-')) {
+    const flag = values[i];
+    if (flag === '--') {
+      i++;
+      break;
+    }
+    if (flag === '--cwd') {
+      state.targetDir = resolvePmDirArg(values[i + 1], state.targetDir);
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('--cwd=')) {
+      state.targetDir = resolvePmDirArg(flag.slice('--cwd='.length), state.targetDir);
+      i++;
+      continue;
+    }
+    if (flag === '--filter' || flag === '-F') {
+      state.workspaceFilters.push(values[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('--filter=') || flag.startsWith('-F=')) {
+      state.workspaceFilters.push(flag.slice(flag.indexOf('=') + 1));
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return i;
+}
+
+function parsePackageScriptInvocation(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+): PackageScriptInvocation | undefined {
+  const pm = normalizeCommandName(values[startIndex]);
+  const state = {
+    targetDir: currentCwd,
+    workspaceFilters: [] as Array<string>,
+    targetAllWorkspaces: false,
+  };
+  if (pm === 'npm') {
+    let i = consumeNpmScriptFlags(values, startIndex + 1, state);
+    const sub = values[i];
+    let scriptName: string | undefined;
+    let rest: Array<string>;
+    if (sub === 'run' || sub === 'run-script') {
+      i = consumeNpmScriptFlags(values, i + 1, state);
+      scriptName = values[i];
+      if (!scriptName) {
+        return undefined;
+      }
+      rest = values.slice(i + 1);
+    } else if (sub === 'test' || sub === 't' || sub === 'tst' || sub === 'start') {
+      scriptName = sub === 'start' ? 'start' : 'test';
+      rest = values.slice(i + 1);
+    } else {
+      return undefined;
+    }
+    const ddIndex = rest.indexOf('--');
+    let forwardedArgs: Array<string>;
+    if (ddIndex !== -1) {
+      consumeNpmScriptFlags(rest.slice(0, ddIndex), 0, state);
+      forwardedArgs = rest.slice(ddIndex + 1);
+    } else {
+      forwardedArgs = rest;
+    }
+    return {
+      scriptName,
+      forwardedArgs,
+      ...state,
+      explicitRun: true,
+    };
+  }
+  if (pm === 'pnpm') {
+    let i = consumePnpmScriptFlags(values, startIndex + 1, state);
+    const sub = values[i];
+    if (!sub || sub === 'exec' || sub === 'dlx' || sub === 'x') {
+      return undefined;
+    }
+    const explicitRun = sub === 'run' || sub === 'run-script';
+    if (explicitRun) {
+      i = consumePnpmScriptFlags(values, i + 1, state);
+    }
+    const scriptName = values[i];
+    if (!scriptName) {
+      return undefined;
+    }
+    const rest = values.slice(i + 1);
+    const forwardedArgs = rest[0] === '--' ? rest.slice(1) : rest;
+    return {
+      scriptName,
+      forwardedArgs,
+      ...state,
+      explicitRun,
+    };
+  }
+  if (pm === 'yarn') {
+    let i = startIndex + 1;
+    while (i < values.length && values[i].startsWith('-')) {
+      const flag = values[i];
+      if (flag === '--') {
+        i++;
+        break;
+      }
+      if (flag === '--cwd') {
+        state.targetDir = resolvePmDirArg(values[i + 1], state.targetDir);
+        i += 2;
+        continue;
+      }
+      if (flag.startsWith('--cwd=')) {
+        state.targetDir = resolvePmDirArg(flag.slice('--cwd='.length), state.targetDir);
+        i++;
+        continue;
+      }
+      i++;
+    }
+    if (values[i] === 'workspace' && i + 1 < values.length) {
+      state.workspaceFilters.push(values[i + 1]);
+      i += 2;
+      while (i < values.length && values[i].startsWith('-')) {
+        if (values[i] === '--') {
+          i++;
+          break;
+        }
+        i++;
+      }
+    }
+    const sub = values[i];
+    if (!sub || sub === 'exec' || sub === 'dlx') {
+      return undefined;
+    }
+    const explicitRun = sub === 'run';
+    if (explicitRun) {
+      i++;
+      while (i < values.length && values[i].startsWith('-')) {
+        if (values[i] === '--') {
+          i++;
+          break;
+        }
+        i++;
+      }
+    }
+    const scriptName = values[i];
+    if (!scriptName) {
+      return undefined;
+    }
+    const rest = values.slice(i + 1);
+    const forwardedArgs = rest[0] === '--' ? rest.slice(1) : rest;
+    return {
+      scriptName,
+      forwardedArgs,
+      ...state,
+      explicitRun,
+    };
+  }
+  if (pm === 'bun') {
+    let i = consumeBunScriptFlags(values, startIndex + 1, state);
+    const sub = values[i];
+    if (!sub || sub === 'x' || sub === 'exec') {
+      return undefined;
+    }
+    const explicitRun = sub === 'run';
+    if (explicitRun) {
+      i = consumeBunScriptFlags(values, i + 1, state);
+    }
+    const scriptName = values[i];
+    if (!scriptName) {
+      return undefined;
+    }
+    const rest = values.slice(i + 1);
+    const forwardedArgs = rest[0] === '--' ? rest.slice(1) : rest;
+    return {
+      scriptName,
+      forwardedArgs,
+      ...state,
+      explicitRun,
+    };
+  }
+  return undefined;
+}
+
+function collectAllWorkspaceContextDirs(scriptContext: WorkspaceScriptContext): Array<string> {
+  const dirs = new Set<string>();
+  for (const dir of scriptContext.scriptsByDir.keys()) {
+    dirs.add(dir);
+  }
+  for (const dir of scriptContext.tasksByDir.keys()) {
+    dirs.add(dir);
+  }
+  return [...dirs];
+}
+
+function resolveTargetDirsForInvocation(
+  targetDir: string | undefined,
+  workspaceFilters: ReadonlyArray<string>,
+  targetAllWorkspaces: boolean,
+  scriptContext: WorkspaceScriptContext,
+): Array<{ realDir: string; evalCwd: string | undefined }> {
+  if (targetAllWorkspaces) {
+    return collectAllWorkspaceContextDirs(scriptContext).map((realDir) => ({
+      realDir,
+      evalCwd: realDir,
+    }));
+  }
+  if (workspaceFilters.length > 0) {
+    const resolved: Array<{ realDir: string; evalCwd: string | undefined }> = [];
+    const seen = new Set<string>();
+    for (const filter of workspaceFilters) {
+      const match = resolveWorkspaceFilter(filter, targetDir, scriptContext);
+      if (match.kind === 'all') {
+        return collectAllWorkspaceContextDirs(scriptContext).map((realDir) => ({
+          realDir,
+          evalCwd: realDir,
+        }));
+      }
+      if (match.kind === 'dir' && !seen.has(match.dir)) {
+        seen.add(match.dir);
+        resolved.push({ realDir: match.dir, evalCwd: match.dir });
+      }
+    }
+    return resolved;
+  }
+  if (targetDir !== undefined) {
+    return [{ realDir: safeRealpath(targetDir), evalCwd: targetDir }];
+  }
+  return collectAllWorkspaceContextDirs(scriptContext).map((realDir) => ({
+    realDir,
+    evalCwd: undefined,
+  }));
+}
+
+function tryEvaluatePackageScriptInvocation(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  depth: number,
+  scriptContext: WorkspaceScriptContext | undefined,
+): 'matched' | 'ran-false' | 'not-a-script' {
+  if (!scriptContext) {
+    return 'not-a-script';
+  }
+  const invocation = parsePackageScriptInvocation(values, startIndex, currentCwd);
+  if (!invocation) {
+    return 'not-a-script';
+  }
+  const targets = resolveTargetDirsForInvocation(
+    invocation.targetDir,
+    invocation.workspaceFilters,
+    invocation.targetAllWorkspaces,
+    scriptContext,
+  );
+  let foundAnyScript = false;
+  for (const { realDir, evalCwd } of targets) {
+    const scripts = scriptContext.scriptsByDir.get(realDir);
+    const targetScript =
+      scripts !== undefined && Object.hasOwn(scripts, invocation.scriptName)
+        ? scripts[invocation.scriptName]
+        : undefined;
+    if (targetScript === undefined) {
+      continue;
+    }
+    foundAnyScript = true;
+    if (
+      scriptReferencesOxcConfig(
+        targetScript,
+        evalCwd,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        depth + 1,
+        scriptContext,
+        invocation.forwardedArgs,
+      )
+    ) {
+      return 'matched';
+    }
+  }
+  if (foundAnyScript || invocation.explicitRun) {
+    return 'ran-false';
+  }
+  return 'not-a-script';
+}
+
+function evaluateVpRunInvocation(
+  args: ReadonlyArray<string>,
+  initialCwd: string | undefined,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  depth: number,
+  scriptContext: WorkspaceScriptContext | undefined,
+): boolean {
+  if (!scriptContext) {
+    return false;
+  }
+  let effectiveCwd = initialCwd;
+  const workspaceFilters: Array<string> = [];
+  let targetAllWorkspaces = false;
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    const flag = args[i];
+    if (flag === '--') {
+      i++;
+      break;
+    }
+    if (flag === '-C' || flag === '--cwd') {
+      effectiveCwd = resolvePmDirArg(args[i + 1], effectiveCwd);
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('-C=') || flag.startsWith('--cwd=')) {
+      effectiveCwd = resolvePmDirArg(flag.slice(flag.indexOf('=') + 1), effectiveCwd);
+      i++;
+      continue;
+    }
+    if (flag === '-F' || flag === '--filter') {
+      workspaceFilters.push(args[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (flag.startsWith('-F=') || flag.startsWith('--filter=')) {
+      workspaceFilters.push(flag.slice(flag.indexOf('=') + 1));
+      i++;
+      continue;
+    }
+    if (flag === '-r' || flag === '--recursive') {
+      targetAllWorkspaces = true;
+      i++;
+      continue;
+    }
+    if (flag === '--remote-cache') {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  const taskSpec = args[i];
+  if (!taskSpec) {
+    return false;
+  }
+  const rest = args.slice(i + 1);
+  const forwardedArgs = rest[0] === '--' ? rest.slice(1) : rest;
+
+  let taskName = taskSpec;
+  const hashIndex = taskSpec.indexOf('#');
+  if (hashIndex !== -1) {
+    const pkgSpec = taskSpec.slice(0, hashIndex);
+    taskName = taskSpec.slice(hashIndex + 1);
+    if (!taskName) {
+      return false;
+    }
+    if (pkgSpec === '//') {
+      effectiveCwd = scriptContext.workspaceRootDir;
+      workspaceFilters.length = 0;
+      targetAllWorkspaces = false;
+    } else if (pkgSpec.length > 0) {
+      workspaceFilters.push(pkgSpec);
+    }
+  }
+
+  const targets = resolveTargetDirsForInvocation(
+    effectiveCwd,
+    workspaceFilters,
+    targetAllWorkspaces,
+    scriptContext,
+  );
+  for (const { realDir, evalCwd } of targets) {
+    const task = scriptContext.tasksByDir.get(realDir)?.get(taskName);
+    if (task !== undefined) {
+      const taskCwd = task.cwd ?? evalCwd;
+      if (
+        scriptReferencesOxcConfig(
+          task.command,
+          taskCwd,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          depth + 1,
+          scriptContext,
+          forwardedArgs,
+        )
+      ) {
+        return true;
+      }
+    }
+    const scripts = scriptContext.scriptsByDir.get(realDir);
+    const targetScript =
+      scripts !== undefined && Object.hasOwn(scripts, taskName) ? scripts[taskName] : undefined;
+    if (
+      targetScript !== undefined &&
+      scriptReferencesOxcConfig(
+        targetScript,
+        evalCwd,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        depth + 1,
+        scriptContext,
+        forwardedArgs,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isAllAsciiDigits(value: string): boolean {
@@ -886,6 +2472,16 @@ function scanFallbackShellSegments(script: string): Array<Array<string>> {
 
   for (let i = 0; i < script.length; i++) {
     const ch = script[i];
+    if (quote !== "'" && ch === '\\') {
+      if (script[i + 1] === '\n') {
+        i++;
+        continue;
+      }
+      if (script[i + 1] === '\r' && script[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
+    }
     if (quote !== undefined) {
       if (ch === quote) {
         quote = undefined;
@@ -917,6 +2513,12 @@ function scanFallbackShellSegments(script: string): Array<Array<string>> {
       }
       token += ch;
       hasToken = true;
+      continue;
+    }
+    if (ch === '#' && !hasToken) {
+      while (i + 1 < script.length && script[i + 1] !== '\n' && script[i + 1] !== '\r') {
+        i++;
+      }
       continue;
     }
     if (ch === '{' && token.endsWith('$')) {
@@ -970,6 +2572,20 @@ function scanFallbackShellSegments(script: string): Array<Array<string>> {
 const SHELL_PREFIX_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', '!']);
 const MAX_SCRIPT_RECURSION_DEPTH = 8;
 
+function isHuskyInitSource(values: ReadonlyArray<string>, headIndex: number): boolean {
+  const cmd = values[headIndex];
+  if (cmd !== '.' && cmd !== 'source') {
+    return false;
+  }
+  const target = values[headIndex + 1];
+  return (
+    target !== undefined &&
+    (target.endsWith('/husky.sh') ||
+      target.endsWith(String.raw`\husky.sh`) ||
+      target === 'husky.sh')
+  );
+}
+
 function segmentReferencesOxcConfig(
   rawValues: ReadonlyArray<string>,
   currentCwd: string | undefined,
@@ -977,6 +2593,7 @@ function segmentReferencesOxcConfig(
   targetRealPath: string,
   targetBasename: string,
   depth: number,
+  scriptContext?: WorkspaceScriptContext,
 ): boolean {
   let index = 0;
   while (index < rawValues.length && SHELL_PREFIX_KEYWORDS.has(rawValues[index])) {
@@ -988,6 +2605,12 @@ function segmentReferencesOxcConfig(
   }
 
   let start = 0;
+  if (values[start] === 'exec') {
+    start++;
+    if (values[start] === '--') {
+      start++;
+    }
+  }
   const skipAssignments = () => {
     while (start < values.length && isEnvAssignment(values[start])) {
       start++;
@@ -1025,6 +2648,7 @@ function segmentReferencesOxcConfig(
           targetRealPath,
           targetBasename,
           depth + 1,
+          scriptContext,
         ),
       )
     ) {
@@ -1039,11 +2663,29 @@ function segmentReferencesOxcConfig(
         targetRealPath,
         targetBasename,
         depth + 1,
+        scriptContext,
       )
     );
   }
 
-  const wrapper = skipLeadingPackageManagerWrapper(values, start, currentCwd);
+  const scriptInvocationResult = tryEvaluatePackageScriptInvocation(
+    values,
+    start,
+    currentCwd,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    depth,
+    scriptContext,
+  );
+  if (scriptInvocationResult === 'matched') {
+    return true;
+  }
+  if (scriptInvocationResult === 'ran-false') {
+    return false;
+  }
+
+  const wrapper = skipLeadingPackageManagerWrapper(values, start, currentCwd, scriptContext);
   start = wrapper.start;
   currentCwd = wrapper.cwd;
   if (start >= values.length) {
@@ -1065,6 +2707,7 @@ function segmentReferencesOxcConfig(
           targetRealPath,
           targetBasename,
           depth + 1,
+          scriptContext,
         ),
       ) ||
       (remaining.length > 1 &&
@@ -1075,6 +2718,7 @@ function segmentReferencesOxcConfig(
           targetRealPath,
           targetBasename,
           depth + 1,
+          scriptContext,
         ))
     );
   }
@@ -1102,6 +2746,7 @@ function segmentReferencesOxcConfig(
           targetRealPath,
           targetBasename,
           depth + 1,
+          scriptContext,
         );
       }
     }
@@ -1117,6 +2762,7 @@ function segmentReferencesOxcConfig(
           targetRealPath,
           targetBasename,
           depth + 1,
+          scriptContext,
         )
       ) {
         return true;
@@ -1136,6 +2782,7 @@ function segmentReferencesOxcConfig(
             targetRealPath,
             targetBasename,
             depth + 1,
+            scriptContext,
           )
         ) {
           return true;
@@ -1150,6 +2797,7 @@ function segmentReferencesOxcConfig(
             targetRealPath,
             targetBasename,
             depth + 1,
+            scriptContext,
           )
         ) {
           return true;
@@ -1163,6 +2811,18 @@ function segmentReferencesOxcConfig(
   if (matchesCommandName(executable, directTool)) {
     return extractConfigPaths(values.slice(start + 1)).some((configArg) =>
       configArgMatchesTarget(configArg, currentCwd, targetRealPath, targetBasename),
+    );
+  }
+
+  if (matchesCommandName(executable, 'vpr')) {
+    return evaluateVpRunInvocation(
+      values.slice(start + 1),
+      currentCwd,
+      configKey,
+      targetRealPath,
+      targetBasename,
+      depth,
+      scriptContext,
     );
   }
 
@@ -1216,6 +2876,17 @@ function segmentReferencesOxcConfig(
         configArgMatchesTarget(configArg, effectiveCwd, targetRealPath, targetBasename),
       );
     }
+    if (values[argIndex] === 'run') {
+      return evaluateVpRunInvocation(
+        values.slice(argIndex + 1),
+        effectiveCwd,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        depth,
+        scriptContext,
+      );
+    }
   }
 
   return false;
@@ -1228,8 +2899,13 @@ function scriptReferencesOxcConfig(
   targetRealPath: string,
   targetBasename: string,
   depth = 0,
+  scriptContext?: WorkspaceScriptContext,
+  extraArgs: ReadonlyArray<string> = [],
 ): boolean {
-  if (depth > MAX_SCRIPT_RECURSION_DEPTH || !script.includes(targetBasename)) {
+  if (
+    depth > MAX_SCRIPT_RECURSION_DEPTH ||
+    (!script.includes(targetBasename) && !extraArgs.some((arg) => arg.includes(targetBasename)))
+  ) {
     return false;
   }
   const parsedSegments = parseLiteralCommands(script, true);
@@ -1239,7 +2915,11 @@ function scriptReferencesOxcConfig(
 
   let currentCwd = cwd;
   let hasDirectoryChange = false;
-  for (const [index, values] of segmentValues.entries()) {
+  for (const [index, rawSegment] of segmentValues.entries()) {
+    const values =
+      extraArgs.length > 0 && index === segmentValues.length - 1
+        ? [...rawSegment, ...extraArgs]
+        : rawSegment;
     if (index > 0 && hasDirectoryChange) {
       if (!parsedSegments) {
         currentCwd = undefined;
@@ -1268,6 +2948,9 @@ function scriptReferencesOxcConfig(
       currentCwd = applyCdDirectory(values.slice(headIndex + 1), currentCwd);
       continue;
     }
+    if (isHuskyInitSource(values, headIndex) || NON_CWD_SHELL_STATE_COMMANDS.has(name)) {
+      continue;
+    }
     if (SHELL_STATE_COMMANDS.includes(name) || name === 'chdir') {
       hasDirectoryChange = true;
       currentCwd = undefined;
@@ -1281,12 +2964,29 @@ function scriptReferencesOxcConfig(
         targetRealPath,
         targetBasename,
         depth,
+        scriptContext,
       )
     ) {
       return true;
     }
   }
   return false;
+}
+
+function collectRecordCommandStrings(record: JsonObject | YamlMapping): Array<string> {
+  const commands: Array<string> = [];
+  for (const value of Object.values(record)) {
+    if (typeof value === 'string') {
+      commands.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string') {
+          commands.push(item);
+        }
+      }
+    }
+  }
+  return commands;
 }
 
 function collectPackageCommandStrings(pkg: JsonObject): Array<string> {
@@ -1299,25 +2999,257 @@ function collectPackageCommandStrings(pkg: JsonObject): Array<string> {
     }
   }
   if (isObjectValue(pkg['lint-staged'])) {
-    for (const value of Object.values(pkg['lint-staged'])) {
-      if (typeof value === 'string') {
-        commands.push(value);
-      } else if (Array.isArray(value)) {
-        for (const item of value) {
-          if (typeof item === 'string') {
-            commands.push(item);
-          }
+    commands.push(...collectRecordCommandStrings(pkg['lint-staged']));
+  }
+  return commands;
+}
+
+function getStaticCommandValue(
+  node: JsonValue | undefined,
+  stringBindings: ReadonlyMap<string, string>,
+): string | undefined {
+  const direct = getStaticStringValue(node, stringBindings);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const unwrapped = unwrapStaticExpression(node);
+  if (
+    !isObjectValue(unwrapped) ||
+    unwrapped.type !== 'ArrayExpression' ||
+    !Array.isArray(unwrapped.elements)
+  ) {
+    return undefined;
+  }
+  const parts: Array<string> = [];
+  for (const element of unwrapped.elements) {
+    const value = getStaticStringValue(element, stringBindings);
+    if (value === undefined) {
+      return undefined;
+    }
+    parts.push(value);
+  }
+  return parts.length > 0 ? parts.join(' && ') : undefined;
+}
+
+function findObjectExpressionPropValue(obj: JsonObject, key: string): JsonValue | undefined {
+  if (!Array.isArray(obj.properties)) {
+    return undefined;
+  }
+  for (const prop of obj.properties) {
+    if (isObjectValue(prop) && prop.type === 'Property' && getStaticPropertyKeyName(prop) === key) {
+      return prop.value;
+    }
+  }
+  return undefined;
+}
+
+function extractViteConfigTasks(
+  viteConfigPath: string,
+  dir: string,
+): Map<string, WorkspaceTaskInfo> {
+  const tasks = new Map<string, WorkspaceTaskInfo>();
+  let source: string;
+  try {
+    source = fs.readFileSync(viteConfigPath, 'utf8');
+  } catch {
+    return tasks;
+  }
+  if (!source.includes('tasks')) {
+    return tasks;
+  }
+  let astNode: JsonValue | undefined;
+  try {
+    const analysis = parseJsonValue(analyzeMigrationSource(viteConfigPath, source));
+    astNode =
+      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
+  } catch {
+    return tasks;
+  }
+  const stringBindings = collectStaticStringBindings(astNode);
+  const objectBindings = new Map<string, JsonObject>();
+  const duplicateObjects = new Set<string>();
+  const collectObjectBindings = (node: JsonValue | undefined): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        collectObjectBindings(item);
+      }
+      return;
+    }
+    if (!isObjectValue(node)) {
+      return;
+    }
+    if (
+      node.type === 'VariableDeclarator' &&
+      isObjectValue(node.id) &&
+      node.id.type === 'Identifier' &&
+      typeof node.id.name === 'string'
+    ) {
+      const name = node.id.name;
+      const init = unwrapStaticExpression(node.init);
+      if (isObjectValue(init) && init.type === 'ObjectExpression') {
+        if (objectBindings.has(name) || duplicateObjects.has(name)) {
+          objectBindings.delete(name);
+          duplicateObjects.add(name);
+        } else {
+          objectBindings.set(name, init);
         }
       }
     }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
+        continue;
+      }
+      collectObjectBindings(value);
+    }
+  };
+  collectObjectBindings(astNode);
+
+  const resolveObjectExpr = (node: JsonValue | undefined): JsonObject | undefined => {
+    const unwrapped = unwrapStaticExpression(node);
+    if (!isObjectValue(unwrapped)) {
+      return undefined;
+    }
+    if (unwrapped.type === 'ObjectExpression') {
+      return unwrapped;
+    }
+    if (unwrapped.type === 'Identifier' && typeof unwrapped.name === 'string') {
+      return objectBindings.get(unwrapped.name);
+    }
+    return undefined;
+  };
+
+  const visit = (node: JsonValue | undefined): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item);
+      }
+      return;
+    }
+    if (!isObjectValue(node)) {
+      return;
+    }
+    if (node.type === 'ObjectExpression') {
+      const runObj = resolveObjectExpr(findObjectExpressionPropValue(node, 'run'));
+      const tasksObj = runObj
+        ? resolveObjectExpr(findObjectExpressionPropValue(runObj, 'tasks'))
+        : undefined;
+      if (tasksObj && Array.isArray(tasksObj.properties)) {
+        for (const prop of tasksObj.properties) {
+          if (!isObjectValue(prop) || prop.type !== 'Property') {
+            continue;
+          }
+          const taskName = getStaticPropertyKeyName(prop);
+          if (!taskName) {
+            continue;
+          }
+          const directCommand = getStaticCommandValue(prop.value, stringBindings);
+          if (directCommand !== undefined) {
+            tasks.set(taskName, { command: directCommand });
+            continue;
+          }
+          const taskObj = resolveObjectExpr(prop.value);
+          if (!taskObj) {
+            continue;
+          }
+          const command = getStaticCommandValue(
+            findObjectExpressionPropValue(taskObj, 'command'),
+            stringBindings,
+          );
+          if (command === undefined) {
+            continue;
+          }
+          const cwdStr = getStaticStringValue(
+            findObjectExpressionPropValue(taskObj, 'cwd'),
+            stringBindings,
+          );
+          const cwd =
+            cwdStr !== undefined ? path.resolve(dir, cwdStr.replaceAll('\\', '/')) : undefined;
+          tasks.set(taskName, cwd !== undefined ? { command, cwd } : { command });
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
+        continue;
+      }
+      visit(value);
+    }
+  };
+
+  visit(astNode);
+  return tasks;
+}
+
+function buildWorkspaceScriptContext(
+  workspaceDirs: ReadonlyArray<string>,
+  workspaceRootDir: string,
+  context?: ExistingOxcConfigReferenceContext,
+): WorkspaceScriptContext {
+  const scriptsByDir = new Map<string, Record<string, string>>();
+  const dirByPackageName = new Map<string, string>();
+  const tasksByDir = new Map<string, Map<string, WorkspaceTaskInfo>>();
+
+  for (const pkg of context?.packages ?? []) {
+    if (pkg.name.length > 0 && !dirByPackageName.has(pkg.name)) {
+      dirByPackageName.set(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
+    }
   }
-  return commands;
+
+  for (const dir of workspaceDirs) {
+    const realDir = safeRealpath(dir);
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) as JsonObject | undefined;
+    if (pkg) {
+      if (typeof pkg.name === 'string' && pkg.name.length > 0 && !dirByPackageName.has(pkg.name)) {
+        dirByPackageName.set(pkg.name, realDir);
+      }
+      if (isObjectValue(pkg.scripts)) {
+        const scripts: Record<string, string> = {};
+        for (const [name, value] of Object.entries(pkg.scripts)) {
+          if (typeof value === 'string') {
+            scripts[name] = value;
+          }
+        }
+        scriptsByDir.set(realDir, scripts);
+      }
+    }
+    for (const filename of VITE_CONFIG_FILES) {
+      const configPath = path.join(dir, filename);
+      if (!fs.existsSync(configPath)) {
+        continue;
+      }
+      const extracted = extractViteConfigTasks(configPath, dir);
+      if (extracted.size > 0) {
+        const existing = tasksByDir.get(realDir);
+        if (existing) {
+          for (const [name, info] of extracted) {
+            if (!existing.has(name)) {
+              existing.set(name, info);
+            }
+          }
+        } else {
+          tasksByDir.set(realDir, extracted);
+        }
+      }
+      break;
+    }
+  }
+
+  return {
+    workspaceRootDir,
+    scriptsByDir,
+    dirByPackageName,
+    tasksByDir,
+  };
 }
 
 function findReferencingViteConfig(
   fullViteConfigPath: string | undefined,
   workspaceDirs: ReadonlyArray<string>,
-  fullJsonConfigPath: string,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
+  getResolver: () => ResolverFactory,
 ): string | undefined {
   const checked = new Set<string>();
   const checkFile = (configPath: string): boolean => {
@@ -1328,7 +3260,16 @@ function findReferencingViteConfig(
     checked.add(realPath);
     try {
       const source = fs.readFileSync(configPath, 'utf8');
-      return viteConfigReferencesJsonFile(configPath, source, fullJsonConfigPath);
+      return viteConfigReferencesJsonFile(
+        configPath,
+        source,
+        path.dirname(configPath),
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+        getResolver,
+      );
     } catch {
       return false;
     }
@@ -1351,10 +3292,10 @@ function findReferencingViteConfig(
 function findReferencingPackageJson(
   workspaceDirs: ReadonlyArray<string>,
   configKey: 'lint' | 'fmt',
-  fullJsonConfigPath: string,
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
 ): string | undefined {
-  const targetRealPath = safeRealpath(fullJsonConfigPath);
-  const targetBasename = path.basename(fullJsonConfigPath);
   for (const dir of workspaceDirs) {
     const packageJsonPath = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(packageJsonPath) as JsonObject | undefined;
@@ -1362,8 +3303,195 @@ function findReferencingPackageJson(
       continue;
     }
     for (const command of collectPackageCommandStrings(pkg)) {
-      if (scriptReferencesOxcConfig(command, dir, configKey, targetRealPath, targetBasename)) {
+      if (
+        scriptReferencesOxcConfig(
+          command,
+          dir,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          0,
+          scriptContext,
+        )
+      ) {
         return packageJsonPath;
+      }
+    }
+  }
+  return undefined;
+}
+
+function findReferencingLintStagedConfig(
+  workspaceDirs: ReadonlyArray<string>,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
+  getResolver: () => ResolverFactory,
+): string | undefined {
+  for (const dir of workspaceDirs) {
+    for (const filename of LINT_STAGED_ALL_CONFIG_FILES) {
+      const configPath = path.join(dir, filename);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(configPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) {
+        continue;
+      }
+      if (filename === '.lintstagedrc.json') {
+        try {
+          const config = readJsonFile(configPath);
+          for (const command of collectRecordCommandStrings(config)) {
+            if (
+              scriptReferencesOxcConfig(
+                command,
+                dir,
+                configKey,
+                targetRealPath,
+                targetBasename,
+                0,
+                scriptContext,
+              )
+            ) {
+              return configPath;
+            }
+          }
+        } catch {
+          // Ignore malformed standalone lint-staged JSON configs.
+        }
+        continue;
+      }
+      if (filename === '.lintstagedrc') {
+        try {
+          const config = isJsonFile(configPath)
+            ? readJsonFile(configPath)
+            : readYamlFile(configPath);
+          if (config) {
+            for (const command of collectRecordCommandStrings(config)) {
+              if (
+                scriptReferencesOxcConfig(
+                  command,
+                  dir,
+                  configKey,
+                  targetRealPath,
+                  targetBasename,
+                  0,
+                  scriptContext,
+                )
+              ) {
+                return configPath;
+              }
+            }
+          }
+        } catch {
+          // Ignore unreadable or non-mapping `.lintstagedrc` files.
+        }
+        continue;
+      }
+      if (filename === '.lintstagedrc.yaml' || filename === '.lintstagedrc.yml') {
+        try {
+          const config = readYamlFile(configPath);
+          if (config) {
+            for (const command of collectRecordCommandStrings(config)) {
+              if (
+                scriptReferencesOxcConfig(
+                  command,
+                  dir,
+                  configKey,
+                  targetRealPath,
+                  targetBasename,
+                  0,
+                  scriptContext,
+                )
+              ) {
+                return configPath;
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed YAML lint-staged configs.
+        }
+        continue;
+      }
+      try {
+        const source = fs.readFileSync(configPath, 'utf8');
+        if (
+          viteConfigReferencesJsonFile(
+            configPath,
+            source,
+            dir,
+            configKey,
+            targetRealPath,
+            targetBasename,
+            scriptContext,
+            getResolver,
+          )
+        ) {
+          return configPath;
+        }
+      } catch {
+        // Ignore unreadable JS/TS lint-staged configs.
+      }
+    }
+  }
+  return undefined;
+}
+
+function findReferencingHookFile(
+  workspaceDirs: ReadonlyArray<string>,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext: WorkspaceScriptContext,
+): string | undefined {
+  for (const dir of workspaceDirs) {
+    for (const hooksDirName of HOOK_DIRS) {
+      const hooksDir = path.join(dir, hooksDirName);
+      let entries: Array<string>;
+      try {
+        entries = fs.readdirSync(hooksDir).toSorted();
+      } catch {
+        continue;
+      }
+      for (const entryName of entries) {
+        if (entryName === 'husky.sh') {
+          continue;
+        }
+        const hookPath = path.join(hooksDir, entryName);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(hookPath);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) {
+          continue;
+        }
+        let content: string;
+        try {
+          content = fs.readFileSync(hookPath, 'utf8');
+        } catch {
+          continue;
+        }
+        if (!content.includes(targetBasename)) {
+          continue;
+        }
+        if (
+          scriptReferencesOxcConfig(
+            content,
+            dir,
+            configKey,
+            targetRealPath,
+            targetBasename,
+            0,
+            scriptContext,
+          )
+        ) {
+          return hookPath;
+        }
       }
     }
   }
@@ -1372,12 +3500,16 @@ function findReferencingPackageJson(
 
 export type ExistingOxcConfigPreserveReason = 'referenced' | 'migrated' | 'existing-config';
 
+type ExistingOxcConfigReference =
+  | { kind: 'vite-config'; filePath: string }
+  | { kind: 'script'; filePath: string }
+  | { kind: 'lint-staged'; filePath: string }
+  | { kind: 'hook'; filePath: string };
+
 type ExistingOxcConfigPreserveDetails =
   | {
       reason: 'referenced';
-      reference:
-        | { kind: 'vite-config'; filePath: string }
-        | { kind: 'script'; packageJsonPath: string };
+      reference: ExistingOxcConfigReference;
     }
   | { reason: 'migrated' }
   | { reason: 'existing-config' };
@@ -1414,15 +3546,38 @@ function inspectExistingOxcConfigPreserve(
   configKey: 'lint' | 'fmt',
   context?: ExistingOxcConfigReferenceContext,
 ): ExistingOxcConfigPreserveDetails | undefined {
-  // Check live imports, require(), `new URL()`, workspace Vite configs, and
-  // package scripts passing `-c`/`--config` before `hasConfigKey` so standalone
-  // configs are never deleted while still actively referenced.
+  // Check live imports, require(), `new URL()`, workspace Vite configs,
+  // package scripts, lint-staged configs, and git hooks passing `-c`/`--config`
+  // before `hasConfigKey` so standalone configs are never deleted while still
+  // actively referenced.
   const fullJsonConfigPath = path.join(projectPath, jsonConfig);
+  const targetRealPath = safeRealpath(fullJsonConfigPath);
+  const targetBasename = path.basename(fullJsonConfigPath);
   const workspaceDirs = collectWorkspaceDirs(projectPath, context);
+  const workspaceRootDir = safeRealpath(context?.workspaceRoot ?? projectPath);
+  const scriptContext = buildWorkspaceScriptContext(workspaceDirs, workspaceRootDir, context);
+  let resolver: ResolverFactory | undefined;
+  const getResolver = (): ResolverFactory => {
+    resolver ??= new ResolverFactory({
+      conditionNames: ['node', 'import', 'require', 'module-sync', 'default'],
+      extensions: ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
+      extensionAlias: {
+        '.js': ['.ts', '.js'],
+        '.mjs': ['.mts', '.mjs'],
+        '.cjs': ['.cts', '.cjs'],
+      },
+      nodePath: false,
+    });
+    return resolver;
+  };
   const referencingViteConfig = findReferencingViteConfig(
     fullViteConfigPath,
     workspaceDirs,
-    fullJsonConfigPath,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    scriptContext,
+    getResolver,
   );
   if (referencingViteConfig) {
     return {
@@ -1433,12 +3588,41 @@ function inspectExistingOxcConfigPreserve(
   const referencingPackageJson = findReferencingPackageJson(
     workspaceDirs,
     configKey,
-    fullJsonConfigPath,
+    targetRealPath,
+    targetBasename,
+    scriptContext,
   );
   if (referencingPackageJson) {
     return {
       reason: 'referenced',
-      reference: { kind: 'script', packageJsonPath: referencingPackageJson },
+      reference: { kind: 'script', filePath: referencingPackageJson },
+    };
+  }
+  const referencingLintStaged = findReferencingLintStagedConfig(
+    workspaceDirs,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    scriptContext,
+    getResolver,
+  );
+  if (referencingLintStaged) {
+    return {
+      reason: 'referenced',
+      reference: { kind: 'lint-staged', filePath: referencingLintStaged },
+    };
+  }
+  const referencingHook = findReferencingHookFile(
+    workspaceDirs,
+    configKey,
+    targetRealPath,
+    targetBasename,
+    scriptContext,
+  );
+  if (referencingHook) {
+    return {
+      reason: 'referenced',
+      reference: { kind: 'hook', filePath: referencingHook },
     };
   }
   if (!fullViteConfigPath || !hasConfigKey(fullViteConfigPath, configKey)) {
@@ -1504,11 +3688,15 @@ function shouldPreserveExistingOxcConfig(
             ? viteConfig
             : displayRelative(details.reference.filePath, projectPath);
         promptLog.info(
-          `Preserved ${displayRelative(fullJsonConfigPath)} because ${refDisplay} imports it`,
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${refDisplay} references it`,
+        );
+      } else if (details.reference.kind === 'script') {
+        promptLog.info(
+          `Preserved ${displayRelative(fullJsonConfigPath)} because scripts in ${displayRelative(details.reference.filePath, projectPath)} reference it`,
         );
       } else {
         promptLog.info(
-          `Preserved ${displayRelative(fullJsonConfigPath)} because scripts in ${displayRelative(details.reference.packageJsonPath, projectPath)} reference it`,
+          `Preserved ${displayRelative(fullJsonConfigPath)} because ${displayRelative(details.reference.filePath, projectPath)} references it`,
         );
       }
     }
