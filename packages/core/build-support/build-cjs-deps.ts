@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { build } from 'rolldown';
 
+import { bundleSbom } from '../../../scripts/bundle-sbom.ts';
+
 export function createModuleEntryFileName(module: string) {
   // remove the .js extension in the require path
   // like `require('semver/functions/coerce.js') -> npm_entry_semver_functions_coerce.cjs`
@@ -22,6 +24,7 @@ export async function buildCjsDeps(modules: Set<string>, distDir: string) {
   }
   await build({
     input: Array.from(distFiles),
+    plugins: [bundleSbom('core-tsdown-cjs')],
     platform: 'node',
     treeshake: true,
     output: {

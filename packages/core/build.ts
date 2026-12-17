@@ -18,6 +18,7 @@ import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
 import { findMinimumForRange, isRangeSubset } from 'verkit';
 
+import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
@@ -56,6 +57,17 @@ const rolldownViteSourceDir = resolve(projectDir, '..', '..', 'vite', 'packages'
 
 const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 
+// Direct copies bypass generateBundle. Keep their input paths alongside the
+// chunk module IDs so the report can follow each final file to its source.
+const sbomDir = process.env.BUNDLE_SBOM_DIR;
+const copiedFiles: Record<string, Array<string>> = {};
+function recordCopy(from: string, to: string) {
+  if (sbomDir && /\.[cm]?js$/.test(to)) {
+    copiedFiles[to] = [realpathSync(from)];
+  }
+  return true;
+}
+
 // Main build orchestration
 try {
   assertViteConfigPatched(
@@ -77,6 +89,9 @@ await buildVite();
 await bundleTsdown();
 await brandTsdown();
 await wireBundledTsdownExtensions();
+if (sbomDir) {
+  await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
+}
 generateLicenseFile({
   title: 'Vite-Plus core license',
   packageName: 'Vite-Plus',
@@ -116,7 +131,7 @@ function hasSingleOutput(config: RolldownOptions): config is BuildOptions {
 }
 
 async function buildVite() {
-  const newViteRolldownConfig = viteRolldownConfig.map((config) => {
+  const newViteRolldownConfig = viteRolldownConfig.map((config, index) => {
     config.tsconfig = join(projectDir, 'tsconfig.json');
     config.cwd = projectDir;
 
@@ -253,6 +268,7 @@ async function buildVite() {
       ];
     }
 
+    config.plugins = [config.plugins, bundleSbom(`core-vite-${index}`, rolldownViteSourceDir)];
     if (!hasSingleOutput(config)) {
       throw new Error('The Vite build requires one output per Rolldown configuration');
     }
@@ -265,11 +281,14 @@ async function buildVite() {
 
   await cp(join(rolldownViteSourceDir, 'misc'), join(projectDir, 'dist/vite/misc'), {
     recursive: true,
+    filter: recordCopy,
   });
 
   // `vp dev`, `vp build`, and `vp preview` start through Vite's bin script, as
   // `vite` does (see BUNDLING.md). Point its CLI import at the `dist/vite` layout.
-  const viteBin = await readFile(join(rolldownViteSourceDir, 'bin', 'vite.js'), 'utf8');
+  const binSource = join(rolldownViteSourceDir, 'bin', 'vite.js');
+  const binOutput = join(projectDir, 'dist/vite/bin/vite.js');
+  const viteBin = await readFile(binSource, 'utf8');
   const viteBinCliImport = `import('../dist/node/cli.js')`;
   if (!viteBin.includes(viteBinCliImport)) {
     throw new Error(
@@ -278,10 +297,8 @@ async function buildVite() {
     );
   }
   await mkdir(join(projectDir, 'dist/vite/bin'), { recursive: true });
-  await writeFile(
-    join(projectDir, 'dist/vite/bin/vite.js'),
-    viteBin.replaceAll(viteBinCliImport, `import('../node/cli.js')`),
-  );
+  await writeFile(binOutput, viteBin.replaceAll(viteBinCliImport, `import('../node/cli.js')`));
+  recordCopy(binSource, binOutput);
 
   // Copy and rewrite .d.ts files
   // Normalize glob pattern to use forward slashes on Windows
@@ -359,6 +376,7 @@ async function bundleRolldownPluginutils() {
 
   await cp(join(rolldownPluginUtilsDir, 'dist'), join(projectDir, 'dist', 'pluginutils'), {
     recursive: true,
+    filter: recordCopy,
   });
 }
 
@@ -381,6 +399,7 @@ async function bundleRolldown() {
     filter: async (from, to) => {
       if ((await stat(from)).isFile()) {
         rolldownFiles.add(to);
+        recordCopy(from, to);
       }
       return true;
     },
@@ -521,6 +540,7 @@ async function bundleTsdown() {
     platform: 'node',
     external: isExternal,
     plugins: [
+      bundleSbom('core-tsdown'),
       RewriteImportsPlugin,
       {
         name: 'find-third-party-cjs-requires',
@@ -563,7 +583,10 @@ async function bundleTsdown() {
   // Copy esm-shims.js to dist/ so tsdown's shims option can resolve it.
   // tsdown resolves this file via path.resolve(import.meta.dirname, '..', 'esm-shims.js'),
   // which means it expects the file at dist/esm-shims.js (one level up from dist/tsdown/).
-  await copyFile(join(tsdownSourceDir, 'esm-shims.js'), join(projectDir, 'dist/esm-shims.js'));
+  const shimsSource = join(tsdownSourceDir, 'esm-shims.js');
+  const shimsOutput = join(projectDir, 'dist/esm-shims.js');
+  await copyFile(shimsSource, shimsOutput);
+  recordCopy(shimsSource, shimsOutput);
 
   // Copy client.d.ts to dist/tsdown/ to expose it as the vite-plus/pack/client entry point,
   // equivalent to tsdown/client for registering bundler type features with TypeScript.
