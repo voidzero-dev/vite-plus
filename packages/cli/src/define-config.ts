@@ -992,15 +992,24 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Keep inline plugin types intact. For option objects, add only extra fields
-// so the declared properties still supply their hover documentation (#3923).
+// Keep UserConfig as the source of hover docs, even for nested options (#3923).
+type ConfigFields<T, Base> = {
+  [K in keyof T]: K extends keyof Base ? ExtraOptions<T[K], NonNullable<Base[K]>> : T[K];
+};
+
+// Keep inline plugins intact. Stop at declared types to avoid recursion,
+// and omit branches whose keys are all covered by the declared options.
 type ExtraOptions<T, Base> =
-  T extends ReadonlyArray<unknown> ? T : keyof T extends keyof Base ? unknown : Omit<T, keyof Base>;
+  T extends ReadonlyArray<unknown>
+    ? T
+    : Base extends T
+      ? unknown
+      : Required<Base> extends ConfigFields<T, Base>
+        ? unknown
+        : ConfigFields<T, Base>;
 
 type ConfigInput<T, Base> = T extends UserConfig
-  ? UserConfig & {
-      [K in keyof T]?: K extends keyof Base ? ExtraOptions<T[K], NonNullable<Base[K]>> : T[K];
-    }
+  ? UserConfig & Partial<ConfigFields<T, Base>>
   : T extends ViteUserConfigFn
     ? ViteUserConfigFn
     : T;

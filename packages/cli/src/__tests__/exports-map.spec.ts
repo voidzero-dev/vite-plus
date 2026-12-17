@@ -184,22 +184,28 @@ full?.config.run?.tasks;
   });
 
   it.each([
-    ['plain options', 'lint: {}'],
+    ['plain options', "defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} })"],
     [
       'generated lint rules',
-      "lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) }",
+      "defineConfig({ lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) } })",
     ],
     [
       'an inline plugin',
-      "plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }]",
+      "defineConfig({ plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }] })",
     ],
-    ['extra options', 'custom: true, test: { globals: true, custom: true }'],
-  ])('keeps documented defineConfig properties with %s', (_, options) => {
+    ['extra options', 'defineConfig({ custom: true, test: { globals: true, custom: true } })'],
+    [
+      'deeply nested options',
+      'defineConfig({ server: { port: 3000, hmr: { port: 3001, custom: true } } })',
+    ],
+    ['a promised config', 'Promise.resolve(defineConfig({ server: { port: 3000 } }))'],
+    ['a typed promise', 'defineConfig(Promise.resolve<UserConfig>({ server: { port: 3000 } }))'],
+  ])('keeps documented defineConfig properties with %s', (_, expression) => {
     const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
     const source = `
-import { defineConfig } from 'vite-plus';
+import { defineConfig, type UserConfig } from 'vite-plus';
 const rules = ['no-alert', 'no-console'];
-export default defineConfig({ server: { port: 3000 }, appType: 'spa', ${options} });
+export default ${expression};
 `;
     withTypeProject(
       [file],
@@ -208,8 +214,11 @@ export default defineConfig({ server: { port: 3000 }, appType: 'spa', ${options}
         const { program, checker } = project;
         const statement = program.getSourceFile(file)?.statements.find(isExportAssignment);
         assert(statement && isCallExpression(statement.expression));
-        // Hover uses the documented properties of the contextual UserConfig type.
-        const config = checker.getContextualType(statement.expression.arguments[0]);
+        // Hover uses the contextual type of the object in the innermost call.
+        const input = statement.expression.arguments[0];
+        const config = checker.getContextualType(
+          isCallExpression(input) ? input.arguments[0] : input,
+        );
         assert(config);
         for (const key of ['server', 'appType', 'lint', 'plugins']) {
           const property = checker.getPropertyOfType(config, key);
@@ -217,6 +226,15 @@ export default defineConfig({ server: { port: 3000 }, appType: 'spa', ${options}
           expect(property.getParent()?.name, key).toBe('UserConfig');
           expect(checker.getDocumentationCommentOfSymbol(property), key).toMatch(/\S/);
         }
+        const server = checker.getPropertyOfType(config, 'server');
+        assert(server);
+        const options = checker.getNonNullableType(
+          checker.getTypeOfSymbolAtLocation(server, input),
+        );
+        assert(options);
+        const hmr = checker.getPropertyOfType(options, 'hmr');
+        assert(hmr);
+        expect(checker.getDocumentationCommentOfSymbol(hmr)).toMatch(/\S/);
       },
       { sources: { [file]: source } },
     );
@@ -249,6 +267,8 @@ defineConfig<UserConfig>({
 defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
 // @ts-expect-error Extra fields do not change the type of a declared option.
 defineConfig({ server: { port: '3000', custom: true } });
+// @ts-expect-error Deeply nested options must still match their declared types.
+defineConfig({ server: { hmr: { port: '3001', custom: true } } });
 // @ts-expect-error Async callbacks must also return a valid config.
 defineConfig(async () => ({ appType: 'invalid' }));
 `),

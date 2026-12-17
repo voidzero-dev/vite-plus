@@ -21,6 +21,16 @@ export default defineConfig({
 });
 ```
 
+To keep hover documentation when you wrap a config object in a promise, pass the object directly to `defineConfig`. TypeScript uses the innermost call to find the documentation for each option.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default Promise.resolve(defineConfig({ server: { port: 3000 } }));
+```
+
+If you pass the promise to `defineConfig`, import `type UserConfig` from `vite-plus` and use `Promise.resolve<UserConfig>({ ... })`.
+
 ## Vite+ Specific Configuration
 
 Vite+ extends the basic Vite configuration with these additions:
