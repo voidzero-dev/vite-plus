@@ -6,6 +6,7 @@ use std::{
 };
 
 use console::style;
+use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
 use vp_shared::{env_vars, output};
 use vt_path::{AbsolutePathBuf, current_dir};
@@ -1019,8 +1020,19 @@ async fn nvmrc_conflict_finding(
     let project_root = resolution.project_root.as_ref()?;
     let declared = vp_js_runtime::read_nvmrc_file(project_root).await?;
     let version = js_semver::Version::parse(&resolution.version).ok()?;
-    let range = js_semver::Range::parse(declared.as_str()).ok()?;
-    if range.satisfies(&version) {
+    let compatible = if NodeProvider::is_lts_alias(&declared) {
+        // Check the same releases used for resolution. Exact pins stay offline.
+        let lts = match resolution.project_index.as_deref() {
+            Some(index) => NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?,
+            None => NodeProvider::new().resolve_cached_alias(&declared).await?,
+        };
+        // An LTS alias covers the release line, including older patches.
+        version.major == js_semver::Version::parse(&lts).ok()?.major
+            && version.pre_release.is_empty()
+    } else {
+        js_semver::Range::parse(&declared).ok()?.satisfies(&version)
+    };
+    if compatible {
         return None;
     }
 
@@ -1370,6 +1382,7 @@ mod tests {
         let resolution = resolved.map(|(version, source)| config::VersionResolution {
             version: version.into(),
             project_version_spec: None,
+            project_index: None,
             source: source.into(),
             source_path: None,
             project_root: Some(temp_path.clone()),
@@ -1505,6 +1518,121 @@ mod tests {
         .await;
 
         assert!(findings.is_empty(), "findings: {:?}", messages(&findings));
+    }
+
+    #[tokio::test]
+    async fn test_dev_engines_findings_nvmrc_lts_aliases() {
+        let home = TempDir::new().unwrap();
+        config::with_mock_node_index([(env_vars::VP_HOME, home.path().as_os_str())], || async {
+            NodeProvider::new().fetch_version_index().await.unwrap();
+            for (alias, version) in [
+                ("lts/jod", "24.11.0"),
+                ("lts/*", "22.20.0"),
+                ("lts/-1", "24.11.0"),
+            ] {
+                let findings = dev_engines_findings_for(
+                    &[(".nvmrc", alias), ("package.json", r#"{"engines":{"node":">=22"}}"#)],
+                    Some((version, "engines.node")),
+                )
+                .await;
+                assert_eq!(findings.len(), 1, "{alias}: {:?}", messages(&findings));
+                assert!(findings[0].warn);
+                assert_eq!(
+                    findings[0].message,
+                    format!(".nvmrc \"{alias}\" does not include resolved Node.js {version} from engines.node")
+                );
+            }
+
+            // Jod resolves to 22.21.0, but an older release on the same line is compatible.
+            for alias in ["lts/jod", "lts/-1", "lts/unknown"] {
+                let findings = dev_engines_findings_for(
+                    &[(".node-version", "22.20.0"), (".nvmrc", alias)],
+                    Some(("22.20.0", ".node-version")),
+                )
+                .await;
+                assert!(findings.is_empty(), "{alias}: {:?}", messages(&findings));
+            }
+        })
+        .await;
+    }
+
+    async fn with_node_project<Fut: Future<Output = ()>>(
+        test: impl FnOnce(AbsolutePathBuf, httpmock::MockServer) -> Fut,
+    ) {
+        let home = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |_| test(cwd, server),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn doctor_reuses_the_project_index_for_nvmrc_aliases() {
+        with_node_project(|cwd, server| async move {
+            tokio::fs::write(cwd.join("package.json"), r#"{"engines":{"node":">=22"}}"#)
+                .await
+                .unwrap();
+            let index = server.mock(|when, then| {
+                when.path("/index.json");
+                // Expire immediately so the disk cache cannot hide a second lookup.
+                then.status(200).header("Cache-Control", "max-age=0").json_body(
+                    serde_json::json!([
+                        {"version": "v24.22.1", "lts": "Krypton"},
+                        {"version": "v22.23.4", "lts": "Jod"}
+                    ]),
+                );
+            });
+            for (run, alias) in ["lts/jod", "lts/-1"].into_iter().enumerate() {
+                tokio::fs::write(cwd.join(".nvmrc"), alias).await.unwrap();
+                let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                assert_eq!(resolution.version, "24.22.1");
+                let finding = nvmrc_conflict_finding(Some(&resolution)).await.unwrap();
+                assert!(finding.warn);
+                assert!(finding.message.contains(alias));
+                index.assert_calls_async(run + 1).await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn doctor_checks_exact_pins_without_fetching_the_node_index() {
+        for cache_control in [Some("max-age=3600"), Some("max-age=0"), None] {
+            with_node_project(|cwd, server| async move {
+                tokio::fs::write(cwd.join(".node-version"), "24.22.1").await.unwrap();
+                tokio::fs::write(cwd.join(".nvmrc"), "lts/jod").await.unwrap();
+                if let Some(value) = cache_control {
+                    let seed = server.mock(|when, then| {
+                        when.path("/index.json");
+                        then.status(200)
+                            .header("Cache-Control", value)
+                            .body(r#"[{"version":"v22.23.4","lts":"Jod"}]"#);
+                    });
+                    NodeProvider::new().fetch_version_index().await.unwrap();
+                    seed.delete_async().await;
+                }
+                let requests = server.mock(|when, then| {
+                    when.any_request();
+                    then.status(200).body("[]");
+                });
+                let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                let finding = nvmrc_conflict_finding(Some(&resolution)).await;
+                requests.assert_calls_async(0).await;
+                assert_eq!(finding.is_some(), cache_control.is_some(), "{cache_control:?}");
+                if let Some(finding) = finding {
+                    assert!(finding.warn);
+                    assert!(finding.message.contains("lts/jod"));
+                }
+            })
+            .await;
+        }
     }
 
     // npm-install-checks: "invalid name"
