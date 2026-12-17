@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import { isStringLiteral } from 'typescript/unstable/ast';
+import { isCallExpression, isExportAssignment, isStringLiteral } from 'typescript/unstable/ast';
 import type { Project } from 'typescript/unstable/sync';
 import { API } from 'typescript/unstable/sync';
 import { assert, describe, expect, it } from 'vitest';
@@ -179,6 +179,44 @@ selected?.config.lint?.rules;
 selected?.config.run;
 const full = await loadUserConfig();
 full?.config.run?.tasks;
+`),
+    ).toEqual([]);
+  });
+
+  it('gives defineConfig object literals documented Vite and Vite+ properties', () => {
+    const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
+    const source = `
+import { defineConfig } from 'vite-plus';
+export default defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} });
+`;
+    withTypeProject(
+      [file],
+      (project) => {
+        expect(projectDiagnostics(project)).toEqual([]);
+        const { program, checker } = project;
+        const statement = program.getSourceFile(file)?.statements.find(isExportAssignment);
+        assert(statement && isCallExpression(statement.expression));
+        // Hover uses the documented properties of the contextual UserConfig type.
+        const config = checker.getContextualType(statement.expression.arguments[0]);
+        assert(config);
+        expect(config.getSymbol()?.name).toBe('UserConfig');
+        for (const key of ['server', 'appType', 'lint']) {
+          const property = checker.getPropertyOfType(config, key);
+          assert(property);
+          expect(checker.getDocumentationCommentOfSymbol(property), key).toMatch(/\S/);
+        }
+      },
+      { sources: { [file]: source } },
+    );
+  });
+
+  it('preserves promise and union types passed to defineConfig', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig } from 'vite-plus';
+const promised: Promise<UserConfig> = defineConfig(Promise.resolve({ appType: 'spa' }));
+declare const input: UserConfig | Promise<UserConfig>;
+const config: UserConfig | Promise<UserConfig> = defineConfig(input);
 `),
     ).toEqual([]);
   });

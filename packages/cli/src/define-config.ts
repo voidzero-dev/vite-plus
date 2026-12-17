@@ -992,32 +992,15 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-/**
- * Callback and promise configs keep a single generic signature so their returns
- * receive one contextual config type. Separate sync and async overloads make
- * TypeScript widen nested literals in async callbacks before overload
- * resolution (for example, an Oxlint rule severity of `'warn'` becomes
- * `string`).
- *
- * Plain object configs take a concrete `UserConfig` overload instead. Under a
- * generic-only signature, the object literal is inferred as the type argument,
- * so editor hover on each config key resolves to the inferred literal property
- * symbol in the user's `vite.config.ts` and shows no JSDoc; with a concrete
- * parameter, hover resolves to the documented `UserConfig` property. The
- * generic overload runs FIRST so callback and promise configs are typed before
- * the object overload is tried, keeping their contextual literal typing intact.
- *
- * See https://github.com/voidzero-dev/vite-plus/issues/3923 for the hover
- * regression this overload set fixes.
- */
-export function defineConfig<
-  T extends
-    | Promise<UserConfig>
-    | ViteUserConfigFnObject
-    | ViteUserConfigFnPromise
-    | ViteUserConfigFn,
->(config: T): DefinedViteUserConfig<T>;
+// Contextually type callbacks and promises first so nested literals like an
+// Oxlint severity of 'warn' don't widen to string (#2802).
+export function defineConfig<T extends ViteUserConfigFn | Promise<UserConfig>>(
+  config: T,
+): DefinedViteUserConfig<T>;
+// A concrete parameter gives object keys their UserConfig hover docs (#3923).
 export function defineConfig(config: UserConfig): UserConfig;
+// Keep the generic fallback for unions and plugins with extra properties.
+export function defineConfig<T extends ViteUserConfigExport>(config: T): DefinedViteUserConfig<T>;
 export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   return viteDefineConfig(injectPluginIntoConfig(config));
 }

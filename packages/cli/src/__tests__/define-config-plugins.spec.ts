@@ -528,36 +528,31 @@ describe('defineConfig vitest cache paths plugin', () => {
     // Resolve Windows short directory names before Vite canonicalizes project roots.
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'vp-injected-cache-paths-')));
     let injectAfterStartup!: () => Promise<void>;
-    // Vitest types `Plugin.configureVitest` as `HookHandler<...>`, which
-    // collapses the object-hook form (`{ order, handler }`) to a bare
-    // function, so a fresh plugin literal cannot carry it under a concretely
-    // typed config. Binding the plugin to a variable keeps the object hook
-    // runtime-shaped: `PluginOption`'s `{ name: string }` member accepts it
-    // structurally.
-    const injectCacheProjectsPlugin = {
-      name: 'inject-cache-projects',
-      configureVitest: {
-        order: 'pre',
-        async handler({ injectTestProjects }: VitestPluginContext) {
-          await Promise.resolve();
-          await injectTestProjects({
-            extends: false,
-            test: { name: 'injected', fsModuleCachePath: '.injected-cache' },
-          });
-          injectAfterStartup = async () => {
-            await injectTestProjects([
-              { extends: false, test: { name: 'later', fsModuleCachePath: '.later-cache' } },
-              { extends: false, test: { name: 'empty', fsModuleCachePath: '' } },
-            ]);
-          };
-        },
-      },
-    };
     const vitest = await createVitest(
       { root, config: false, watch: false },
       defineConfig({
         test: { name: 'root' },
-        plugins: [injectCacheProjectsPlugin],
+        plugins: [
+          {
+            name: 'inject-cache-projects',
+            configureVitest: {
+              order: 'pre',
+              async handler({ injectTestProjects }: VitestPluginContext) {
+                await Promise.resolve();
+                await injectTestProjects({
+                  extends: false,
+                  test: { name: 'injected', fsModuleCachePath: '.injected-cache' },
+                });
+                injectAfterStartup = async () => {
+                  await injectTestProjects([
+                    { extends: false, test: { name: 'later', fsModuleCachePath: '.later-cache' } },
+                    { extends: false, test: { name: 'empty', fsModuleCachePath: '' } },
+                  ]);
+                };
+              },
+            },
+          },
+        ],
       }),
     );
     try {
