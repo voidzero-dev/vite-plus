@@ -68,4 +68,6 @@ A static read can skip imports, top-level code, and config functions, even if th
 
 If any requested field needs JavaScript, the loader calls Vite's `loadConfigFromFile` once and reads all requested fields from that export. This also applies when you request other fields such as `plugins` or `test`, omit `fields`, set `skipStaticExtraction: true`, or set `VP_SKIP_STATIC_CONFIG=1`. Evaluation runs imports, top-level code, and config functions, including async functions. It skips Vite plugin hooks and leaves paths as declared. Use `configEnv` to pass a different command or mode to a config function. The defaults are `build` and `development`.
 
+When `vp check` evaluates the config with JavaScript, Oxlint and Oxfmt can reuse the resulting `lint` and `fmt` settings for that invocation. Each tool loads its settings independently if they contain values such as functions that cannot be saved as JSON. Separate `vp check` invocations always load their own settings, including checks launched by `vp run` or `vp staged`.
+
 Use `loaded.dependencies` to watch for config changes. It contains the absolute path of the config file and the local files Vite bundled with it, without duplicates. A static read returns only the config file. Refresh the watch list after each load because the set of imports can change.

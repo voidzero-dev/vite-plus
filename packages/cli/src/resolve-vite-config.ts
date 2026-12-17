@@ -22,17 +22,13 @@ const configFields = {
 } as const;
 
 /** JavaScript fallback when the Rust CLI cannot read the requested settings directly. */
-export async function resolveConfigFields(
-  command: keyof typeof configFields,
-  cwd: string,
-): Promise<string> {
+export async function resolveConfigFields(command: keyof typeof configFields, cwd: string) {
   process.env.NODE_ENV = configNodeEnv();
   const { loadUserConfig } = await import('./load-user-config.ts');
   // Rust already tried the same field extractor.
-  const result = await loadUserConfig({
+  return loadUserConfig({
     cwd,
     fields: configFields[command],
     skipStaticExtraction: true,
   });
-  return JSON.stringify({ configFile: result?.path, ...result?.config });
 }

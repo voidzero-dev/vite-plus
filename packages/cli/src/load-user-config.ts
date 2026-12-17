@@ -80,6 +80,19 @@ export async function loadUserConfig(
     if (configFile === '') {
       throw new Error('Config file path must not be empty.');
     }
+    const snapshotFile = process.env.VP_CONFIG_SNAPSHOT_FILE;
+    if (
+      snapshotFile &&
+      !configEnv &&
+      fields?.length === 1 &&
+      (fields[0] === 'lint' || fields[0] === 'fmt')
+    ) {
+      const { readCheckSnapshot } = await import('./config-snapshot.ts');
+      const snapshot = readCheckSnapshot(snapshotFile, file, cwd, fields[0]);
+      if (snapshot) {
+        return snapshot;
+      }
+    }
     // defineConfig injects internal plugins. Read the actual export if a caller
     // asks for plugins or the full config, even when the source is literal.
     if (

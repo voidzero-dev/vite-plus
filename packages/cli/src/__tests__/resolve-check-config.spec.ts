@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { readLiteralConfig } from '../../binding/index.js';
 import { resolveConfigFields } from '../resolve-vite-config.ts';
-import { parseJsonObject } from '../utils/json-value.ts';
 
 vi.mock('@voidzero-dev/vite-task-client', { spy: true });
 vi.mock('../../binding/index.js', { spy: true });
@@ -46,11 +45,10 @@ it.each([
       get run() { throw new Error('unexpected task settings') },
     })`,
     );
-    expect(parseJsonObject(await resolveConfigFields('check', dir))).toStrictEqual({
-      configFile: file,
-      check: { lint: true },
-      fmt: { semi: true },
-      lint: { rules: {} },
+    expect(await resolveConfigFields('check', dir)).toStrictEqual({
+      path: file,
+      dependencies: [file],
+      config: { check: { lint: true }, fmt: { semi: true }, lint: { rules: {} } },
     });
   },
 );
@@ -61,7 +59,7 @@ it.each(['check', 'run'] as const)(
   async (command) => {
     const file = path.join(dir, 'vite.config.mjs');
     writeFileSync(file, 'export default { check: {}, fmt: {}, lint: {}, run: {} }');
-    expect(parseJsonObject(await resolveConfigFields(command, dir)).configFile).toBe(file);
+    expect((await resolveConfigFields(command, dir))?.path).toBe(file);
     expect(readLiteralConfig).not.toHaveBeenCalled();
   },
 );
