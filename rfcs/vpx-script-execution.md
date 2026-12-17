@@ -1,6 +1,6 @@
 # RFC: Run TypeScript Scripts with `vpx`
 
-- Status: Implemented in [#2936](https://github.com/voidzero-dev/vite-plus/pull/2936); CI covers Linux, macOS, and Windows on Node.js 22, 24, and 26. [Glob Imports](#glob-imports) is a proposal for [#3525](https://github.com/voidzero-dev/vite-plus/issues/3525) and is not implemented yet
+- Status: Implemented in [#2936](https://github.com/voidzero-dev/vite-plus/pull/2936); CI covers Linux, macOS, and Windows on Node.js 22, 24, and 26. [Glob Imports](#glob-imports) is implemented in [#3566](https://github.com/voidzero-dev/vite-plus/pull/3566)
 - Related: [`vpx` command](./vpx-command.md), [JavaScript runtime management](./js-runtime.md), [CLI bundling](../packages/cli/BUNDLING.md), [Core binding resolution](./core-binding-resolution.md)
 - Upstream: [oxc-node](https://github.com/oxc-project/oxc-node) at the revision in [the upstream pins](../packages/tools/.upstream-versions.json), vendored and compiled into the Vite+ native binding, as Rolldown is
 - Prior art: [tsx](https://github.com/privatenumber/tsx) 4.23.15
@@ -36,7 +36,7 @@ Repositories use `tsx` to run `scripts/*.ts`. Vite+ manages the Node.js version 
 6. The loader ships inside `vite-plus`: no new npm package, no user dependency.
 7. `vpx <script>` works from a project-local `vite-plus` without the global CLI.
 8. Package-binary behavior of the global `vpx` is unchanged.
-9. Proposed: a script can use Vite's `import.meta.glob` with relative patterns, and `vpx --watch` restarts it when a matching file is created or deleted ([Glob Imports](#glob-imports)).
+9. A script can use Vite's `import.meta.glob` with relative patterns, and `vpx --watch` restarts it when a matching file is created or deleted ([Glob Imports](#glob-imports)).
 
 ## Non-Goals
 
@@ -157,7 +157,7 @@ The loader is resolved from the project's `vite-plus` first (`JsExecutor::resolv
 - `--tsconfig` works as for a script: the CLIs set or clear `VP_SCRIPT_TSCONFIG` before the watcher starts, the runs inherit it, and the preload passes it to `initializeLoader()`, which wins over a `TS_NODE_PROJECT` or `OXC_TSCONFIG_PATH` that an `--env-file` sets. The loader reports the config it read, so the watcher reruns on an edit to it.
 - `--watch-path`, which would start Node.js' watch mode, also selects the watcher, which rejects it with a hint to use `--include`. So do `--test`, `--eval`, and the other options that run no file.
 - The watcher sets `WATCH_REPORT_DEPENDENCIES` and an IPC channel, so the loader sends its reports, and its own folder watcher sees files created later on every platform and Node.js version. It owns `SIGINT`, `SIGTERM`, `SIGHUP`, stdin (Return reruns), and the IPC channel until it stops, and exits with the script's code.
-- [Glob imports](#restarts-in-watch-mode) (proposed) add one report from oxc-node: the patterns and the listed files of each `import.meta.glob` call. With it, a matching file that is created or deleted restarts the script too.
+- [Glob imports](#restarts-in-watch-mode) add one report from oxc-node: the patterns and the listed files of each `import.meta.glob` call. With it, a matching file that is created or deleted restarts the script too.
 - Ctrl+C from a terminal reaches the script through the process group, so the watcher does not forward it. When the watcher is not the terminal's foreground job (a pipe, `vp run`, a tool), it forwards a `SIGINT` unless the script acks one within 50 ms on the `OXNODE_SIGNAL_ACK` socket, which the preload's `installSignalAck()` does while the script listens for `SIGINT` itself. A `SIGINT` sent to the watcher's PID alone still reaches the script.
 
 ### Environment
@@ -203,7 +203,7 @@ oxc-node is vendored the way Rolldown is:
 
 - `packages/tools/.upstream-versions.json` pins the oxc-node commit, including the worker loader isolation from [oxc-node#888](https://github.com/oxc-project/oxc-node/pull/888). The daily `upgrade-deps` workflow advances it to stable tags that contain the pinned commit.
 - `sync-remote` clones it into the gitignored `oxc-node/` and runs `packages/tools/src/patch-oxc-node.ts`. CI checks it out in the shared clone action and the security workflow and runs the script before any cargo command, because `Cargo.lock` records the rewritten manifest.
-- `patch-oxc-node.ts` points oxc-node's `oxc` dependency at the workspace version and adapts an AST predicate, so the binding compiles against one copy of oxc. Upstream exposes the frozen tsconfig APIs to embedders while keeping their NAPI registration disabled.
+- `patch-oxc-node.ts` points oxc-node's `oxc` and `globstar` dependencies at the workspace versions and adapts an AST predicate, so the binding compiles against one copy of each. Upstream exposes the frozen tsconfig APIs to embedders while keeping their NAPI registration disabled.
 - The root `Cargo.toml` adds `oxc-node = { path = "./oxc-node", default-features = false, features = ["yarn_pnp"] }` and excludes `oxc-node/` from the workspace lints. `yarn_pnp` matches the `oxc_resolver` feature the workspace enables, which changes oxc-node's file system signature. Without its `napi` feature, oxc-node links as a plain library with no NAPI exports and no global allocator, so nothing collides with the `transform` export that `rolldown_binding` links.
 - The binding's `oxc-node` feature compiles `packages/cli/binding/src/oxc_node.rs`; `build.ts` enables `rolldown,oxc-node` for every build, so dev builds compile it too, at no extra crate cost.
 
@@ -226,7 +226,7 @@ Files: `packages/cli/src/script-preload.ts`, `script-register.ts`, `script-esm-h
 
 ## Glob Imports
 
-Status: proposed for [#3525](https://github.com/voidzero-dev/vite-plus/issues/3525). The oxc-node part is implemented in [oxc-node#937](https://github.com/oxc-project/oxc-node/pull/937), a draft that is not merged yet. The Vite+ part is not implemented yet.
+Status: implemented for [#3525](https://github.com/voidzero-dev/vite-plus/issues/3525) in [#3566](https://github.com/voidzero-dev/vite-plus/pull/3566), on top of [oxc-node#937](https://github.com/oxc-project/oxc-node/pull/937).
 
 A script can find modules with Vite's [`import.meta.glob`](https://vite.dev/guide/features.html#glob-import):
 
@@ -236,7 +236,7 @@ const routes = import.meta.glob('./routes/*.ts');
 console.log(Object.keys(routes)); // [ './routes/health.ts' ]
 ```
 
-Node.js has no `import.meta.glob`, so today this call throws `TypeError: (intermediate value).glob is not a function`. With this change, oxc-node expands each glob call when it transforms the file, as Vite does, and `vpx` turns that expansion on. `vpx` needs no Vite config for it. `vpx --watch` restarts the script when a matching file is added, removed, or renamed, even when no loaded file changed.
+Node.js has no `import.meta.glob`, so without an expansion this call throws `TypeError: (intermediate value).glob is not a function`. oxc-node expands each glob call when it transforms the file, as Vite does, and `vpx` turns that expansion on. `vpx` needs no Vite config for it. `vpx --watch` restarts the script when a matching file is added, removed, or renamed, even when no loaded file changed.
 
 The expansion is in oxc-node, not in Vite+. The transform of oxc-node already holds the syntax tree and makes the source map, so the expansion needs no second parse and no change of a finished source map. Every loader that is built on oxc-node can use it.
 
@@ -244,7 +244,7 @@ The reference for the behavior is the plugin that Vite runs for unbundled code, 
 
 Server code that runs through Vite uses glob imports to find route files:
 
-- [HonoX](https://github.com/honojs/honox/blob/43b2042768b706ad935d021faaa6c8e0d0883c4f/src/server/with-defaults.ts#L15-L49) finds its routes with `/`-rooted patterns such as `/app/routes/**/*.{ts,tsx,md,mdx}`. This design does not support them yet; see [Glob Import Open Questions](#glob-import-open-questions).
+- [HonoX](https://github.com/honojs/honox/blob/43b2042768b706ad935d021faaa6c8e0d0883c4f/src/server/with-defaults.ts#L15-L49) finds its routes with `/`-rooted patterns such as `/app/routes/**/*.{ts,tsx,md,mdx}`. `vpx` does not support them yet; see [Glob Import Open Questions](#glob-import-open-questions).
 - [boilerplate-hono-vite-rsc](https://github.com/kfly8/boilerplate-hono-vite-rsc/blob/42abe62206fbf40c33e833efa22bd2d876e2a586/src/server.ts#L14-L19) uses `./routes/**/index.(ts|tsx)` with negative patterns.
 - [nimara-ecommerce](https://github.com/mirumee/nimara-ecommerce/blob/deddf882baa4556959773aeb8f370e1c590d5d79/apps/stripe/src/dev-server.ts#L7) finds the entry of each service with `./services/*/entry-server.ts`.
 - [beaver](https://github.com/zaengit/beaver/blob/20739bef045620a5eec253613227db2c86cc0184/src/router/app.ts#L11-L12) builds its router from `./admin/**/*.ts` and `./public/**/*.ts`, without test files.
@@ -373,14 +373,14 @@ A glob call depends on files that Node.js never loads, and on files that do not 
 
 1. **Record.** Under a watcher, the binding records one entry for each glob call that it expands, next to the tsconfig files and the failed resolves that it records today. The entry holds the resolved positive and negative patterns, `exhaustive` and `caseSensitive` (left out when they have their default), the files that the pass listed before it removed the importer, and one root for each positive pattern: the directory before the first glob character, with the depth that the pattern reaches.
 2. **Report.** `takeWatchGlobs()` returns the recorded entries, as `takeWatchDependencies()` returns the recorded files. `flush`, `withFlush`, and `createRelay` of `@oxc-node/core/watch-report` take it as a new optional argument and send the entries as one `watch:glob` report. The loader entries pass it at each place where they pass `takeWatchDependencies` today.
-3. **Match.** The watcher runs in a process that has not loaded the binding. `script-watch.ts` gives the watcher a `globMatcher` that loads the Vite+ binding when the first report arrives and returns a `GlobMatcher`. Its `matches()` is the code that listed the files, and its `mayEnter()` is the folder test of the pass's walk, so the watcher and the map cannot disagree about a file or a folder.
+3. **Match.** The watcher runs in a process that has not loaded the binding. `script-watch.ts` gives the watcher a `globMatcher` (`createGlobMatcher` in `script-hooks.ts`) that loads the Vite+ binding when the first report arrives and returns a `GlobMatcher`. Its `matches()` is the code that listed the files, and its `mayEnter()` is the folder test of the pass's walk, so the watcher and the map cannot disagree about a file or a folder.
 4. **Restart.** The watcher walks the directories of the report. A file that appears there and matches restarts the script. A listed file that disappears restarts the script. A rename does both, in one restart. An edit of a matched file does not restart the script, unless the script loaded that file. Then Node.js reported the file, and the watcher watches it as it watches any loaded module.
 
 `--exclude` of `vpx --watch` holds for the listed files as for new ones, so removing an excluded file does not restart the script. A file that matches no glob call is not watched for one, so a backup or swap file that an editor writes next to a matched file does not restart the script. Each run reports again and the watcher drops the reports of the run before, so a glob call that was removed from the source stops restarting the script. The listed files close the gap between the list and the walk: when the watcher gets a report and a listed file is already gone, or a matching file is already new, it restarts the script at once. It does not do this again in the next run for the same file in the same state, so a list that never agrees with the matcher cannot restart the script without end. A file that is new for one run and gone for the next changed twice, so both restart the script.
 
 In its walk, the watcher enters the folders that `mayEnter()` allows, as the pass's walk does: a new file in a dot folder that a pattern names after a wildcard (`./*/.config/*.ts`) restarts the script, and `exhaustive` admits `node_modules`. It always skips `.git`, which Vite's watcher ignores too. A listed file is watched by the same rule as a walked one. It does not walk through a linked folder.
 
-**Upstream.** All of this is oxc-node work, in [oxc-node#937](https://github.com/oxc-project/oxc-node/pull/937): the pass, the switch (`setImportGlob()`, `OXC_IMPORT_GLOB`), `takeWatchGlobs()`, `GlobMatcher`, the `watch:glob` report, the `globMatcher` option of `runWatch`, and the rules of step 4. `oxnode watch` passes `GlobMatcher` itself. Vite+ compiles oxc-node from source at the commit in `.upstream-versions.json`, so a merge to oxc-node's `main` and a new pin are enough. Vite+ needs no npm release of oxc-node and no patch to the vendored source.
+**Upstream.** All of this is oxc-node work, in [oxc-node#937](https://github.com/oxc-project/oxc-node/pull/937): the pass, the switch (`setImportGlob()`, `OXC_IMPORT_GLOB`), `takeWatchGlobs()`, `GlobMatcher`, the `watch:glob` report, the `globMatcher` option of `runWatch`, and the rules of step 4. `oxnode watch` passes `GlobMatcher` itself. Vite+ compiles oxc-node from source at the commit in `.upstream-versions.json`, so it needs no npm release of oxc-node. The binding links one copy of `oxc`, `oxc_sourcemap`, and `globstar`: `patch-oxc-node.ts` sets their versions in oxc-node's manifest to the workspace versions, which follow Rolldown. The pinned commit must therefore compile with Rolldown's `oxc`. oxc-node#937 needs `oxc` 0.162 or later, which Rolldown has from 1.5.
 
 Node.js' own watch mode (`node --watch --import vite-plus/register`) does not read the report. It restarts only for files that the script loaded.
 
@@ -425,10 +425,10 @@ The first nine messages follow Vite. The last three exist only in oxc-node. oxc-
 
 oxc-node owns the expansion, the report, the matcher, and the watcher. Vite+ changes little:
 
-- **Pin.** `.upstream-versions.json` moves to the oxc-node commit that has the feature.
+- **Pin.** `.upstream-versions.json` moves to the oxc-node commit that has the feature, and `patch-oxc-node.ts` aligns `globstar` too.
 - **Binding.** `packages/cli/binding/src/oxc_node.rs` forwards `setImportGlob`, `takeWatchGlobs`, and `GlobMatcher` in the `oxcNode` namespace.
 - **Loader entries.** `script-preload.ts` calls `setImportGlob(true)`, and `script-esm-hooks.ts` calls it for the hooks thread. They and `script-register.ts` pass `takeWatchGlobs` to `flush`, `withFlush`, and `createRelay`.
-- **Watcher entry.** `script-watch.ts` passes the `globMatcher`, which returns `{ matches(file), mayEnter(dir) }` (a `GlobMatcher`).
+- **Watcher entry.** `script-watch.ts` passes `createGlobMatcher` as the `globMatcher`. It returns a `GlobMatcher`, which has `matches(file)` and `mayEnter(dir)`.
 - **Guide and tests.** See [Guide Changes](#guide-changes) and [Glob Import Tests](#glob-import-tests).
 
 The global CLI in `crates/vp_global_cli` does not change, and the [CLI/Loader contract](#cliloader-contract) does not change: no new argument, environment variable, or entry file. The global `vpx` and the project-local bin run the loader that they resolve, the project's `vite-plus` first and the global install second, so both expand glob calls the same way. A project whose `vite-plus` is older than this change runs without glob imports under either `vpx`, because its lockfile pins the loader. `node --import vite-plus/register` loads the same entries, so it expands glob calls too.
@@ -488,15 +488,15 @@ Side note: for bundled environments, Vite uses Rolldown's native plugin (`rolldo
 ### Glob Import Tests
 
 - **oxc-node** has the tests of the feature itself: unit tests in `src/import_glob.rs` for the cases of Vite's `parse.spec.ts`, `utils.spec.ts`, and `fixture.spec.ts`, for the matching rules and the rewrite of `picomatch` forms, and for the generated code and its source map; and specs in `packages/integrate-vitest` for both load paths, the module runner, the switch, the report, and the watcher, with the loop guard.
-- **Loader** (`packages/cli/src/__tests__/vpx-script.spec.ts`): the binding has the three forwarders; a transform after `setImportGlob(true)` expands a glob call and one without it does not; `takeWatchGlobs()` returns the entry; and the `globMatcher` of `script-watch.ts` accepts the listed files, rejects an unmatched one, and lets the watcher enter the folders that the pass walks.
-- **Snapshots**, in both flavors. In `command_vpx_script` (Node.js 22.18.0, off-thread hooks) and in `command_vpx_script_node22`, `_node24`, and `_node26` (in-thread hooks): the script from the issue, each supported form, an importer in a package without `"type"` as the entry and through `require()`, one error, and the position of an error that is thrown after a glob call on the same line. In `command_script_import`: one case for `vite-plus/register`. In `command_vpx_script/watch/verify-watch.mjs`: scenarios for a matching file that is added, removed, and renamed while the entry does not change. Two more scenarios must not restart the script: a new file that does not match, and an edit of a matched file that the script did not load.
+- **Loader** (`packages/cli/src/__tests__/vpx-script.spec.ts`): a transform after `setImportGlob(true)` expands a glob call and one without it does not; `takeWatchGlobs()` returns the entry once; and `createGlobMatcher` accepts the listed files, rejects an unmatched one, and lets the watcher enter the folders that the pass walks. `packages/tools/src/__tests__/patch-oxc-node.spec.ts` checks the `globstar` version.
+- **Snapshots.** `vpx_script_glob_imports` in `command_vpx_script` runs in both flavors, on Node.js 22.18.0 (off-thread hooks) and on 22.23.4, 24.22.1, and 26.12.1 (in-thread hooks). It covers the script from the issue, each supported form, an importer in a package without `"type"` as the entry and through `require()`, one error, and the position of an error that is thrown after a glob call on the same line. `script_import_glob` in `command_script_import` covers `vite-plus/register`. `vpx_script_watch` and `vpx_script_watch_node24` run the scenarios of `watch/verify-watch.mjs`: a matching file that is added, removed, and renamed while the entry does not change. One more scenario must not restart the script: a new file that does not match, and an edit of a matched file that the script did not load.
 
 ### Glob Import Cost
 
-- **No glob call**: no pass. A file that uses `import.meta` pays one substring search for `glob`. The change must show no measurable difference in the five scenarios of `bench/vpx-script.ts`.
+- **No glob call**: no pass. A file that uses `import.meta` pays one substring search for `glob`.
 - **A glob call**: one more walk of the syntax tree of that file, one directory walk for each positive pattern, and one small parse for the generated code. The file is still parsed, transformed, and printed once.
 - **Cache**: `vpx` has no transform cache, so there is nothing to invalidate.
-- **Size**: oxc-node gains the `globstar` crate, pinned to the version that Rolldown pins (`=0.0.6`), which the Vite+ binding already links through Rolldown. `dist` gains no file.
+- **Size**: oxc-node gains the `globstar` crate, which the Vite+ binding already links through Rolldown, at the same version. `dist` gains no file.
 
 ### Guide Changes
 
@@ -516,7 +516,7 @@ Side note: for bundled environments, Vite uses Rolldown's native plugin (`rolldo
 | `.js` → `.ts`, extensionless   | ✓                                                     | ✓ for `import`; not for `require()`                                                                                                | ✗                      |
 | `require()` of `.ts`, interop  | ✓ (compiles ESM to CJS if needed)                     | ✓ (`.cts` with ESM syntax is an error)                                                                                             | Partial                |
 | TypeScript in `node_modules`   | ✓                                                     | ✓                                                                                                                                  | ✗                      |
-| `import.meta.glob`             | ✗                                                     | Proposed: relative patterns ([Glob Imports](#glob-imports))                                                                        | ✗                      |
+| `import.meta.glob`             | ✗                                                     | ✓ with relative patterns ([Glob Imports](#glob-imports))                                                                           | ✗                      |
 | Class fields, `using`          | Lowered to `target`                                   | Native unless `[[Set]]` fields or legacy decorators; `using` lowered on 22.x                                                       | Native                 |
 | Watch                          | `tsx watch` (chokidar)                                | `vpx --watch`: oxc-node's watcher, also tsconfig edits and created files                                                           | `--watch`              |
 | TypeScript REPL / `-e`         | ✓                                                     | ✗                                                                                                                                  | Erasable syntax only   |

@@ -2,7 +2,10 @@
 //
 //   node verify-watch.mjs <scenario> <vpx args before the entry...>
 import { spawn } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { rename, rm, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const USERS = "export default 'users';\n";
 
 const SCENARIOS = {
   // An imported .ts file changes.
@@ -45,6 +48,57 @@ const SCENARIOS = {
     second: 'later found',
     done: 'restarted after the file an import looked for was created',
   },
+  // A file that matches `import.meta.glob('./routes/*.ts')` appears.
+  'glob-added': {
+    cwd: 'glob',
+    first: 'routes: health.ts;',
+    change: () => writeFile('routes/users.ts', USERS),
+    reset: () => rm('routes/users.ts', { force: true }),
+    second: 'routes: health.ts users.ts;',
+    done: 'restarted after a file that matches a glob was added',
+  },
+  'glob-removed': {
+    cwd: 'glob',
+    setup: () => writeFile('routes/users.ts', USERS),
+    first: 'routes: health.ts users.ts;',
+    change: () => rm('routes/users.ts'),
+    reset: () => rm('routes/users.ts', { force: true }),
+    second: 'routes: health.ts;',
+    done: 'restarted after a file that matches a glob was removed',
+  },
+  'glob-renamed': {
+    cwd: 'glob',
+    setup: () => writeFile('routes/users.ts', USERS),
+    first: 'routes: health.ts users.ts;',
+    change: () => rename('routes/users.ts', 'routes/accounts.ts'),
+    reset: () =>
+      Promise.all(['users.ts', 'accounts.ts'].map((file) => rm(`routes/${file}`, { force: true }))),
+    second: 'routes: accounts.ts health.ts;',
+    runs: 2,
+    done: 'restarted once after a file that matches a glob was renamed',
+  },
+  // Neither change counts for the glob. The file that is added last does, so the watcher was
+  // watching.
+  'glob-unrelated': {
+    cwd: 'glob',
+    setup: () => writeFile('routes/users.ts', USERS),
+    first: 'routes: health.ts users.ts;',
+    change: async () => {
+      for (let edit = 0; edit < 4; edit += 1) {
+        await writeFile('routes/notes.md', `edit ${edit}\n`);
+        await writeFile('routes/users.ts', `${USERS}// edit ${edit}\n`);
+        await delay(500);
+      }
+      await writeFile('routes/accounts.ts', USERS);
+    },
+    reset: () =>
+      Promise.all(
+        ['users.ts', 'accounts.ts', 'notes.md'].map((file) => rm(`routes/${file}`, { force: true })),
+      ),
+    second: 'routes: accounts.ts health.ts users.ts;',
+    runs: 2,
+    done: 'restarted only for the file that matches the glob',
+  },
 };
 // `pinned` with a separate config file path before `--tsconfig`, and an env file whose
 // TS_NODE_PROJECT names `tsconfig.json`. The scenario passes them: on this script's command
@@ -63,6 +117,7 @@ SCENARIOS['pinned-config'] = {
 const [name, ...vpxArgs] = process.argv.slice(2);
 const scenario = SCENARIOS[name];
 process.chdir(scenario.cwd);
+await scenario.setup?.();
 
 const child = spawn('vpx', [...vpxArgs, ...(scenario.args ?? []), './main.ts'], {
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -97,22 +152,39 @@ try {
   // The watcher watches a file only once the child reports it, which can be after its
   // first output, and macOS drops a change made before the watcher is ready. Keep
   // rewriting the file until the restart shows up.
+  // A glob needs no second try: the report lists its files, so the watcher sees a change
+  // made before it watched.
   const restarted = waitFor(scenario.second);
-  const rewrite = () => writeFile(scenario.file, scenario.edit);
-  await rewrite();
-  const timer = setInterval(() => rewrite().catch(() => {}), 500);
-  try {
+  if (scenario.change) {
+    await scenario.change();
     await restarted;
-  } finally {
-    clearInterval(timer);
+  } else {
+    const rewrite = () => writeFile(scenario.file, scenario.edit);
+    await rewrite();
+    const timer = setInterval(() => rewrite().catch(() => {}), 500);
+    try {
+      await restarted;
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  if (scenario.runs !== undefined) {
+    const runs = logs.split('routes: ').length - 1;
+    if (runs !== scenario.runs) {
+      throw new Error(`expected ${scenario.runs} runs, got ${runs}`);
+    }
   }
   console.log(`vpx ${[...vpxArgs, ...(scenario.args ?? [])].join(' ')} ${scenario.done}`);
 } catch (error) {
   console.error(logs);
   throw error;
 } finally {
-  await (scenario.restore === undefined
-    ? rm(scenario.file, { force: true })
-    : writeFile(scenario.file, scenario.restore));
+  if (scenario.reset) {
+    await scenario.reset();
+  } else {
+    await (scenario.restore === undefined
+      ? rm(scenario.file, { force: true })
+      : writeFile(scenario.file, scenario.restore));
+  }
   child.kill();
 }

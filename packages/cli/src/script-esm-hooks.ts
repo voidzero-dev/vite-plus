@@ -37,13 +37,16 @@ export const initialize: InitializeHook<{
   // environment snapshot in the hooks thread.
   oxcNode.initializeLoader(data.tsconfig.path, data.tsconfig.source);
   oxcNode.setTransformDeps(data.transformDeps);
+  // The switch is per thread, as in `script-preload.ts`.
+  oxcNode.setImportGlob(true);
   const port = data.watchPort;
   if (port) {
     port.unref();
     const sink = (message: unknown) => port.postMessage(message);
     watchHooks = {
       resolve: withFlush(resolveHook, sink, oxcNode.takeWatchDependencies),
-      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies),
+      // Only a load expands globs.
+      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
     };
     oxcNode.enableWatchReport();
   }

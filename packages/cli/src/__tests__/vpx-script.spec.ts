@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { oxcNode } from '../../binding/index.js';
 import {
   canRegisterSyncHooks,
+  createGlobMatcher,
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
   routeHelperRequires,
@@ -359,5 +360,64 @@ describe('script hooks', () => {
     expect(withRequireAsyncModuleCode(tla)).toMatchObject({ code: 'ERR_REQUIRE_ASYNC_MODULE' });
     const other = new Error('Failed to parse /x/a.ts');
     expect(withRequireAsyncModuleCode(other)).not.toHaveProperty('code');
+  });
+});
+
+const GLOB_PROJECT = {
+  'src/server.ts':
+    "export const routes = import.meta.glob(['./routes/**/*.ts', '!**/*.test.ts']);\n",
+  'src/routes/health.ts': '',
+  'src/routes/health.test.ts': '',
+  'src/routes/admin/users.ts': '',
+  'src/other.ts': '',
+};
+function transformServer(dir: string): string {
+  const file = path.join(dir, 'src/server.ts');
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+    file,
+    readFileSync(file, 'utf8'),
+  ).source;
+}
+
+describe('glob imports', () => {
+  // Recording stays on for the rest of this worker, as it does for a watched script.
+  beforeAll(() => oxcNode.enableWatchReport());
+  afterEach(() => {
+    oxcNode.setImportGlob(false);
+    oxcNode.takeWatchGlobs();
+  });
+
+  it('expands import.meta.glob only after the loader turns it on', () => {
+    const dir = project(GLOB_PROJECT);
+    expect(transformServer(dir)).toContain('import.meta.glob(');
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    oxcNode.setImportGlob(true);
+    const source = transformServer(dir);
+    expect(source).not.toContain('import.meta.glob(');
+    expect(source).toContain('"./routes/health.ts": () => import("./routes/health.ts")');
+    expect(source).not.toContain('health.test.ts');
+  });
+
+  it('matches for the watcher what the transform listed', () => {
+    const dir = project(GLOB_PROJECT);
+    oxcNode.setImportGlob(true);
+    transformServer(dir);
+    const globs = oxcNode.takeWatchGlobs();
+    expect(globs).toHaveLength(1);
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    const [glob] = globs;
+    const base = glob.roots[0].base;
+    expect(glob.files).toEqual([`${base}/admin/users.ts`, `${base}/health.ts`]);
+
+    const matcher = createGlobMatcher(glob);
+    expect(glob.files?.every((file) => matcher.matches(file))).toBe(true);
+    expect(matcher.matches(`${base}/new.ts`)).toBe(true);
+    expect(matcher.matches(`${base}/new.test.ts`)).toBe(false);
+    expect(matcher.matches(`${base}/new.js`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/admin`)).toBe(true);
+    expect(matcher.mayEnter(`${base}/node_modules`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/.cache`)).toBe(false);
   });
 });

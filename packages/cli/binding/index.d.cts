@@ -82,6 +82,33 @@ export interface ResolveFnOutput {
   importAttributes?: Record<string, string> | null;
 }
 
+/**
+ * An `import.meta.glob` call the transform expanded, as `@oxc-node/core/watch-report`
+ * sends it to the watcher in a `watch:glob` report.
+ */
+export interface WatchGlob {
+  /** One folder for each positive pattern. */
+  roots: Array<WatchGlobRoot>;
+  /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
+  include: Array<string>;
+  /** The negative patterns, without their `!`. */
+  exclude?: Array<string>;
+  /** `exhaustive`: names that start with `.` and `node_modules` count too. */
+  dot?: boolean;
+  /** `caseSensitive: false`. */
+  nocase?: boolean;
+  /** The files the call listed, the importer included. */
+  files?: Array<string>;
+}
+
+/** A folder the watcher walks for one [`WatchGlob`]. */
+export interface WatchGlobRoot {
+  /** An absolute path with `/`. */
+  base: string;
+  /** Levels below `base` to walk: 1 for the files in it, absent for no limit. */
+  depth?: number;
+}
+
 export interface CodegenOptions {
   /**
    * Remove whitespace.
@@ -4888,6 +4915,22 @@ export interface VpDirsJs {
 export declare function wrapLazyPlugins(viteConfigPath: string): MergeJsonConfigResult;
 
 export declare namespace oxcNode {
+  /**
+   * Tests files and folders by the rules the transform listed the files of a `WatchGlob`
+   * with. Paths are absolute, with `/` on every platform.
+   */
+  export class GlobMatcher {
+    constructor(
+      include: Array<string>,
+      exclude?: Array<string> | undefined | null,
+      dot?: boolean | undefined | null,
+      nocase?: boolean | undefined | null,
+    );
+    /** Whether `file` counts for the glob. */
+    matches(file: string): boolean;
+    /** Whether a file below the folder `dir` may count for the glob. */
+    mayEnter(dir: string): boolean;
+  }
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
     transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
@@ -4918,9 +4961,16 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /**
+   * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+   * is off.
+   */
+  export function setImportGlob(enabled: boolean): void;
   export function setTransformDeps(mode?: string | undefined | null): void;
   export function setTsconfigPath(path?: string | undefined | null): void;
   export function takeWatchDependencies(): Array<string>;
+  /** The `import.meta.glob` calls expanded since the last call, while the report is on. */
+  export function takeWatchGlobs(): Array<WatchGlob>;
   /** A file transformed for the CommonJS loader. */
   export interface TransformOutput {
     source: string;

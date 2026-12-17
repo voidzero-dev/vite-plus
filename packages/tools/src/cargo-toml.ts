@@ -19,6 +19,16 @@ export function parseCargoOxcVersions(src: string): Map<string, string> {
   return versions;
 }
 
+// The version of a single crate entry, in either form that `parseCargoOxcVersions` reads.
+export function getCargoCrateVersion(src: string, key: string): string | undefined {
+  const re = new RegExp(
+    `^\\s*${escapeRegExp(key)}\\s*=\\s*(?:"([^"]+)"|\\{[^}]*?version\\s*=\\s*"([^"]+)")`,
+    'm',
+  );
+  const match = re.exec(src);
+  return match?.[1] ?? match?.[2];
+}
+
 // Replace the version of a single crate entry in-place, preserving features,
 // formatting, and surrounding text. Only the first matching entry is rewritten.
 export function replaceCargoCrateVersion(src: string, key: string, newVersion: string): string {
