@@ -6,6 +6,7 @@ use std::{
 };
 
 use console::style;
+use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
 use vp_shared::{env_vars, output};
 use vt_path::{AbsolutePathBuf, current_dir};
@@ -1019,8 +1020,15 @@ async fn nvmrc_conflict_finding(
     let project_root = resolution.project_root.as_ref()?;
     let declared = vp_js_runtime::read_nvmrc_file(project_root).await?;
     let version = js_semver::Version::parse(&resolution.version).ok()?;
-    let range = js_semver::Range::parse(declared.as_str()).ok()?;
-    if range.satisfies(&version) {
+    let compatible = if NodeProvider::is_lts_alias(&declared) {
+        // An LTS alias covers the release line, including older patches.
+        let lts = NodeProvider::new().resolve_lts_alias(&declared).await.ok()?;
+        version.major == js_semver::Version::parse(&lts).ok()?.major
+            && version.pre_release.is_empty()
+    } else {
+        js_semver::Range::parse(&declared).ok()?.satisfies(&version)
+    };
+    if compatible {
         return None;
     }
 
@@ -1505,6 +1513,41 @@ mod tests {
         .await;
 
         assert!(findings.is_empty(), "findings: {:?}", messages(&findings));
+    }
+
+    #[tokio::test]
+    async fn test_dev_engines_findings_nvmrc_lts_aliases() {
+        let home = TempDir::new().unwrap();
+        config::with_mock_node_index([(env_vars::VP_HOME, home.path().as_os_str())], || async {
+            for (alias, version) in [
+                ("lts/jod", "24.11.0"),
+                ("lts/*", "22.20.0"),
+                ("lts/-1", "24.11.0"),
+            ] {
+                let findings = dev_engines_findings_for(
+                    &[(".nvmrc", alias), ("package.json", r#"{"engines":{"node":">=22"}}"#)],
+                    Some((version, "engines.node")),
+                )
+                .await;
+                assert_eq!(findings.len(), 1, "{alias}: {:?}", messages(&findings));
+                assert!(findings[0].warn);
+                assert_eq!(
+                    findings[0].message,
+                    format!(".nvmrc \"{alias}\" does not include resolved Node.js {version} from engines.node")
+                );
+            }
+
+            // Jod resolves to 22.21.0, but an older release on the same line is compatible.
+            for alias in ["lts/jod", "lts/-1", "lts/unknown"] {
+                let findings = dev_engines_findings_for(
+                    &[(".node-version", "22.20.0"), (".nvmrc", alias)],
+                    Some(("22.20.0", ".node-version")),
+                )
+                .await;
+                assert!(findings.is_empty(), "{alias}: {:?}", messages(&findings));
+            }
+        })
+        .await;
     }
 
     // npm-install-checks: "invalid name"
