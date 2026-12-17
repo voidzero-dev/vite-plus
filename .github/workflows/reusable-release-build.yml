@@ -286,7 +286,7 @@ jobs:
         with:
           script: |
             const { reportBundledUpdates } = await import(
-              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/query.mjs`
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/query.ts`
             );
             const report = await reportBundledUpdates(github, 'tmp/bundled-sbom');
             await core.summary.addRaw(report).write();

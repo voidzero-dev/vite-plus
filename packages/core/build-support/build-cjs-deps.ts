@@ -11,21 +11,25 @@ export function createModuleEntryFileName(module: string) {
   return `npm_entry_${module.replaceAll('/', '_').replace('.js', '')}.cjs`;
 }
 
-export async function buildCjsDeps(modules: Map<string, Set<string>>, distDir: string) {
+export async function buildCjsDeps(
+  modules: Map<string, Set<string>>,
+  distDir: string,
+): Promise<void> {
+  if (!modules.size) {
+    return;
+  }
   // Attribute each generated require() to its original callers in the ESM build.
-  const distFiles = new Map<string, Set<string>>();
+  const entryImporters = new Map<string, Set<string>>();
   for (const [module, importers] of modules) {
     const filename = createModuleEntryFileName(module);
     const distFile = join(distDir, `_${filename}`);
     await writeFile(distFile, `module.exports = require('${module}')\n`);
-    distFiles.set(distFile, importers);
+    entryImporters.set(distFile, importers);
   }
-  if (distFiles.size === 0) {
-    return;
-  }
+  const entries = [...entryImporters.keys()];
   await build({
-    input: Array.from(distFiles.keys()),
-    plugins: [bundleSbom('core-tsdown-cjs', { entryImporters: distFiles })],
+    input: entries,
+    plugins: [bundleSbom('core-tsdown-cjs', { entryImporters })],
     platform: 'node',
     treeshake: true,
     output: {
@@ -40,7 +44,7 @@ export async function buildCjsDeps(modules: Map<string, Set<string>>, distDir: s
     },
   });
 
-  for (const file of distFiles.keys()) {
+  for (const file of entries) {
     await rm(file);
   }
 }

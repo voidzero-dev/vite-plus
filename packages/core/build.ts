@@ -64,11 +64,26 @@ const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 const sbomDir = process.env.BUNDLE_SBOM_DIR;
 const copiedFiles: BundleSources = {};
 const externalImports: Array<ExternalImport> = [];
-function recordCopy(from: string, to: string) {
+
+function recordCopy(from: string, to: string): boolean {
   if (sbomDir && /\.[cm]?js$/.test(to)) {
     copiedFiles[to] = { [realpathSync(from)]: [to] };
   }
   return true;
+}
+
+// Resolve imports marked external by the individual builds through Core's
+// exports. Only surviving chunks can import files copied into the package.
+function linkCopiedImports(): void {
+  for (const { file, importer, specifier } of externalImports) {
+    if (!specifier.startsWith(`${pkgJson.name}/`) || !existsSync(file)) {
+      continue;
+    }
+    const target = fileURLToPath(import.meta.resolve(specifier));
+    for (const importers of Object.values(copiedFiles[target] ?? {})) {
+      importers.push(importer);
+    }
+  }
 }
 
 // Main build orchestration
@@ -93,17 +108,7 @@ await bundleTsdown();
 await brandTsdown();
 await wireBundledTsdownExtensions();
 if (sbomDir) {
-  // Rewritten imports are external to the individual builds, but can resolve
-  // through Core's exports to a file we copied. Ignore chunks removed above.
-  for (const { file, importer, specifier } of externalImports) {
-    if (!specifier.startsWith(`${pkgJson.name}/`) || !existsSync(file)) {
-      continue;
-    }
-    const target = fileURLToPath(import.meta.resolve(specifier));
-    for (const importers of Object.values(copiedFiles[target] ?? {})) {
-      importers.push(importer);
-    }
-  }
+  linkCopiedImports();
   await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
 }
 generateLicenseFile({
@@ -313,7 +318,7 @@ async function buildVite() {
         'update the bin/vite.js rewrite in packages/core/build.ts for the current upstream script.',
     );
   }
-  await mkdir(join(projectDir, 'dist/vite/bin'), { recursive: true });
+  await mkdir(dirname(binOutput), { recursive: true });
   await writeFile(binOutput, viteBin.replaceAll(viteBinCliImport, `import('../node/cli.js')`));
   recordCopy(binSource, binOutput);
 

@@ -482,7 +482,7 @@ jobs:
           result-encoding: string
           script: |
             const { previewAdvisories } = await import(
-              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/report.mjs`
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/report.ts`
             );
             return await previewAdvisories(process.env.REPORT_DIRECTORY);
 

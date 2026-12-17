@@ -1,7 +1,14 @@
 import type { JsonObject } from '../packages/cli/src/utils/json-value.ts';
 import { requireJsonObject } from './json.ts';
 
-export function componentId(component: JsonObject) {
+export interface BundleBom {
+  bom: JsonObject;
+  root: JsonObject;
+  key: string;
+  components: Map<string, JsonObject>;
+}
+
+export function componentId(component: JsonObject): string {
   const { group, name, version } = component;
   if (typeof name !== 'string' || typeof version !== 'string') {
     throw new Error('Expected a versioned npm component');
@@ -25,7 +32,7 @@ function npmComponent(key: string): JsonObject {
   };
 }
 
-export function readBundleBom(bom: JsonObject) {
+export function readBundleBom(bom: JsonObject): BundleBom {
   const metadata = requireJsonObject(bom.metadata, 'SBOM metadata');
   const root = requireJsonObject(metadata.component, 'SBOM root');
   const components = new Map<string, JsonObject>();
@@ -36,26 +43,28 @@ export function readBundleBom(bom: JsonObject) {
   return { bom, root, key: componentId(root), components };
 }
 
-type BundleBom = ReturnType<typeof readBundleBom>;
+interface NormalizedBom {
+  raw: Set<string>;
+  bom: JsonObject;
+}
 
 // One inventory per published package. Preserve the plugin's rich metadata
 // (including qualified purls) even for components first seen in another build.
 export function normalizeBundleBom(
-  manifest: JsonObject,
+  rootKey: string,
   inputs: Array<BundleBom>,
   catalog: Map<string, JsonObject>,
   included: Set<string>,
   imports: Map<string, Set<string>>,
-) {
-  const key = componentId(manifest);
-  const main = inputs.find((input) => input.key === key);
+): NormalizedBom {
+  const main = inputs.find((input) => input.key === rootKey);
   if (!main) {
-    throw new Error(`Missing root SBOM for ${key}`);
+    throw new Error(`Missing root SBOM for ${rootKey}`);
   }
   const raw = new Set<string>();
   for (const input of inputs) {
     // A copied upstream build is itself a component of this package.
-    if (input.key !== key) {
+    if (input.key !== rootKey) {
       raw.add(input.key);
     }
     for (const id of input.components.keys()) {
@@ -63,15 +72,22 @@ export function normalizeBundleBom(
     }
   }
   const components = [...included].toSorted().map((id) => catalog.get(id) ?? npmComponent(id));
+  const dependencies = dependencyGraph(main, components, imports);
+  return { raw, bom: { ...main.bom, components, dependencies } };
+}
 
-  // Resolve observed imports to the final BOM references, including qualifiers.
-  // Omit unknown relationships instead of asserting that a package has no dependencies.
+// Resolve imports to the final BOM references, including any purl qualifiers.
+function dependencyGraph(
+  main: BundleBom,
+  components: Array<JsonObject>,
+  imports: Map<string, Set<string>>,
+): Array<JsonObject> {
   const refs = new Map<string, string>();
   const seen = new Set<string>();
   for (const component of [main.root, ...components]) {
     const ref = component['bom-ref'];
     if (typeof ref !== 'string' || seen.has(ref)) {
-      throw new Error(`Missing or duplicate component reference in ${key}`);
+      throw new Error(`Missing or duplicate component reference in ${main.key}`);
     }
     seen.add(ref);
     refs.set(componentId(component), ref);
@@ -85,9 +101,10 @@ export function normalizeBundleBom(
         dependsOn.push(dependency);
       }
     }
+    // An empty row would assert that this component has no dependencies.
     if (dependsOn.length) {
       dependencies.push({ ref, dependsOn: dependsOn.toSorted() });
     }
   }
-  return { raw, bom: { ...main.bom, components, dependencies } };
+  return dependencies;
 }

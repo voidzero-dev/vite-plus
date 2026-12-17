@@ -9,13 +9,18 @@ import type {
   RolldownPluginOption,
 } from 'rolldown';
 
-import type { JsonObject } from '../packages/cli/src/utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../packages/cli/src/utils/json-value.ts';
 import { readJsonObject } from './json.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const manifests = new Map<string, JsonObject>();
 
-export function modulePackage(id: string) {
+interface ModulePackage {
+  key: string;
+  inlined: JsonValue | undefined;
+}
+
+export function modulePackage(id: string): ModulePackage | undefined {
   // Walk up from the actual module, skipping nested type-only package.json
   // files. This works for both vendored source and parallel pnpm versions.
   for (let dir = dirname(id); dir !== root && dir !== dirname(dir); dir = dirname(dir)) {
@@ -53,7 +58,7 @@ interface BundleOptions {
 
 // Rolldown does not list importers for externals. Match each module's resolved
 // imports against those still present in its output chunk.
-function externalSpecifiers(info: ModuleInfo | null, chunk: OutputChunk) {
+function externalSpecifiers(info: ModuleInfo | null, chunk: OutputChunk): Array<string> {
   if (!info) {
     return [];
   }
@@ -71,10 +76,10 @@ function moduleImporters(
   file: string,
   emitted: Set<string>,
   { project, entryImporters }: BundleOptions,
-) {
-  const sources = new Set([id]);
+): Array<string> {
+  const pending = new Set([id]);
   const importers = new Set<string>();
-  for (const source of sources) {
+  for (const source of pending) {
     const info = context.getModuleInfo(source);
     if (!info) {
       continue;
@@ -86,18 +91,20 @@ function moduleImporters(
       }
     }
     for (const importer of [...info.importers, ...info.dynamicImporters]) {
-      const original = entryImporters?.get(importer);
-      if (original) {
-        for (const path of original) {
+      const originalImporters = entryImporters?.get(importer);
+      if (originalImporters) {
+        for (const path of originalImporters) {
           importers.add(path);
         }
-      } else if (
+        continue;
+      }
+      if (
         emitted.has(importer) ||
         (isAbsolute(importer) && modulePackage(importer)?.key !== modulePackage(id)?.key)
       ) {
         importers.add(importer);
       } else {
-        sources.add(importer);
+        pending.add(importer);
       }
     }
   }
@@ -106,15 +113,16 @@ function moduleImporters(
 
 // Prebuilt chunks emitted with emitFile can have no module IDs. Accept only
 // a unique byte-for-byte match in the upstream project's direct dependencies.
-function prebuiltSource(project: string, file: string, code: string) {
+function prebuiltSource(project: string, file: string, code: string): string | undefined {
   const cwd = join(project, 'node_modules');
+  const pattern = `**/${basename(file)}`;
   const matches = new Set<string>();
   for (const pkg of globSync(['*', '@*/*'], { cwd })) {
     if (pkg.startsWith('@') && !pkg.includes('/')) {
       continue;
     }
     const dir = join(cwd, pkg);
-    for (const path of globSync(`**/${basename(file)}`, {
+    for (const path of globSync(pattern, {
       cwd: dir,
       exclude: ['node_modules/**'],
     })) {
@@ -124,7 +132,7 @@ function prebuiltSource(project: string, file: string, code: string) {
       }
     }
   }
-  return matches.size === 1 ? [...matches] : [];
+  return matches.size === 1 ? [...matches][0] : undefined;
 }
 
 // Only the report pass loads the plugin. Ordinary builds and published packages
@@ -148,33 +156,34 @@ export function bundleSbom(name: string, sources: BundleOptions = {}): RolldownP
 
       // Keep absolute paths in the private build inputs to follow chunks
       // through subsequent copies and bundles, including workspace packages.
+      const outputs = Object.values(bundle)
+        .filter((output) => output.type === 'chunk')
+        .map((chunk) => ({ chunk, ids: chunk.moduleIds.filter(isAbsolute) }));
+      const emitted = new Set(outputs.flatMap(({ ids }) => ids));
+      const { project, externalImports } = sources;
       const chunks: BundleSources = {};
-      const emitted = new Set(
-        Object.values(bundle).flatMap((chunk) =>
-          chunk.type === 'chunk' ? chunk.moduleIds.filter(isAbsolute) : [],
-        ),
-      );
-      for (const chunk of Object.values(bundle)) {
-        if (chunk.type === 'chunk' && /\.[cm]?js$/.test(chunk.fileName)) {
-          const file = resolve(options.dir ?? '.', chunk.fileName);
-          const ids = chunk.moduleIds.filter(isAbsolute);
-          const modules: Record<string, Array<string>> = {};
-          const { project, externalImports } = sources;
-          for (const id of ids) {
-            modules[id] = moduleImporters(this, id, file, emitted, sources);
-            if (externalImports) {
-              for (const specifier of externalSpecifiers(this.getModuleInfo(id), chunk)) {
-                externalImports.push({ file, importer: id, specifier });
-              }
-            }
-          }
-          if (!ids.length && project) {
-            for (const id of prebuiltSource(project, file, chunk.code)) {
-              modules[id] = [join(project, 'package.json')];
-            }
-          }
-          chunks[file] = modules;
+      for (const { chunk, ids } of outputs) {
+        if (!/\.[cm]?js$/.test(chunk.fileName)) {
+          continue;
         }
+        const file = resolve(options.dir ?? '.', chunk.fileName);
+        const modules: Record<string, Array<string>> = {};
+        if (!ids.length && project) {
+          const source = prebuiltSource(project, file, chunk.code);
+          if (source) {
+            modules[source] = [join(project, 'package.json')];
+          }
+        }
+        for (const id of ids) {
+          modules[id] = moduleImporters(this, id, file, emitted, sources);
+          if (!externalImports) {
+            continue;
+          }
+          for (const specifier of externalSpecifiers(this.getModuleInfo(id), chunk)) {
+            externalImports.push({ file, importer: id, specifier });
+          }
+        }
+        chunks[file] = modules;
       }
       writeFileSync(join(dir, `${name}.chunks.json`), JSON.stringify(chunks));
     },
