@@ -1,0 +1,7 @@
+{
+  "name": "vite-plus-plugin-after-export",
+  "private": true,
+  "scripts": {
+    "build": "vpt write-file dist/not-built.js \"export {};\""
+  }
+}

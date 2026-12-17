@@ -8,9 +8,9 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     StaticPropertyName,
     ast::{
-        AssignmentOperator, BindingPattern, ExportDefaultDeclarationKind, ExportSpecifier,
-        Expression, ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program,
-        Statement, VariableDeclarationKind,
+        AssignmentOperator, BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression,
+        ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program, Statement,
+        VariableDeclarationKind,
     },
 };
 use oxc_parser::Parser;
@@ -203,22 +203,21 @@ fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
     extract_config_fields(&result.program)
 }
 
-// Ignore erased declarations only. TypeScript enums and namespaces can run code.
-fn is_type_only_statement(stmt: &Statement<'_>) -> bool {
-    let all_types = |specifiers: &[ExportSpecifier<'_>]| {
-        !specifiers.is_empty() && specifiers.iter().all(|s| s.export_kind.is_type())
+// Static imports and re-exports run dependencies before the module body.
+// Function declarations are hoisted, and type-only declarations are erased.
+fn is_inert_statement(stmt: &Statement<'_>) -> bool {
+    let declaration = match stmt {
+        Statement::EmptyStatement(_)
+        | Statement::ImportDeclaration(_)
+        | Statement::ExportNamedDeclaration(_)
+        | Statement::ExportFromDeclaration(_)
+        | Statement::ExportAllDeclaration(_) => return true,
+        Statement::ExportDeclaration(export) => Some(&export.declaration),
+        _ => stmt.as_declaration(),
     };
-    match stmt {
-        Statement::ExportDeclaration(export) => export.export_kind().is_type(),
-        Statement::ExportNamedDeclaration(export) => {
-            export.export_kind.is_type() || all_types(&export.specifiers)
-        }
-        Statement::ExportFromDeclaration(export) => {
-            export.export_kind.is_type() || all_types(&export.specifiers)
-        }
-        Statement::ExportAllDeclaration(export) => export.export_kind.is_type(),
-        _ => stmt.as_declaration().is_some_and(|decl| decl.is_type() || decl.declare()),
-    }
+    declaration.is_some_and(|decl| {
+        decl.is_type() || decl.declare() || matches!(decl, Declaration::FunctionDeclaration(_))
+    })
 }
 
 /// Look for a default export or a CommonJS assignment. Both can export an
@@ -230,8 +229,8 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
 
     for (index, stmt) in program.body.iter().enumerate() {
         // ESM: export default ...
-        if let Statement::ExportDefaultDeclaration(decl) = stmt {
-            let mut fields = match &decl.declaration {
+        let mut fields = if let Statement::ExportDefaultDeclaration(decl) = stmt {
+            match &decl.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => extract_function(func),
                 _ => {
                     let Some(expr) = decl.declaration.as_expression() else {
@@ -246,43 +245,36 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                     }
                     extract_config_from_expr(expr, has_trusted_define_config_binding)
                 }
-            };
-            // A later call can mutate the export through a circular import.
-            fields.overwritable = program.body[index + 1..].iter().any(|stmt| {
-                !matches!(stmt, Statement::EmptyStatement(_) | Statement::ImportDeclaration(_))
-                    && !is_type_only_statement(stmt)
-            });
-            return fields;
-        }
-
-        // CJS: module.exports = ...
-        // Compound assignments such as `||=` may skip their right side at runtime.
-        if let Statement::ExpressionStatement(expr_stmt) = stmt
+            }
+        } else if let Statement::ExpressionStatement(expr_stmt) = stmt
             && let Expression::AssignmentExpression(assign) = &expr_stmt.expression
+            // Compound assignments such as `module.exports ||=` may skip their right side.
             && assign.operator == AssignmentOperator::Assign
             && assign.left.as_member_expression().is_some_and(|m| {
                 m.object().is_specific_id("module")
                     && m.static_property_name().is_some_and(|name| name == "exports")
             })
         {
-            let mut fields =
-                extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
+            let fields = extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
             // Vite loads module.exports.default when __esModule is truthy, even if inherited.
             if fields.get("__esModule").is_some() || fields.get("__proto__").is_some() {
                 return FieldMap::unanalyzable();
             }
-            // Later statements can mutate `module.exports`, so only a final assignment is exhaustive.
-            fields.overwritable = index + 1 != program.body.len();
-            return fields;
-        }
+            fields
+        } else {
+            continue;
+        };
+
+        // Later code can mutate module.exports directly or an ESM export through a cycle.
+        fields.overwritable =
+            program.body[index + 1..].iter().any(|stmt| !is_inert_statement(stmt));
+        return fields;
     }
 
     FieldMap::unanalyzable()
 }
 
-// A config can be assigned to a const before exporting it. Only accept the
-// imports/declaration/export shape: other statements could mutate that object
-// or pass it to code that does, so those require normal runtime resolution.
+// A named config can also be mutated between its declaration and the export.
 fn extract_exported_const(
     program: &Program<'_>,
     name: &str,
@@ -291,8 +283,8 @@ fn extract_exported_const(
     let mut initializer = None;
     for stmt in &program.body {
         match stmt {
-            Statement::ImportDeclaration(_) | Statement::ExportDefaultDeclaration(_) => {}
-            _ if is_type_only_statement(stmt) => {}
+            Statement::ExportDefaultDeclaration(_) => {}
+            _ if is_inert_statement(stmt) => {}
             Statement::VariableDeclaration(decl)
                 if decl.kind == VariableDeclarationKind::Const && decl.declarations.len() == 1 =>
             {
@@ -773,23 +765,41 @@ mod tests {
     }
 
     #[test]
-    fn type_only_statements_do_not_invalidate_static_fields() {
+    fn inert_statements_do_not_invalidate_static_fields() {
         for source in [
+            "export default { fmt: {} };; import './setup';",
+            "export default { fmt: {} }; function helper() { patch() } export { helper };",
+            "export default { fmt: {} }; export function helper() { patch() }",
+            "export default { fmt: {} }; export { helper } from './helpers';",
+            "export default { fmt: {} }; export * from './helpers';",
+            "export default { fmt: {} }; declare const mode: string;",
             "export default { fmt: {} }; export type Options = { flag: boolean };",
             "export default { fmt: {} }; export interface Options {}",
             "export default { fmt: {} }; type Options = string; export { type Options };",
             "export default { fmt: {} }; export type { Options } from './options';",
             "export default { fmt: {} }; export type * from './options';",
             "const config = { fmt: {} }; export default config; export type Config = typeof config;",
+            "const config = { fmt: {} }; export default config; function helper() { patch() }",
+            "module.exports = { fmt: {} }; function helper() { patch() }",
         ] {
             let config = parse(source);
             assert_json(&config, "fmt", serde_json::json!({}));
             assert_eq!(config.get("run"), None);
         }
+    }
 
-        // TypeScript declarations with initializers can still run code.
-        let config = parse("export default { fmt: {} }; export enum E { Value = patch() }");
-        assert_non_static(&config, "fmt");
+    #[test]
+    fn executable_statements_after_export_require_evaluation() {
+        for source in [
+            "export default { fmt: {} }; patch();",
+            "export default { fmt: {} }; export const value = hooks.current;",
+            "export default { fmt: {} }; class C { static { patch() } }",
+            "export default { fmt: {} }; export enum E { Value = patch() }",
+        ] {
+            let config = parse(source);
+            assert_non_static(&config, "fmt");
+            assert_non_static(&config, "run");
+        }
     }
 
     #[test]
@@ -974,7 +984,7 @@ mod tests {
     #[test]
     fn module_exports_followed_by_code_keeps_declared_fields() {
         let result = parse_js_ts_config(
-            "module.exports = { defaultPackage: './web' };\nfunction helper() {}",
+            "module.exports = { defaultPackage: './web' };\nmodule.exports.run = {};",
             "cjs",
         );
         assert_non_static(&result, "defaultPackage");
