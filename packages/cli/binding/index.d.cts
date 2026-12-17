@@ -87,7 +87,10 @@ export interface ResolveFnOutput {
  * sends it to the watcher in a `watch:glob` report.
  */
 export interface WatchGlob {
-  /** One folder for each positive pattern. */
+  /**
+   * The folder that the positive patterns share, and each link below it that leads back to
+   * a folder it is in and that a pattern names: a walk enters no such link by itself.
+   */
   roots: Array<WatchGlobRoot>;
   /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
   include: Array<string>;
