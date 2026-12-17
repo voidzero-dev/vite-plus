@@ -993,14 +993,33 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
 }
 
 /**
- * Keep a single generic signature so callback returns receive one contextual
- * config type. Separate sync and async overloads make TypeScript widen nested
- * literals in async callbacks before overload resolution (for example, an
- * Oxlint rule severity of `'warn'` becomes `string`).
+ * Callback and promise configs keep a single generic signature so their returns
+ * receive one contextual config type. Separate sync and async overloads make
+ * TypeScript widen nested literals in async callbacks before overload
+ * resolution (for example, an Oxlint rule severity of `'warn'` becomes
+ * `string`).
+ *
+ * Plain object configs take a concrete `UserConfig` overload instead. Under a
+ * generic-only signature, the object literal is inferred as the type argument,
+ * so editor hover on each config key resolves to the inferred literal property
+ * symbol in the user's `vite.config.ts` and shows no JSDoc; with a concrete
+ * parameter, hover resolves to the documented `UserConfig` property. The
+ * generic overload runs FIRST so callback and promise configs are typed before
+ * the object overload is tried, keeping their contextual literal typing intact.
+ *
+ * See https://github.com/voidzero-dev/vite-plus/issues/3923 for the hover
+ * regression this overload set fixes.
  */
-export function defineConfig<T extends ViteUserConfigExport>(config: T): DefinedViteUserConfig<T> {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Injection preserves the caller’s config overload while Vite returns the broader union.
-  return viteDefineConfig(injectPluginIntoConfig(config)) as DefinedViteUserConfig<T>;
+export function defineConfig<
+  T extends
+    | Promise<UserConfig>
+    | ViteUserConfigFnObject
+    | ViteUserConfigFnPromise
+    | ViteUserConfigFn,
+>(config: T): DefinedViteUserConfig<T>;
+export function defineConfig(config: UserConfig): UserConfig;
+export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
+  return viteDefineConfig(injectPluginIntoConfig(config));
 }
 
 /**
