@@ -126,6 +126,8 @@ steps = [
   { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "In-thread hooks on Node.js 22" },
   { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "In-thread hooks on Node.js 24" },
   { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "In-thread hooks on Node.js 26" },
+  { argv = ["vpx", "./exact.ts"], comment = "Each entry loads the file its key names, also with a TypeScript file of the same name next to it, and a negative pattern can name a folder" },
+  { argv = ["vpx", "./exact.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "In-thread hooks on Node.js 26" },
   { argv = ["vpx", "./position.ts"], comment = "An error after a glob call on the same line keeps its source position" },
   { argv = ["vpx", "./unsupported.ts"], comment = "A pattern that needs Vite's project root fails before the script runs", continue-on-failure = true },
   { argv = ["vpx", "./main.ts"], cwd = "glob/commonjs", comment = "A file with a glob call is an ES module, also in a package without \"type\"" },

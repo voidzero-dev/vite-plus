@@ -91,7 +91,10 @@ export interface WatchGlob {
   roots: Array<WatchGlobRoot>;
   /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
   include: Array<string>;
-  /** The negative patterns, without their `!`. */
+  /**
+   * The negative patterns, absolute too and without their `!`. One that matches a folder
+   * excludes everything in it.
+   */
   exclude?: Array<string>;
   /** `exhaustive`: names that start with `.` and `node_modules` count too. */
   dot?: boolean;

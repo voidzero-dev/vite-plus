@@ -100,7 +100,7 @@ for (const load of Object.values(routes)) {
 
 `vpx` supports these forms:
 
-- A relative pattern (`./` or `../`), or an array of them. A pattern that starts with `!` removes matches, such as `'!**/*.test.ts'`.
+- A relative pattern (`./` or `../`), or an array of them. A pattern that starts with `!` removes matches, such as `'!**/*.test.ts'`, or a folder with all its files, such as `'!**/__tests__'`.
 - `eager: true`, which imports the modules before the script runs, so the object holds the modules.
 - `import: '<name>'`, which takes one export of each module.
 - `base: './<folder>'`, which starts the patterns and the keys from another folder.
@@ -110,6 +110,8 @@ The patterns and the options must be literals. Other forms fail before the scrip
 
 - Patterns that start with `/` or `**`, and aliases such as `@/routes/*.ts`. Vite resolves them with its project root and its config, which a script does not have.
 - `query` and `as`. Node.js loads a matched file as a module, not as text or a URL.
+
+Each entry loads the file that its key names: `./routes/hello.js` loads `hello.js`, also when `hello.ts` is next to it.
 
 A file that uses `import.meta.glob` is an ES module, as any file that uses `import.meta`. Glob calls in JavaScript dependencies are not expanded.
 

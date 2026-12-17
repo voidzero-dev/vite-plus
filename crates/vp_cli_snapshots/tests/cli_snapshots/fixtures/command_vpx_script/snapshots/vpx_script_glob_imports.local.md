@@ -20,7 +20,6 @@ forms.ts runs
 lazy [
   './routes/admin/index.tsx',
   './routes/health.ts',
-  './routes/users.test.ts',
   './routes/users.ts'
 ]
 lazy value ok
@@ -47,7 +46,6 @@ forms.ts runs
 lazy [
   './routes/admin/index.tsx',
   './routes/health.ts',
-  './routes/users.test.ts',
   './routes/users.ts'
 ]
 lazy value ok
@@ -74,7 +72,6 @@ forms.ts runs
 lazy [
   './routes/admin/index.tsx',
   './routes/health.ts',
-  './routes/users.test.ts',
   './routes/users.ts'
 ]
 lazy value ok
@@ -101,7 +98,6 @@ forms.ts runs
 lazy [
   './routes/admin/index.tsx',
   './routes/health.ts',
-  './routes/users.test.ts',
   './routes/users.ts'
 ]
 lazy value ok
@@ -116,6 +112,26 @@ exhaustive [
 ]
 ignore case [ './routes/health.ts' ]
 no match {}
+```
+
+## `vpx ./exact.ts`
+
+Each entry loads the file its key names, also with a TypeScript file of the same name next to it, and a negative pattern can name a folder
+
+```
+./pages/hello.js loads hello.js
+./pages/hello.ts loads hello.ts
+A written import of ./pages/hello.js loads hello.ts
+```
+
+## `VP_NODE_VERSION=26.12.1 vpx ./exact.ts`
+
+In-thread hooks on Node.js 26
+
+```
+./pages/hello.js loads hello.js
+./pages/hello.ts loads hello.ts
+A written import of ./pages/hello.js loads hello.ts
 ```
 
 ## `vpx ./position.ts`
