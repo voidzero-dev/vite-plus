@@ -179,7 +179,16 @@ function installedCompiler(
   projects: ReadonlyArray<Project>,
 ): Project | undefined {
   const vitePlus = detectPackageMetadata(project.dir, 'vite-plus');
-  const core = vitePlus ? detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME) : undefined;
+  if (!vitePlus) {
+    return undefined;
+  }
+  // npm installs core under its `vite` alias, so also accept that path when its
+  // manifest is core. pnpm installs core under its real package name, checked first.
+  let core = detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME);
+  if (!core) {
+    const vite = detectPackageMetadata(vitePlus.path, 'vite');
+    core = vite && vite.name === VITE_PLUS_CORE_NAME ? vite : undefined;
+  }
   const typescript = core ? detectPackageMetadata(core.path, 'typescript') : undefined;
   if (!typescript) {
     return undefined;
@@ -415,8 +424,12 @@ export function migrateNativePreviewPack(
     }
   }
   // An upgrade could break a tool whose manifest is not installed yet, or change
-  // a compiler that core does not load.
-  if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
+  // a compiler that core does not load. A member's compiler attribution can be
+  // wrong before the install, but only a config under review or upgrade hangs on
+  // it: a workspace whose configs keep a classic generator and declare no preview
+  // decides nothing, so it does not wait for an install.
+  const attributionUnderDecision = candidates.size > 0 || reviewCompiler.size > 0;
+  if ((unchecked || (unresolvedCompiler && attributionUnderDecision)) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
   }
   // One config builds every package that loads it, so they must use one generator.

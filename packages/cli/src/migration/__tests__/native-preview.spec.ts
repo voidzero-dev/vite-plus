@@ -377,6 +377,55 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(library)).toEqual(pkg);
   });
 
+  it('keeps a classic member config when npm installs core under the vite alias', () => {
+    const rootManifest = write('package.json', {
+      devDependencies: { typescript: '7.0.2', 'vite-plus': '^1.11.0' },
+    });
+    const libraryManifest = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.11.0' },
+    });
+    const config = write('packages/library/vite.config.ts', classicConfig);
+    // A real npm install puts core at its `vite` alias, never under its package name.
+    write('node_modules/typescript/package.json', { name: 'typescript', version: '7.0.2' });
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
+    write('node_modules/vite/package.json', {
+      name: '@voidzero-dev/vite-plus-core',
+      version: '8.4.0',
+    });
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+      changed: false,
+      warnings: [],
+    });
+    expect(readJsonFile(rootManifest)).toEqual({
+      devDependencies: { typescript: '7.0.2', 'vite-plus': '^1.11.0' },
+    });
+    expect(readJsonFile(libraryManifest)).toEqual({
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.11.0' },
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+  });
+
+  it('does not defer a classic member config before the install', () => {
+    write('package.json', { devDependencies: { typescript: '7.0.2' } });
+    const library = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.11.0' },
+    });
+    write('packages/library/vite.config.ts', classicConfig);
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+      changed: false,
+      warnings: [],
+    });
+    expect(readJsonFile(library)).toEqual({
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.11.0' },
+    });
+  });
+
   it('ignores the peer range of a standalone tsdown that migration removes', () => {
     const manifest = write('package.json', {
       devDependencies: { tsdown: '0.23.4', typescript: '5.9.3', ...preview },
