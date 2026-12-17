@@ -70,6 +70,8 @@ oxcNode.initializeLoader(tsconfig.path, tsconfig.source);
 // Dependencies run as published, except TypeScript, which Node.js refuses to strip
 // under `node_modules`. Set the same way, before the first transform or resolve.
 oxcNode.setTransformDeps('typescript');
+// `import.meta.glob` is Vite's syntax, so oxc-node expands it only when asked to.
+oxcNode.setImportGlob(true);
 
 setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
 // Node exposes this resolver on Module at runtime, but omits it from its public declarations.

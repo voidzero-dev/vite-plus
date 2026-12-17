@@ -5100,6 +5100,11 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /**
+   * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+   * is off.
+   */
+  export function setImportGlob(enabled: boolean): void;
   export function setTransformDeps(mode?: string | undefined | null): void;
   export function setTsconfigPath(path?: string | undefined | null): void;
   export function takeWatchDependencies(): Array<string>;
