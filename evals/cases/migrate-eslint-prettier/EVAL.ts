@@ -563,11 +563,49 @@ export function itemName(item: LineItem): string {
     expect: 'error',
   },
   {
+    behavior:
+      'js.configs.recommended should report undefined globals (no-undef) in JS files as an error',
+    file: 'src/eval-undef-probe.js',
+    source: `export const label = missingLabel
+`,
+    rule: 'eslint(no-undef)',
+    expect: 'error',
+  },
+  {
+    behavior:
+      'js.configs.recommended should report switch fallthrough (no-fallthrough) as an error',
+    file: 'src/eval-fallthrough-probe.ts',
+    source: `export function classify(code: number): string {
+  let label = ''
+  switch (code) {
+    case 1:
+      label += 'one'
+    case 2:
+      label += 'two'
+      break
+    default:
+      label = 'other'
+  }
+  return label
+}
+`,
+    rule: 'eslint(no-fallthrough)',
+    expect: 'error',
+  },
+  {
     behavior: 'tseslint.configs.recommended should report wrapper object types as an error',
     file: 'src/eval-wrapper-type-probe.ts',
     source: `export type Label = String
 `,
     rule: 'typescript(no-wrapper-object-types)',
+    expect: 'error',
+  },
+  {
+    behavior: 'tseslint.configs.recommended should report empty object types as an error',
+    file: 'src/eval-empty-object-type-probe.ts',
+    source: `export type EmptyConfig = {}
+`,
+    rule: 'typescript(no-empty-object-type)',
     expect: 'error',
   },
   {

@@ -23,13 +23,14 @@ Options:
   --no-hooks        Skip pre-commit hooks setup
   --interactive     Enable interactive prompts
   --no-interactive  Run in non-interactive mode (skip prompts and use defaults)
-  --full            Also run the full setup for an existing Vite+ project
+  --full            Also run full setup (ESLint, Prettier, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only
   -h, --help        Show this help message
 
 Examples:
-  vp migrate                    # Migrate the current package
+  vp migrate                    # Migrate package (before adding vite-plus)
   vp migrate my-app             # Migrate a directory
   vp migrate --no-interactive   # Use defaults without prompts
+  vp migrate --full             # Full setup if vite-plus is in package.json
 
 Migration Prompt:
   Give this to a coding agent when you want it to drive the migration:

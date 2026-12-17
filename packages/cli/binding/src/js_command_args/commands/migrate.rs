@@ -80,7 +80,7 @@ struct MigrateCliArgs {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Also run the full setup for an existing Vite+ project"
+        help = "Also run full setup (ESLint, Prettier, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
     )]
     full: bool,
 }
@@ -139,9 +139,12 @@ pub fn parse_migrate_args(argv: Vec<String>) -> ParseMigrateArgsOutcome {
             doc.sections.push(HelpSection::Lines {
                 title: "Examples".into(),
                 lines: vec![
-                    "  vp migrate                    # Migrate the current package".into(),
+                    "  vp migrate                    # Migrate package (before adding vite-plus)"
+                        .into(),
                     "  vp migrate my-app             # Migrate a directory".into(),
                     "  vp migrate --no-interactive   # Use defaults without prompts".into(),
+                    "  vp migrate --full             # Full setup if vite-plus is in package.json"
+                        .into(),
                 ],
             });
             doc.sections.push(HelpSection::Lines {
