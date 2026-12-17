@@ -247,20 +247,42 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
-  it('upgrades the compiler that the root toolchain loads instead of a member copy', () => {
-    const manifest = write('package.json', {
-      devDependencies: { typescript: '5.9.3', 'vite-plus': '^1.6.0', ...preview },
-    });
-    const pkg = { name: 'library', devDependencies: { typescript: '5.9.3' } };
-    const library = write('packages/library/package.json', pkg);
-    write('packages/library/vite.config.ts', nativeConfig);
+  it.each([false, true])(
+    'upgrades the inherited root compiler (pnpm links installed: %s)',
+    (installed) => {
+      const manifest = write('package.json', {
+        devDependencies: { typescript: '6.0.3', 'vite-plus': '^1.6.0', ...preview },
+      });
+      const pkg = { name: 'library', devDependencies: { typescript: '6.0.3' } };
+      const library = write('packages/library/package.json', pkg);
+      write('packages/library/vite.config.ts', nativeConfig);
 
-    expect(migrate('library')).toEqual({ changed: true, warnings: [] });
-    expect(readJsonFile(manifest)).toEqual({
-      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
-    });
-    expect(readJsonFile(library)).toEqual(pkg);
-  });
+      if (installed) {
+        // pnpm links both declarations to the same store entry. Only the root supplies the CLI.
+        const store = 'node_modules/.pnpm';
+        const cli = `${store}/vite-plus@1.6.0/node_modules`;
+        const ts = `${store}/typescript@6.0.3/node_modules/typescript`;
+        write(`${cli}/vite-plus/package.json`, { name: 'vite-plus' });
+        write(`${cli}/vite/package.json`, { name: '@voidzero-dev/vite-plus-core' });
+        write(`${ts}/package.json`, { name: 'typescript', version: '6.0.3' });
+        fs.symlinkSync(
+          path.join(root, cli, 'vite-plus'),
+          path.join(root, 'node_modules/vite-plus'),
+          'junction',
+        );
+        for (const dir of ['node_modules', 'packages/library/node_modules', cli]) {
+          fs.mkdirSync(path.join(root, dir), { recursive: true });
+          fs.symlinkSync(path.join(root, ts), path.join(root, dir, 'typescript'), 'junction');
+        }
+      }
+
+      expect(migrate('library')).toEqual({ changed: true, warnings: [] });
+      expect(readJsonFile(manifest)).toEqual({
+        devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
+      });
+      expect(readJsonFile(library)).toEqual(pkg);
+    },
+  );
 
   it('preserves a shared compiler that a sibling loads with the classic generator', () => {
     const manifest = write('package.json', {
@@ -360,6 +382,11 @@ describe('native-preview declaration migration', () => {
       name: '@voidzero-dev/vite-plus-core',
       version: '8.4.0',
     });
+    if (core === '@voidzero-dev/vite-plus-core') {
+      // Shadow the runner's NODE_PATH. Only the named core resolves the root compiler.
+      write('node_modules/vite/package.json', { name: 'vite' });
+      write('node_modules/vite/node_modules/typescript/package.json', { name: 'typescript' });
+    }
 
     expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
       changed: true,
@@ -367,6 +394,72 @@ describe('native-preview declaration migration', () => {
     });
     expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
     expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies });
+  });
+
+  function npmMembersWithSharedCompiler(typescript = '5.9.3') {
+    const cli = { 'vite-plus': '^1.11.0' };
+    const deps = { ...cli, typescript };
+    const manifest = write('package.json', { devDependencies: cli });
+    const sibling = write('packages/sibling/package.json', { devDependencies: deps });
+    const native = write('packages/native/package.json', {
+      devDependencies: { ...deps, ...preview },
+    });
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus' });
+    write('node_modules/vite/package.json', { name: '@voidzero-dev/vite-plus-core' });
+    write('node_modules/typescript/package.json', { name: 'typescript', version: typescript });
+    return { cli, deps, manifest, sibling, native };
+  }
+
+  it.each([
+    [
+      'tsc',
+      classicConfig,
+      {},
+      [expect.stringContaining('because packages/sibling/vite.config.ts selects')],
+    ],
+    ['tsgo', nativeConfig, { typescript: upgraded }, []],
+  ] as const)(
+    'migrates a hoisted compiler when the other npm member selects %s',
+    (_, config, upgrade, warnings) => {
+      const { cli, deps, manifest, sibling, native } = npmMembersWithSharedCompiler();
+      write('packages/sibling/vite.config.ts', config);
+      const file = write('packages/native/vite.config.ts', nativeConfig);
+
+      expect(
+        migrateWith(PackageManager.npm, { deferUnchecked: true }, 'native', 'sibling'),
+      ).toEqual({
+        changed: true,
+        warnings,
+      });
+      expect(readJsonFile(manifest)).toEqual({ devDependencies: { ...cli, ...upgrade } });
+      expect(readJsonFile(sibling)).toEqual({ devDependencies: deps });
+      expect(readJsonFile(native)).toEqual({ devDependencies: deps });
+      expect(fs.readFileSync(file, 'utf8')).toBe(config);
+    },
+  );
+
+  it('keeps the preview when a shared compiler requires tsc and the config is JSON', () => {
+    const { deps, native } = npmMembersWithSharedCompiler();
+    write('packages/sibling/vite.config.ts', classicConfig);
+    const config = { dts: { generator: 'tsgo' } };
+    const file = write('packages/native/tsdown.config.json', config);
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'sibling', 'native')).toEqual({
+      changed: false,
+      warnings: [expect.stringContaining('Review packages/native/tsdown.config.json')],
+    });
+    expect(readJsonFile(native)).toEqual({ devDependencies: { ...deps, ...preview } });
+    expect(readJsonFile(file)).toEqual(config);
+  });
+
+  it('recognizes hoisted TypeScript 7 even when only members declare it', () => {
+    npmMembersWithSharedCompiler('7.0.2');
+    write('packages/native/vite.config.ts', nativeConfig);
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'native', 'sibling')).toEqual({
+      changed: false,
+      warnings: [],
+    });
   });
 
   it.each([

@@ -171,14 +171,14 @@ function realpath(dir: string): string {
 }
 
 // The declaration plugin in core loads the TypeScript that resolves from core.
-// After an install, return the package whose `typescript` is that installation.
-// Hoisting can make it differ from the package that declares `vite-plus`.
+// Find the manifest that controls that compiler after a reinstall.
 function installedCompiler(
-  project: Project,
+  dir: string,
+  declared: Project,
   root: Project,
   projects: ReadonlyArray<Project>,
-): Project | undefined {
-  const vitePlus = detectPackageMetadata(project.dir, 'vite-plus');
+): { compiler: Project; version?: string } | undefined {
+  const vitePlus = detectPackageMetadata(dir, 'vite-plus');
   if (!vitePlus) {
     return undefined;
   }
@@ -196,18 +196,32 @@ function installedCompiler(
     return undefined;
   }
   const target = realpath(typescript.path);
-  // When npm deduplicates TypeScript, upgrading only the member leaves a
-  // hoisted core loading the root's old compiler.
   const rootModules = path.join(realpath(root.dir), 'node_modules');
   const hoisted =
     path.dirname(core.path) === rootModules || path.dirname(vitePlus.path) === rootModules;
-  const preferred = hoisted ? [root, project] : [project, root];
-  return [...preferred, ...projects].find((candidate) => {
+  const suppliesCompiler = (candidate: Project) => {
     const installed =
       installField(candidate.pkg, 'typescript') &&
       detectPackageMetadata(candidate.dir, 'typescript');
     return installed && realpath(installed.path) === target;
-  });
+  };
+  // Isolated installs can link several importers to the same store entry.
+  // The package that declares the CLI controls its peers after a reinstall.
+  const compiler =
+    !hoisted && suppliesCompiler(declared) ? declared : projects.find(suppliesCompiler);
+  if (!compiler) {
+    return undefined;
+  }
+  // Projects start with the root. If only members supply a hoisted compiler,
+  // upgrading just one of several providers can leave core on the old version.
+  if (
+    hoisted &&
+    compiler !== root &&
+    projects.some((other) => other !== compiler && suppliesCompiler(other))
+  ) {
+    return { compiler: root, version: typescript.version };
+  }
+  return { compiler };
 }
 
 // Vite+ and its core alias accept the target version.
@@ -371,10 +385,10 @@ export function migrateNativePreviewPack(
     // core. pnpm resolves core's peers per importer. Other package managers can
     // hoist a member's core to the root, so the member's decision waits.
     const declared: Project = installField(pkg, 'vite-plus') ? project : root;
-    const installed: Project | undefined = installedCompiler(project, root, projects);
+    const installed = installedCompiler(project.dir, declared, root, projects);
     unresolvedCompiler ||=
       !installed && declared !== root && workspace.packageManager !== PackageManager.pnpm;
-    const compiler: Project = installed ?? declared;
+    const compiler = installed?.compiler ?? declared;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
@@ -383,7 +397,7 @@ export function migrateNativePreviewPack(
     }
     const tsField = installField(compiler.pkg, 'typescript') ?? 'devDependencies';
     const spec = compiler.pkg[tsField]?.typescript;
-    const effective = spec ?? rootTypeScript;
+    const effective = spec ?? rootTypeScript ?? installed?.version;
     if (effective?.startsWith('catalog:') && workspace.packageManager) {
       resolveCatalog ??= createCatalogDependencyResolver(
         workspace.rootDir,
