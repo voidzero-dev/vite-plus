@@ -324,6 +324,62 @@ function viteConfigReferencesJsonFile(
   }
 }
 
+export type ExistingOxcConfigPreserveReason = 'referenced' | 'migrated' | 'existing-config';
+
+function hasMigratedOxlintMarker(
+  viteConfigSource: string,
+  fullJsonConfigPath: string,
+  projectPath: string,
+): boolean {
+  try {
+    const file = resolveOxlintConfigExtends(fullJsonConfigPath);
+    const marker = oxlintMigrationMarker(fullJsonConfigPath, file, projectPath);
+    return viteConfigSource.split('\n').some((line) => line.trim() === marker);
+  } catch {
+    return false;
+  }
+}
+
+function tryReadInjectedDefaults(
+  viteConfigPath: string,
+  configKey: 'lint' | 'fmt',
+): { ignorePatterns: Array<string> } | undefined {
+  try {
+    return readInjectedDefaults(viteConfigPath, configKey);
+  } catch {
+    return undefined;
+  }
+}
+
+export function getExistingOxcConfigPreserveReason(
+  fullViteConfigPath: string,
+  jsonConfig: string,
+  configKey: 'lint' | 'fmt',
+): ExistingOxcConfigPreserveReason | undefined {
+  // Check live imports, require(), and file-read references before `hasConfigKey`
+  // so standalone configs loaded via CommonJS `require('./.oxfmtrc.json')`,
+  // `createRequire`, or opaque callback variables are never deleted out from
+  // under `vite.config.*`.
+  const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+  if (viteConfigReferencesJsonFile(fullViteConfigPath, viteConfigSource, jsonConfig)) {
+    return 'referenced';
+  }
+  if (!hasConfigKey(fullViteConfigPath, configKey)) {
+    return undefined;
+  }
+  const projectPath = path.dirname(fullViteConfigPath);
+  if (
+    configKey === 'lint' &&
+    hasMigratedOxlintMarker(viteConfigSource, path.join(projectPath, jsonConfig), projectPath)
+  ) {
+    return 'migrated';
+  }
+  if (tryReadInjectedDefaults(fullViteConfigPath, configKey)) {
+    return undefined;
+  }
+  return 'existing-config';
+}
+
 function shouldPreserveExistingOxcConfig(
   fullViteConfigPath: string,
   viteConfig: string,
@@ -333,12 +389,8 @@ function shouldPreserveExistingOxcConfig(
   silent: boolean,
   report?: MigrationReport,
 ): boolean {
-  // Check live imports, require(), and file-read references before `hasConfigKey`
-  // so standalone configs loaded via CommonJS `require('./.oxfmtrc.json')`,
-  // `createRequire`, or opaque callback variables are never deleted out from
-  // under `vite.config.*`.
-  const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-  if (viteConfigReferencesJsonFile(fullViteConfigPath, viteConfigSource, jsonConfig)) {
+  const reason = getExistingOxcConfigPreserveReason(fullViteConfigPath, jsonConfig, configKey);
+  if (reason === 'referenced') {
     if (!silent) {
       promptLog.info(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} imports it`,
@@ -346,17 +398,17 @@ function shouldPreserveExistingOxcConfig(
     }
     return true;
   }
-  if (!hasConfigKey(fullViteConfigPath, configKey)) {
-    return false;
+  if (reason === 'migrated') {
+    return true;
   }
-  if (readInjectedDefaults(fullViteConfigPath, configKey)) {
-    return false;
+  if (reason === 'existing-config') {
+    warnMigration(
+      `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} already has a ${configKey} config. Merge it manually.`,
+      report,
+    );
+    return true;
   }
-  warnMigration(
-    `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} already has a ${configKey} config. Merge it manually.`,
-    report,
-  );
-  return true;
+  return false;
 }
 
 /** Whether the `configKey` value is the default binding of one of `imports`, so it reads the whole file. */

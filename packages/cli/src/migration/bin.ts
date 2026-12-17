@@ -458,7 +458,9 @@ function hasExistingVitePlusMigrationCandidates(
     hasExplicitExistingVitePlusSetupRequest(options) ||
     detectLegacyGitHooksMigrationCandidate(workspaceInfo.rootDir) ||
     hasBaseUrlInWorkspace(workspaceInfo) ||
-    hasStandaloneOxcConfigs(workspaceInfo) ||
+    hasStandaloneOxcConfigs(workspaceInfo, {
+      includeConflicts: runnerDetection?.includeKeptUses ?? true,
+    }) ||
     eslintProject.hasDependency ||
     prettierProject.hasDependency ||
     tsupProject.hasDependency ||
@@ -1755,7 +1757,8 @@ async function main() {
     );
 
     // Merge configs and finalize newly migrated tools before formatting/reinstall.
-    const hasStandaloneOxc = fullSetup && hasStandaloneOxcConfigs(workspaceInfoOptional);
+    const hasStandaloneOxc =
+      fullSetup && hasStandaloneOxcConfigs(workspaceInfoOptional, { includeConflicts: true });
     if (eslintMigrated || prettierMigrated || tsupMigrated || hasStandaloneOxc) {
       updateMigrationProgress('Rewriting configs');
       const fullConfigResult = finalizeExistingVitePlusFullConfigs(workspaceInfoOptional, {

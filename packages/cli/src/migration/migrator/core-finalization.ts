@@ -9,6 +9,7 @@ import { rulesDir } from '../../utils/path.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   dropDeadOxlintPluginsDependency,
+  getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
@@ -299,24 +300,60 @@ export function wouldPreMigrationInstallPruneRunningCli(
   return false;
 }
 
-function collectMergeableOxcConfigFiles(rootDir: string): Array<string> {
+export interface StandaloneOxcDetectionOptions {
+  /**
+   * Include standalone configs that conflict with an existing `lint` or `fmt`
+   * block so explicit `--full` runs can still report the manual-merge warning.
+   */
+  includeConflicts?: boolean;
+}
+
+function collectStandaloneOxcConfigFiles(
+  rootDir: string,
+  mode: 'all' | 'mergeable' | 'actionable' = 'all',
+): Array<string> {
   const files: Array<string> = [];
   const configs = detectConfigs(rootDir);
-  if (configs.oxlintConfig && !packageDeclaresRuntimeDependency(rootDir, 'oxlint')) {
-    files.push(path.join(rootDir, configs.oxlintConfig));
-  }
-  if (configs.oxfmtConfig && !packageDeclaresRuntimeDependency(rootDir, 'oxfmt')) {
-    files.push(path.join(rootDir, configs.oxfmtConfig));
+  const fullViteConfigPath = configs.viteConfig
+    ? path.join(rootDir, configs.viteConfig)
+    : undefined;
+  const candidates: Array<{
+    file: string | undefined;
+    tool: 'oxlint' | 'oxfmt';
+    configKey: 'lint' | 'fmt';
+  }> = [
+    { file: configs.oxlintConfig, tool: 'oxlint', configKey: 'lint' },
+    { file: configs.oxfmtConfig, tool: 'oxfmt', configKey: 'fmt' },
+  ];
+  for (const { file, tool, configKey } of candidates) {
+    if (!file || packageDeclaresRuntimeDependency(rootDir, tool)) {
+      continue;
+    }
+    if (mode !== 'all' && fullViteConfigPath) {
+      const reason = getExistingOxcConfigPreserveReason(fullViteConfigPath, file, configKey);
+      if (mode === 'mergeable' && reason !== undefined) {
+        continue;
+      }
+      if (mode === 'actionable' && reason !== undefined && reason !== 'existing-config') {
+        continue;
+      }
+    }
+    files.push(path.join(rootDir, file));
   }
   return files;
 }
 
 /**
  * Whether the workspace root has a standalone `.oxlintrc.json(c)` or
- * `.oxfmtrc.json(c)` file that can be merged into `vite.config.*`.
+ * `.oxfmtrc.json(c)` file that can be merged into `vite.config.*` (or, with
+ * `includeConflicts`, needs a manual-merge warning on `--full`).
  */
-export function hasStandaloneOxcConfigs(workspaceInfo: CoreMigrationWorkspace): boolean {
-  return collectMergeableOxcConfigFiles(workspaceInfo.rootDir).length > 0;
+export function hasStandaloneOxcConfigs(
+  workspaceInfo: CoreMigrationWorkspace,
+  options?: StandaloneOxcDetectionOptions,
+): boolean {
+  const mode = options?.includeConflicts ? 'actionable' : 'mergeable';
+  return collectStandaloneOxcConfigFiles(workspaceInfo.rootDir, mode).length > 0;
 }
 
 function finalizeMigratedTsdownPackageJson(projectPath: string): boolean {
@@ -404,7 +441,7 @@ export function finalizeExistingVitePlusFullConfigs(
   } = options;
   const rootDir = workspaceInfo.rootDir;
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  const beforeOxcFiles = collectMergeableOxcConfigFiles(rootDir);
+  const beforeOxcFiles = collectStandaloneOxcConfigFiles(rootDir);
   const toolMigrated = eslintMigrated || prettierMigrated || tsupMigrated;
   const hasStandaloneOxc = mergeStandaloneOxc && beforeOxcFiles.length > 0;
   if (!toolMigrated && !hasStandaloneOxc) {

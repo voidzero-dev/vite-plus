@@ -77,6 +77,8 @@ const {
   ensureSvelteRuneGlobals,
   mergeViteConfigFiles,
   mergeTsdownConfigFile,
+  oxlintMigrationMarker,
+  resolveOxlintConfigExtends,
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
@@ -12020,6 +12022,7 @@ export default defineConfig({
     fs.writeFileSync(oxlintPath, JSON.stringify({ rules: { 'no-console': 'warn' } }, null, 2));
 
     const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(true);
     const report = createMigrationReport();
     const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
       eslintMigrated: false,
@@ -12043,6 +12046,7 @@ export default defineConfig({
         /^Preserved .*\.oxfmtrc\.json because vite\.config\.ts already has a fmt config\. Merge it manually\.$/,
       ),
     ]);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
   });
 
   it('preserves standalone .oxlintrc.json when vite.config.ts already has a lint block', () => {
@@ -12063,6 +12067,8 @@ export default defineConfig({
     fs.writeFileSync(oxlintPath, oxlintContent);
 
     const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
+    expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(true);
     const report = createMigrationReport();
     const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
       eslintMigrated: false,
@@ -12079,6 +12085,67 @@ export default defineConfig({
     expect(report.warnings).toEqual([
       expect.stringMatching(
         /^Preserved .*\.oxlintrc\.json because vite\.config\.ts already has a lint config\. Merge it manually\.$/,
+      ),
+    ]);
+  });
+
+  it('silently ignores preserved root .oxlintrc.json whose marker matches, but warns if rules change', () => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.mjs');
+    const oxlintPath = path.join(tmpDir, '.oxlintrc.json');
+    const oxlintContent = JSON.stringify({ rules: { 'no-debugger': 'warn' } }, null, 2);
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'root', devDependencies: { 'vite-plus': 'latest' } }, null, 2),
+    );
+    fs.writeFileSync(oxlintPath, oxlintContent);
+    const marker = oxlintMigrationMarker(
+      oxlintPath,
+      resolveOxlintConfigExtends(oxlintPath),
+      tmpDir,
+    );
+    const originalViteConfig = `${marker}
+import oxlintConfig1 from './.oxlintrc.js';
+export default {
+  lint: {
+    extends: [oxlintConfig1],
+  },
+};
+`;
+    fs.writeFileSync(viteConfigPath, originalViteConfig);
+
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
+    expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(false);
+    const report = createMigrationReport();
+    const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: false,
+      mergeStandaloneOxc: true,
+      report,
+    });
+
+    expect(result).toEqual({ changed: false, needsInstall: false });
+    expect(fs.existsSync(oxlintPath)).toBe(true);
+    expect(report.warnings).toEqual([]);
+
+    // Editing the preserved JSON invalidates the marker digest so --full warns again.
+    fs.writeFileSync(oxlintPath, JSON.stringify({ rules: { 'no-debugger': 'error' } }, null, 2));
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
+    expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(true);
+    const staleReport = createMigrationReport();
+    const staleResult = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: false,
+      mergeStandaloneOxc: true,
+      report: staleReport,
+    });
+
+    expect(staleResult).toEqual({ changed: false, needsInstall: false });
+    expect(staleReport.warnings).toEqual([
+      expect.stringMatching(
+        /^Preserved .*\.oxlintrc\.json because vite\.config\.mjs already has a lint config\. Merge it manually\.$/,
       ),
     ]);
   });
@@ -12100,6 +12167,8 @@ module.exports = defineConfig({ ...options });
     fs.writeFileSync(oxfmtPath, oxfmtContent);
 
     const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
+    expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(false);
     const report = createMigrationReport();
     const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
       eslintMigrated: false,
@@ -12113,6 +12182,58 @@ module.exports = defineConfig({ ...options });
     expect(fs.existsSync(oxfmtPath)).toBe(true);
     expect(fs.readFileSync(oxfmtPath, 'utf8')).toBe(oxfmtContent);
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(originalViteConfig);
+  });
+
+  it('treats standalone .oxfmtrc.json as mergeable when vite.config.ts only has injected defaults', () => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const oxfmtPath = path.join(tmpDir, '.oxfmtrc.json');
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'root', devDependencies: { 'vite-plus': 'latest' } }, null, 2),
+    );
+    fs.writeFileSync(
+      viteConfigPath,
+      `import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  fmt: { ignorePatterns: ['src/routeTree.gen.ts'] },
+});
+`,
+    );
+    fs.writeFileSync(oxfmtPath, JSON.stringify({ semi: false }, null, 2));
+
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(true);
+  });
+
+  it('does not throw when checking standalone Oxc configs with an unusable temp directory', () => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const oxlintPath = path.join(tmpDir, '.oxlintrc.json');
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'root', devDependencies: { 'vite-plus': 'latest' } }, null, 2),
+    );
+    fs.writeFileSync(
+      viteConfigPath,
+      `import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  lint: { rules: { 'no-console': 'error' } },
+});
+`,
+    );
+    fs.writeFileSync(oxlintPath, JSON.stringify({ rules: { eqeqeq: 'error' } }, null, 2));
+
+    const tmpdirSpy = vi
+      .spyOn(os, 'tmpdir')
+      .mockReturnValue(path.join(tmpDir, 'missing-parent', 'missing-tmp'));
+    try {
+      const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+      expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(false);
+      expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(true);
+    } finally {
+      tmpdirSpy.mockRestore();
+    }
   });
 });
 
