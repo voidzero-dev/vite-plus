@@ -1021,11 +1021,10 @@ async fn nvmrc_conflict_finding(
     let declared = vp_js_runtime::read_nvmrc_file(project_root).await?;
     let version = js_semver::Version::parse(&resolution.version).ok()?;
     let compatible = if NodeProvider::is_lts_alias(&declared) {
-        let lts = if let Some(index) = &resolution.project_index {
-            NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?
-        } else {
-            // Exact pins resolve offline. Keep this optional check offline too.
-            NodeProvider::new().resolve_cached_alias(&declared).await?
+        // Check the same releases used for resolution. Exact pins stay offline.
+        let lts = match resolution.project_index.as_deref() {
+            Some(index) => NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?,
+            None => NodeProvider::new().resolve_cached_alias(&declared).await?,
         };
         // An LTS alias covers the release line, including older patches.
         version.major == js_semver::Version::parse(&lts).ok()?.major
@@ -1557,80 +1556,81 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn doctor_reuses_the_project_index_for_nvmrc_aliases() {
+    async fn with_node_project<Fut: Future<Output = ()>>(
+        test: impl FnOnce(AbsolutePathBuf, httpmock::MockServer) -> Fut,
+    ) {
         let home = TempDir::new().unwrap();
         let project = TempDir::new().unwrap();
         let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        tokio::fs::write(cwd.join("package.json"), r#"{"engines":{"node":">=22"}}"#).await.unwrap();
         let server = httpmock::MockServer::start_async().await;
-        let index = server.mock(|when, then| {
-            when.path("/index.json");
-            // Expire immediately so the disk cache cannot hide a second lookup.
-            then.status(200).header("Cache-Control", "max-age=0").json_body(serde_json::json!([
-                {"version": "v24.22.1", "lts": "Krypton"},
-                {"version": "v22.23.4", "lts": "Jod"}
-            ]));
-        });
         vp_shared::EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, home.path().as_os_str()),
                 (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
             ],
-            |_| async {
-                for (run, alias) in ["lts/jod", "lts/-1"].into_iter().enumerate() {
-                    tokio::fs::write(cwd.join(".nvmrc"), alias).await.unwrap();
-                    let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
-                    assert_eq!(resolution.version, "24.22.1");
-                    let finding = nvmrc_conflict_finding(Some(&resolution)).await.unwrap();
-                    assert!(finding.warn);
-                    assert!(finding.message.contains(alias));
-                    index.assert_calls_async(run + 1).await;
-                }
-            },
+            |_| test(cwd, server),
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn doctor_reuses_the_project_index_for_nvmrc_aliases() {
+        with_node_project(|cwd, server| async move {
+            tokio::fs::write(cwd.join("package.json"), r#"{"engines":{"node":">=22"}}"#)
+                .await
+                .unwrap();
+            let index = server.mock(|when, then| {
+                when.path("/index.json");
+                // Expire immediately so the disk cache cannot hide a second lookup.
+                then.status(200).header("Cache-Control", "max-age=0").json_body(
+                    serde_json::json!([
+                        {"version": "v24.22.1", "lts": "Krypton"},
+                        {"version": "v22.23.4", "lts": "Jod"}
+                    ]),
+                );
+            });
+            for (run, alias) in ["lts/jod", "lts/-1"].into_iter().enumerate() {
+                tokio::fs::write(cwd.join(".nvmrc"), alias).await.unwrap();
+                let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                assert_eq!(resolution.version, "24.22.1");
+                let finding = nvmrc_conflict_finding(Some(&resolution)).await.unwrap();
+                assert!(finding.warn);
+                assert!(finding.message.contains(alias));
+                index.assert_calls_async(run + 1).await;
+            }
+        })
         .await;
     }
 
     #[tokio::test]
     async fn doctor_checks_exact_pins_without_fetching_the_node_index() {
         for cache_control in [Some("max-age=3600"), Some("max-age=0"), None] {
-            let home = TempDir::new().unwrap();
-            let project = TempDir::new().unwrap();
-            let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-            tokio::fs::write(cwd.join(".node-version"), "24.22.1").await.unwrap();
-            tokio::fs::write(cwd.join(".nvmrc"), "lts/jod").await.unwrap();
-            let server = httpmock::MockServer::start_async().await;
-            vp_shared::EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, home.path().as_os_str()),
-                    (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-                ],
-                |_| async {
-                    if let Some(value) = cache_control {
-                        let seed = server.mock(|when, then| {
-                            when.path("/index.json");
-                            then.status(200)
-                                .header("Cache-Control", value)
-                                .body(r#"[{"version":"v22.23.4","lts":"Jod"}]"#);
-                        });
-                        NodeProvider::new().fetch_version_index().await.unwrap();
-                        seed.delete_async().await;
-                    }
-                    let requests = server.mock(|when, then| {
-                        when.any_request();
-                        then.status(200).body("[]");
+            with_node_project(|cwd, server| async move {
+                tokio::fs::write(cwd.join(".node-version"), "24.22.1").await.unwrap();
+                tokio::fs::write(cwd.join(".nvmrc"), "lts/jod").await.unwrap();
+                if let Some(value) = cache_control {
+                    let seed = server.mock(|when, then| {
+                        when.path("/index.json");
+                        then.status(200)
+                            .header("Cache-Control", value)
+                            .body(r#"[{"version":"v22.23.4","lts":"Jod"}]"#);
                     });
-                    let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
-                    let finding = nvmrc_conflict_finding(Some(&resolution)).await;
-                    requests.assert_calls_async(0).await;
-                    assert_eq!(finding.is_some(), cache_control.is_some(), "{cache_control:?}");
-                    if let Some(finding) = finding {
-                        assert!(finding.warn);
-                        assert!(finding.message.contains("lts/jod"));
-                    }
-                },
-            )
+                    NodeProvider::new().fetch_version_index().await.unwrap();
+                    seed.delete_async().await;
+                }
+                let requests = server.mock(|when, then| {
+                    when.any_request();
+                    then.status(200).body("[]");
+                });
+                let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                let finding = nvmrc_conflict_finding(Some(&resolution)).await;
+                requests.assert_calls_async(0).await;
+                assert_eq!(finding.is_some(), cache_control.is_some(), "{cache_control:?}");
+                if let Some(finding) = finding {
+                    assert!(finding.warn);
+                    assert!(finding.message.contains("lts/jod"));
+                }
+            })
             .await;
         }
     }

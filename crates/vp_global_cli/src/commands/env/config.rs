@@ -238,10 +238,10 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
     let provider = NodeProvider::new();
 
     if let Some(project_source) = resolve_project_version_source(cwd, true).await? {
-        let (resolved, project_index) =
+        let (version, project_index) =
             resolve_version_string(&project_source.version, &provider).await?;
         return Ok(VersionResolution {
-            version: resolved,
+            version,
             project_version_spec: Some(project_source.version.to_string()),
             is_range: project_index.is_some(),
             project_index,
@@ -255,11 +255,8 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
     let config = load_config().await?;
     if let Some(default_version) = config.default_node_version {
         let resolved = resolve_version_alias(&default_version, &provider).await?;
-        // Check if default is an alias or range
-        let is_alias = matches!(default_version.to_lowercase().as_str(), "lts" | "latest");
-        let is_range = is_alias
-            || NodeProvider::is_lts_alias(&default_version)
-            || !NodeProvider::is_exact_version(&default_version);
+        let is_alias = default_version.eq_ignore_ascii_case("lts")
+            || NodeProvider::is_latest_alias(&default_version);
         return Ok(VersionResolution {
             version: resolved,
             project_version_spec: None,
@@ -268,7 +265,7 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
             // Don't set source_path for aliases (lts, latest) so cache can refresh
             source_path: if is_alias { None } else { Some(get_config_path()?) },
             project_root: None,
-            is_range,
+            is_range: !NodeProvider::is_exact_version(&default_version),
         });
     }
 
@@ -291,7 +288,8 @@ async fn resolve_version_string(
     provider: &NodeProvider,
 ) -> Result<(String, Option<Vec<NodeVersionEntry>>), Error> {
     if NodeProvider::is_exact_version(version) {
-        return Ok((version.strip_prefix('v').unwrap_or(version).to_string(), None));
+        let normalized = version.strip_prefix('v').unwrap_or(version);
+        return Ok((normalized.to_string(), None));
     }
 
     let index = provider.fetch_version_index().await?;
@@ -312,18 +310,12 @@ pub async fn resolve_version_alias(
     version: &str,
     provider: &NodeProvider,
 ) -> Result<String, Error> {
-    let result = match version.to_lowercase().as_str() {
-        "lts" => {
-            let resolved = provider.resolve_latest_version().await?;
-            Ok(resolved.to_string())
-        }
-        "latest" => {
-            let resolved = provider.resolve_absolute_latest_version().await?;
-            Ok(resolved.to_string())
-        }
-        _ => resolve_version_string(version, provider).await.map(|(resolved, _)| resolved),
-    };
-    result.map_err(|e| match e {
+    // CLI selectors also accept bare `lts`. Project files use `lts/*`.
+    if version.eq_ignore_ascii_case("lts") {
+        return Ok(provider.resolve_latest_version().await?.to_string());
+    }
+
+    let (resolved, _) = resolve_version_string(version, provider).await.map_err(|e| match e {
         Error::RuntimeDownload(
             vp_js_runtime::Error::SemverRange(_) | vp_js_runtime::Error::NoMatchingVersion { .. },
         ) => Error::Other(
@@ -338,7 +330,8 @@ pub async fn resolve_version_alias(
             .into(),
         ),
         other => other,
-    })
+    })?;
+    Ok(resolved)
 }
 
 /// Run `test` with `vars` and a local `VP_NODE_DIST_MIRROR`, so version resolution stays offline.
@@ -587,9 +580,8 @@ mod tests {
     #[tokio::test]
     async fn test_resolve_version_string_strips_v_prefix() {
         let provider = NodeProvider::new();
-        // Test that v-prefixed exact versions are normalized
         let (result, index) = resolve_version_string("v20.18.0", &provider).await.unwrap();
-        assert_eq!(result, "20.18.0", "v prefix should be stripped from exact versions");
+        assert_eq!(result, "20.18.0");
         assert!(index.is_none());
     }
 

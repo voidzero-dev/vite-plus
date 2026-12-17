@@ -47,6 +47,12 @@ impl NodeVersionEntry {
     pub const fn is_lts(&self) -> bool {
         matches!(self.lts, LtsInfo::Codename(_))
     }
+
+    /// Return the version for comparisons and its original spelling without the `v` prefix.
+    fn parsed_version(&self) -> Option<(Version, &str)> {
+        let version = self.version.strip_prefix('v').unwrap_or(&self.version);
+        Some((Version::parse(version).ok()?, version))
+    }
 }
 
 /// LTS field can be false or a codename string
@@ -435,7 +441,7 @@ impl NodeProvider {
         Self::resolve_lts_alias_from_list(alias, &versions)
     }
 
-    /// Resolve an LTS alias against the same index used to select a project version.
+    /// Resolve an LTS alias from an existing version index without fetching it.
     ///
     /// # Errors
     ///
@@ -448,20 +454,16 @@ impl NodeProvider {
             .strip_prefix("lts/")
             .ok_or_else(|| Error::InvalidLtsAlias { alias: alias.into() })?;
 
-        // lts/* - latest LTS
         if suffix == "*" {
             return find_latest_lts_version(versions);
         }
 
-        // lts/-n - nth-highest LTS (e.g., lts/-1 = second highest)
-        if suffix.starts_with('-')
-            && let Ok(n) = suffix.parse::<i32>()
-            && n < 0
+        if let Ok(offset) = suffix.parse::<i32>()
+            && offset < 0
         {
-            return Self::resolve_lts_by_offset(n, versions);
+            return Self::resolve_lts_by_offset(offset, versions);
         }
 
-        // lts/<codename> - specific LTS line
         Self::resolve_lts_by_codename(suffix, versions)
     }
 
@@ -472,58 +474,30 @@ impl NodeProvider {
     ) -> Result<Str, Error> {
         let target = codename.to_lowercase();
 
-        // Find all versions matching the codename
-        let matching: Vec<_> = versions
+        versions
             .iter()
             .filter(|v| matches!(&v.lts, LtsInfo::Codename(name) if name.to_lowercase() == target))
-            .collect();
-
-        if matching.is_empty() {
-            return Err(Error::UnknownLtsCodename { codename: codename.into() });
-        }
-
-        // Find the highest matching version
-        let highest = matching
-            .into_iter()
-            .filter_map(|entry| {
-                let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-                Version::parse(version_str).ok().map(|v| (v, version_str))
-            })
-            .max_by(|(a, _), (b, _)| a.cmp(b));
-
-        highest
-            .map(|(_, version_str)| version_str.into())
+            .filter_map(NodeVersionEntry::parsed_version)
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, version)| version.into())
             .ok_or_else(|| Error::UnknownLtsCodename { codename: codename.into() })
     }
 
-    /// Resolve LTS by offset (e.g., -1 = second highest LTS line).
-    ///
-    /// The offset is negative: lts/-1 means "one below the latest LTS line".
+    /// Resolve a negative offset from the latest LTS line (`lts/-1` is the previous line).
     fn resolve_lts_by_offset(offset: i32, versions: &[NodeVersionEntry]) -> Result<Str, Error> {
-        // Get unique LTS codenames ordered by highest version in each line
         let mut lts_lines: Vec<(String, u64)> = Vec::new();
-
         for entry in versions {
-            if let LtsInfo::Codename(name) = &entry.lts {
-                let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-                if let Ok(ver) = Version::parse(version_str) {
-                    let key = name.to_lowercase();
-                    // Only add if we haven't seen this codename yet (keeping highest version)
-                    if !lts_lines.iter().any(|(n, _)| n == &key) {
-                        lts_lines.push((key, ver.major));
-                    }
-                }
+            let LtsInfo::Codename(name) = &entry.lts else { continue };
+            let Some((version, _)) = entry.parsed_version() else { continue };
+            let codename = name.to_lowercase();
+            if !lts_lines.iter().any(|(seen, _)| seen == &codename) {
+                lts_lines.push((codename, version.major));
             }
         }
-
-        // Sort by major version descending (highest first)
-        lts_lines.sort_by_key(|b| std::cmp::Reverse(b.1));
-
-        // offset is negative, so lts/-1 = index 1 (second highest)
-        let index = (-offset) as usize;
+        lts_lines.sort_by_key(|&(_, major)| std::cmp::Reverse(major));
 
         let (codename, _) = lts_lines
-            .get(index)
+            .get((-offset) as usize)
             .ok_or_else(|| Error::InvalidLtsOffset { offset, available: lts_lines.len() })?;
 
         Self::resolve_lts_by_codename(codename, versions)
@@ -536,18 +510,15 @@ impl NodeProvider {
 ///
 /// Returns an error if no LTS version is found in the list.
 fn find_latest_lts_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> {
-    let latest_lts = versions
+    versions
         .iter()
         .filter(|entry| entry.is_lts())
-        .filter_map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            Version::parse(version_str).ok().map(|v| (v, version_str))
+        .filter_map(NodeVersionEntry::parsed_version)
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, version)| version.into())
+        .ok_or_else(|| Error::VersionIndexParseFailed {
+            reason: "No LTS version found in version index".into(),
         })
-        .max_by(|(a, _), (b, _)| a.cmp(b));
-
-    latest_lts.map(|(_, version_str)| version_str.into()).ok_or_else(|| {
-        Error::VersionIndexParseFailed { reason: "No LTS version found in version index".into() }
-    })
 }
 
 /// Find the absolute latest stable version, regardless of LTS status.
@@ -561,13 +532,8 @@ fn find_latest_lts_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> 
 pub fn find_absolute_latest_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> {
     versions
         .iter()
-        .filter_map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            Version::parse(version_str)
-                .ok()
-                .filter(|version| version.pre_release.is_empty())
-                .map(|version| (version, version_str))
-        })
+        .filter_map(NodeVersionEntry::parsed_version)
+        .filter(|(version, _)| version.pre_release.is_empty())
         .max_by(|(a, _), (b, _)| a.cmp(b))
         .map(|(_, version_str)| version_str.into())
         .ok_or_else(|| Error::VersionIndexParseFailed {
@@ -594,11 +560,8 @@ pub fn resolve_version_from_list(
     let matching_versions: Vec<(Version, &str, bool)> = versions
         .iter()
         .filter_map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            Version::parse(version_str)
-                .ok()
-                .filter(|v| range.satisfies(v))
-                .map(|v| (v, version_str, entry.is_lts()))
+            let (version, raw) = entry.parsed_version()?;
+            range.satisfies(&version).then_some((version, raw, entry.is_lts()))
         })
         .collect();
 
@@ -1382,12 +1345,19 @@ fedcba987654  node-v22.13.1-win-x64.zip";
 
             let lts = provider.resolve_latest_version().await.unwrap();
             let latest = provider.resolve_absolute_latest_version().await.unwrap();
-            assert_eq!(provider.resolve_cached_alias("lts/*").await, Some(lts.clone()));
-            assert_eq!(provider.resolve_cached_alias("lts").await, Some(lts));
-            for alias in ["lts/Jod", "lts/-1"] {
-                assert_eq!(provider.resolve_cached_alias(alias).await.as_deref(), Some("22.21.0"));
+            for (alias, expected) in [
+                ("lts", lts.as_str()),
+                ("lts/*", lts.as_str()),
+                ("lts/Jod", "22.21.0"),
+                ("lts/-1", "22.21.0"),
+                ("LATEST", latest.as_str()),
+            ] {
+                assert_eq!(
+                    provider.resolve_cached_alias(alias).await.as_deref(),
+                    Some(expected),
+                    "{alias}"
+                );
             }
-            assert_eq!(provider.resolve_cached_alias("LATEST").await, Some(latest));
             assert_eq!(provider.resolve_cached_alias("22").await, None);
         })
         .await;
