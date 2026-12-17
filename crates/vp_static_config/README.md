@@ -47,16 +47,20 @@ Searches for config files in the same order as Vite's
 
 ## Return type
 
-`resolve_static_config` returns `Option<FxHashMap<Box<str>, FieldValue>>`:
+Both `resolve_static_config(dir)` and `read_static_config(path)` return a `FieldMap`.
+The first discovers the config in a directory. The second reads exactly the selected file.
+If discovery finds no file, all fields are absent. An unreadable or invalid file leaves
+all fields unknown.
 
-- **`None`** — config is not statically analyzable (no config file, parse error, no
-  `export default`/`module.exports`, or the exported value is not an object literal).
-  Caller should fall back to runtime evaluation (e.g. NAPI).
-- **`Some(map)`** — config object was successfully located:
-  - `FieldValue::Json(value)` — field value extracted as pure JSON
-  - `FieldValue::NonStatic` — field exists but contains non-JSON expressions
-    (function calls, variables, template literals with interpolation, etc.)
-  - Key absent — field does not exist in the config object
+`FieldMap::get` distinguishes three outcomes for each field.
+
+- `Some(FieldValue::Json(value))` contains the literal value, including explicit `null`.
+- `None` means the field is known to be absent.
+- `Some(FieldValue::NonStatic)` means the field may be present and needs JavaScript.
+
+`FieldMap::select` returns an object containing the requested, present fields.
+If any requested field is unknown, it returns `None` so the caller can evaluate the config.
+The same map can still answer other requests independently.
 
 ## Limitations
 

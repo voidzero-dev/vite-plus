@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use vp_static_config::FieldValue;
 use vt::{
     ScriptCommand,
     config::user::{
@@ -372,16 +371,7 @@ fn static_vite_config_fields(
     fields: &[&str],
 ) -> Option<ResolvedUniversalViteConfig> {
     let config = vp_static_config::resolve_static_config(dir);
-    let mut object = serde_json::Map::new();
-    for &field in fields {
-        match config.get(field) {
-            Some(FieldValue::Json(value)) => {
-                object.insert(field.to_owned(), value);
-            }
-            Some(FieldValue::NonStatic) => return None,
-            None => {}
-        }
-    }
+    let mut object = config.select(fields)?;
     if let Some(path) = config.config_path() {
         object.insert("configFile".to_owned(), path.as_path().display().to_string().into());
     }

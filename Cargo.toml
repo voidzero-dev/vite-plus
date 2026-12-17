@@ -194,7 +194,7 @@ fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-
 futures = "0.3.32"
 futures-util = "0.3.34"
 glob = "0.3.3"
-globstar = "0.0.7"
+globstar = "0.0.8"
 heck = "0.5.0"
 hex = "0.4.3"
 html5gum = "0.9.2"
@@ -206,7 +206,7 @@ indexmap = "2.14.0"
 indoc = "2.0.8"
 infer = { version = "0.22.0", default-features = false }
 insta = "1.49.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 itoa = "1.0.18"
 jiff = { version = "1.1.1", default-features = false, features = [
   "serde",
@@ -218,8 +218,9 @@ jiff = { version = "1.1.1", default-features = false, features = [
 js-semver = "1.0.2"
 json-escape-simd = "3.1.1"
 json-strip-comments = "3"
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.66.0", default-features = false }
 junction = "2.1.0"
+libc = "0.2.191"
 libtest-mimic = "0.8.2"
 memchr = "2.8.2"
 mimalloc-safe = "0.2.0"
@@ -332,13 +333,14 @@ walkdir = "=2.5.0"
 wax = "0.7.0"
 webpki-root-certs = "1.0.12"
 which = "8.0.7"
+windows-sys = "0.101.0"
 winreg = "0.56.0"
 winsafe = "0.0.29"
 xxhash-rust = "0.8.16"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # oxc crates with the same version
-oxc = { version = "0.162.0", features = [
+oxc = { version = "0.163.0", features = [
   "ast_visit",
   "transformer",
   "minifier",
@@ -350,19 +352,19 @@ oxc = { version = "0.162.0", features = [
   "regular_expression",
   "cfg",
 ] }
-oxc_allocator = { version = "0.162.0", features = ["pool"] }
-oxc_ast = "0.162.0"
-oxc_ecmascript = "0.162.0"
+oxc_allocator = { version = "0.163.0", features = ["pool"] }
+oxc_ast = "0.163.0"
+oxc_ecmascript = "0.163.0"
 # Only `vp_static_config` uses the parser directly. It reads plain config values, so the
 # global `vp` skips the regular expression parser. The `oxc` crate enables it for the binding.
-oxc_parser = { version = "0.162.0", default-features = false }
-oxc_span = "0.162.0"
-oxc_napi = "0.162.0"
-oxc_str = "0.162.0"
-oxc_minify_napi = "0.162.0"
-oxc_parser_napi = "0.162.0"
-oxc_transform_napi = "0.162.0"
-oxc_traverse = "0.162.0"
+oxc_parser = { version = "0.163.0", default-features = false }
+oxc_span = "0.163.0"
+oxc_napi = "0.163.0"
+oxc_str = "0.163.0"
+oxc_minify_napi = "0.163.0"
+oxc_parser_napi = "0.163.0"
+oxc_transform_napi = "0.163.0"
+oxc_traverse = "0.163.0"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
