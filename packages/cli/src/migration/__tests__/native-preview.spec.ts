@@ -33,18 +33,6 @@ describe('native-preview declaration migration', () => {
     return target;
   }
 
-  function migrate(...members: Array<string>) {
-    return migrateNativePreviewPack(
-      {
-        rootDir: root,
-        packages: members.map((name) => ({ name, path: `packages/${name}` })),
-        packageManager: PackageManager.pnpm,
-        packageManagerVersion: '11.24.0',
-      },
-      createMigrationReport(),
-    );
-  }
-
   function migrateWith(
     packageManager: PackageManager,
     options: { deferUnchecked?: boolean; convertYarnPnp?: boolean },
@@ -55,25 +43,23 @@ describe('native-preview declaration migration', () => {
         rootDir: root,
         packages: members.map((name) => ({ name, path: `packages/${name}` })),
         packageManager,
-        packageManagerVersion: '11.19.1',
+        packageManagerVersion: packageManager === PackageManager.pnpm ? '11.24.0' : '11.19.1',
       },
       createMigrationReport(),
       options,
     );
   }
 
+  function migrate(...members: Array<string>) {
+    return migrateWith(PackageManager.pnpm, {}, ...members);
+  }
+
   // The existing-project flow runs before the install and can defer the decision.
-  function migrateBeforeInstall() {
-    return migrateNativePreviewPack(
-      {
-        rootDir: root,
-        packages: [],
-        packageManager: PackageManager.pnpm,
-        packageManagerVersion: '11.24.0',
-      },
-      createMigrationReport(),
-      { deferUnchecked: true },
-    );
+  function migrateBeforeInstall(
+    packageManager: PackageManager = PackageManager.pnpm,
+    ...members: Array<string>
+  ) {
+    return migrateWith(packageManager, { deferUnchecked: true }, ...members);
   }
 
   it('upgrades the shared compiler for an inheriting library and preserves a sibling compiler', () => {
@@ -247,55 +233,62 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
+  // Only the root supplies the CLI. pnpm links separate declarations to one store entry.
+  function linkPnpmCompiler(members: ReadonlyArray<string>, rootHasTypeScript: boolean) {
+    const store = 'node_modules/.pnpm';
+    const cliModules = `${store}/vite-plus@1.6.0/node_modules`;
+    const compiler = `${store}/typescript@6.0.3/node_modules/typescript`;
+    write(`${cliModules}/vite-plus/package.json`, { name: 'vite-plus' });
+    write(`${cliModules}/vite/package.json`, { name: '@voidzero-dev/vite-plus-core' });
+    write(`${compiler}/package.json`, { name: 'typescript', version: '6.0.3' });
+    fs.symlinkSync(
+      path.join(root, cliModules, 'vite-plus'),
+      path.join(root, 'node_modules/vite-plus'),
+      'junction',
+    );
+
+    const dirs = [cliModules, ...members.map((name) => `packages/${name}/node_modules`)];
+    if (rootHasTypeScript) {
+      dirs.push('node_modules');
+    }
+    for (const dir of dirs) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+      fs.symlinkSync(path.join(root, compiler), path.join(root, dir, 'typescript'), 'junction');
+    }
+  }
+
   it.each([
     ['before install', true, undefined],
     ['with a root TypeScript link', true, ['library']],
     ['with the app first', false, ['app', 'library']],
     ['with the library first', false, ['library', 'app']],
-  ] as const)('upgrades the inherited pnpm root compiler %s', (_, rootTypeScript, members) => {
-    const manifest = write('package.json', {
-      devDependencies: {
-        ...(rootTypeScript && { typescript: '6.0.3' }),
-        'vite-plus': '^1.6.0',
-        ...preview,
-      },
-    });
-    const pkg = { devDependencies: { typescript: '6.0.3' } };
-    const projects = members ?? ['library'];
-    const files = projects.map((name) => write(`packages/${name}/package.json`, pkg));
-    write('packages/library/vite.config.ts', nativeConfig);
-
-    if (members) {
-      // pnpm links independent declarations to one store entry. Only the root supplies the CLI.
-      const store = 'node_modules/.pnpm';
-      const cli = `${store}/vite-plus@1.6.0/node_modules`;
-      const ts = `${store}/typescript@6.0.3/node_modules/typescript`;
-      write(`${cli}/vite-plus/package.json`, { name: 'vite-plus' });
-      write(`${cli}/vite/package.json`, { name: '@voidzero-dev/vite-plus-core' });
-      write(`${ts}/package.json`, { name: 'typescript', version: '6.0.3' });
-      fs.symlinkSync(
-        path.join(root, cli, 'vite-plus'),
-        path.join(root, 'node_modules/vite-plus'),
-        'junction',
-      );
-      const dirs = members.map((name) => `packages/${name}/node_modules`);
-      if (rootTypeScript) {
-        dirs.push('node_modules');
+  ] as const)(
+    'upgrades the inherited pnpm root compiler %s',
+    (_, rootHasTypeScript, linkedMembers) => {
+      const manifest = write('package.json', {
+        devDependencies: {
+          ...(rootHasTypeScript && { typescript: '6.0.3' }),
+          'vite-plus': '^1.6.0',
+          ...preview,
+        },
+      });
+      const pkg = { devDependencies: { typescript: '6.0.3' } };
+      const members = linkedMembers ?? ['library'];
+      const files = members.map((name) => write(`packages/${name}/package.json`, pkg));
+      write('packages/library/vite.config.ts', nativeConfig);
+      if (linkedMembers) {
+        linkPnpmCompiler(linkedMembers, rootHasTypeScript);
       }
-      for (const dir of [...dirs, cli]) {
-        fs.mkdirSync(path.join(root, dir), { recursive: true });
-        fs.symlinkSync(path.join(root, ts), path.join(root, dir, 'typescript'), 'junction');
-      }
-    }
 
-    expect(migrate(...projects)).toEqual({ changed: true, warnings: [] });
-    expect(readJsonFile(manifest)).toEqual({
-      devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
-    });
-    for (const file of files) {
-      expect(readJsonFile(file)).toEqual(pkg);
-    }
-  });
+      expect(migrate(...members)).toEqual({ changed: true, warnings: [] });
+      expect(readJsonFile(manifest)).toEqual({
+        devDependencies: { typescript: upgraded, 'vite-plus': '^1.6.0' },
+      });
+      for (const file of files) {
+        expect(readJsonFile(file)).toEqual(pkg);
+      }
+    },
+  );
 
   it('preserves a shared compiler that a sibling loads with the classic generator', () => {
     const manifest = write('package.json', {
@@ -319,6 +312,14 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
+  function installTypeDoc(typescriptPeer: string) {
+    write('node_modules/typedoc/package.json', {
+      name: 'typedoc',
+      version: '0.28.19',
+      peerDependencies: { typescript: typescriptPeer },
+    });
+  }
+
   it.each([
     [
       'keeps the compiler for',
@@ -338,11 +339,7 @@ describe('native-preview declaration migration', () => {
     const manifest = write('package.json', {
       devDependencies: { typescript: '5.9.3', typedoc: '0.28.19', ...preview },
     });
-    write('node_modules/typedoc/package.json', {
-      name: 'typedoc',
-      version: '0.28.19',
-      peerDependencies: { typescript: peer },
-    });
+    installTypeDoc(peer);
     const config = write('vite.config.ts', nativeConfig);
 
     expect(migrate()).toEqual({ changed: true, warnings });
@@ -360,17 +357,22 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
 
     // After the install, the tool's peer range keeps the classic compiler.
-    write('node_modules/typedoc/package.json', {
-      name: 'typedoc',
-      version: '0.28.19',
-      peerDependencies: { typescript: '5.0.x || 5.9.x' },
-    });
+    installTypeDoc('5.0.x || 5.9.x');
     expect(migrateBeforeInstall()).toEqual({
       changed: true,
       warnings: [expect.stringContaining('because typedoc in package.json declares')],
     });
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
+
+  function installHoistedCompiler(typescript: string, corePath = 'vite') {
+    write('node_modules/typescript/package.json', { name: 'typescript', version: typescript });
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
+    write(`node_modules/${corePath}/package.json`, {
+      name: '@voidzero-dev/vite-plus-core',
+      version: '8.4.0',
+    });
+  }
 
   it.each([
     ['npm hoists the vite alias', 'vite', {}],
@@ -381,7 +383,7 @@ describe('native-preview declaration migration', () => {
       { typescript: '5.9.3' },
     ],
     ['core is installed by name', '@voidzero-dev/vite-plus-core', {}],
-  ] as const)('upgrades the root compiler when %s', (_, core, deps) => {
+  ] as const)('upgrades the root compiler when %s', (_, corePath, deps) => {
     const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
     const devDependencies = { 'vite-plus': '^1.6.0', ...deps };
     const library = write('packages/library/package.json', {
@@ -389,19 +391,14 @@ describe('native-preview declaration migration', () => {
       devDependencies: { ...devDependencies, ...preview },
     });
     write('packages/library/vite.config.ts', nativeConfig);
-    write('node_modules/typescript/package.json', { name: 'typescript', version: '5.9.3' });
-    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.6.0' });
-    write(`node_modules/${core}/package.json`, {
-      name: '@voidzero-dev/vite-plus-core',
-      version: '8.4.0',
-    });
-    if (core === '@voidzero-dev/vite-plus-core') {
+    installHoistedCompiler('5.9.3', corePath);
+    if (corePath === '@voidzero-dev/vite-plus-core') {
       // Shadow the runner's NODE_PATH. Only the named core resolves the root compiler.
       write('node_modules/vite/package.json', { name: 'vite' });
       write('node_modules/vite/node_modules/typescript/package.json', { name: 'typescript' });
     }
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
       changed: true,
       warnings: [],
     });
@@ -409,37 +406,28 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies });
   });
 
-  function installHoistedCompiler(typescript: string) {
-    write('node_modules/vite-plus/package.json', { name: 'vite-plus' });
-    write('node_modules/vite/package.json', { name: '@voidzero-dev/vite-plus-core' });
-    write('node_modules/typescript/package.json', { name: 'typescript', version: typescript });
-  }
-
   it.each(['package.json', 'packages/library/package.json'])(
     'checks TypeDoc in %s when it loads the hoisted compiler',
     (file) => {
       const atRoot = file === 'package.json';
       const tools = { 'vite-plus': '1.11.0', typedoc: '0.28.19' };
-      const ts = { typescript: '6.0.3' };
+      const compiler = { typescript: '6.0.3' };
       const rootDeps = atRoot ? tools : {};
-      const libDeps = atRoot ? ts : { ...ts, ...tools };
+      const libDeps = atRoot ? compiler : { ...compiler, ...tools };
       const manifest = write('package.json', { devDependencies: rootDeps });
       const library = write('packages/library/package.json', {
         devDependencies: { ...libDeps, ...preview },
       });
       const members = ['library'];
       if (!atRoot) {
-        write('packages/app/package.json', { devDependencies: ts });
+        write('packages/app/package.json', { devDependencies: compiler });
         members.push('app');
       }
       const config = write('packages/library/vite.config.ts', nativeConfig);
-      installHoistedCompiler(ts.typescript);
-      write('node_modules/typedoc/package.json', {
-        name: 'typedoc',
-        peerDependencies: { typescript: '6.0.x' },
-      });
+      installHoistedCompiler(compiler.typescript);
+      installTypeDoc('6.0.x');
 
-      expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, ...members)).toEqual({
+      expect(migrateBeforeInstall(PackageManager.npm, ...members)).toEqual({
         changed: true,
         warnings: [expect.stringContaining(`because typedoc in ${file} declares`)],
       });
@@ -460,32 +448,29 @@ describe('native-preview declaration migration', () => {
     ],
   ] as const)(
     'checks the compiler loaded by TypeDoc when %s has a private copy',
-    (_, privateDir, expected, config, warnings) => {
+    (_, privateDir, expectedVersion, expectedConfig, warnings) => {
       const deps = { 'vite-plus': '1.11.0', typescript: '6.0.3' };
       const manifest = write('package.json', { devDependencies: { ...deps, ...preview } });
-      const file = write('vite.config.ts', nativeConfig);
+      const config = write('vite.config.ts', nativeConfig);
       write('packages/app/package.json', {
         devDependencies: { typedoc: '0.28.19', typescript: deps.typescript },
       });
       write('packages/app/vite.config.ts', 'export default {};');
       installHoistedCompiler(deps.typescript);
-      write('node_modules/typedoc/package.json', {
-        name: 'typedoc',
-        peerDependencies: { typescript: '6.0.x' },
-      });
+      installTypeDoc('6.0.x');
       write(`${privateDir}/node_modules/typescript/package.json`, {
         name: 'typescript',
         version: deps.typescript,
       });
 
-      expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'app')).toEqual({
+      expect(migrateBeforeInstall(PackageManager.npm, 'app')).toEqual({
         changed: true,
         warnings,
       });
       expect(readJsonFile(manifest)).toEqual({
-        devDependencies: { ...deps, typescript: expected },
+        devDependencies: { ...deps, typescript: expectedVersion },
       });
-      expect(fs.readFileSync(file, 'utf8')).toBe(config);
+      expect(fs.readFileSync(config, 'utf8')).toBe(expectedConfig);
     },
   );
 
@@ -516,9 +501,7 @@ describe('native-preview declaration migration', () => {
       write('packages/sibling/vite.config.ts', config);
       const file = write('packages/native/vite.config.ts', nativeConfig);
 
-      expect(
-        migrateWith(PackageManager.npm, { deferUnchecked: true }, 'native', 'sibling'),
-      ).toEqual({
+      expect(migrateBeforeInstall(PackageManager.npm, 'native', 'sibling')).toEqual({
         changed: true,
         warnings,
       });
@@ -535,7 +518,7 @@ describe('native-preview declaration migration', () => {
     const config = { dts: { generator: 'tsgo' } };
     const file = write('packages/native/tsdown.config.json', config);
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'sibling', 'native')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'sibling', 'native')).toEqual({
       changed: false,
       warnings: [expect.stringContaining('Review packages/native/tsdown.config.json')],
     });
@@ -547,7 +530,7 @@ describe('native-preview declaration migration', () => {
     npmMembersWithSharedCompiler('7.0.2');
     write('packages/native/vite.config.ts', nativeConfig);
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'native', 'sibling')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'native', 'sibling')).toEqual({
       changed: false,
       warnings: [],
     });
@@ -565,7 +548,7 @@ describe('native-preview declaration migration', () => {
     const library = write('packages/library/package.json', pkg);
     write('packages/library/vite.config.ts', nativeConfig);
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
       changed: false,
       warnings: [],
       deferred: true,
@@ -613,7 +596,7 @@ describe('native-preview declaration migration', () => {
     write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
     write('node_modules/vite/package.json', { name: 'vite', version: '8.4.0' });
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
       changed: false,
       warnings: [],
       deferred: true,
@@ -636,7 +619,7 @@ describe('native-preview declaration migration', () => {
     });
     write('packages/library/vite.config.ts', config);
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
       changed: false,
       warnings: [],
     });

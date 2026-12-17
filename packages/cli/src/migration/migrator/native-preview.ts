@@ -31,8 +31,20 @@ const PREVIEW = '@typescript/native-preview';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
 
-function installField(pkg: DependencyBag, name: string) {
+function installField(
+  pkg: DependencyBag,
+  name: string,
+): (typeof INSTALL_FIELDS)[number] | undefined {
   return INSTALL_FIELDS.find((field) => pkg[field]?.[name] !== undefined);
+}
+
+function declaresPreview({ pkg }: Project): boolean {
+  return !!installField(pkg, PREVIEW) || !!pkg.peerDependencies?.[PREVIEW];
+}
+
+function typeScriptSpec({ pkg }: Project): string | undefined {
+  const field = installField(pkg, 'typescript');
+  return field && pkg[field]?.typescript;
 }
 
 type PackGenerator = {
@@ -173,6 +185,14 @@ function realpath(dir: string): string {
 // The manifest to edit and the compiler loaded by core can be in different packages.
 type InstalledCompiler = { provider: Project; path: string; version?: string; hoisted: boolean };
 
+type NativePack = {
+  project: Project;
+  pack: PackGenerator;
+  owner: Project;
+  compiler: Project;
+  installed: InstalledCompiler | undefined;
+};
+
 function resolvesCompiler(dir: string, target: string): boolean {
   const installed = detectPackageMetadata(dir, 'typescript');
   return !!installed && realpath(installed.path) === target;
@@ -180,7 +200,7 @@ function resolvesCompiler(dir: string, target: string): boolean {
 
 function installedCompiler(
   dir: string,
-  declared: Project,
+  cliProvider: Project,
   root: Project,
   projects: ReadonlyArray<Project>,
 ): InstalledCompiler | undefined {
@@ -211,17 +231,16 @@ function installedCompiler(
   if (hoisted && resolvesCompiler(root.dir, target)) {
     return { provider: root, ...installed };
   }
-  const suppliesCompiler = (candidate: Project) =>
-    installField(candidate.pkg, 'typescript') && resolvesCompiler(candidate.dir, target);
-  const provider = suppliesCompiler(declared) ? declared : projects.find(suppliesCompiler);
-  if (!provider) {
+  function suppliesCompiler({ pkg, dir }: Project): boolean {
+    return !!installField(pkg, 'typescript') && resolvesCompiler(dir, target);
+  }
+  const match = suppliesCompiler(cliProvider) ? cliProvider : projects.find(suppliesCompiler);
+  if (!match) {
     return undefined;
   }
-  // Isolated importers can link to the same store entry. A sibling cannot
-  // control the CLI's peers, so add TypeScript next to the CLI in that case.
-  if (!hoisted && provider !== root) {
-    return { provider: declared, ...installed };
-  }
+  // Isolated importers can link to the same store entry. Only the CLI's
+  // package or the workspace root can supply its peers.
+  const provider = hoisted || match === root ? match : cliProvider;
   return { provider, ...installed };
 }
 
@@ -274,15 +293,20 @@ function classicCompilerTool(project: Project, target: string | undefined): Tool
   return { unchecked };
 }
 
+function importsClassicCompiler(source: string): boolean {
+  return /\b(?:from\s*|(?:import|require)\s*\(\s*)['"]typescript(?:\/lib\/typescript(?:\.js)?)?['"]/.test(
+    source,
+  );
+}
+
 // A shared TypeScript install can also supply a library's peer, an existing build
 // script that imports the classic compiler API, a tool, or a classic declaration
 // config. TypeScript 7 drops that API, so these keep the compiler below version 7.
 function classicCompilerReason(
-  compiler: Project,
+  { compiler, installed }: NativePack,
   root: Project,
   projects: ReadonlyArray<Project>,
   classicPack: string | undefined,
-  installed: InstalledCompiler | undefined,
 ): ClassicCheck {
   const rootDir = root.dir;
   if (classicPack) {
@@ -297,31 +321,25 @@ function classicCompilerReason(
     const sharesCompiler = installed?.hoisted
       ? resolvesCompiler(dir, installed.path)
       : project === compiler || (compiler === root && !installField(pkg, 'typescript'));
-    // A hoisted tool can load core's TypeScript even if the package that
-    // declares the tool has a private compiler.
-    if (!sharesCompiler && !installed?.hoisted) {
+    if (sharesCompiler) {
+      const peer = pkg.peerDependencies?.typescript;
+      if (peer && !satisfies(TYPESCRIPT, peer)) {
+        return {
+          reason: `${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
+          unchecked,
+        };
+      }
+      if (sourceTreeMatches(dir, importsClassicCompiler)) {
+        return {
+          reason: `the package of ${displayRelative(file, rootDir)} imports the classic TypeScript API`,
+          unchecked,
+        };
+      }
+    } else if (!installed?.hoisted) {
       continue;
     }
-    const peer = pkg.peerDependencies?.typescript;
-    if (sharesCompiler && peer && !satisfies(TYPESCRIPT, peer)) {
-      return {
-        reason: `${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
-        unchecked,
-      };
-    }
-    if (
-      sharesCompiler &&
-      sourceTreeMatches(dir, (source) =>
-        /\b(?:from\s*|(?:import|require)\s*\(\s*)['"]typescript(?:\/lib\/typescript(?:\.js)?)?['"]/.test(
-          source,
-        ),
-      )
-    ) {
-      return {
-        reason: `the package of ${displayRelative(file, rootDir)} imports the classic TypeScript API`,
-        unchecked,
-      };
-    }
+    // A hoisted tool can load core's TypeScript even if the package that
+    // declares the tool has a private compiler.
     const check = classicCompilerTool(project, installed?.path);
     unchecked ||= sharesCompiler && check.unchecked;
     if (check.tool) {
@@ -356,16 +374,13 @@ export function migrateNativePreviewPack(
     return pkg ? [{ dir, file, pkg }] : [];
   });
   const root = projects.find(({ dir }) => dir === workspace.rootDir);
-  const previewProjects = new Set(
-    projects.filter(({ pkg }) => installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW]),
-  );
-  if (!root || previewProjects.size === 0) {
+  if (!root || !projects.some(declaresPreview)) {
     return { changed, warnings };
   }
   const rootProvider = installField(root.pkg, PREVIEW) ? root : undefined;
   const packs = projects.flatMap((project) => {
     const pack = packGenerator(project.dir, workspace.rootDir);
-    const owner = previewProjects.has(project) ? project : rootProvider;
+    const owner = declaresPreview(project) ? project : rootProvider;
     return pack ? [{ project, pack, owner }] : [];
   });
   // A member can declare TypeScript 7 while its hoisted core loads TypeScript 6.
@@ -377,9 +392,7 @@ export function migrateNativePreviewPack(
   if (options.convertYarnPnp) {
     return { changed, warnings, deferred: true };
   }
-  const rootTypeScript =
-    root.pkg[installField(root.pkg, 'typescript') ?? 'devDependencies']?.typescript;
-  const candidates = new Map<Project, { owners: Set<Project>; installed?: InstalledCompiler }>();
+  const rootTypeScript = typeScriptSpec(root);
   // Each compiler under review, and the first config that put it under review.
   const reviewCompiler = new Map<Project, string>();
   const retainPreview = new Set<Project>();
@@ -387,30 +400,27 @@ export function migrateNativePreviewPack(
   const classicPacks = new Map<Project, string>();
   // Native configs that need manual review. Migration must not change them.
   const reviewFiles = new Set<string>();
-  const nativePacks: Array<{ project: Project; compiler: Project; pack: PackGenerator }> = [];
+  const nativePacks: Array<NativePack> = [];
   // For each config, a compiler that already builds it with TypeScript 7.
   const typescript7Users = new Map<string, Project>();
   let unresolvedCompiler = false;
 
   for (const { project, pack, owner } of packs) {
-    const { pkg } = project;
     // Without an install, assume the package that declares `vite-plus` installs
     // core. pnpm resolves core's peers per importer. Other package managers can
     // hoist a member's core to the root, so the member's decision waits.
-    const declared: Project = installField(pkg, 'vite-plus') ? project : root;
-    const installed = installedCompiler(project.dir, declared, root, projects);
+    const cliProvider: Project = installField(project.pkg, 'vite-plus') ? project : root;
+    const installed = installedCompiler(project.dir, cliProvider, root, projects);
     unresolvedCompiler ||=
-      !installed && declared !== root && workspace.packageManager !== PackageManager.pnpm;
-    const compiler: Project = installed?.provider ?? declared;
+      !installed && cliProvider !== root && workspace.packageManager !== PackageManager.pnpm;
+    const compiler: Project = installed?.provider ?? cliProvider;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
       }
       continue;
     }
-    const tsField = installField(compiler.pkg, 'typescript') ?? 'devDependencies';
-    const spec = compiler.pkg[tsField]?.typescript;
-    const effective = spec ?? rootTypeScript ?? installed?.version;
+    const effective = typeScriptSpec(compiler) ?? rootTypeScript ?? installed?.version;
     if (effective?.startsWith('catalog:') && workspace.packageManager) {
       resolveCatalog ??= createCatalogDependencyResolver(
         workspace.rootDir,
@@ -440,10 +450,7 @@ export function migrateNativePreviewPack(
       );
       continue;
     }
-    const candidate = candidates.get(compiler) ?? { owners: new Set<Project>(), installed };
-    candidate.owners.add(owner);
-    candidates.set(compiler, candidate);
-    nativePacks.push({ project, compiler, pack });
+    nativePacks.push({ project, pack, owner, compiler, installed });
   }
 
   // A compiler that something needs as classic TypeScript keeps its version. The
@@ -451,17 +458,12 @@ export function migrateNativePreviewPack(
   const upgrades = new Set<Project>();
   const keepClassic = new Map<Project, string>();
   let unchecked = false;
-  for (const [compiler, { installed }] of candidates) {
-    if (reviewCompiler.has(compiler)) {
+  for (const nativePack of nativePacks) {
+    const { compiler } = nativePack;
+    if (reviewCompiler.has(compiler) || upgrades.has(compiler) || keepClassic.has(compiler)) {
       continue;
     }
-    const check = classicCompilerReason(
-      compiler,
-      root,
-      projects,
-      classicPacks.get(compiler),
-      installed,
-    );
+    const check = classicCompilerReason(nativePack, root, projects, classicPacks.get(compiler));
     if (check.reason) {
       keepClassic.set(compiler, check.reason);
     } else {
@@ -563,11 +565,9 @@ export function migrateNativePreviewPack(
     }
   }
   const removePreview = new Set<Project>();
-  for (const [compiler, { owners }] of candidates) {
+  for (const { compiler, owner } of nativePacks) {
     const migrated = upgrades.has(compiler) || keepClassic.has(compiler);
-    for (const owner of owners) {
-      (migrated ? removePreview : retainPreview).add(owner);
-    }
+    (migrated ? removePreview : retainPreview).add(owner);
   }
   // The TypeScript 7 generator maps declarations to the TypeScript sources only when
   // the tsconfig enables declaration maps. Otherwise the maps point to intermediate files.

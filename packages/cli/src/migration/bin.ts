@@ -1390,7 +1390,7 @@ async function main() {
     // this message synchronously on start(), before the walk begins.
     updateMigrationProgress('Rewriting toolchain imports across the workspace');
     // A clean checkout has no installed tool manifests. Decide after the install.
-    const nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
+    let nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
       deferUnchecked: true,
       convertYarnPnp,
     });
@@ -1839,28 +1839,24 @@ async function main() {
       );
       return installSummary;
     }
-    let initialInstall: CommandRunSummary | undefined;
     if (needsInstall) {
       clearMigrationProgress();
       completeVitestV5Migration(vitestV5Plan, report);
-      initialInstall = await installExistingDependencies();
-    }
-    if (nativePreview.deferred) {
-      // The install can be skipped or fail. Then the tools are still unknown.
-      const installed =
-        initialInstall?.status === 'installed'
-          ? migrateNativePreviewPack(workspaceInfoOptional, report, { deferUnchecked: true })
-          : nativePreview;
-      if (installed.deferred) {
-        report.warnings.push(
-          'Install dependencies, then run vp migrate again to migrate declaration builds that use @typescript/native-preview. Migration checks the TypeScript peer ranges of installed tools first.',
-        );
-      } else {
-        report.warnings.push(...installed.warnings);
-        if (installed.changed) {
+      const { status } = await installExistingDependencies();
+      if (nativePreview.deferred && status === 'installed') {
+        nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
+          deferUnchecked: true,
+        });
+        report.warnings.push(...nativePreview.warnings);
+        if (nativePreview.changed) {
           await installExistingDependencies();
         }
       }
+    }
+    if (nativePreview.deferred) {
+      report.warnings.push(
+        'Install dependencies, then run vp migrate again to migrate declaration builds that use @typescript/native-preview. Migration checks the TypeScript peer ranges of installed tools first.',
+      );
     }
 
     let resolvedDependencies = retainedImportDependencies;
