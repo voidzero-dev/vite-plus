@@ -57,10 +57,18 @@ function isShareable(value: unknown, seen: Set<object>): value is JsonValue {
 
 // Rust calls the fallback before launching either tool, so only the parent
 // writes the file and readers never see a partially published snapshot.
-export function writeCheckSnapshot(result: LoadUserConfigResult, cwd: string): string | undefined {
+export function writeCheckSnapshot(
+  result: LoadUserConfigResult,
+  cwd: string,
+  noFmt = false,
+): string | undefined {
   const covered = [];
   const config: JsonObject = {};
   for (const field of ['lint', 'fmt'] as const) {
+    // A skipped field has not been read, so its absence is unknown.
+    if (field === 'fmt' && (noFmt || result.config.check?.fmt === false)) {
+      continue;
+    }
     if (Object.hasOwn(result.config, field)) {
       const value = result.config[field];
       if (!isShareable(value, new Set())) {

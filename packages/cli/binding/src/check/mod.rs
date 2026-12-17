@@ -17,6 +17,10 @@ use crate::cli::{
     resolve_and_capture_output,
 };
 
+pub(crate) fn fmt_enabled(check: Option<&serde_json::Value>) -> bool {
+    json_bool(check, "fmt", true)
+}
+
 /// Execute the `vp check` composite command (fmt + lint + optional type checks).
 pub(crate) async fn execute_check(
     resolver: &SubcommandResolver,
@@ -42,7 +46,7 @@ pub(crate) async fn execute_check(
     let suppress_unmatched = no_error_on_unmatched_pattern || (fix && has_paths);
     let mut fmt_fix_started: Option<Instant> = None;
     let mut deferred_lint_pass: Option<(String, String)> = None;
-    let resolved_vite_config = resolver.resolve_check_config().await?;
+    let resolved_vite_config = resolver.resolve_check_config(no_fmt_flag).await?;
 
     // Keep package runs on the root settings selected by `vp check`.
     // Direct `vp lint` and `vp fmt` leave config discovery to the tools.
@@ -64,7 +68,7 @@ pub(crate) async fn execute_check(
     // `check.lint` is disabled in vite.config.ts. The skip note is printed only
     // when CONFIG (not the CLI flag) turned a step off, so existing `--no-fmt` /
     // `--no-lint` output stays byte-identical.
-    let config_fmt_off = !json_bool(resolved_vite_config.check.as_ref(), "fmt", true);
+    let config_fmt_off = !fmt_enabled(resolved_vite_config.check.as_ref());
     let config_lint_off = !json_bool(resolved_vite_config.check.as_ref(), "lint", true);
     if config_fmt_off && !no_fmt_flag {
         output::note("Format skipped (check.fmt: false in vite.config.ts)");

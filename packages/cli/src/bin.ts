@@ -53,17 +53,18 @@ ensureBlockingStdio();
 async function loadCliConfig(
   command: 'check' | 'run',
   err: Error | null,
-  cwd: string,
+  context: { cwd: string; noFmt?: boolean },
 ): Promise<string> {
-  const { resolveConfigFields } = await import('./resolve-vite-config.js');
   if (err) {
     throw err;
   }
-  const result = await resolveConfigFields(command, cwd);
+  const { cwd, noFmt } = context;
+  const { resolveConfigFields } = await import('./resolve-vite-config.js');
+  const result = await resolveConfigFields(command, cwd, noFmt);
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
     const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    checkSnapshotFile = writeCheckSnapshot(result, cwd);
+    checkSnapshotFile = writeCheckSnapshot(result, cwd, noFmt);
   }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();
@@ -207,8 +208,8 @@ if (maybePrintCommandHelp(args)) {
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      resolveCheckConfig: (err, cwd) => loadCliConfig('check', err, cwd),
-      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, cwd),
+      resolveCheckConfig: (err, context) => loadCliConfig('check', err, context),
+      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, { cwd }),
       nodeVersion: process.version,
       explicitChdir,
       invocationDir,

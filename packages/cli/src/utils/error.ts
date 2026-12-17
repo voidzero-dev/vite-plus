@@ -15,3 +15,9 @@ export function errorCode(error: unknown): string | undefined {
     ? error.code
     : undefined;
 }
+
+export function configLoadError(file: string, cause: unknown): Error {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause });
+  return Object.assign(failure, { code: 'ERR_VP_CONFIG' });
+}
