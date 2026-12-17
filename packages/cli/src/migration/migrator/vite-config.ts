@@ -283,7 +283,7 @@ function tryConfigImports(
 
 function safeRealpath(targetPath: string): string {
   try {
-    return fs.realpathSync(targetPath);
+    return fs.realpathSync.native(targetPath);
   } catch {
     return path.resolve(targetPath);
   }
@@ -2031,7 +2031,7 @@ function resolveLocalSpecifierPaths(
       }
       if (!seenRealPaths.has(realPath)) {
         seenRealPaths.add(realPath);
-        resolved.push({ path: result.path, allowOutsideWorkspace: false });
+        resolved.push({ path: realPath, allowOutsideWorkspace: false });
       }
       return 'local';
     } catch {
@@ -2135,13 +2135,13 @@ function moduleReferencesJsonFile(
       visited.add(resolvedRealPath);
       let nestedSource: string;
       try {
-        nestedSource = fs.readFileSync(resolvedPath, 'utf8');
+        nestedSource = fs.readFileSync(resolvedRealPath, 'utf8');
       } catch {
         continue;
       }
       if (
         moduleReferencesJsonFile(
-          resolvedPath,
+          resolvedRealPath,
           nestedSource,
           ownerDir,
           configKey,
