@@ -10,6 +10,7 @@ import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
 import {
+  analyzeMigrationSource,
   hasConfigKey,
   mergeJsonConfig,
   mergeTsdownConfig,
@@ -28,6 +29,7 @@ import {
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
+import type { JsonValue } from '../../utils/json-value.ts';
 import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
@@ -258,6 +260,70 @@ function tryConfigImports(
   }
 }
 
+function matchesRelativeConfigPath(specifier: string, jsonConfig: string): boolean {
+  let trimmed = specifier.replaceAll('\\', '/');
+  while (trimmed.startsWith('./')) {
+    trimmed = trimmed.slice(2);
+  }
+  return trimmed === jsonConfig;
+}
+
+function isStringLiteralNode(
+  node: JsonValue | undefined,
+): node is { type: 'Literal'; value: string } {
+  return isObjectValue(node) && node.type === 'Literal' && typeof node.value === 'string';
+}
+
+function astReferencesJsonConfig(node: JsonValue | undefined, jsonConfig: string): boolean {
+  if (Array.isArray(node)) {
+    return node.some((item) => astReferencesJsonConfig(item, jsonConfig));
+  }
+  if (!isObjectValue(node)) {
+    return false;
+  }
+  const type = node.type;
+  if (
+    (type === 'ImportDeclaration' || type === 'ImportExpression') &&
+    isStringLiteralNode(node.source) &&
+    matchesRelativeConfigPath(node.source.value, jsonConfig)
+  ) {
+    return true;
+  }
+  if (type === 'CallExpression' && Array.isArray(node.arguments)) {
+    for (const arg of node.arguments) {
+      if (isStringLiteralNode(arg) && matchesRelativeConfigPath(arg.value, jsonConfig)) {
+        return true;
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') {
+      continue;
+    }
+    if (astReferencesJsonConfig(value, jsonConfig)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function viteConfigReferencesJsonFile(
+  filename: string,
+  source: string,
+  jsonConfig: string,
+): boolean {
+  try {
+    const analysis = parseJsonValue(analyzeMigrationSource(filename, source));
+    const astNode =
+      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
+    return astReferencesJsonConfig(astNode, jsonConfig);
+  } catch {
+    // CommonJS configs with top-level `return` cannot be parsed as modules;
+    // conservatively preserve the JSON file if its filename appears in source.
+    return source.includes(jsonConfig);
+  }
+}
+
 function shouldPreserveExistingOxcConfig(
   fullViteConfigPath: string,
   viteConfig: string,
@@ -267,12 +333,12 @@ function shouldPreserveExistingOxcConfig(
   silent: boolean,
   report?: MigrationReport,
 ): boolean {
-  // Check live imports before `hasConfigKey` so configs imported into an opaque
-  // callback variable (e.g. `const options = { fmt }; export default defineConfig(() => options)`)
-  // are never deleted out from under `vite.config.*`.
+  // Check live imports, require(), and file-read references before `hasConfigKey`
+  // so standalone configs loaded via CommonJS `require('./.oxfmtrc.json')`,
+  // `createRequire`, or opaque callback variables are never deleted out from
+  // under `vite.config.*`.
   const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-  const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfig}`]);
-  if (imports.length > 0) {
+  if (viteConfigReferencesJsonFile(fullViteConfigPath, viteConfigSource, jsonConfig)) {
     if (!silent) {
       promptLog.info(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} imports it`,

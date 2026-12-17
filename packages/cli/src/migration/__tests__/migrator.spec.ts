@@ -12082,6 +12082,38 @@ export default defineConfig({
       ),
     ]);
   });
+
+  it('preserves standalone .oxfmtrc.json when a CommonJS vite.config.cjs loads it via require()', () => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.cjs');
+    const oxfmtPath = path.join(tmpDir, '.oxfmtrc.json');
+    const originalViteConfig = `const { defineConfig } = require('vite-plus');
+const options = { fmt: require('./.oxfmtrc.json') };
+
+module.exports = defineConfig({ ...options });
+`;
+    const oxfmtContent = JSON.stringify({ semi: false, singleQuote: true }, null, 2);
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'root', devDependencies: { 'vite-plus': 'latest' } }, null, 2),
+    );
+    fs.writeFileSync(viteConfigPath, originalViteConfig);
+    fs.writeFileSync(oxfmtPath, oxfmtContent);
+
+    const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.pnpm);
+    const report = createMigrationReport();
+    const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: false,
+      mergeStandaloneOxc: true,
+      report,
+    });
+
+    expect(result).toEqual({ changed: false, needsInstall: false });
+    expect(fs.existsSync(oxfmtPath)).toBe(true);
+    expect(fs.readFileSync(oxfmtPath, 'utf8')).toBe(oxfmtContent);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(originalViteConfig);
+  });
 });
 
 describe('projectListsRequiredVitestPeer — uninstalled migrated dev tools', () => {
