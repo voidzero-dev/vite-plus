@@ -109,13 +109,186 @@ function getScript(scripts: Record<string, string>, name: string): string {
   return script;
 }
 
-function hasImportPreload(tokens: ReadonlyArray<string>, specifier: string): boolean {
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i] === `--import=${specifier}`) {
+const TSX_FLAG_PREFIXES = [
+  '--import=',
+  '--require=',
+  '-r=',
+  '--loader=',
+  '--experimental-loader=',
+] as const;
+
+const NODE_VALUE_FLAGS = new Set([
+  '-C',
+  '-e',
+  '-p',
+  '-r',
+  '--allow-fs-read',
+  '--allow-fs-write',
+  '--build-snapshot-config',
+  '--conditions',
+  '--cpu-prof-dir',
+  '--cpu-prof-interval',
+  '--cpu-prof-name',
+  '--debug-port',
+  '--diagnostic-dir',
+  '--disable-proto',
+  '--disable-warning',
+  '--dns-result-order',
+  '--env-file',
+  '--env-file-if-exists',
+  '--eval',
+  '--experimental-loader',
+  '--experimental-package-map',
+  '--experimental-sea-config',
+  '--experimental-test-isolation',
+  '--experimental-test-tag-filter',
+  '--heap-prof-dir',
+  '--heap-prof-interval',
+  '--heap-prof-name',
+  '--heapsnapshot-near-heap-limit',
+  '--heapsnapshot-signal',
+  '--icu-data-dir',
+  '--import',
+  '--input-type',
+  '--inspect-port',
+  '--inspect-publish-uid',
+  '--loader',
+  '--localstorage-file',
+  '--max-http-header-size',
+  '--max-old-space-size-percentage',
+  '--network-family-autoselection-attempt-timeout',
+  '--openssl-config',
+  '--print',
+  '--redirect-warnings',
+  '--report-dir',
+  '--report-directory',
+  '--report-filename',
+  '--report-signal',
+  '--require',
+  '--secure-heap',
+  '--secure-heap-min',
+  '--snapshot-blob',
+  '--test-concurrency',
+  '--test-coverage-branches',
+  '--test-coverage-exclude',
+  '--test-coverage-functions',
+  '--test-coverage-include',
+  '--test-coverage-lines',
+  '--test-global-setup',
+  '--test-isolation',
+  '--test-name-pattern',
+  '--test-random-seed',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-rerun-failures',
+  '--test-shard',
+  '--test-skip-pattern',
+  '--test-timeout',
+  '--title',
+  '--tls-cipher-list',
+  '--tls-keylog',
+  '--trace-event-categories',
+  '--trace-event-file-pattern',
+  '--trace-require-module',
+  '--unhandled-rejections',
+  '--use-largepages',
+  '--v8-pool-size',
+  '--watch-kill-signal',
+  '--watch-path',
+]);
+
+function isTsxSpecifier(value: string): boolean {
+  return value === 'tsx' || value.endsWith('/tsx') || value.startsWith('tsx/');
+}
+
+function referencesTsx(word: string): boolean {
+  if (isTsxSpecifier(word)) {
+    return true;
+  }
+  for (const prefix of TSX_FLAG_PREFIXES) {
+    if (word.startsWith(prefix) && isTsxSpecifier(word.slice(prefix.length))) {
       return true;
     }
-    if (tokens[i] === '--import' && tokens[i + 1] === specifier) {
+  }
+  return false;
+}
+
+const NODE_NON_SCRIPT_SHORT_FLAGS = new Set(['e', 'p', 'c', 'i', 'h', 'v']);
+
+function isNodeNonScriptModeFlag(token: string): boolean {
+  if (
+    token === '-e' ||
+    token === '--eval' ||
+    token.startsWith('--eval=') ||
+    token === '-p' ||
+    token === '--print' ||
+    token.startsWith('--print=') ||
+    token === '-c' ||
+    token === '--check' ||
+    token === '-i' ||
+    token === '--interactive' ||
+    token === '-h' ||
+    token === '--help' ||
+    token === '-v' ||
+    token === '--version' ||
+    token === '--test' ||
+    token === '--run' ||
+    token.startsWith('--run=')
+  ) {
+    return true;
+  }
+  if (token.startsWith('-') && !token.startsWith('--') && token.length > 2) {
+    for (let i = 1; i < token.length; i += 1) {
+      if (NODE_NON_SCRIPT_SHORT_FLAGS.has(token[i])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findNodeScriptArgIndex(command: ReadonlyArray<string>): number {
+  if (command[0] !== 'node') {
+    return -1;
+  }
+  for (let i = 1; i < command.length; i += 1) {
+    const token = command[i];
+    if (token === '--') {
+      return i + 1 < command.length ? i + 1 : -1;
+    }
+    if (isNodeNonScriptModeFlag(token)) {
+      return -1;
+    }
+    if (NODE_VALUE_FLAGS.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-') && token !== '-') {
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function hasImportPreload(tokens: ReadonlyArray<string>, specifier: string): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === '--' || !token.startsWith('-') || token === '-') {
+      break;
+    }
+    if (token === `--import=${specifier}`) {
       return true;
+    }
+    if (token === '--import') {
+      if (tokens[i + 1] === specifier) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (NODE_VALUE_FLAGS.has(token)) {
+      i += 1;
     }
   }
   return false;
@@ -335,8 +508,8 @@ void test('npm scripts migrate build, test, and TypeScript script runners to Vit
     `script "inspect" should target scripts/inspect.ts: ${inspectScript}`,
   );
   assert.ok(
-    !inspectTokens.allWords.includes('tsx'),
-    `script "inspect" should not call tsx: ${inspectScript}`,
+    !inspectTokens.allWords.some(referencesTsx),
+    `script "inspect" should not reference tsx: ${inspectScript}`,
   );
 
   const watchScript = getScript(scripts, 'inspect:watch');
@@ -363,8 +536,8 @@ void test('npm scripts migrate build, test, and TypeScript script runners to Vit
     `script "inspect:watch" should pass --watch before scripts/inspect.ts (vpx does not accept -w): ${watchScript}`,
   );
   assert.ok(
-    !watchTokens.allWords.includes('tsx'),
-    `script "inspect:watch" should not call tsx: ${watchScript}`,
+    !watchTokens.allWords.some(referencesTsx),
+    `script "inspect:watch" should not reference tsx: ${watchScript}`,
   );
 
   const registerScript = getScript(scripts, 'check:register');
@@ -374,11 +547,11 @@ void test('npm scripts migrate build, test, and TypeScript script runners to Vit
     'node',
     `script "check:register" should start with "node": ${registerScript}`,
   );
-  const registerTargetIndex = registerTokens.firstCommand.findIndex(
-    (word, index) => index > 0 && normalizeRelativePath(word) === 'scripts/register-check.ts',
-  );
+  const registerTargetIndex = findNodeScriptArgIndex(registerTokens.firstCommand);
   assert.ok(
-    registerTargetIndex > 0,
+    registerTargetIndex > 0 &&
+      normalizeRelativePath(registerTokens.firstCommand[registerTargetIndex]) ===
+        'scripts/register-check.ts',
     `script "check:register" should target scripts/register-check.ts: ${registerScript}`,
   );
   const registerFlags = registerTokens.firstCommand.slice(1, registerTargetIndex);
@@ -387,9 +560,7 @@ void test('npm scripts migrate build, test, and TypeScript script runners to Vit
     `script "check:register" should preload vite-plus/register with --import: ${registerScript}`,
   );
   assert.ok(
-    !registerTokens.allWords.some(
-      (word) => word === 'tsx' || word === '--import=tsx' || word.startsWith('tsx/'),
-    ),
+    !registerTokens.allWords.some(referencesTsx),
     `script "check:register" should not reference tsx: ${registerScript}`,
   );
 
@@ -404,13 +575,22 @@ void test('npm scripts migrate build, test, and TypeScript script runners to Vit
     releaseTokens.firstCommand
       .slice(1)
       .some((word) => normalizeRelativePath(word) === 'scripts/release-note.ts');
+  const releaseNodeTargetIndex = findNodeScriptArgIndex(releaseTokens.firstCommand);
+  const invokesViaNodeRegister =
+    releaseNodeTargetIndex > 0 &&
+    normalizeRelativePath(releaseTokens.firstCommand[releaseNodeTargetIndex]) ===
+      'scripts/release-note.ts' &&
+    hasImportPreload(
+      releaseTokens.firstCommand.slice(1, releaseNodeTargetIndex),
+      'vite-plus/register',
+    );
   assert.ok(
-    invokesExecutableDirectly || invokesViaVpx,
-    `script "release:note" should run ./scripts/release-note.ts or vpx scripts/release-note.ts: ${releaseScript}`,
+    invokesExecutableDirectly || invokesViaVpx || invokesViaNodeRegister,
+    `script "release:note" should run ./scripts/release-note.ts, vpx scripts/release-note.ts, or node --import vite-plus/register scripts/release-note.ts: ${releaseScript}`,
   );
   assert.ok(
-    !releaseTokens.allWords.includes('tsx'),
-    `script "release:note" should not call tsx: ${releaseScript}`,
+    !releaseTokens.allWords.some(referencesTsx),
+    `script "release:note" should not reference tsx: ${releaseScript}`,
   );
 });
 
@@ -807,21 +987,21 @@ void test('shebang script runs via Vite+, stays executable, and executes directl
   const shebangWords = shebangTokens.firstCommand;
   const usesVpx = shebangWords.some((word) => word === 'vpx' || word.endsWith('/vpx'));
   const nodeIndex = shebangWords.findIndex((word) => word === 'node' || word.endsWith('/node'));
+  const shebangNodeCommand =
+    nodeIndex === -1
+      ? []
+      : ['node', ...shebangWords.slice(nodeIndex + 1), 'scripts/release-note.ts'];
+  const shebangNodeTargetIndex = findNodeScriptArgIndex(shebangNodeCommand);
   const usesVitePlusRegister =
-    nodeIndex !== -1 && hasImportPreload(shebangWords.slice(nodeIndex + 1), 'vite-plus/register');
+    nodeIndex !== -1 &&
+    shebangNodeTargetIndex === shebangNodeCommand.length - 1 &&
+    hasImportPreload(shebangNodeCommand.slice(1, shebangNodeTargetIndex), 'vite-plus/register');
   assert.ok(
     usesVpx || usesVitePlusRegister,
     `scripts/release-note.ts shebang should invoke vpx or node --import vite-plus/register: ${firstLine}`,
   );
   assert.ok(
-    !shebangTokens.allWords.some(
-      (word) =>
-        word === 'tsx' ||
-        word.endsWith('/tsx') ||
-        word === '--import=tsx' ||
-        word.startsWith('--import=tsx/') ||
-        word.startsWith('tsx/'),
-    ),
+    !shebangTokens.allWords.some(referencesTsx),
     `scripts/release-note.ts shebang should not reference tsx: ${firstLine}`,
   );
   assert.equal(

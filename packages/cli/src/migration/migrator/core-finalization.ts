@@ -2,10 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
-import { parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
+import {
+  analyzeMigrationSource,
+  hasConfigKey,
+  parseLiteralCommands,
+  rewriteScripts,
+} from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
-import { VITE_PLUS_NAME } from '../../utils/constants.ts';
-import { isObjectValue } from '../../utils/json-value.ts';
+import { VITE_CONFIG_FILES, VITE_PLUS_NAME } from '../../utils/constants.ts';
+import type { JsonValue } from '../../utils/json-value.ts';
+import { isObjectValue, parseJsonValue } from '../../utils/json-value.ts';
+import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
@@ -147,16 +154,74 @@ export type CoreMigrationFinalizationResult = {
   taskCacheWarnings: Array<string>;
 };
 
+function rewriteCoreScriptsObject(
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): Record<string, string> | undefined {
+  if (!pkg.scripts) {
+    return undefined;
+  }
+  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
+  const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
+  const bulkCandidates: Record<string, string> = {};
+  const guardedCandidates: Record<string, string> = {};
+  let hasBulk = false;
+  let hasGuarded = false;
+
+  for (const [name, script] of Object.entries(pkg.scripts)) {
+    if (typeof script !== 'string') {
+      continue;
+    }
+    const parsed = parseLiteralCommands(script, true);
+    if (parsed && parsed.some((segment) => segmentHasTsdownConfigFlag(segment, hasTsdownScript))) {
+      guardedCandidates[name] = script;
+      hasGuarded = true;
+    } else {
+      bulkCandidates[name] = script;
+      hasBulk = true;
+    }
+  }
+
+  let changed = false;
+  const merged = { ...pkg.scripts };
+  if (hasBulk) {
+    const rewrittenBulk = rewriteScriptMap(bulkCandidates, (serialized) =>
+      rewriteScripts(serialized, fullRulesYaml),
+    );
+    if (rewrittenBulk) {
+      for (const [name, value] of Object.entries(rewrittenBulk)) {
+        if (typeof value === 'string' && value !== merged[name]) {
+          merged[name] = value;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (hasGuarded) {
+    const noTsdownRulesYaml = splitRuleDocuments(fullRulesYaml)
+      .filter((document) => !document.includes('id: replace-tsdown'))
+      .join('\n');
+    const rewrittenGuarded = rewriteScriptMap(guardedCandidates, (serialized) =>
+      rewriteScripts(serialized, noTsdownRulesYaml),
+    );
+    if (rewrittenGuarded) {
+      for (const [name, value] of Object.entries(rewrittenGuarded)) {
+        if (typeof value === 'string' && value !== merged[name]) {
+          merged[name] = value;
+          changed = true;
+        }
+      }
+    }
+  }
+  return changed ? merged : undefined;
+}
+
 function hasCorePackageScriptRewrites(projectPath: string): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
-  if (!pkg.scripts) {
-    return false;
-  }
-  return !!rewriteScripts(JSON.stringify(pkg.scripts), scriptRulesYamlForPackage(pkg, true));
+  return rewriteCoreScriptsObject(pkg) !== undefined;
 }
 
 function rewriteCorePackageScripts(projectPath: string): boolean {
@@ -167,12 +232,7 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
   let changed = false;
   editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
-    if (!pkg.scripts) {
-      return undefined;
-    }
-    const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
-    );
+    const updated = rewriteCoreScriptsObject(pkg);
     if (!updated) {
       return undefined;
     }
@@ -237,9 +297,44 @@ export function finalizeCoreMigrationForExistingVitePlus(
 
   // Partial migrations can already have a Vite+ dependency while leaving
   // tsdown.config.* undiscoverable by vp pack. Finalize those configs on the
-  // existing-Vite+ path just as the fresh migration path does.
+  // existing-Vite+ path just as the fresh migration path does, without unlinking
+  // JSON configs still used by surviving standalone tsdown commands.
+  const hasJsonTsdownConfig = projectPaths.some(
+    (projectPath) => detectConfigs(projectPath).tsdownConfig?.endsWith('.json') === true,
+  );
+  const existingTsdownUsage = hasJsonTsdownConfig
+    ? collectWorkspaceTsdownUsage(
+        workspaceInfo,
+        safeRealpath(workspaceInfo.rootDir),
+        collectTsdownWorkspaceDirs(workspaceInfo),
+      )
+    : undefined;
   for (const projectPath of projectPaths) {
-    result.tsdownConfig = mergeTsdownConfigFile(projectPath, silent, report) || result.tsdownConfig;
+    const configs = detectConfigs(projectPath);
+    const fullTsdownConfigPath = configs.tsdownConfig
+      ? path.join(projectPath, configs.tsdownConfig)
+      : undefined;
+    const keepJsonTsdown =
+      configs.tsdownConfig?.endsWith('.json') === true &&
+      fullTsdownConfigPath !== undefined &&
+      (existingTsdownUsage?.targetedDirs.has(safeRealpath(projectPath)) === true ||
+        existingTsdownUsage?.referencedConfigFiles.has(safeRealpath(fullTsdownConfigPath)) ===
+          true ||
+        packageDirRequiresTsdown(projectPath));
+    if (
+      keepJsonTsdown &&
+      configs.viteConfig &&
+      hasConfigKey(path.join(projectPath, configs.viteConfig), 'pack')
+    ) {
+      continue;
+    }
+    result.tsdownConfig =
+      mergeTsdownConfigFile(
+        projectPath,
+        silent,
+        report,
+        keepJsonTsdown ? { deferJsonRemoval: true } : undefined,
+      ) || result.tsdownConfig;
   }
 
   for (const projectPath of projectPaths) {
@@ -373,6 +468,7 @@ export function hasStandaloneOxcConfigs(
 }
 
 type PackageManifestWithScripts = DependencyBag & {
+  name?: string;
   scripts?: Record<string, string>;
   'lint-staged'?: Record<string, string | Array<string>>;
 };
@@ -425,6 +521,28 @@ function commandBaseName(command: string): string {
 function matchesCommandName(token: string, name: string): boolean {
   const base = commandBaseName(token);
   return base === name || base === `${name}.cmd` || base === `${name}.exe`;
+}
+
+function extractTsdownConfigArgs(args: ReadonlyArray<string>): Array<string> {
+  const paths: Array<string> = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      break;
+    }
+    if (arg === '-c' || arg === '--config') {
+      if (i + 1 < args.length) {
+        paths.push(args[++i]);
+      }
+    } else if (arg.startsWith('--config=')) {
+      paths.push(arg.slice('--config='.length));
+    } else if (arg.startsWith('-c=')) {
+      paths.push(arg.slice('-c='.length));
+    } else if (arg.startsWith('-c') && arg.length > 2) {
+      paths.push(arg.slice(2));
+    }
+  }
+  return paths;
 }
 
 function hasUnsupportedTsdownConfigFlag(args: ReadonlyArray<string>): boolean {
@@ -1343,20 +1461,63 @@ function fallbackScriptMayChangeDirectory(script: string): boolean {
   return false;
 }
 
-const PNPM_VALUE_FLAGS = new Set([
-  '-C',
-  '--dir',
-  '-F',
-  '--filter',
-  '--filter-prod',
+const PNPM_DIR_FLAGS = new Set(['-C', '--dir', '--prefix']);
+const PNPM_FILTER_FLAGS = new Set(['-F', '--filter', '--filter-prod']);
+const PNPM_OTHER_VALUE_FLAGS = new Set([
   '--test-pattern',
   '--changed-files-ignore-pattern',
   '--workspace-concurrency',
   '--loglevel',
   '--reporter',
 ]);
+const PNPM_VALUE_FLAGS = new Set([
+  ...PNPM_DIR_FLAGS,
+  ...PNPM_FILTER_FLAGS,
+  ...PNPM_OTHER_VALUE_FLAGS,
+]);
 
-const NPM_VALUE_FLAGS = new Set(['-w', '--workspace', '--prefix', '-C']);
+const NPM_DIR_FLAGS = new Set(['-C', '--prefix']);
+const NPM_WORKSPACE_FLAGS = new Set(['-w', '--workspace']);
+const NPM_VALUE_FLAGS = new Set([...NPM_WORKSPACE_FLAGS, ...NPM_DIR_FLAGS]);
+const NPM_EXEC_OTHER_VALUE_FLAGS = new Set([
+  '-p',
+  '--package',
+  '--registry',
+  '--userconfig',
+  '--cache',
+  '--loglevel',
+]);
+const YARN_FOREACH_VALUE_FLAGS = new Set([
+  '--from',
+  '--include',
+  '--exclude',
+  '-j',
+  '--jobs',
+  '--since',
+]);
+const CONCURRENTLY_VALUE_FLAGS = new Set([
+  '-n',
+  '--names',
+  '--name-separator',
+  '-c',
+  '--prefix-colors',
+  '-p',
+  '--prefix',
+  '-l',
+  '--prefix-length',
+  '-t',
+  '--timestamp-format',
+  '-m',
+  '--max-processes',
+  '-s',
+  '--success',
+  '--restart-tries',
+  '--restart-after',
+  '--default-input-target',
+  '--kill-signal',
+  '--kill-timeout',
+  '--hide',
+]);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
 const BUN_SCOPE_VALUE_FLAGS = new Set(['--cwd', '--filter', '-F']);
 const BUN_VALUE_FLAGS = new Set([
@@ -1375,8 +1536,20 @@ const TIME_VALUE_FLAGS = new Set(['-f', '--format', '-o', '--output']);
 const CAFFEINATE_VALUE_FLAGS = new Set(['-t', '-w']);
 const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment']);
 const TIMEOUT_VALUE_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
+const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
+const TSDOWN_FALLBACK_PREFIX_KEYWORDS = new Set([
+  'if',
+  'then',
+  'else',
+  'elif',
+  'do',
+  'done',
+  'fi',
+  '!',
+]);
 const EMPTY_SCRIPT_NAMES: ReadonlySet<string> = new Set();
 const MAX_TSDOWN_SCRIPT_RECURSION_DEPTH = 8;
+const MAX_STATIC_AST_STRING_LENGTH = 4096;
 
 interface BunFlagsScanResult {
   next: number;
@@ -1657,8 +1830,21 @@ function segmentRequiresTsdown(
       } else if (values[next] === 'workspaces' && values[next + 1] === 'foreach') {
         hasScopeFlag = true;
         next += 2;
-        while (next < values.length && values[next].startsWith('-')) {
-          next++;
+        while (next < values.length) {
+          const arg = values[next];
+          if (arg === '--') {
+            next++;
+            break;
+          }
+          if (YARN_FOREACH_VALUE_FLAGS.has(arg)) {
+            next += 2;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            next++;
+            continue;
+          }
+          break;
         }
       }
       const sub = values[next];
@@ -1769,7 +1955,7 @@ function segmentRequiresTsdown(
         if (arg.startsWith('--call=')) {
           return scriptRequiresTsdown(arg.slice('--call='.length), effectiveScriptNames, depth + 1);
         }
-        if (arg === '-p' || arg === '--package') {
+        if (arg === '-p' || arg === '--package' || NPM_VALUE_FLAGS.has(arg)) {
           next += 2;
           continue;
         }
@@ -1970,6 +2156,27 @@ function scriptRequiresTsdown(
   return false;
 }
 
+function extractLintStagedCommands(
+  lintStaged: PackageManifestWithScripts['lint-staged'],
+): Array<string> {
+  if (!isObjectValue(lintStaged)) {
+    return [];
+  }
+  const commands: Array<string> = [];
+  for (const entry of Object.values(lintStaged)) {
+    if (typeof entry === 'string') {
+      commands.push(entry);
+    } else if (Array.isArray(entry)) {
+      for (const item of entry) {
+        if (typeof item === 'string') {
+          commands.push(item);
+        }
+      }
+    }
+  }
+  return commands;
+}
+
 function packageRequiresTsdown(pkg: PackageManifestWithScripts): boolean {
   const scriptNames = new Set(isObjectValue(pkg.scripts) ? Object.keys(pkg.scripts) : []);
   if (isObjectValue(pkg.scripts)) {
@@ -1979,19 +2186,9 @@ function packageRequiresTsdown(pkg: PackageManifestWithScripts): boolean {
       }
     }
   }
-  if (isObjectValue(pkg['lint-staged'])) {
-    for (const entry of Object.values(pkg['lint-staged'])) {
-      if (typeof entry === 'string') {
-        if (scriptRequiresTsdown(entry, scriptNames)) {
-          return true;
-        }
-      } else if (Array.isArray(entry)) {
-        for (const item of entry) {
-          if (typeof item === 'string' && scriptRequiresTsdown(item, scriptNames)) {
-            return true;
-          }
-        }
-      }
+  for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
+    if (scriptRequiresTsdown(command, scriptNames)) {
+      return true;
     }
   }
   return false;
@@ -2036,23 +2233,2761 @@ function collectTsdownWorkspaceDirs(workspaceInfo: CoreMigrationWorkspace): Arra
   return dirs;
 }
 
-function workspaceMembersNeedHoistedTsdown(
-  rootRealPath: string,
-  workspaceDirs: ReadonlyArray<string>,
-): boolean {
-  for (const dir of workspaceDirs) {
-    if (safeRealpath(dir) === rootRealPath) {
-      continue;
-    }
-    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || packageDeclaresAnyTsdownDependency(pkg)) {
-      continue;
-    }
-    if (packageRequiresTsdown(pkg)) {
-      return true;
+interface TsdownWorkspaceIndex {
+  rootRealPath: string;
+  allDirs: ReadonlySet<string>;
+  memberDirs: ReadonlyArray<string>;
+  dirByPackageName: ReadonlyMap<string, ReadonlySet<string>>;
+  dirByUnscopedName: ReadonlyMap<string, ReadonlySet<string>>;
+  scriptNamesByDir: ReadonlyMap<string, ReadonlySet<string>>;
+  declaresTsdownByDir: ReadonlyMap<string, boolean>;
+}
+
+type TsdownExecScope =
+  | { kind: 'all' }
+  | { kind: 'dirs'; dirs: ReadonlyArray<string>; preserveRoot?: boolean };
+
+interface TsdownTargetSet {
+  all: boolean;
+  dirs: Set<string>;
+  configFiles: Set<string>;
+}
+
+type WorkspaceFilterResolution =
+  | { kind: 'all' }
+  | { kind: 'dirs'; dirs: ReadonlyArray<string> }
+  | { kind: 'none' };
+
+interface ViteConfigRunTaskCommand {
+  command: string;
+  cwd: string | undefined;
+}
+
+function isExistingDirectory(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isAllAsciiDigits(value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!isAsciiDigit(value.charCodeAt(i))) {
+      return false;
     }
   }
+  return true;
+}
+
+function unwrapStaticAstExpression(node: JsonValue | undefined): JsonValue | undefined {
+  let current = node;
+  while (
+    isObjectValue(current) &&
+    (current.type === 'TSAsExpression' ||
+      current.type === 'TSSatisfiesExpression' ||
+      current.type === 'TSNonNullExpression' ||
+      current.type === 'TSTypeAssertion' ||
+      current.type === 'ParenthesizedExpression')
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function getAstTemplateQuasiText(quasi: JsonValue | undefined): string | undefined {
+  if (!isObjectValue(quasi) || !isObjectValue(quasi.value)) {
+    return undefined;
+  }
+  if (typeof quasi.value.cooked === 'string') {
+    return quasi.value.cooked;
+  }
+  if (typeof quasi.value.raw === 'string') {
+    return quasi.value.raw;
+  }
+  return undefined;
+}
+
+function getStaticAstStringValue(
+  node: JsonValue | undefined,
+  stringBindings?: ReadonlyMap<string, string>,
+): string | undefined {
+  const current = unwrapStaticAstExpression(node);
+  if (!isObjectValue(current)) {
+    return undefined;
+  }
+  if (current.type === 'Literal' && typeof current.value === 'string') {
+    return current.value;
+  }
+  if (current.type === 'Identifier' && typeof current.name === 'string') {
+    return stringBindings?.get(current.name);
+  }
+  if (current.type === 'BinaryExpression' && current.operator === '+') {
+    const left = getStaticAstStringValue(current.left, stringBindings);
+    if (left === undefined) {
+      return undefined;
+    }
+    const right = getStaticAstStringValue(current.right, stringBindings);
+    if (right === undefined || left.length + right.length > MAX_STATIC_AST_STRING_LENGTH) {
+      return undefined;
+    }
+    return left + right;
+  }
+  if (
+    current.type === 'TemplateLiteral' &&
+    Array.isArray(current.quasis) &&
+    Array.isArray(current.expressions) &&
+    current.quasis.length === current.expressions.length + 1
+  ) {
+    let result = '';
+    for (let i = 0; i < current.quasis.length; i++) {
+      const quasiText = getAstTemplateQuasiText(current.quasis[i]);
+      if (quasiText === undefined) {
+        return undefined;
+      }
+      result += quasiText;
+      if (i < current.expressions.length) {
+        const exprText = getStaticAstStringValue(current.expressions[i], stringBindings);
+        if (exprText === undefined) {
+          return undefined;
+        }
+        result += exprText;
+      }
+      if (result.length > MAX_STATIC_AST_STRING_LENGTH) {
+        return undefined;
+      }
+    }
+    return result;
+  }
+  return undefined;
+}
+
+function getStaticAstCommandValue(
+  node: JsonValue | undefined,
+  stringBindings: ReadonlyMap<string, string>,
+): string | undefined {
+  const direct = getStaticAstStringValue(node, stringBindings);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const unwrapped = unwrapStaticAstExpression(node);
+  if (
+    !isObjectValue(unwrapped) ||
+    unwrapped.type !== 'ArrayExpression' ||
+    !Array.isArray(unwrapped.elements)
+  ) {
+    return undefined;
+  }
+  const parts: Array<string> = [];
+  for (const element of unwrapped.elements) {
+    const value = getStaticAstStringValue(element, stringBindings);
+    if (value === undefined) {
+      return undefined;
+    }
+    parts.push(value);
+  }
+  return parts.length > 0 ? parts.join(' && ') : undefined;
+}
+
+function getStaticAstPropertyKeyName(prop: JsonObject): string | undefined {
+  if (prop.computed === true || !isObjectValue(prop.key)) {
+    return undefined;
+  }
+  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
+    return prop.key.name;
+  }
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
+    return prop.key.value;
+  }
+  return undefined;
+}
+
+function findObjectAstPropValue(obj: JsonObject, key: string): JsonValue | undefined {
+  if (!Array.isArray(obj.properties)) {
+    return undefined;
+  }
+  for (let i = obj.properties.length - 1; i >= 0; i--) {
+    const prop = obj.properties[i];
+    if (
+      isObjectValue(prop) &&
+      prop.type === 'Property' &&
+      getStaticAstPropertyKeyName(prop) === key
+    ) {
+      return prop.value;
+    }
+  }
+  return undefined;
+}
+
+function collectAstPatternIdentifierNames(node: JsonValue | undefined, target: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectAstPatternIdentifierNames(item, target);
+    }
+    return;
+  }
+  if (!isObjectValue(node)) {
+    return;
+  }
+  switch (node.type) {
+    case 'Identifier': {
+      if (typeof node.name === 'string') {
+        target.add(node.name);
+      }
+      return;
+    }
+    case 'AssignmentPattern': {
+      collectAstPatternIdentifierNames(node.left, target);
+      return;
+    }
+    case 'RestElement': {
+      collectAstPatternIdentifierNames(node.argument, target);
+      return;
+    }
+    case 'ArrayPattern': {
+      collectAstPatternIdentifierNames(node.elements, target);
+      return;
+    }
+    case 'ObjectPattern': {
+      if (Array.isArray(node.properties)) {
+        for (const prop of node.properties) {
+          if (!isObjectValue(prop)) {
+            continue;
+          }
+          if (prop.type === 'RestElement') {
+            collectAstPatternIdentifierNames(prop.argument, target);
+          } else if (prop.type === 'Property') {
+            collectAstPatternIdentifierNames(prop.value, target);
+          }
+        }
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+interface StaticAstBindings {
+  stringBindings: Map<string, string>;
+  objectBindings: Map<string, JsonObject>;
+}
+
+function collectStaticAstBindings(rootNode: JsonValue | undefined): StaticAstBindings {
+  const candidates: Array<{ name: string; init: JsonValue }> = [];
+  const seenDeclarators = new Set<string>();
+  const disqualified = new Set<string>();
+  const objectBindings = new Map<string, JsonObject>();
+
+  const visit = (node: JsonValue | undefined): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item);
+      }
+      return;
+    }
+    if (!isObjectValue(node)) {
+      return;
+    }
+    switch (node.type) {
+      case 'VariableDeclarator': {
+        if (
+          isObjectValue(node.id) &&
+          node.id.type === 'Identifier' &&
+          typeof node.id.name === 'string'
+        ) {
+          const name = node.id.name;
+          if (seenDeclarators.has(name)) {
+            disqualified.add(name);
+            objectBindings.delete(name);
+          } else {
+            seenDeclarators.add(name);
+            if (node.init !== undefined && node.init !== null) {
+              candidates.push({ name, init: node.init });
+              const initObj = unwrapStaticAstExpression(node.init);
+              if (isObjectValue(initObj) && initObj.type === 'ObjectExpression') {
+                objectBindings.set(name, initObj);
+              }
+            } else {
+              disqualified.add(name);
+            }
+          }
+        } else {
+          collectAstPatternIdentifierNames(node.id, disqualified);
+        }
+        visit(node.init);
+        return;
+      }
+      case 'AssignmentExpression': {
+        collectAstPatternIdentifierNames(node.left, disqualified);
+        visit(node.left);
+        visit(node.right);
+        return;
+      }
+      case 'UpdateExpression': {
+        collectAstPatternIdentifierNames(node.argument, disqualified);
+        visit(node.argument);
+        return;
+      }
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        collectAstPatternIdentifierNames(node.left, disqualified);
+        visit(node.left);
+        visit(node.right);
+        visit(node.body);
+        return;
+      }
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression': {
+        if (
+          isObjectValue(node.id) &&
+          node.id.type === 'Identifier' &&
+          typeof node.id.name === 'string'
+        ) {
+          disqualified.add(node.id.name);
+        }
+        if (Array.isArray(node.params)) {
+          for (const param of node.params) {
+            collectAstPatternIdentifierNames(param, disqualified);
+            visit(param);
+          }
+        }
+        visit(node.body);
+        return;
+      }
+      case 'CatchClause': {
+        collectAstPatternIdentifierNames(node.param, disqualified);
+        visit(node.body);
+        return;
+      }
+      case 'ImportDefaultSpecifier':
+      case 'ImportSpecifier':
+      case 'ImportNamespaceSpecifier': {
+        if (
+          isObjectValue(node.local) &&
+          node.local.type === 'Identifier' &&
+          typeof node.local.name === 'string'
+        ) {
+          disqualified.add(node.local.name);
+        }
+        return;
+      }
+      default: {
+        for (const [key, value] of Object.entries(node)) {
+          if (
+            key === 'type' ||
+            key === 'start' ||
+            key === 'end' ||
+            key === 'loc' ||
+            key === 'raw'
+          ) {
+            continue;
+          }
+          visit(value);
+        }
+      }
+    }
+  };
+
+  visit(rootNode);
+
+  for (const name of disqualified) {
+    objectBindings.delete(name);
+  }
+
+  const stringBindings = new Map<string, string>();
+  let changed = true;
+  let passes = 0;
+  while (changed && passes < 8) {
+    changed = false;
+    passes++;
+    for (const candidate of candidates) {
+      if (disqualified.has(candidate.name) || stringBindings.has(candidate.name)) {
+        continue;
+      }
+      const value = getStaticAstStringValue(candidate.init, stringBindings);
+      if (value !== undefined) {
+        stringBindings.set(candidate.name, value);
+        changed = true;
+      }
+    }
+  }
+  return { stringBindings, objectBindings };
+}
+
+function extractViteConfigRunTaskCommands(dir: string): Array<ViteConfigRunTaskCommand> {
+  let viteConfigPath: string | undefined;
+  for (const filename of VITE_CONFIG_FILES) {
+    const candidate = path.join(dir, filename);
+    if (fs.existsSync(candidate)) {
+      viteConfigPath = candidate;
+      break;
+    }
+  }
+  if (!viteConfigPath) {
+    return [];
+  }
+  let source: string;
+  try {
+    source = fs.readFileSync(viteConfigPath, 'utf8');
+  } catch {
+    return [];
+  }
+  if (!source.includes('tasks')) {
+    return [];
+  }
+  let astNode: JsonValue | undefined;
+  try {
+    const analysis = parseJsonValue(analyzeMigrationSource(viteConfigPath, source));
+    astNode =
+      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
+  } catch {
+    return [];
+  }
+
+  const baseDir = safeRealpath(dir);
+  const { stringBindings, objectBindings } = collectStaticAstBindings(astNode);
+
+  const resolveObjectExpr = (node: JsonValue | undefined): JsonObject | undefined => {
+    const unwrapped = unwrapStaticAstExpression(node);
+    if (!isObjectValue(unwrapped)) {
+      return undefined;
+    }
+    if (unwrapped.type === 'ObjectExpression') {
+      return unwrapped;
+    }
+    if (unwrapped.type === 'Identifier' && typeof unwrapped.name === 'string') {
+      return objectBindings.get(unwrapped.name);
+    }
+    return undefined;
+  };
+
+  const results: Array<ViteConfigRunTaskCommand> = [];
+
+  const collectTasksFromObject = (tasksObj: JsonObject, visited: Set<JsonObject>): void => {
+    if (visited.has(tasksObj) || !Array.isArray(tasksObj.properties)) {
+      return;
+    }
+    visited.add(tasksObj);
+    for (const prop of tasksObj.properties) {
+      if (!isObjectValue(prop)) {
+        continue;
+      }
+      if (prop.type === 'SpreadElement') {
+        const spreadObj = resolveObjectExpr(prop.argument);
+        if (spreadObj) {
+          collectTasksFromObject(spreadObj, visited);
+        }
+        continue;
+      }
+      if (prop.type !== 'Property') {
+        continue;
+      }
+      const directCommand = getStaticAstCommandValue(prop.value, stringBindings);
+      if (directCommand !== undefined) {
+        results.push({ command: directCommand, cwd: baseDir });
+        continue;
+      }
+      const taskObj = resolveObjectExpr(prop.value);
+      if (!taskObj) {
+        continue;
+      }
+      const command = getStaticAstCommandValue(
+        findObjectAstPropValue(taskObj, 'command'),
+        stringBindings,
+      );
+      if (command === undefined) {
+        continue;
+      }
+      const cwdProp = findObjectAstPropValue(taskObj, 'cwd');
+      let taskCwd: string | undefined = baseDir;
+      if (cwdProp !== undefined) {
+        const cwdUnwrapped = unwrapStaticAstExpression(cwdProp);
+        const isExplicitNullish =
+          isObjectValue(cwdUnwrapped) &&
+          ((cwdUnwrapped.type === 'Identifier' && cwdUnwrapped.name === 'undefined') ||
+            (cwdUnwrapped.type === 'Literal' && cwdUnwrapped.value === null));
+        if (!isExplicitNullish) {
+          const cwdStr = getStaticAstStringValue(cwdUnwrapped, stringBindings);
+          if (cwdStr === undefined) {
+            taskCwd = undefined;
+          } else {
+            const trimmed = cwdStr.trim();
+            if (trimmed.length === 0) {
+              taskCwd = baseDir;
+            } else if (trimmed.startsWith('~') || isDynamicShellPath(trimmed)) {
+              taskCwd = undefined;
+            } else {
+              taskCwd = path.resolve(baseDir, trimmed.replaceAll('\\', '/'));
+            }
+          }
+        }
+      }
+      results.push({ command, cwd: taskCwd });
+    }
+  };
+
+  const visit = (node: JsonValue | undefined): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item);
+      }
+      return;
+    }
+    if (!isObjectValue(node)) {
+      return;
+    }
+    if (node.type === 'ObjectExpression') {
+      const runObj = resolveObjectExpr(findObjectAstPropValue(node, 'run'));
+      const tasksObj = runObj
+        ? resolveObjectExpr(findObjectAstPropValue(runObj, 'tasks'))
+        : undefined;
+      if (tasksObj) {
+        collectTasksFromObject(tasksObj, new Set());
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
+        continue;
+      }
+      visit(value);
+    }
+  };
+
+  visit(astNode);
+  return results;
+}
+
+function findOwningWorkspaceDir(
+  targetDir: string,
+  wsIndex: TsdownWorkspaceIndex,
+): string | undefined {
+  let current = targetDir;
+  while (true) {
+    const canonical = safeRealpath(current);
+    if (wsIndex.allDirs.has(canonical)) {
+      return canonical;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
+function dirHasTsdownScript(dir: string, wsIndex: TsdownWorkspaceIndex): boolean {
+  const realDir = safeRealpath(dir);
+  const known = wsIndex.scriptNamesByDir.get(realDir);
+  if (known !== undefined) {
+    return known.has('tsdown');
+  }
+  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
+    path.join(dir, 'package.json'),
+  );
+  if (pkg && isObjectValue(pkg.scripts)) {
+    return Object.hasOwn(pkg.scripts, 'tsdown');
+  }
+  const owner = findOwningWorkspaceDir(realDir, wsIndex);
+  if (owner !== undefined) {
+    return wsIndex.scriptNamesByDir.get(owner)?.has('tsdown') ?? false;
+  }
   return false;
+}
+
+function resolveScopeDirArg(scope: TsdownExecScope, dirArg: string | undefined): TsdownExecScope {
+  if (
+    dirArg === undefined ||
+    dirArg.length === 0 ||
+    dirArg.startsWith('~') ||
+    isDynamicShellPath(dirArg)
+  ) {
+    return { kind: 'all' };
+  }
+  const normalized = dirArg.replaceAll('\\', '/');
+  if (path.isAbsolute(normalized) || path.isAbsolute(dirArg)) {
+    return { kind: 'dirs', dirs: [path.resolve(normalized)] };
+  }
+  if (scope.kind === 'all') {
+    return { kind: 'all' };
+  }
+  const resolved: Array<string> = [];
+  const seen = new Set<string>();
+  for (const dir of scope.dirs) {
+    const next = path.resolve(dir, normalized);
+    const canonical = safeRealpath(next);
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      resolved.push(next);
+    }
+  }
+  return scope.preserveRoot
+    ? { kind: 'dirs', dirs: resolved, preserveRoot: true }
+    : { kind: 'dirs', dirs: resolved };
+}
+
+function resolveWorkspaceFilterSelector(
+  rawFilter: string | undefined,
+  baseScope: TsdownExecScope,
+  wsIndex: TsdownWorkspaceIndex,
+  allowUnscopedShorthand: boolean,
+): WorkspaceFilterResolution {
+  const filter = rawFilter?.trim() ?? '';
+  if (filter.length === 0) {
+    return { kind: 'none' };
+  }
+  if (isDynamicShellPath(filter)) {
+    return { kind: 'all' };
+  }
+  if (
+    filter.includes('...') ||
+    filter.includes('*') ||
+    filter.includes('?') ||
+    filter.includes('!') ||
+    filter.includes('^') ||
+    filter.includes('[') ||
+    filter.includes(']')
+  ) {
+    return { kind: 'all' };
+  }
+  if (filter.startsWith('{') && filter.endsWith('}') && filter.length > 2) {
+    const inner = filter.slice(1, -1);
+    if (inner.includes('{') || inner.includes('}') || inner.includes(',')) {
+      return { kind: 'all' };
+    }
+    const normalizedInner = inner.replaceAll('\\', '/');
+    if (path.isAbsolute(normalizedInner) || path.isAbsolute(inner)) {
+      return { kind: 'dirs', dirs: [safeRealpath(path.resolve(normalizedInner))] };
+    }
+    if (baseScope.kind === 'all') {
+      return { kind: 'all' };
+    }
+    const matched: Array<string> = [];
+    const seen = new Set<string>();
+    const addDir = (d: string) => {
+      if (!seen.has(d)) {
+        seen.add(d);
+        matched.push(d);
+      }
+    };
+    const isExplicitRelative =
+      normalizedInner === '.' ||
+      normalizedInner === '..' ||
+      normalizedInner.startsWith('./') ||
+      normalizedInner.startsWith('../');
+    for (const baseDir of baseScope.dirs) {
+      const resolved = safeRealpath(path.resolve(baseDir, normalizedInner));
+      if (wsIndex.allDirs.has(resolved)) {
+        addDir(resolved);
+        continue;
+      }
+      if (!isExplicitRelative) {
+        const fromRoot = safeRealpath(path.resolve(wsIndex.rootRealPath, normalizedInner));
+        if (wsIndex.allDirs.has(fromRoot)) {
+          addDir(fromRoot);
+          continue;
+        }
+      }
+      const owner = findOwningWorkspaceDir(resolved, wsIndex);
+      if (
+        (owner !== undefined && owner !== wsIndex.rootRealPath) ||
+        isExistingDirectory(resolved)
+      ) {
+        addDir(resolved);
+      }
+    }
+    if (matched.length === 0 && !isExplicitRelative) {
+      const fromRoot = safeRealpath(path.resolve(wsIndex.rootRealPath, normalizedInner));
+      if (wsIndex.allDirs.has(fromRoot)) {
+        addDir(fromRoot);
+      }
+    }
+    return matched.length > 0 ? { kind: 'dirs', dirs: matched } : { kind: 'none' };
+  }
+  if (filter.includes('{') || filter.includes('}')) {
+    return { kind: 'all' };
+  }
+
+  const byName = wsIndex.dirByPackageName.get(filter);
+  if (byName && byName.size > 0) {
+    return { kind: 'dirs', dirs: [...byName] };
+  }
+
+  if (
+    allowUnscopedShorthand &&
+    filter !== '.' &&
+    filter !== '..' &&
+    !filter.startsWith('@') &&
+    !filter.includes('/') &&
+    !filter.includes('\\')
+  ) {
+    const byUnscoped = wsIndex.dirByUnscopedName.get(filter);
+    if (byUnscoped && byUnscoped.size === 1) {
+      return { kind: 'dirs', dirs: [...byUnscoped] };
+    }
+  }
+
+  const normalized = filter.replaceAll('\\', '/');
+  const isExplicitPath =
+    filter === '.' ||
+    filter === '..' ||
+    normalized.startsWith('./') ||
+    normalized.startsWith('../') ||
+    path.isAbsolute(normalized) ||
+    path.isAbsolute(filter);
+  if (baseScope.kind === 'all') {
+    if (path.isAbsolute(normalized) || path.isAbsolute(filter)) {
+      return { kind: 'dirs', dirs: [safeRealpath(path.resolve(normalized))] };
+    }
+    if (isExplicitPath || (!normalized.startsWith('@') && normalized.includes('/'))) {
+      return { kind: 'all' };
+    }
+    return { kind: 'none' };
+  }
+
+  const matched: Array<string> = [];
+  const seen = new Set<string>();
+  const addDir = (d: string) => {
+    if (!seen.has(d)) {
+      seen.add(d);
+      matched.push(d);
+    }
+  };
+  for (const baseDir of baseScope.dirs) {
+    const resolved = safeRealpath(path.resolve(baseDir, normalized));
+    if (wsIndex.allDirs.has(resolved)) {
+      addDir(resolved);
+      continue;
+    }
+    if (!isExplicitPath && !normalized.startsWith('@')) {
+      const fromRoot = safeRealpath(path.resolve(wsIndex.rootRealPath, normalized));
+      if (wsIndex.allDirs.has(fromRoot)) {
+        addDir(fromRoot);
+        continue;
+      }
+    }
+    if (isExplicitPath) {
+      const owner = findOwningWorkspaceDir(resolved, wsIndex);
+      if (
+        (owner !== undefined && owner !== wsIndex.rootRealPath) ||
+        isExistingDirectory(resolved)
+      ) {
+        addDir(resolved);
+      }
+      continue;
+    }
+    if (!normalized.startsWith('@') && normalized.includes('/')) {
+      const owner = findOwningWorkspaceDir(resolved, wsIndex);
+      if (
+        (owner !== undefined && owner !== wsIndex.rootRealPath) ||
+        isExistingDirectory(resolved)
+      ) {
+        addDir(resolved);
+        continue;
+      }
+      const fromRoot = safeRealpath(path.resolve(wsIndex.rootRealPath, normalized));
+      const rootOwner = findOwningWorkspaceDir(fromRoot, wsIndex);
+      if (
+        (rootOwner !== undefined && rootOwner !== wsIndex.rootRealPath) ||
+        isExistingDirectory(fromRoot)
+      ) {
+        addDir(fromRoot);
+      }
+    }
+  }
+  if (matched.length === 0 && !isExplicitPath && !normalized.startsWith('@')) {
+    const fromRoot = safeRealpath(path.resolve(wsIndex.rootRealPath, normalized));
+    if (wsIndex.allDirs.has(fromRoot)) {
+      addDir(fromRoot);
+    } else if (normalized.includes('/')) {
+      const rootOwner = findOwningWorkspaceDir(fromRoot, wsIndex);
+      if (
+        (rootOwner !== undefined && rootOwner !== wsIndex.rootRealPath) ||
+        isExistingDirectory(fromRoot)
+      ) {
+        addDir(fromRoot);
+      }
+    }
+  }
+  return matched.length > 0 ? { kind: 'dirs', dirs: matched } : { kind: 'none' };
+}
+
+function resolveNpmWorkspaceSelector(
+  rawValue: string | undefined,
+  baseScope: TsdownExecScope,
+  wsIndex: TsdownWorkspaceIndex,
+): WorkspaceFilterResolution {
+  const selector = rawValue?.trim() ?? '';
+  if (selector.length === 0) {
+    return { kind: 'none' };
+  }
+  if (isDynamicShellPath(selector)) {
+    return { kind: 'all' };
+  }
+  const byName = wsIndex.dirByPackageName.get(selector);
+  if (byName && byName.size > 0) {
+    return { kind: 'dirs', dirs: [...byName] };
+  }
+
+  const normalized = selector.replaceAll('\\', '/');
+  if (path.isAbsolute(normalized) || path.isAbsolute(selector)) {
+    const resolved = safeRealpath(path.resolve(normalized));
+    if (wsIndex.allDirs.has(resolved)) {
+      return { kind: 'dirs', dirs: [resolved] };
+    }
+    const children = wsIndex.memberDirs.filter((memberDir) => isPathInside(memberDir, resolved));
+    if (children.length > 0) {
+      return { kind: 'dirs', dirs: children };
+    }
+    return isExistingDirectory(resolved) ? { kind: 'dirs', dirs: [resolved] } : { kind: 'none' };
+  }
+
+  const candidateBases: Array<string> = [];
+  const seenBases = new Set<string>();
+  const addBase = (dir: string) => {
+    const canonical = safeRealpath(dir);
+    if (!seenBases.has(canonical)) {
+      seenBases.add(canonical);
+      candidateBases.push(canonical);
+    }
+  };
+  if (baseScope.kind === 'dirs') {
+    for (const dir of baseScope.dirs) {
+      addBase(dir);
+    }
+  }
+  addBase(wsIndex.rootRealPath);
+
+  const matched: Array<string> = [];
+  const seenMatched = new Set<string>();
+  const addMatched = (dir: string) => {
+    if (!seenMatched.has(dir)) {
+      seenMatched.add(dir);
+      matched.push(dir);
+    }
+  };
+  for (const baseDir of candidateBases) {
+    const resolved = safeRealpath(path.resolve(baseDir, normalized));
+    if (wsIndex.allDirs.has(resolved)) {
+      addMatched(resolved);
+      continue;
+    }
+    const children = wsIndex.memberDirs.filter((memberDir) => isPathInside(memberDir, resolved));
+    if (children.length > 0) {
+      for (const child of children) {
+        addMatched(child);
+      }
+      continue;
+    }
+    if (!selector.startsWith('@') && isExistingDirectory(resolved)) {
+      addMatched(resolved);
+    }
+  }
+  if (matched.length > 0) {
+    return { kind: 'dirs', dirs: matched };
+  }
+  if (
+    baseScope.kind === 'all' &&
+    (selector === '.' ||
+      selector === '..' ||
+      normalized.startsWith('./') ||
+      normalized.startsWith('../'))
+  ) {
+    return { kind: 'all' };
+  }
+  return { kind: 'none' };
+}
+
+function resolveExplicitNodeModulesBinOwnerDir(
+  token: string,
+  scope: TsdownExecScope,
+): TsdownExecScope | undefined {
+  const normalized = token.replaceAll('\\', '/');
+  const marker = '/node_modules/.bin/';
+  let binOwnerRelative: string | undefined;
+  if (normalized.startsWith('node_modules/.bin/')) {
+    binOwnerRelative = '.';
+  } else {
+    const idx = normalized.lastIndexOf(marker);
+    if (idx !== -1) {
+      binOwnerRelative = idx === 0 ? '/' : normalized.slice(0, idx);
+    }
+  }
+  if (binOwnerRelative === undefined) {
+    return undefined;
+  }
+  return resolveScopeDirArg(scope, binOwnerRelative);
+}
+
+function recordTsdownConfigArgs(
+  configScope: TsdownExecScope,
+  targets: TsdownTargetSet,
+  wsIndex: TsdownWorkspaceIndex,
+  tsdownArgs: ReadonlyArray<string> | undefined,
+): void {
+  if (!tsdownArgs || tsdownArgs.length === 0) {
+    return;
+  }
+  const configArgs = extractTsdownConfigArgs(tsdownArgs);
+  if (configArgs.length === 0) {
+    return;
+  }
+  const baseDirs: Iterable<string> =
+    configScope.kind === 'all' || (configScope.dirs.length === 0 && configScope.preserveRoot)
+      ? wsIndex.allDirs
+      : configScope.dirs;
+  for (const rawConfigArg of configArgs) {
+    if (!rawConfigArg) {
+      continue;
+    }
+    if (
+      rawConfigArg.includes('$') ||
+      rawConfigArg.includes('*') ||
+      rawConfigArg.includes('?') ||
+      rawConfigArg.includes('`')
+    ) {
+      targets.all = true;
+      return;
+    }
+    if (path.isAbsolute(rawConfigArg)) {
+      targets.configFiles.add(safeRealpath(rawConfigArg));
+      continue;
+    }
+    for (const baseDir of baseDirs) {
+      targets.configFiles.add(safeRealpath(path.resolve(baseDir, rawConfigArg)));
+    }
+  }
+}
+
+function addScopeTsdownTargets(
+  scope: TsdownExecScope,
+  targets: TsdownTargetSet,
+  wsIndex: TsdownWorkspaceIndex,
+  checkScriptShadowing: boolean,
+  tsdownArgs?: ReadonlyArray<string>,
+  configScope?: TsdownExecScope,
+): void {
+  if (targets.all) {
+    return;
+  }
+  if (!checkScriptShadowing) {
+    if (scope.kind === 'all') {
+      targets.all = true;
+      return;
+    }
+    for (const dir of scope.dirs) {
+      targets.dirs.add(safeRealpath(dir));
+    }
+    if (scope.preserveRoot) {
+      targets.dirs.add(wsIndex.rootRealPath);
+    }
+    recordTsdownConfigArgs(configScope ?? scope, targets, wsIndex, tsdownArgs);
+    return;
+  }
+  if (scope.kind === 'all') {
+    let matchedAny = false;
+    for (const dir of wsIndex.allDirs) {
+      if (!dirHasTsdownScript(dir, wsIndex)) {
+        targets.dirs.add(dir);
+        matchedAny = true;
+      }
+    }
+    if (matchedAny) {
+      recordTsdownConfigArgs(configScope ?? scope, targets, wsIndex, tsdownArgs);
+    }
+    return;
+  }
+  const matchedDirs: Array<string> = [];
+  for (const dir of scope.dirs) {
+    if (!dirHasTsdownScript(dir, wsIndex)) {
+      const realDir = safeRealpath(dir);
+      targets.dirs.add(realDir);
+      matchedDirs.push(realDir);
+    }
+  }
+  if (scope.preserveRoot) {
+    targets.dirs.add(wsIndex.rootRealPath);
+  }
+  if (matchedDirs.length > 0 || scope.preserveRoot) {
+    recordTsdownConfigArgs(
+      configScope ?? { kind: 'dirs', dirs: matchedDirs, preserveRoot: scope.preserveRoot },
+      targets,
+      wsIndex,
+      tsdownArgs,
+    );
+  }
+}
+
+interface PnpmFlagState {
+  baseScope: TsdownExecScope;
+  filters: Array<string>;
+  recursive: boolean;
+  workspaceRoot: boolean;
+}
+
+function consumeSinglePnpmFlag(
+  values: ReadonlyArray<string>,
+  i: number,
+  state: PnpmFlagState,
+): number {
+  const arg = values[i];
+  if (PNPM_DIR_FLAGS.has(arg)) {
+    state.baseScope = resolveScopeDirArg(state.baseScope, values[i + 1]);
+    return i + 1 < values.length ? 2 : 1;
+  }
+  if (arg.startsWith('-C=') || arg.startsWith('--dir=') || arg.startsWith('--prefix=')) {
+    state.baseScope = resolveScopeDirArg(state.baseScope, arg.slice(arg.indexOf('=') + 1));
+    return 1;
+  }
+  if (PNPM_FILTER_FLAGS.has(arg)) {
+    if (i + 1 < values.length) {
+      state.filters.push(values[i + 1]);
+      return 2;
+    }
+    return 1;
+  }
+  if (arg.startsWith('-F=') || arg.startsWith('--filter=') || arg.startsWith('--filter-prod=')) {
+    state.filters.push(arg.slice(arg.indexOf('=') + 1));
+    return 1;
+  }
+  if (arg === '-r' || arg === '--recursive') {
+    state.recursive = true;
+    return 1;
+  }
+  if (arg === '-w' || arg === '--workspace-root') {
+    state.workspaceRoot = true;
+    return 1;
+  }
+  if (arg === '-rw' || arg === '-wr') {
+    state.recursive = true;
+    state.workspaceRoot = true;
+    return 1;
+  }
+  if (PNPM_OTHER_VALUE_FLAGS.has(arg)) {
+    return i + 1 < values.length ? 2 : 1;
+  }
+  return 0;
+}
+
+function resolvePnpmExecScope(
+  state: PnpmFlagState,
+  wsIndex: TsdownWorkspaceIndex,
+): TsdownExecScope {
+  if (state.filters.length > 0) {
+    const dirs: Array<string> = [];
+    const seen = new Set<string>();
+    let hasUnresolvedFilter = false;
+    const addDir = (dir: string) => {
+      const canonical = safeRealpath(dir);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        dirs.push(canonical);
+      }
+    };
+    for (const filter of state.filters) {
+      const resolved = resolveWorkspaceFilterSelector(filter, state.baseScope, wsIndex, true);
+      if (resolved.kind === 'all') {
+        return { kind: 'all' };
+      }
+      if (resolved.kind === 'dirs') {
+        for (const dir of resolved.dirs) {
+          addDir(dir);
+        }
+      } else {
+        hasUnresolvedFilter = true;
+      }
+    }
+    if (state.workspaceRoot) {
+      addDir(wsIndex.rootRealPath);
+    }
+    return hasUnresolvedFilter
+      ? { kind: 'dirs', dirs, preserveRoot: true }
+      : { kind: 'dirs', dirs };
+  }
+  if (state.recursive) {
+    return { kind: 'all' };
+  }
+  if (state.workspaceRoot) {
+    return { kind: 'dirs', dirs: [wsIndex.rootRealPath] };
+  }
+  return state.baseScope;
+}
+
+interface NpmExecFlagState {
+  baseScope: TsdownExecScope;
+  workspaces: Array<string>;
+  allWorkspaces: boolean;
+  includeWorkspaceRoot: boolean;
+  callScripts: Array<string>;
+}
+
+function consumeSingleNpmFlag(
+  values: ReadonlyArray<string>,
+  i: number,
+  state: NpmExecFlagState,
+  allowCall: boolean,
+  trailingUnseparated: boolean,
+): number {
+  const arg = values[i];
+  if (NPM_DIR_FLAGS.has(arg)) {
+    const nextVal = values[i + 1];
+    if (nextVal !== undefined && (!trailingUnseparated || !nextVal.startsWith('-'))) {
+      state.baseScope = resolveScopeDirArg(state.baseScope, nextVal);
+      return 2;
+    }
+    if (!trailingUnseparated) {
+      state.baseScope = resolveScopeDirArg(state.baseScope, undefined);
+    }
+    return 1;
+  }
+  if (arg.startsWith('-C=') || arg.startsWith('--prefix=')) {
+    state.baseScope = resolveScopeDirArg(state.baseScope, arg.slice(arg.indexOf('=') + 1));
+    return 1;
+  }
+  if (NPM_WORKSPACE_FLAGS.has(arg)) {
+    const nextVal = values[i + 1];
+    if (nextVal !== undefined && (!trailingUnseparated || !nextVal.startsWith('-'))) {
+      state.workspaces.push(nextVal);
+      return 2;
+    }
+    return 1;
+  }
+  if (arg.startsWith('-w=') || arg.startsWith('--workspace=')) {
+    state.workspaces.push(arg.slice(arg.indexOf('=') + 1));
+    return 1;
+  }
+  if (arg === '--workspaces' || arg === '-ws' || arg === '--workspaces=true') {
+    state.allWorkspaces = true;
+    return 1;
+  }
+  if (arg === '--workspaces=false' || arg === '--no-workspaces') {
+    state.allWorkspaces = false;
+    return 1;
+  }
+  if (arg === '--include-workspace-root' || arg === '--include-workspace-root=true') {
+    state.includeWorkspaceRoot = true;
+    return 1;
+  }
+  if (arg === '--include-workspace-root=false' || arg === '--no-include-workspace-root') {
+    state.includeWorkspaceRoot = false;
+    return 1;
+  }
+  if (allowCall) {
+    if (arg === '-c' || arg === '--call') {
+      const nextVal = values[i + 1];
+      if (nextVal !== undefined && (!trailingUnseparated || !nextVal.startsWith('-'))) {
+        state.callScripts.push(nextVal);
+        return 2;
+      }
+      return 1;
+    }
+    if (arg.startsWith('--call=') || arg.startsWith('-c=')) {
+      state.callScripts.push(arg.slice(arg.indexOf('=') + 1));
+      return 1;
+    }
+  }
+  if (NPM_EXEC_OTHER_VALUE_FLAGS.has(arg)) {
+    const nextVal = values[i + 1];
+    if (nextVal !== undefined && (!trailingUnseparated || !nextVal.startsWith('-'))) {
+      return 2;
+    }
+    return 1;
+  }
+  return 0;
+}
+
+function resolveNpmExecScope(
+  state: NpmExecFlagState,
+  wsIndex: TsdownWorkspaceIndex,
+): TsdownExecScope {
+  if (state.allWorkspaces) {
+    if (state.includeWorkspaceRoot) {
+      return { kind: 'all' };
+    }
+    return wsIndex.memberDirs.length > 0
+      ? { kind: 'dirs', dirs: wsIndex.memberDirs }
+      : { kind: 'dirs', dirs: [], preserveRoot: true };
+  }
+  if (state.workspaces.length > 0) {
+    const dirs: Array<string> = [];
+    const seen = new Set<string>();
+    let hasUnresolvedWorkspace = false;
+    const addDir = (dir: string) => {
+      const canonical = safeRealpath(dir);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        dirs.push(canonical);
+      }
+    };
+    for (const selector of state.workspaces) {
+      const resolved = resolveNpmWorkspaceSelector(selector, state.baseScope, wsIndex);
+      if (resolved.kind === 'all') {
+        return { kind: 'all' };
+      }
+      if (resolved.kind === 'dirs') {
+        for (const dir of resolved.dirs) {
+          addDir(dir);
+        }
+      } else {
+        hasUnresolvedWorkspace = true;
+      }
+    }
+    if (state.includeWorkspaceRoot) {
+      addDir(wsIndex.rootRealPath);
+    }
+    return hasUnresolvedWorkspace
+      ? { kind: 'dirs', dirs, preserveRoot: true }
+      : { kind: 'dirs', dirs };
+  }
+  return state.baseScope;
+}
+
+interface BunFlagState {
+  baseScope: TsdownExecScope;
+  filters: Array<string>;
+  allWorkspaces: boolean;
+}
+
+function consumeBunTargetFlags(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  state: BunFlagState,
+): number {
+  let next = startIndex;
+  while (next < values.length) {
+    const arg = values[next];
+    if (arg === '--') {
+      next++;
+      break;
+    }
+    if (arg === '--cwd') {
+      state.baseScope = resolveScopeDirArg(state.baseScope, values[next + 1]);
+      next += next + 1 < values.length ? 2 : 1;
+      continue;
+    }
+    if (arg.startsWith('--cwd=')) {
+      state.baseScope = resolveScopeDirArg(state.baseScope, arg.slice('--cwd='.length));
+      next++;
+      continue;
+    }
+    if (arg === '--filter' || arg === '-F') {
+      if (next + 1 < values.length) {
+        state.filters.push(values[next + 1]);
+        next += 2;
+      } else {
+        next++;
+      }
+      continue;
+    }
+    if (arg.startsWith('--filter=') || arg.startsWith('-F=')) {
+      state.filters.push(arg.slice(arg.indexOf('=') + 1));
+      next++;
+      continue;
+    }
+    if (arg === '--workspaces') {
+      state.allWorkspaces = true;
+      next++;
+      continue;
+    }
+    if (BUN_VALUE_FLAGS.has(arg)) {
+      next += next + 1 < values.length ? 2 : 1;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      next++;
+      continue;
+    }
+    break;
+  }
+  return next;
+}
+
+function resolveBunExecScope(state: BunFlagState, wsIndex: TsdownWorkspaceIndex): TsdownExecScope {
+  if (state.filters.length > 0) {
+    const dirs: Array<string> = [];
+    const seen = new Set<string>();
+    let hasUnresolvedFilter = false;
+    const addDir = (dir: string) => {
+      const canonical = safeRealpath(dir);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        dirs.push(canonical);
+      }
+    };
+    for (const filter of state.filters) {
+      const resolved = resolveWorkspaceFilterSelector(filter, state.baseScope, wsIndex, false);
+      if (resolved.kind === 'all') {
+        return { kind: 'all' };
+      }
+      if (resolved.kind === 'dirs') {
+        for (const dir of resolved.dirs) {
+          addDir(dir);
+        }
+      } else {
+        hasUnresolvedFilter = true;
+      }
+    }
+    return hasUnresolvedFilter
+      ? { kind: 'dirs', dirs, preserveRoot: true }
+      : { kind: 'dirs', dirs };
+  }
+  if (state.allWorkspaces) {
+    return wsIndex.memberDirs.length > 0
+      ? { kind: 'dirs', dirs: wsIndex.memberDirs }
+      : { kind: 'dirs', dirs: [], preserveRoot: true };
+  }
+  return state.baseScope;
+}
+
+function advanceTsdownScriptCwd(
+  rawValues: ReadonlyArray<string>,
+  currentCwd: string | undefined,
+): ScriptCwdTransition {
+  let start = 0;
+  while (start < rawValues.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(rawValues[start])) {
+    start++;
+  }
+  while (start < rawValues.length && isEnvAssignment(rawValues[start])) {
+    start++;
+  }
+  const command = rawValues[start];
+  if (!command) {
+    return { nextCwd: currentCwd, changedState: false };
+  }
+  if (command === 'cd') {
+    const args = rawValues.slice(start + 1);
+    let i = 0;
+    while (i < args.length) {
+      const arg = args[i];
+      if (arg === '--') {
+        i++;
+        break;
+      }
+      if (arg === '-L' || arg === '-P') {
+        i++;
+        continue;
+      }
+      break;
+    }
+    const dirArg = args[i];
+    if (
+      dirArg === undefined ||
+      i + 1 < args.length ||
+      dirArg === '-' ||
+      dirArg.startsWith('~') ||
+      isDynamicShellPath(dirArg)
+    ) {
+      return { nextCwd: undefined, changedState: true };
+    }
+    const normalized = dirArg.replaceAll('\\', '/');
+    if (path.isAbsolute(normalized) || path.isAbsolute(dirArg)) {
+      return { nextCwd: path.resolve(normalized), changedState: true };
+    }
+    if (currentCwd === undefined) {
+      return { nextCwd: undefined, changedState: true };
+    }
+    return { nextCwd: path.resolve(currentCwd, normalized), changedState: true };
+  }
+  if (NON_CWD_SHELL_STATE_COMMANDS.has(command)) {
+    return { nextCwd: currentCwd, changedState: false };
+  }
+  if (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir') {
+    return { nextCwd: undefined, changedState: true };
+  }
+  return { nextCwd: currentCwd, changedState: false };
+}
+
+interface FallbackTsdownSegment {
+  values: Array<string>;
+  cwd: string | undefined;
+}
+
+interface FallbackTsdownFrame {
+  kind: 'root' | 'cmdsub' | 'backtick' | 'subshell';
+  inDoubleQuote: boolean;
+  paramBraceDepth: number;
+  currentCwd: string | undefined;
+  hasDirectoryChange: boolean;
+  lastSeparator: string | undefined;
+  tokens: Array<string>;
+  currentToken: string;
+  hasToken: boolean;
+  tokenQuoted: boolean;
+  skipRedirectTarget: boolean;
+}
+
+function createFallbackTsdownFrame(
+  kind: FallbackTsdownFrame['kind'],
+  initialCwd: string | undefined,
+): FallbackTsdownFrame {
+  return {
+    kind,
+    inDoubleQuote: false,
+    paramBraceDepth: 0,
+    currentCwd: initialCwd,
+    hasDirectoryChange: false,
+    lastSeparator: undefined,
+    tokens: [],
+    currentToken: '',
+    hasToken: false,
+    tokenQuoted: false,
+    skipRedirectTarget: false,
+  };
+}
+
+function effectiveFallbackFrameCwd(frame: FallbackTsdownFrame): string | undefined {
+  if (
+    frame.hasDirectoryChange &&
+    frame.lastSeparator !== undefined &&
+    frame.lastSeparator !== '&&'
+  ) {
+    return undefined;
+  }
+  return frame.currentCwd;
+}
+
+function scanFallbackTsdownSegments(
+  script: string,
+  initialCwd: string | undefined,
+): Array<FallbackTsdownSegment> {
+  const segments: Array<FallbackTsdownSegment> = [];
+  const stack: Array<FallbackTsdownFrame> = [createFallbackTsdownFrame('root', initialCwd)];
+
+  const flushToken = (frame: FallbackTsdownFrame) => {
+    if (!frame.hasToken) {
+      return;
+    }
+    if (frame.skipRedirectTarget) {
+      frame.skipRedirectTarget = false;
+    } else {
+      frame.tokens.push(frame.currentToken);
+    }
+    frame.currentToken = '';
+    frame.hasToken = false;
+    frame.tokenQuoted = false;
+  };
+
+  const finishSegment = (frame: FallbackTsdownFrame, nextSeparator: string | undefined) => {
+    flushToken(frame);
+    frame.skipRedirectTarget = false;
+    if (frame.tokens.length > 0) {
+      const cwd = effectiveFallbackFrameCwd(frame);
+      const values = frame.tokens;
+      frame.tokens = [];
+      segments.push({ values, cwd });
+      const transition = advanceTsdownScriptCwd(values, cwd);
+      if (transition.changedState) {
+        frame.hasDirectoryChange = true;
+      }
+      frame.currentCwd = transition.nextCwd;
+      frame.lastSeparator = nextSeparator;
+    } else if (nextSeparator !== undefined && frame.hasDirectoryChange && nextSeparator !== '&&') {
+      frame.currentCwd = undefined;
+      frame.lastSeparator = nextSeparator;
+    }
+  };
+
+  let i = 0;
+  while (i < script.length) {
+    const frame = stack.at(-1);
+    if (!frame) {
+      break;
+    }
+    const ch = script[i];
+
+    if (frame.inDoubleQuote) {
+      if (ch === '\\' && i + 1 < script.length) {
+        const next = script[i + 1];
+        if (next === '\n') {
+          i += 2;
+          continue;
+        }
+        if (next === '\r' && script[i + 2] === '\n') {
+          i += 3;
+          continue;
+        }
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          frame.currentToken += next;
+          frame.hasToken = true;
+          i += 2;
+          continue;
+        }
+        frame.currentToken += `\\${next}`;
+        frame.hasToken = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && script[i + 1] === '(') {
+        frame.hasToken = true;
+        stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        frame.hasToken = true;
+        stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        frame.inDoubleQuote = false;
+        i++;
+        continue;
+      }
+      frame.currentToken += ch;
+      frame.hasToken = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '$' && script[i + 1] === '(') {
+      frame.hasToken = true;
+      stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+      i += 2;
+      continue;
+    }
+
+    if (ch === '$' && script[i + 1] === '{') {
+      frame.paramBraceDepth++;
+      frame.currentToken += '${';
+      frame.hasToken = true;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '}' && frame.paramBraceDepth > 0) {
+      frame.paramBraceDepth--;
+      frame.currentToken += '}';
+      frame.hasToken = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "'") {
+      frame.hasToken = true;
+      frame.tokenQuoted = true;
+      i++;
+      while (i < script.length && script[i] !== "'") {
+        frame.currentToken += script[i];
+        i++;
+      }
+      if (i < script.length) {
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      frame.hasToken = true;
+      frame.tokenQuoted = true;
+      frame.inDoubleQuote = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < script.length) {
+      const next = script[i + 1];
+      if (next === '\n') {
+        i += 2;
+        continue;
+      }
+      if (next === '\r' && script[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
+      frame.hasToken = true;
+      frame.tokenQuoted = true;
+      frame.currentToken += next;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '`') {
+      if (frame.kind === 'backtick') {
+        finishSegment(frame, undefined);
+        stack.pop();
+        i++;
+        continue;
+      }
+      frame.hasToken = true;
+      stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+      i++;
+      continue;
+    }
+
+    if (frame.paramBraceDepth > 0) {
+      frame.currentToken += ch;
+      frame.hasToken = true;
+      i++;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t') {
+      flushToken(frame);
+      i++;
+      continue;
+    }
+
+    if (ch === '#' && !frame.hasToken) {
+      while (i < script.length && script[i] !== '\n' && script[i] !== '\r') {
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '&' && script[i + 1] === '>') {
+      flushToken(frame);
+      i += script[i + 2] === '>' ? 3 : 2;
+      frame.skipRedirectTarget = true;
+      continue;
+    }
+
+    if ((ch === '<' || ch === '>') && script[i + 1] === '(') {
+      flushToken(frame);
+      stack.push(createFallbackTsdownFrame('subshell', effectiveFallbackFrameCwd(frame)));
+      i += 2;
+      continue;
+    }
+
+    if (ch === '>' || ch === '<') {
+      if (frame.hasToken && !frame.tokenQuoted && isAllAsciiDigits(frame.currentToken)) {
+        frame.currentToken = '';
+        frame.hasToken = false;
+      } else {
+        flushToken(frame);
+      }
+      if (ch === '<' && script[i + 1] === '<' && script[i + 2] === '<') {
+        i += 3;
+      } else if (
+        script[i + 1] === ch ||
+        script[i + 1] === '&' ||
+        (ch === '>' && script[i + 1] === '|')
+      ) {
+        i += 2;
+      } else {
+        i++;
+      }
+      frame.skipRedirectTarget = true;
+      continue;
+    }
+
+    if (ch === '(') {
+      finishSegment(frame, undefined);
+      stack.push(createFallbackTsdownFrame('subshell', effectiveFallbackFrameCwd(frame)));
+      i++;
+      continue;
+    }
+
+    if (ch === ')') {
+      finishSegment(frame, undefined);
+      if (frame.kind === 'cmdsub' || frame.kind === 'subshell') {
+        stack.pop();
+      }
+      i++;
+      continue;
+    }
+
+    if (
+      ch === ';' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      ch === '|' ||
+      ch === '&' ||
+      ((ch === '{' || ch === '}') && !frame.hasToken)
+    ) {
+      let sep: string = ch;
+      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) {
+        sep = ch + ch;
+        i += 2;
+      } else {
+        i++;
+      }
+      finishSegment(frame, sep);
+      continue;
+    }
+
+    frame.currentToken += ch;
+    frame.hasToken = true;
+    i++;
+  }
+
+  for (let s = stack.length - 1; s >= 0; s--) {
+    finishSegment(stack[s], undefined);
+  }
+  return segments;
+}
+
+function collectTsdownTargetsFromScriptInScope(
+  script: string,
+  scope: TsdownExecScope,
+  wsIndex: TsdownWorkspaceIndex,
+  targets: TsdownTargetSet,
+  depth: number,
+): void {
+  if (depth > MAX_TSDOWN_SCRIPT_RECURSION_DEPTH || targets.all || !script.includes('tsdown')) {
+    return;
+  }
+  if (scope.kind === 'all') {
+    collectTsdownTargetsFromScript(script, undefined, wsIndex, targets, depth);
+    return;
+  }
+  for (const dir of scope.dirs) {
+    if (targets.all) {
+      return;
+    }
+    collectTsdownTargetsFromScript(script, dir, wsIndex, targets, depth);
+  }
+  if (scope.preserveRoot && !targets.all) {
+    collectTsdownTargetsFromScript(script, undefined, wsIndex, targets, depth, true);
+  }
+}
+
+function evaluateNpmExecTargets(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  state: NpmExecFlagState,
+  wsIndex: TsdownWorkspaceIndex,
+  targets: TsdownTargetSet,
+  depth: number,
+): void {
+  let i = startIndex;
+  let sawSeparator = false;
+  while (i < values.length) {
+    const arg = values[i];
+    if (arg === '--') {
+      sawSeparator = true;
+      i++;
+      break;
+    }
+    const consumed = consumeSingleNpmFlag(values, i, state, true, false);
+    if (consumed > 0) {
+      i += consumed;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  const cmdIndex = i;
+  if (!sawSeparator && cmdIndex < values.length) {
+    let j = cmdIndex + 1;
+    while (j < values.length) {
+      const arg = values[j];
+      if (arg === '--') {
+        break;
+      }
+      const consumed = consumeSingleNpmFlag(values, j, state, true, true);
+      if (consumed > 0) {
+        j += consumed;
+        continue;
+      }
+      j++;
+    }
+  }
+
+  const execScope = resolveNpmExecScope(state, wsIndex);
+  for (const callScript of state.callScripts) {
+    collectTsdownTargetsFromScriptInScope(callScript, execScope, wsIndex, targets, depth + 1);
+    if (targets.all) {
+      return;
+    }
+  }
+  if (cmdIndex < values.length) {
+    segmentCollectTsdownTargets(values.slice(cmdIndex), execScope, wsIndex, targets, depth);
+  }
+}
+
+function segmentCollectTsdownTargets(
+  values: ReadonlyArray<string>,
+  initialScope: TsdownExecScope,
+  wsIndex: TsdownWorkspaceIndex,
+  targets: TsdownTargetSet,
+  depth: number,
+): void {
+  let index = 0;
+  let scope = initialScope;
+
+  while (index < values.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(values[index])) {
+    index++;
+  }
+
+  while (index < values.length) {
+    if (targets.all) {
+      return;
+    }
+    const startIndex = index;
+
+    while (index < values.length && isEnvAssignment(values[index])) {
+      index++;
+    }
+    if (index >= values.length) {
+      return;
+    }
+
+    const token = values[index];
+    const baseName = commandBaseName(token);
+
+    if (baseName === 'cross-env-shell') {
+      index++;
+      while (index < values.length && isEnvAssignment(values[index])) {
+        index++;
+      }
+      const remaining = values.slice(index);
+      if (remaining.length === 1) {
+        collectTsdownTargetsFromScriptInScope(remaining[0], scope, wsIndex, targets, depth + 1);
+      } else if (remaining.length > 1) {
+        collectTsdownTargetsFromScriptInScope(
+          remaining.join(' '),
+          scope,
+          wsIndex,
+          targets,
+          depth + 1,
+        );
+      }
+      return;
+    }
+
+    if (baseName === 'cross-env') {
+      index++;
+      continue;
+    }
+
+    if (baseName === 'eval') {
+      const remaining = values.slice(index + 1);
+      if (remaining.length === 1) {
+        collectTsdownTargetsFromScriptInScope(remaining[0], scope, wsIndex, targets, depth + 1);
+      } else if (remaining.length > 1) {
+        collectTsdownTargetsFromScriptInScope(
+          remaining.join(' '),
+          scope,
+          wsIndex,
+          targets,
+          depth + 1,
+        );
+      }
+      return;
+    }
+
+    if (baseName === 'env') {
+      index++;
+      let envScope = scope;
+      while (index < values.length) {
+        const arg = values[index];
+        if (arg === '--') {
+          index++;
+          break;
+        }
+        if (arg === '-C' || arg === '--chdir') {
+          envScope = resolveScopeDirArg(envScope, values[index + 1]);
+          index += index + 1 < values.length ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith('--chdir=') || arg.startsWith('-C=')) {
+          envScope = resolveScopeDirArg(envScope, arg.slice(arg.indexOf('=') + 1));
+          index++;
+          continue;
+        }
+        if (arg === '-S' || arg === '--split-string') {
+          const splitArg = values[index + 1];
+          if (splitArg !== undefined) {
+            const rest = values.slice(index + 2);
+            const combined = rest.length > 0 ? `${splitArg} ${rest.join(' ')}` : splitArg;
+            collectTsdownTargetsFromScriptInScope(combined, envScope, wsIndex, targets, depth + 1);
+          }
+          return;
+        }
+        if (arg.startsWith('--split-string=')) {
+          const splitArg = arg.slice('--split-string='.length);
+          const rest = values.slice(index + 1);
+          const combined = rest.length > 0 ? `${splitArg} ${rest.join(' ')}` : splitArg;
+          collectTsdownTargetsFromScriptInScope(combined, envScope, wsIndex, targets, depth + 1);
+          return;
+        }
+        if (ENV_VALUE_FLAGS.has(arg)) {
+          index += index + 1 < values.length ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          index++;
+          continue;
+        }
+        break;
+      }
+      scope = envScope;
+      continue;
+    }
+
+    if (baseName === 'pnpm') {
+      const state: PnpmFlagState = {
+        baseScope: scope,
+        filters: [],
+        recursive: false,
+        workspaceRoot: false,
+      };
+      let next = index + 1;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        const consumed = consumeSinglePnpmFlag(values, next, state);
+        if (consumed > 0) {
+          next += consumed;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      const sub = values[next];
+      if (sub === undefined || sub === 'dlx' || sub === 'run' || sub === 'run-script') {
+        return;
+      }
+      if (sub === 'exec') {
+        next++;
+        let shellMode = false;
+        while (next < values.length) {
+          const arg = values[next];
+          if (arg === '--') {
+            next++;
+            break;
+          }
+          if (arg === '-c' || arg === '--shell-mode') {
+            shellMode = true;
+            next++;
+            continue;
+          }
+          const consumed = consumeSinglePnpmFlag(values, next, state);
+          if (consumed > 0) {
+            next += consumed;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            next++;
+            continue;
+          }
+          break;
+        }
+        const execScope = resolvePnpmExecScope(state, wsIndex);
+        if (shellMode) {
+          const remaining = values.slice(next);
+          if (remaining.length === 1) {
+            collectTsdownTargetsFromScriptInScope(
+              remaining[0],
+              execScope,
+              wsIndex,
+              targets,
+              depth + 1,
+            );
+          } else if (remaining.length > 1) {
+            collectTsdownTargetsFromScriptInScope(
+              remaining.join(' '),
+              execScope,
+              wsIndex,
+              targets,
+              depth + 1,
+            );
+          }
+          return;
+        }
+        scope = execScope;
+        index = next;
+        continue;
+      }
+      if (matchesCommandName(sub, 'tsdown')) {
+        const execScope = resolvePnpmExecScope(state, wsIndex);
+        addScopeTsdownTargets(execScope, targets, wsIndex, true, values.slice(next + 1));
+      }
+      return;
+    }
+
+    if (baseName === 'npm') {
+      const state: NpmExecFlagState = {
+        baseScope: scope,
+        workspaces: [],
+        allWorkspaces: false,
+        includeWorkspaceRoot: false,
+        callScripts: [],
+      };
+      let next = index + 1;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        const consumed = consumeSingleNpmFlag(values, next, state, false, false);
+        if (consumed > 0) {
+          next += consumed;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      if (values[next] !== 'exec' && values[next] !== 'x') {
+        return;
+      }
+      evaluateNpmExecTargets(values, next + 1, state, wsIndex, targets, depth);
+      return;
+    }
+
+    if (baseName === 'npx') {
+      const state: NpmExecFlagState = {
+        baseScope: scope,
+        workspaces: [],
+        allWorkspaces: false,
+        includeWorkspaceRoot: false,
+        callScripts: [],
+      };
+      evaluateNpmExecTargets(values, index + 1, state, wsIndex, targets, depth);
+      return;
+    }
+
+    if (baseName === 'pnpx' || baseName === 'bunx') {
+      let next = index + 1;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        if ((arg === '-c' || arg === '--call') && next + 1 < values.length) {
+          collectTsdownTargetsFromScriptInScope(
+            values[next + 1],
+            scope,
+            wsIndex,
+            targets,
+            depth + 1,
+          );
+          return;
+        }
+        if (arg.startsWith('--call=')) {
+          collectTsdownTargetsFromScriptInScope(
+            arg.slice('--call='.length),
+            scope,
+            wsIndex,
+            targets,
+            depth + 1,
+          );
+          return;
+        }
+        if (arg === '-p' || arg === '--package') {
+          next += next + 1 < values.length ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      index = next;
+      continue;
+    }
+
+    if (baseName === 'yarn') {
+      let next = index + 1;
+      let execScope = scope;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        if (arg === '--cwd') {
+          execScope = resolveScopeDirArg(execScope, values[next + 1]);
+          next += next + 1 < values.length ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith('--cwd=')) {
+          execScope = resolveScopeDirArg(execScope, arg.slice('--cwd='.length));
+          next++;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      if (values[next] === 'workspace' && next + 2 < values.length) {
+        const wsName = values[next + 1];
+        if (isDynamicShellPath(wsName)) {
+          execScope = { kind: 'all' };
+        } else {
+          const matchedDirs = wsIndex.dirByPackageName.get(wsName);
+          execScope =
+            matchedDirs && matchedDirs.size > 0
+              ? { kind: 'dirs', dirs: [...matchedDirs] }
+              : { kind: 'dirs', dirs: [], preserveRoot: true };
+        }
+        next += 2;
+        while (next < values.length) {
+          const arg = values[next];
+          if (arg === '--') {
+            next++;
+            break;
+          }
+          if (arg === '--cwd') {
+            execScope = resolveScopeDirArg(execScope, values[next + 1]);
+            next += next + 1 < values.length ? 2 : 1;
+            continue;
+          }
+          if (arg.startsWith('--cwd=')) {
+            execScope = resolveScopeDirArg(execScope, arg.slice('--cwd='.length));
+            next++;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            next++;
+            continue;
+          }
+          break;
+        }
+      } else if (values[next] === 'workspaces' && values[next + 1] === 'foreach') {
+        execScope = { kind: 'all' };
+        next += 2;
+        while (next < values.length) {
+          const arg = values[next];
+          if (arg === '--') {
+            next++;
+            break;
+          }
+          if (YARN_FOREACH_VALUE_FLAGS.has(arg)) {
+            next += next + 1 < values.length ? 2 : 1;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            next++;
+            continue;
+          }
+          break;
+        }
+      }
+      const sub = values[next];
+      if (sub === undefined || sub === 'dlx') {
+        return;
+      }
+      if (sub === 'run') {
+        next++;
+        let forceBinary = false;
+        while (next < values.length) {
+          const arg = values[next];
+          if (arg === '--') {
+            next++;
+            break;
+          }
+          if (arg === '--cwd') {
+            execScope = resolveScopeDirArg(execScope, values[next + 1]);
+            next += next + 1 < values.length ? 2 : 1;
+            continue;
+          }
+          if (arg.startsWith('--cwd=')) {
+            execScope = resolveScopeDirArg(execScope, arg.slice('--cwd='.length));
+            next++;
+            continue;
+          }
+          if (arg === '-B' || arg === '--binaries-only') {
+            forceBinary = true;
+            next++;
+            continue;
+          }
+          if (arg === '-T' || arg === '--top-level') {
+            execScope = { kind: 'dirs', dirs: [wsIndex.rootRealPath] };
+            next++;
+            continue;
+          }
+          if (arg === '-BT' || arg === '-TB') {
+            forceBinary = true;
+            execScope = { kind: 'dirs', dirs: [wsIndex.rootRealPath] };
+            next++;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            next++;
+            continue;
+          }
+          break;
+        }
+        const target = values[next];
+        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
+          addScopeTsdownTargets(execScope, targets, wsIndex, !forceBinary, values.slice(next + 1));
+        }
+        return;
+      }
+      if (sub === 'exec') {
+        next++;
+        if (values[next] === '--') {
+          next++;
+        }
+        scope = execScope;
+        index = next;
+        continue;
+      }
+      if (matchesCommandName(sub, 'tsdown')) {
+        addScopeTsdownTargets(execScope, targets, wsIndex, true, values.slice(next + 1));
+      }
+      return;
+    }
+
+    if (baseName === 'bun') {
+      const state: BunFlagState = {
+        baseScope: scope,
+        filters: [],
+        allWorkspaces: false,
+      };
+      let next = consumeBunTargetFlags(values, index + 1, state);
+      const sub = values[next];
+      if (sub === undefined) {
+        return;
+      }
+      if (sub === 'run') {
+        next = consumeBunTargetFlags(values, next + 1, state);
+        const target = values[next];
+        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
+          const execScope = resolveBunExecScope(state, wsIndex);
+          addScopeTsdownTargets(execScope, targets, wsIndex, true, values.slice(next + 1));
+        }
+        return;
+      }
+      if (sub === 'x') {
+        next++;
+        while (values[next] === '--bun' || values[next] === '-b') {
+          next++;
+        }
+        if (values[next] === '--') {
+          next++;
+        }
+        scope = resolveBunExecScope(state, wsIndex);
+        index = next;
+        continue;
+      }
+      if (matchesCommandName(sub, 'tsdown')) {
+        const execScope = resolveBunExecScope(state, wsIndex);
+        addScopeTsdownTargets(execScope, targets, wsIndex, true, values.slice(next + 1));
+      }
+      return;
+    }
+
+    if (matchesCommandName(token, 'vp')) {
+      let next = index + 1;
+      let vpScope = scope;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        if (arg === '-C' || arg === '--cwd') {
+          vpScope = resolveScopeDirArg(vpScope, values[next + 1]);
+          next += next + 1 < values.length ? 2 : 1;
+          continue;
+        }
+        if (arg.startsWith('-C=') || arg.startsWith('--cwd=')) {
+          vpScope = resolveScopeDirArg(vpScope, arg.slice(arg.indexOf('=') + 1));
+          next++;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      if (values[next] === 'exec') {
+        next++;
+        if (values[next] === '--') {
+          next++;
+        }
+        scope = vpScope;
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'sh' || baseName === 'bash' || baseName === 'zsh') {
+      for (let i = index + 1; i < values.length; i++) {
+        if (values[i] === '--') {
+          break;
+        }
+        if (isShellCommandFlag(values[i]) && i + 1 < values.length) {
+          collectTsdownTargetsFromScriptInScope(values[i + 1], scope, wsIndex, targets, depth + 1);
+          return;
+        }
+      }
+      return;
+    }
+
+    if (baseName === 'concurrently') {
+      let concurrentlyScope = scope;
+      const commandArgs: Array<string> = [];
+      let afterDoubleDash = false;
+      for (let i = index + 1; i < values.length; i++) {
+        const arg = values[i];
+        if (!afterDoubleDash) {
+          if (arg === '--') {
+            afterDoubleDash = true;
+            continue;
+          }
+          if (arg === '--cwd') {
+            concurrentlyScope = resolveScopeDirArg(concurrentlyScope, values[i + 1]);
+            i++;
+            continue;
+          }
+          if (arg.startsWith('--cwd=')) {
+            concurrentlyScope = resolveScopeDirArg(concurrentlyScope, arg.slice('--cwd='.length));
+            continue;
+          }
+          if (CONCURRENTLY_VALUE_FLAGS.has(arg)) {
+            i++;
+            continue;
+          }
+          if (arg.startsWith('-')) {
+            continue;
+          }
+        }
+        commandArgs.push(arg);
+      }
+      for (const cmd of commandArgs) {
+        collectTsdownTargetsFromScriptInScope(cmd, concurrentlyScope, wsIndex, targets, depth + 1);
+        if (targets.all) {
+          return;
+        }
+      }
+      return;
+    }
+
+    if (baseName === 'nodemon') {
+      for (let i = index + 1; i < values.length; i++) {
+        const arg = values[i];
+        if ((arg === '-x' || arg === '--exec') && i + 1 < values.length) {
+          collectTsdownTargetsFromScriptInScope(values[i + 1], scope, wsIndex, targets, depth + 1);
+          i++;
+        } else if (arg.startsWith('--exec=')) {
+          collectTsdownTargetsFromScriptInScope(
+            arg.slice('--exec='.length),
+            scope,
+            wsIndex,
+            targets,
+            depth + 1,
+          );
+        }
+        if (targets.all) {
+          return;
+        }
+      }
+      return;
+    }
+
+    if (matchesCommandName(token, 'tsdown')) {
+      const explicitOwnerScope = resolveExplicitNodeModulesBinOwnerDir(token, scope);
+      addScopeTsdownTargets(
+        explicitOwnerScope ?? scope,
+        targets,
+        wsIndex,
+        false,
+        values.slice(index + 1),
+        scope,
+      );
+      return;
+    }
+
+    if (matchesCommandName(token, 'dotenv') || matchesCommandName(token, 'dotenv-cli')) {
+      const next = skipWrapperFlags(values, index + 1, DOTENV_VALUE_FLAGS);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'command') {
+      let next = index + 1;
+      while (next < values.length) {
+        const arg = values[next];
+        if (arg === '--') {
+          next++;
+          break;
+        }
+        if (
+          arg === '-v' ||
+          arg === '-V' ||
+          arg === '-pv' ||
+          arg === '-vp' ||
+          arg === '-pV' ||
+          arg === '-Vp'
+        ) {
+          return;
+        }
+        if (arg.startsWith('-')) {
+          next++;
+          continue;
+        }
+        break;
+      }
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'exec') {
+      const next = skipWrapperFlags(values, index + 1, EXEC_VALUE_FLAGS);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'nohup') {
+      const next = skipWrapperFlags(values, index + 1);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'time') {
+      const next = skipWrapperFlags(values, index + 1, TIME_VALUE_FLAGS);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'caffeinate') {
+      const next = skipWrapperFlags(values, index + 1, CAFFEINATE_VALUE_FLAGS);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'nice') {
+      const next = skipWrapperFlags(values, index + 1, NICE_VALUE_FLAGS);
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName === 'timeout') {
+      const durationIndex = skipWrapperFlags(values, index + 1, TIMEOUT_VALUE_FLAGS);
+      const next = durationIndex + 1;
+      if (next < values.length) {
+        index = next;
+        continue;
+      }
+      return;
+    }
+
+    if (baseName !== 'echo' && baseName !== 'printf') {
+      const sep = values.indexOf('--', index + 1);
+      if (sep !== -1 && sep + 1 < values.length) {
+        index = sep + 1;
+        continue;
+      }
+    }
+
+    if (index <= startIndex) {
+      break;
+    }
+  }
+}
+
+function collectTsdownTargetsFromScript(
+  script: string,
+  initialCwd: string | undefined,
+  wsIndex: TsdownWorkspaceIndex,
+  targets: TsdownTargetSet,
+  depth = 0,
+  unknownCwdPreservesRootOnly = false,
+): void {
+  if (depth > MAX_TSDOWN_SCRIPT_RECURSION_DEPTH || targets.all || !script.includes('tsdown')) {
+    return;
+  }
+  const unknownCwdScope: TsdownExecScope = unknownCwdPreservesRootOnly
+    ? { kind: 'dirs', dirs: [], preserveRoot: true }
+    : { kind: 'all' };
+  const parsedSegments = parseLiteralCommands(script, true);
+  if (parsedSegments) {
+    let currentCwd = initialCwd;
+    let hasDirectoryChange = false;
+    let prevEnd: number | undefined;
+    for (const tokens of parsedSegments) {
+      if (targets.all) {
+        return;
+      }
+      const firstToken = tokens[0];
+      const lastToken = tokens.at(-1);
+      if (prevEnd !== undefined && firstToken && hasDirectoryChange) {
+        const separator = script.slice(prevEnd, firstToken.start).trim();
+        if (separator !== '&&') {
+          currentCwd = undefined;
+        }
+      }
+      const values = tokens.map((token) => token.value);
+      const segmentScope: TsdownExecScope =
+        currentCwd !== undefined ? { kind: 'dirs', dirs: [currentCwd] } : unknownCwdScope;
+      segmentCollectTsdownTargets(values, segmentScope, wsIndex, targets, depth);
+      const transition = advanceTsdownScriptCwd(values, currentCwd);
+      if (transition.changedState) {
+        hasDirectoryChange = true;
+      }
+      currentCwd = transition.nextCwd;
+      prevEnd = lastToken?.end;
+    }
+    return;
+  }
+
+  const fallbackSegments = scanFallbackTsdownSegments(script, initialCwd);
+  for (const segment of fallbackSegments) {
+    if (targets.all) {
+      return;
+    }
+    const segmentScope: TsdownExecScope =
+      segment.cwd !== undefined ? { kind: 'dirs', dirs: [segment.cwd] } : unknownCwdScope;
+    segmentCollectTsdownTargets(segment.values, segmentScope, wsIndex, targets, depth);
+  }
+}
+
+interface BuiltTsdownWorkspaceIndex {
+  index: TsdownWorkspaceIndex;
+  manifestsByDir: Map<string, PackageManifestWithScripts>;
+}
+
+function buildTsdownWorkspaceIndex(
+  workspaceInfo: CoreMigrationWorkspace,
+  rootRealPath: string,
+  allWorkspaceDirs: ReadonlyArray<string>,
+): BuiltTsdownWorkspaceIndex {
+  const allDirs = new Set<string>([rootRealPath]);
+  const dirByPackageName = new Map<string, Set<string>>();
+  const dirByUnscopedName = new Map<string, Set<string>>();
+  const scriptNamesByDir = new Map<string, ReadonlySet<string>>();
+  const declaresTsdownByDir = new Map<string, boolean>();
+  const manifestsByDir = new Map<string, PackageManifestWithScripts>();
+
+  const addPackageName = (name: string | undefined, realDir: string) => {
+    if (!name || name.length === 0) {
+      return;
+    }
+    let dirs = dirByPackageName.get(name);
+    if (!dirs) {
+      dirs = new Set<string>();
+      dirByPackageName.set(name, dirs);
+    }
+    dirs.add(realDir);
+    if (name.startsWith('@')) {
+      const slashIndex = name.indexOf('/');
+      if (slashIndex > 1 && slashIndex + 1 < name.length && !name.includes('/', slashIndex + 1)) {
+        const unscopedName = name.slice(slashIndex + 1);
+        let unscopedDirs = dirByUnscopedName.get(unscopedName);
+        if (!unscopedDirs) {
+          unscopedDirs = new Set<string>();
+          dirByUnscopedName.set(unscopedName, unscopedDirs);
+        }
+        unscopedDirs.add(realDir);
+      }
+    }
+  };
+
+  for (const pkg of workspaceInfo.packages ?? []) {
+    const realDir = safeRealpath(path.join(workspaceInfo.rootDir, pkg.path));
+    allDirs.add(realDir);
+    addPackageName(pkg.name, realDir);
+  }
+
+  for (const dir of allWorkspaceDirs) {
+    const realDir = safeRealpath(dir);
+    allDirs.add(realDir);
+    const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
+      path.join(dir, 'package.json'),
+    );
+    if (pkg) {
+      manifestsByDir.set(realDir, pkg);
+      if (typeof pkg.name === 'string') {
+        addPackageName(pkg.name, realDir);
+      }
+      scriptNamesByDir.set(
+        realDir,
+        isObjectValue(pkg.scripts) ? new Set(Object.keys(pkg.scripts)) : EMPTY_SCRIPT_NAMES,
+      );
+      declaresTsdownByDir.set(realDir, packageDeclaresAnyTsdownDependency(pkg));
+    } else {
+      if (!scriptNamesByDir.has(realDir)) {
+        scriptNamesByDir.set(realDir, EMPTY_SCRIPT_NAMES);
+      }
+      if (!declaresTsdownByDir.has(realDir)) {
+        declaresTsdownByDir.set(realDir, false);
+      }
+    }
+  }
+
+  const memberDirs = [...allDirs].filter((dir) => dir !== rootRealPath);
+
+  return {
+    index: {
+      rootRealPath,
+      allDirs,
+      memberDirs,
+      dirByPackageName,
+      dirByUnscopedName,
+      scriptNamesByDir,
+      declaresTsdownByDir,
+    },
+    manifestsByDir,
+  };
+}
+
+interface WorkspaceTsdownUsage {
+  requiredDepDirs: ReadonlySet<string>;
+  targetedDirs: ReadonlySet<string>;
+  referencedConfigFiles: ReadonlySet<string>;
+}
+
+function collectScriptTargetsWithFallback(
+  script: string,
+  sourceRealDir: string | undefined,
+  scriptNames: ReadonlySet<string>,
+  index: TsdownWorkspaceIndex,
+  targets: TsdownTargetSet,
+): void {
+  const scriptTargets: TsdownTargetSet = {
+    all: false,
+    dirs: new Set<string>(),
+    configFiles: new Set<string>(),
+  };
+  collectTsdownTargetsFromScript(script, sourceRealDir, index, scriptTargets, 0);
+  if (scriptTargets.all) {
+    targets.all = true;
+    return;
+  }
+  if (scriptTargets.dirs.size > 0 || scriptTargets.configFiles.size > 0) {
+    for (const dir of scriptTargets.dirs) {
+      targets.dirs.add(dir);
+    }
+    for (const configFile of scriptTargets.configFiles) {
+      targets.configFiles.add(configFile);
+    }
+    return;
+  }
+  if (scriptRequiresTsdown(script, scriptNames)) {
+    if (sourceRealDir === undefined) {
+      targets.all = true;
+    } else {
+      targets.dirs.add(sourceRealDir);
+    }
+  }
+}
+
+function collectWorkspaceTsdownUsage(
+  workspaceInfo: CoreMigrationWorkspace,
+  rootRealPath: string,
+  allWorkspaceDirs: ReadonlyArray<string>,
+): WorkspaceTsdownUsage {
+  const { index, manifestsByDir } = buildTsdownWorkspaceIndex(
+    workspaceInfo,
+    rootRealPath,
+    allWorkspaceDirs,
+  );
+  const targets: TsdownTargetSet = {
+    all: false,
+    dirs: new Set<string>(),
+    configFiles: new Set<string>(),
+  };
+
+  for (const dir of allWorkspaceDirs) {
+    if (targets.all) {
+      break;
+    }
+    const realDir = safeRealpath(dir);
+    const pkg = manifestsByDir.get(realDir);
+    const scriptNames = index.scriptNamesByDir.get(realDir) ?? EMPTY_SCRIPT_NAMES;
+    if (pkg) {
+      if (isObjectValue(pkg.scripts)) {
+        for (const script of Object.values(pkg.scripts)) {
+          if (typeof script === 'string') {
+            collectScriptTargetsWithFallback(script, realDir, scriptNames, index, targets);
+          }
+          if (targets.all) {
+            break;
+          }
+        }
+      }
+      if (!targets.all) {
+        for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
+          collectScriptTargetsWithFallback(command, realDir, scriptNames, index, targets);
+          if (targets.all) {
+            break;
+          }
+        }
+      }
+    }
+    if (!targets.all) {
+      for (const task of extractViteConfigRunTaskCommands(dir)) {
+        const taskScriptNames =
+          task.cwd !== undefined
+            ? (index.scriptNamesByDir.get(task.cwd) ?? EMPTY_SCRIPT_NAMES)
+            : EMPTY_SCRIPT_NAMES;
+        collectScriptTargetsWithFallback(task.command, task.cwd, taskScriptNames, index, targets);
+        if (targets.all) {
+          break;
+        }
+      }
+    }
+  }
+
+  const requiredDepDirs = new Set<string>();
+  const targetedDirs = new Set<string>();
+  if (targets.all) {
+    for (const dir of index.allDirs) {
+      requiredDepDirs.add(dir);
+      targetedDirs.add(dir);
+    }
+    return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
+  }
+
+  for (const targetRealDir of targets.dirs) {
+    const ownerDir = findOwningWorkspaceDir(targetRealDir, index);
+    if (ownerDir !== undefined) {
+      targetedDirs.add(ownerDir);
+    }
+    if (ownerDir !== undefined && index.declaresTsdownByDir.get(ownerDir) === true) {
+      requiredDepDirs.add(ownerDir);
+    } else {
+      requiredDepDirs.add(rootRealPath);
+    }
+  }
+
+  return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
+}
+
+function packageDirRequiresTsdown(projectPath: string): boolean {
+  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
+    path.join(projectPath, 'package.json'),
+  );
+  return pkg !== undefined && packageRequiresTsdown(pkg);
 }
 
 function rewriteTsdownPackageScripts(
@@ -2303,6 +5238,7 @@ export function finalizeExistingVitePlusFullConfigs(
 
   if (tsupMigrated) {
     const connectedTsdownConfigFiles: Array<string> = [];
+    const deferredJsonTsdownConfigs: Array<{ projectPath: string; filePath: string }> = [];
     const connectedTsdownTargets: Array<string> = [];
     const conflictedTsdownTargets: Array<string> = [];
     for (const projectPath of projectPaths) {
@@ -2311,11 +5247,16 @@ export function finalizeExistingVitePlusFullConfigs(
       const hasMigratableTsdown = !!configs.tsdownConfig && !hasRuntimeTsdown;
       const connected = mergeTsdownConfigFile(projectPath, silent, report, {
         preserveExisting: true,
+        deferJsonRemoval: true,
       });
       if (connected) {
         connectedTsdownTargets.push(projectPath);
         if (configs.tsdownConfig && !hasRuntimeTsdown) {
-          connectedTsdownConfigFiles.push(path.join(projectPath, configs.tsdownConfig));
+          const fullConfigPath = path.join(projectPath, configs.tsdownConfig);
+          connectedTsdownConfigFiles.push(fullConfigPath);
+          if (configs.tsdownConfig.endsWith('.json')) {
+            deferredJsonTsdownConfigs.push({ projectPath, filePath: fullConfigPath });
+          }
         }
       } else if (hasMigratableTsdown) {
         conflictedTsdownTargets.push(projectPath);
@@ -2328,10 +5269,25 @@ export function finalizeExistingVitePlusFullConfigs(
       }
       const allWorkspaceDirs = collectTsdownWorkspaceDirs(workspaceInfo);
       const rootRealPath = safeRealpath(rootDir);
-      const rootMustKeepTsdown = workspaceMembersNeedHoistedTsdown(rootRealPath, allWorkspaceDirs);
+      const tsdownUsage = collectWorkspaceTsdownUsage(
+        workspaceInfo,
+        rootRealPath,
+        allWorkspaceDirs,
+      );
       for (const projectPath of connectedTsdownTargets) {
-        const keepForWorkspace = safeRealpath(projectPath) === rootRealPath && rootMustKeepTsdown;
+        const keepForWorkspace = tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath));
         finalizeMigratedTsdownDevDependency(projectPath, keepForWorkspace);
+      }
+      for (const { projectPath, filePath } of deferredJsonTsdownConfigs) {
+        const projectRealPath = safeRealpath(projectPath);
+        if (
+          !tsdownUsage.targetedDirs.has(projectRealPath) &&
+          !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
+          !packageDirRequiresTsdown(projectPath) &&
+          fs.existsSync(filePath)
+        ) {
+          fs.unlinkSync(filePath);
+        }
       }
       const resolvedOxlintOwnerDirs =
         oxlintOwnerDirs ?? collectOxlintOwnerDirs(rootDir, workspaceInfo.packages);

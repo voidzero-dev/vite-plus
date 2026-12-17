@@ -4,9 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { ImportDeclaration, ObjectExpression } from '@oxc-project/types';
+import type {
+  Directive,
+  ImportDeclaration,
+  ModuleDeclaration,
+  Node,
+  ObjectExpression,
+  Statement,
+} from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
-import { stripComments } from 'jsonc-parser';
+import type { ParseError } from 'jsonc-parser';
+import { parse as parseJsonc, stripComments } from 'jsonc-parser';
 import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
@@ -37,7 +45,7 @@ import {
 } from '../../utils/constants.ts';
 import { documentationUrl } from '../../utils/documentation.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
-import { parseJsonValue, isObjectValue } from '../../utils/json-value.ts';
+import { isJsonObject, isObjectValue, parseJsonValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -51,6 +59,7 @@ import {
   lookupProperty,
   objectProperty,
   parseSource,
+  propertyName,
   sameStaticValue,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
@@ -286,6 +295,38 @@ export interface ExistingOxcConfigReferenceContext {
   workspacePatterns?: ReadonlyArray<string>;
 }
 
+function readWorkspacePatternsFromRoot(rootDir: string): Array<string> {
+  const pnpmWorkspaceFile = path.join(rootDir, 'pnpm-workspace.yaml');
+  if (fs.existsSync(pnpmWorkspaceFile)) {
+    try {
+      const workspaceConfig = readYamlFile(pnpmWorkspaceFile);
+      if (Array.isArray(workspaceConfig?.packages)) {
+        const patterns = workspaceConfig.packages.filter(
+          (pattern): pattern is string => typeof pattern === 'string',
+        );
+        if (patterns.length > 0) {
+          return patterns;
+        }
+      }
+    } catch {
+      // Ignore malformed pnpm-workspace.yaml.
+    }
+  }
+  const packageJsonFile = path.join(rootDir, 'package.json');
+  const pkg = readPackageJsonIfExists(packageJsonFile) as JsonObject | undefined;
+  if (pkg) {
+    if (Array.isArray(pkg.workspaces)) {
+      return pkg.workspaces.filter((pattern): pattern is string => typeof pattern === 'string');
+    }
+    if (isObjectValue(pkg.workspaces) && Array.isArray(pkg.workspaces.packages)) {
+      return pkg.workspaces.packages.filter(
+        (pattern): pattern is string => typeof pattern === 'string',
+      );
+    }
+  }
+  return [];
+}
+
 function collectWorkspaceDirs(
   projectPath: string,
   context?: ExistingOxcConfigReferenceContext,
@@ -298,12 +339,12 @@ function collectWorkspaceDirs(
   for (const pkg of context?.packages ?? []) {
     candidates.push(path.join(rootDir, pkg.path));
   }
-  if (context?.workspacePatterns?.length) {
+  const workspacePatterns = context?.workspacePatterns?.length
+    ? [...context.workspacePatterns]
+    : readWorkspacePatternsFromRoot(rootDir);
+  if (workspacePatterns.length > 0) {
     try {
-      for (const manifest of findPackageJsonFilesFromPatterns(
-        [...context.workspacePatterns],
-        rootDir,
-      )) {
+      for (const manifest of findPackageJsonFilesFromPatterns(workspacePatterns, rootDir)) {
         candidates.push(path.dirname(manifest));
       }
     } catch {
@@ -324,16 +365,24 @@ function collectWorkspaceDirs(
 }
 
 function stripSpecifierQueryAndHash(specifier: string): string {
+  let start = 0;
+  while (start < specifier.length && isAsciiWhitespaceChar(specifier[start])) {
+    start++;
+  }
+  if (start >= specifier.length) {
+    return '';
+  }
   let end = specifier.length;
-  const queryIndex = specifier.indexOf('?');
+  const queryIndex = specifier.indexOf('?', start);
   if (queryIndex !== -1 && queryIndex < end) {
     end = queryIndex;
   }
-  const hashIndex = specifier.indexOf('#');
+  const hashSearchStart = specifier[start] === '#' ? start + 1 : start;
+  const hashIndex = specifier.indexOf('#', hashSearchStart);
   if (hashIndex !== -1 && hashIndex < end) {
     end = hashIndex;
   }
-  return specifier.slice(0, end);
+  return specifier.slice(start, end);
 }
 
 function matchesResolvedConfigPath(
@@ -483,10 +532,13 @@ function getStaticStringValue(
   return undefined;
 }
 
+function isAsciiWhitespaceChar(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
 function containsAsciiWhitespace(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+    if (isAsciiWhitespaceChar(value[i])) {
       return true;
     }
   }
@@ -930,11 +982,22 @@ interface WorkspaceTaskInfo {
   cwd?: string;
 }
 
+interface SpecifierResolvers {
+  importResolver: ResolverFactory;
+  getRequireResolver: () => ResolverFactory;
+  getModuleResolver: () => ResolverFactory;
+}
+
 interface WorkspaceScriptContext {
   workspaceRootDir: string;
   scriptsByDir: Map<string, Record<string, string>>;
-  dirByPackageName: Map<string, string>;
+  dirByPackageName: Map<string, Array<string>>;
   tasksByDir: Map<string, Map<string, WorkspaceTaskInfo>>;
+  getResolvers: () => SpecifierResolvers;
+  packageJsonByDir: Map<string, JsonObject>;
+  missingPackageJsonDirs: Set<string>;
+  selectedConfigCache: Map<string, boolean>;
+  activeSelectedConfigs: Set<string>;
 }
 
 interface ModuleScanContext {
@@ -970,7 +1033,7 @@ function stringValueReferencesConfig(
     return true;
   }
   if (
-    value.includes(ctx.targetBasename) &&
+    scriptMightReferenceOxcConfig(value, ctx.targetBasename) &&
     scriptReferencesOxcConfig(
       value,
       commandCwd,
@@ -1343,15 +1406,18 @@ function astReferencesJsonConfig(
     }
     if (type === 'TemplateLiteral' || (type === 'BinaryExpression' && node.operator === '+')) {
       const dynamicStr = synthesizeDynamicString(node, ctx.stringBindings);
-      if (dynamicStr !== undefined && dynamicStr.includes(ctx.targetBasename)) {
-        const trimmed = dynamicStr.trim();
-        if (
-          !containsAsciiWhitespace(trimmed) &&
-          matchesConfigBasename(trimmed, ctx.targetBasename)
-        ) {
-          return true;
+      if (dynamicStr !== undefined) {
+        if (dynamicStr.includes(ctx.targetBasename)) {
+          const trimmed = dynamicStr.trim();
+          if (
+            !containsAsciiWhitespace(trimmed) &&
+            matchesConfigBasename(trimmed, ctx.targetBasename)
+          ) {
+            return true;
+          }
         }
         if (
+          scriptMightReferenceOxcConfig(dynamicStr, ctx.targetBasename) &&
           scriptReferencesOxcConfig(
             dynamicStr,
             commandCwd,
@@ -1412,11 +1478,524 @@ function isPathWithinDir(targetPath: string, dirPath: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
-function resolveLocalSpecifierPath(
+function isPathInsideNodeModules(filePath: string): boolean {
+  return filePath.replaceAll('\\', '/').split('/').includes('node_modules');
+}
+
+interface ResolvedLocalSpecifier {
+  path: string;
+  allowOutsideWorkspace: boolean;
+}
+
+const PACKAGE_CONDITION_PRIORITY = ['node', 'import', 'require', 'module-sync', 'default'] as const;
+const PACKAGE_DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExistingDirectory(dirPath: string): boolean {
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function getPackageJsonForDir(
+  dir: string,
+  scriptContext?: WorkspaceScriptContext,
+): JsonObject | undefined {
+  const realDir = safeRealpath(dir);
+  if (scriptContext) {
+    const cached = scriptContext.packageJsonByDir.get(realDir);
+    if (cached !== undefined) {
+      return cached;
+    }
+    if (scriptContext.missingPackageJsonDirs.has(realDir)) {
+      return undefined;
+    }
+  }
+  const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) as JsonObject | undefined;
+  if (scriptContext) {
+    if (pkg) {
+      scriptContext.packageJsonByDir.set(realDir, pkg);
+    } else {
+      scriptContext.missingPackageJsonDirs.add(realDir);
+    }
+  }
+  return pkg;
+}
+
+function parseBarePackageSpecifier(
+  specifier: string,
+): { packageName: string; subpath: string } | undefined {
+  if (!isBareModuleSpecifier(specifier)) {
+    return undefined;
+  }
+  if (specifier.startsWith('@')) {
+    const firstSlash = specifier.indexOf('/');
+    if (firstSlash <= 1 || firstSlash === specifier.length - 1) {
+      return undefined;
+    }
+    const secondSlash = specifier.indexOf('/', firstSlash + 1);
+    if (secondSlash === -1) {
+      return { packageName: specifier, subpath: '.' };
+    }
+    if (secondSlash === firstSlash + 1) {
+      return undefined;
+    }
+    return {
+      packageName: specifier.slice(0, secondSlash),
+      subpath: `./${specifier.slice(secondSlash + 1)}`,
+    };
+  }
+  const firstSlash = specifier.indexOf('/');
+  if (firstSlash === -1) {
+    return { packageName: specifier, subpath: '.' };
+  }
+  if (firstSlash === 0) {
+    return undefined;
+  }
+  return {
+    packageName: specifier.slice(0, firstSlash),
+    subpath: `./${specifier.slice(firstSlash + 1)}`,
+  };
+}
+
+function collectConditionTargets(
+  value: JsonValue | undefined,
+  out: Array<string>,
+  depth = 0,
+): void {
+  if (depth > 12 || value === undefined || value === null) {
+    return;
+  }
+  if (typeof value === 'string') {
+    if (value.length > 0 && !out.includes(value)) {
+      out.push(value);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectConditionTargets(item, out, depth + 1);
+    }
+    return;
+  }
+  if (!isObjectValue(value)) {
+    return;
+  }
+  const visitedKeys = new Set<string>();
+  for (const key of PACKAGE_CONDITION_PRIORITY) {
+    if (Object.hasOwn(value, key)) {
+      visitedKeys.add(key);
+      collectConditionTargets(value[key], out, depth + 1);
+    }
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (visitedKeys.has(key) || key === 'types') {
+      continue;
+    }
+    collectConditionTargets(nested, out, depth + 1);
+  }
+}
+
+function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
+  if (Object.hasOwn(map, request)) {
+    const exact = map[request];
+    if (exact === null) {
+      return [];
+    }
+    const targets: Array<string> = [];
+    collectConditionTargets(exact, targets);
+    return targets;
+  }
+  let bestKey: string | undefined;
+  let bestPrefixLen = -1;
+  let bestSuffixLen = -1;
+  let bestMatchedStar = '';
+  for (const key of Object.keys(map)) {
+    const starIndex = key.indexOf('*');
+    if (starIndex === -1 || key.includes('*', starIndex + 1)) {
+      continue;
+    }
+    const prefix = key.slice(0, starIndex);
+    const suffix = key.slice(starIndex + 1);
+    if (
+      request.length >= prefix.length + suffix.length &&
+      request.startsWith(prefix) &&
+      request.endsWith(suffix)
+    ) {
+      if (
+        prefix.length > bestPrefixLen ||
+        (prefix.length === bestPrefixLen && suffix.length > bestSuffixLen)
+      ) {
+        bestKey = key;
+        bestPrefixLen = prefix.length;
+        bestSuffixLen = suffix.length;
+        bestMatchedStar = request.slice(prefix.length, request.length - suffix.length);
+      }
+    }
+  }
+  if (bestKey === undefined) {
+    return [];
+  }
+  const matchedValue = map[bestKey];
+  if (matchedValue === null) {
+    return [];
+  }
+  const rawTargets: Array<string> = [];
+  collectConditionTargets(matchedValue, rawTargets);
+  return rawTargets.map((target) => target.replaceAll('*', bestMatchedStar));
+}
+
+function extractPackageExportTargets(
+  exportsField: JsonValue | undefined,
+  subpath: string,
+): Array<string> {
+  if (exportsField === undefined || exportsField === null) {
+    return [];
+  }
+  if (typeof exportsField === 'string' || Array.isArray(exportsField)) {
+    if (subpath !== '.') {
+      return [];
+    }
+    const targets: Array<string> = [];
+    collectConditionTargets(exportsField, targets);
+    return targets;
+  }
+  if (!isObjectValue(exportsField)) {
+    return [];
+  }
+  const keys = Object.keys(exportsField);
+  const isSubpathMap = keys.some((key) => key.startsWith('.'));
+  if (isSubpathMap) {
+    return matchSubpathMapTargets(exportsField, subpath);
+  }
+  if (subpath !== '.') {
+    return [];
+  }
+  const targets: Array<string> = [];
+  collectConditionTargets(exportsField, targets);
+  return targets;
+}
+
+function walkEnclosingDirsWithinWorkspace(
+  startDir: string,
+  workspaceRootDir: string | undefined,
+): Array<string> {
+  const dirs: Array<string> = [];
+  const seen = new Set<string>();
+  let current = path.resolve(startDir);
+  while (true) {
+    const realCurrent = safeRealpath(current);
+    if (!seen.has(realCurrent)) {
+      seen.add(realCurrent);
+      dirs.push(current);
+    }
+    if (workspaceRootDir !== undefined && realCurrent === workspaceRootDir) {
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    if (
+      workspaceRootDir !== undefined &&
+      !isPathWithinDir(safeRealpath(parent), workspaceRootDir)
+    ) {
+      break;
+    }
+    current = parent;
+  }
+  return dirs;
+}
+
+function resolveRelativeTargetsInDir(
+  baseDir: string,
+  target: string,
+  getResolvers: () => SpecifierResolvers,
+): Array<string> {
+  const cleaned = stripSpecifierQueryAndHash(target).trim();
+  if (!cleaned) {
+    return [];
+  }
+  const resolvers = getResolvers();
+  const paths: Array<string> = [];
+  const seen = new Set<string>();
+  const addPath = (filePath: string): void => {
+    const realPath = safeRealpath(filePath);
+    if (!seen.has(realPath)) {
+      seen.add(realPath);
+      paths.push(filePath);
+    }
+  };
+  for (const resolver of [resolvers.importResolver, resolvers.getModuleResolver()]) {
+    try {
+      const result = resolver.sync(baseDir, cleaned);
+      if (result.path) {
+        addPath(result.path);
+      }
+    } catch {
+      // Fall back to direct path resolution below.
+    }
+  }
+  if (paths.length === 0) {
+    const direct = path.resolve(baseDir, cleaned.replaceAll('\\', '/'));
+    if (isExistingFile(direct)) {
+      addPath(direct);
+    }
+  }
+  return paths;
+}
+
+function parseAliasedPackageName(specRest: string): string | undefined {
+  if (!specRest) {
+    return undefined;
+  }
+  const searchStart = specRest.startsWith('@') ? 1 : 0;
+  const atIndex = specRest.indexOf('@', searchStart);
+  const name = atIndex > 0 ? specRest.slice(0, atIndex) : specRest;
+  if (!name || name === '*' || name === '^' || name === '~') {
+    return undefined;
+  }
+  return name;
+}
+
+function collectCandidatePackageDirsFromManifest(
+  manifestDir: string,
+  pkg: JsonObject,
+  packageName: string,
+  scriptContext: WorkspaceScriptContext | undefined,
+  addCandidate: (dir: string, explicitLocal: boolean) => void,
+): void {
+  for (const field of PACKAGE_DEPENDENCY_FIELDS) {
+    const deps = pkg[field];
+    if (!isObjectValue(deps) || !Object.hasOwn(deps, packageName)) {
+      continue;
+    }
+    const rawSpec = deps[packageName];
+    if (typeof rawSpec !== 'string') {
+      continue;
+    }
+    const spec = rawSpec.trim();
+    for (const prefix of ['file:', 'link:', 'portal:'] as const) {
+      if (spec.startsWith(prefix)) {
+        const relPath = spec.slice(prefix.length).trim();
+        if (relPath.length > 0) {
+          addCandidate(path.resolve(manifestDir, relPath.replaceAll('\\', '/')), true);
+        }
+      }
+    }
+    if (spec.startsWith('workspace:')) {
+      const rest = spec.slice('workspace:'.length).trim();
+      if (
+        rest === '.' ||
+        rest === '..' ||
+        rest.startsWith('./') ||
+        rest.startsWith('../') ||
+        path.isAbsolute(rest)
+      ) {
+        addCandidate(path.resolve(manifestDir, rest.replaceAll('\\', '/')), true);
+      } else {
+        const aliasedName = parseAliasedPackageName(rest);
+        if (aliasedName && scriptContext) {
+          for (const dir of scriptContext.dirByPackageName.get(aliasedName) ?? []) {
+            addCandidate(dir, false);
+          }
+        }
+      }
+    } else if (spec.startsWith('npm:')) {
+      const aliasedName = parseAliasedPackageName(spec.slice('npm:'.length).trim());
+      if (aliasedName && scriptContext) {
+        for (const dir of scriptContext.dirByPackageName.get(aliasedName) ?? []) {
+          addCandidate(dir, false);
+        }
+      }
+    }
+  }
+}
+
+function resolveWorkspacePackageSpecifier(
   fileDir: string,
   specifier: string,
-  getResolver: () => ResolverFactory,
-): string | undefined {
+  scriptContext: WorkspaceScriptContext | undefined,
+  getResolvers: () => SpecifierResolvers,
+): Array<ResolvedLocalSpecifier> {
+  const parsed = parseBarePackageSpecifier(specifier);
+  if (!parsed) {
+    return [];
+  }
+  const { packageName, subpath } = parsed;
+  const candidateDirs: Array<{ dir: string; explicitLocal: boolean }> = [];
+  const seenDirs = new Set<string>();
+  const addCandidate = (dir: string, explicitLocal: boolean): void => {
+    const realDir = safeRealpath(dir);
+    if (seenDirs.has(realDir)) {
+      return;
+    }
+    seenDirs.add(realDir);
+    candidateDirs.push({ dir, explicitLocal });
+  };
+
+  if (scriptContext) {
+    for (const dir of scriptContext.dirByPackageName.get(packageName) ?? []) {
+      addCandidate(dir, false);
+    }
+  }
+
+  const enclosingDirs = walkEnclosingDirsWithinWorkspace(fileDir, scriptContext?.workspaceRootDir);
+  let checkedNearestPkg = false;
+  for (const dir of enclosingDirs) {
+    const pkg = getPackageJsonForDir(dir, scriptContext);
+    if (!pkg) {
+      continue;
+    }
+    collectCandidatePackageDirsFromManifest(dir, pkg, packageName, scriptContext, addCandidate);
+    checkedNearestPkg = true;
+    break;
+  }
+  if (scriptContext) {
+    const rootPkg = getPackageJsonForDir(scriptContext.workspaceRootDir, scriptContext);
+    if (
+      rootPkg &&
+      (!checkedNearestPkg || safeRealpath(fileDir) !== scriptContext.workspaceRootDir)
+    ) {
+      collectCandidatePackageDirsFromManifest(
+        scriptContext.workspaceRootDir,
+        rootPkg,
+        packageName,
+        scriptContext,
+        addCandidate,
+      );
+    }
+  }
+
+  const resolved: Array<ResolvedLocalSpecifier> = [];
+  const seenPaths = new Set<string>();
+  const addResolved = (resolvedPath: string, allowOutsideWorkspace: boolean): void => {
+    const realPath = safeRealpath(resolvedPath);
+    if (seenPaths.has(realPath)) {
+      return;
+    }
+    seenPaths.add(realPath);
+    resolved.push({ path: resolvedPath, allowOutsideWorkspace });
+  };
+
+  for (const { dir: pkgDir, explicitLocal } of candidateDirs) {
+    const realPkgDir = safeRealpath(pkgDir);
+    if (
+      !explicitLocal &&
+      scriptContext &&
+      !isPathWithinDir(realPkgDir, scriptContext.workspaceRootDir)
+    ) {
+      continue;
+    }
+    if (!isExistingDirectory(pkgDir)) {
+      continue;
+    }
+    const workspacePkgJson = getPackageJsonForDir(pkgDir, scriptContext);
+    if (workspacePkgJson && workspacePkgJson.exports !== undefined) {
+      let resolvedViaSelf = false;
+      if (typeof workspacePkgJson.name === 'string' && workspacePkgJson.name.length > 0) {
+        const selfRequest =
+          subpath === '.' ? workspacePkgJson.name : `${workspacePkgJson.name}/${subpath.slice(2)}`;
+        const resolvers = getResolvers();
+        for (const resolver of [
+          resolvers.importResolver,
+          resolvers.getRequireResolver(),
+          resolvers.getModuleResolver(),
+        ]) {
+          try {
+            const selfResult = resolver.sync(pkgDir, selfRequest);
+            if (selfResult.path) {
+              addResolved(selfResult.path, explicitLocal);
+              resolvedViaSelf = true;
+            }
+          } catch {
+            // Fall through to manifest export target scanning.
+          }
+        }
+      }
+      if (!resolvedViaSelf) {
+        for (const target of extractPackageExportTargets(workspacePkgJson.exports, subpath)) {
+          if (!target.startsWith('./') && !target.startsWith('../')) {
+            continue;
+          }
+          for (const targetPath of resolveRelativeTargetsInDir(pkgDir, target, getResolvers)) {
+            addResolved(targetPath, explicitLocal);
+          }
+        }
+      }
+    } else {
+      for (const targetPath of resolveRelativeTargetsInDir(pkgDir, subpath, getResolvers)) {
+        addResolved(targetPath, explicitLocal);
+      }
+    }
+  }
+  return resolved;
+}
+
+function resolveHashImportSpecifier(
+  fileDir: string,
+  specifier: string,
+  scriptContext: WorkspaceScriptContext | undefined,
+  getResolvers: () => SpecifierResolvers,
+): Array<ResolvedLocalSpecifier> {
+  const resolved: Array<ResolvedLocalSpecifier> = [];
+  const seenPaths = new Set<string>();
+  const addResolved = (item: ResolvedLocalSpecifier): void => {
+    const realPath = safeRealpath(item.path);
+    if (seenPaths.has(realPath)) {
+      return;
+    }
+    seenPaths.add(realPath);
+    resolved.push(item);
+  };
+
+  for (const dir of walkEnclosingDirsWithinWorkspace(fileDir, scriptContext?.workspaceRootDir)) {
+    const pkg = getPackageJsonForDir(dir, scriptContext);
+    if (!pkg || !isObjectValue(pkg.imports)) {
+      continue;
+    }
+    const targets = matchSubpathMapTargets(pkg.imports, specifier);
+    for (const target of targets) {
+      if (target.startsWith('./') || target.startsWith('../')) {
+        for (const targetPath of resolveRelativeTargetsInDir(dir, target, getResolvers)) {
+          addResolved({ path: targetPath, allowOutsideWorkspace: false });
+        }
+      } else if (isBareModuleSpecifier(target)) {
+        for (const nested of resolveWorkspacePackageSpecifier(
+          dir,
+          target,
+          scriptContext,
+          getResolvers,
+        )) {
+          addResolved(nested);
+        }
+      }
+    }
+    break;
+  }
+  return resolved;
+}
+
+function resolveLocalSpecifierPaths(
+  fileDir: string,
+  specifier: string,
+  scriptContext: WorkspaceScriptContext | undefined,
+  getResolvers: () => SpecifierResolvers,
+): Array<ResolvedLocalSpecifier> {
   const stripped = stripSpecifierQueryAndHash(specifier).trim();
   if (
     !stripped ||
@@ -1424,24 +2003,70 @@ function resolveLocalSpecifierPath(
     stripped === 'vite-plus' ||
     stripped.startsWith('vite-plus/')
   ) {
-    return undefined;
+    return [];
   }
   if (stripped.startsWith('file://')) {
     try {
-      return fileURLToPath(stripped);
+      return [{ path: fileURLToPath(stripped), allowOutsideWorkspace: false }];
     } catch {
-      return undefined;
+      return [];
     }
   }
-  try {
-    const result = getResolver().sync(fileDir, stripped);
-    if (result.path) {
-      return result.path;
+  const resolvers = getResolvers();
+  const isBareOrHash = stripped.startsWith('#') || isBareModuleSpecifier(stripped);
+  const resolved: Array<ResolvedLocalSpecifier> = [];
+  const seenRealPaths = new Set<string>();
+  const tryResolveWith = (resolver: ResolverFactory): 'node_modules' | 'local' | 'none' => {
+    try {
+      const result = resolver.sync(fileDir, stripped);
+      if (!result.path) {
+        return 'none';
+      }
+      const realPath = safeRealpath(result.path);
+      if (isPathInsideNodeModules(realPath)) {
+        if (resolved.length === 0) {
+          resolved.push({ path: result.path, allowOutsideWorkspace: false });
+        }
+        return 'node_modules';
+      }
+      if (!seenRealPaths.has(realPath)) {
+        seenRealPaths.add(realPath);
+        resolved.push({ path: result.path, allowOutsideWorkspace: false });
+      }
+      return 'local';
+    } catch {
+      return 'none';
     }
-  } catch {
-    // Ignore resolver failures for unresolved or external specifiers.
+  };
+
+  // Start with Node's default `main`/ESM resolution. Regular third-party
+  // dependencies resolve inside `node_modules`, so stop early for those.
+  // For linked local workspace packages and `#imports`, also probe `require`
+  // and `module` entries so dual CJS/ESM packages scan every active entry.
+  const importOutcome = tryResolveWith(resolvers.importResolver);
+  if (importOutcome === 'node_modules') {
+    return resolved;
   }
-  return undefined;
+  if (isBareOrHash) {
+    const requireOutcome = tryResolveWith(resolvers.getRequireResolver());
+    if (requireOutcome === 'node_modules' && seenRealPaths.size === 0) {
+      return resolved;
+    }
+  }
+  const moduleOutcome = tryResolveWith(resolvers.getModuleResolver());
+  if (moduleOutcome === 'node_modules' && seenRealPaths.size === 0) {
+    return resolved;
+  }
+  if (resolved.length > 0) {
+    return resolved;
+  }
+  if (stripped.startsWith('#')) {
+    return resolveHashImportSpecifier(fileDir, stripped, scriptContext, getResolvers);
+  }
+  if (isBareModuleSpecifier(stripped)) {
+    return resolveWorkspacePackageSpecifier(fileDir, stripped, scriptContext, getResolvers);
+  }
+  return [];
 }
 
 function moduleReferencesJsonFile(
@@ -1452,7 +2077,7 @@ function moduleReferencesJsonFile(
   targetRealPath: string,
   targetBasename: string,
   scriptContext: WorkspaceScriptContext,
-  getResolver: () => ResolverFactory,
+  getResolvers: () => SpecifierResolvers,
   visited: Set<string>,
   depth = 0,
 ): boolean {
@@ -1483,47 +2108,53 @@ function moduleReferencesJsonFile(
     return true;
   }
   for (const specifier of localSpecifiers) {
-    const resolvedPath = resolveLocalSpecifierPath(fileDir, specifier, getResolver);
-    if (!resolvedPath) {
-      continue;
-    }
-    const resolvedRealPath = safeRealpath(resolvedPath);
-    if (resolvedRealPath === targetRealPath) {
-      return true;
-    }
+    const resolvedItems = resolveLocalSpecifierPaths(
+      fileDir,
+      specifier,
+      scriptContext,
+      getResolvers,
+    );
     const strippedSpecifier = stripSpecifierQueryAndHash(specifier).trim();
-    if (
-      depth >= MAX_LOCAL_IMPORT_DEPTH ||
-      visited.has(resolvedRealPath) ||
-      !LOCAL_MODULE_EXTENSIONS.has(path.extname(resolvedRealPath).toLowerCase()) ||
-      resolvedRealPath.replaceAll('\\', '/').split('/').includes('node_modules') ||
-      (isBareModuleSpecifier(strippedSpecifier) &&
-        !isPathWithinDir(resolvedRealPath, scriptContext.workspaceRootDir))
-    ) {
-      continue;
-    }
-    visited.add(resolvedRealPath);
-    let nestedSource: string;
-    try {
-      nestedSource = fs.readFileSync(resolvedPath, 'utf8');
-    } catch {
-      continue;
-    }
-    if (
-      moduleReferencesJsonFile(
-        resolvedPath,
-        nestedSource,
-        ownerDir,
-        configKey,
-        targetRealPath,
-        targetBasename,
-        scriptContext,
-        getResolver,
-        visited,
-        depth + 1,
-      )
-    ) {
-      return true;
+    for (const resolved of resolvedItems) {
+      const resolvedPath = resolved.path;
+      const resolvedRealPath = safeRealpath(resolvedPath);
+      if (resolvedRealPath === targetRealPath) {
+        return true;
+      }
+      if (
+        depth >= MAX_LOCAL_IMPORT_DEPTH ||
+        visited.has(resolvedRealPath) ||
+        !LOCAL_MODULE_EXTENSIONS.has(path.extname(resolvedRealPath).toLowerCase()) ||
+        isPathInsideNodeModules(resolvedRealPath) ||
+        (!resolved.allowOutsideWorkspace &&
+          isBareModuleSpecifier(strippedSpecifier) &&
+          !isPathWithinDir(resolvedRealPath, scriptContext.workspaceRootDir))
+      ) {
+        continue;
+      }
+      visited.add(resolvedRealPath);
+      let nestedSource: string;
+      try {
+        nestedSource = fs.readFileSync(resolvedPath, 'utf8');
+      } catch {
+        continue;
+      }
+      if (
+        moduleReferencesJsonFile(
+          resolvedPath,
+          nestedSource,
+          ownerDir,
+          configKey,
+          targetRealPath,
+          targetBasename,
+          scriptContext,
+          getResolvers,
+          visited,
+          depth + 1,
+        )
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1537,7 +2168,7 @@ function viteConfigReferencesJsonFile(
   targetRealPath: string,
   targetBasename: string,
   scriptContext: WorkspaceScriptContext,
-  getResolver: () => ResolverFactory,
+  getResolvers: () => SpecifierResolvers,
 ): boolean {
   const visited = new Set<string>([safeRealpath(configFilePath)]);
   return moduleReferencesJsonFile(
@@ -1548,7 +2179,7 @@ function viteConfigReferencesJsonFile(
     targetRealPath,
     targetBasename,
     scriptContext,
-    getResolver,
+    getResolvers,
     visited,
     0,
   );
@@ -1762,8 +2393,11 @@ function resolveWorkspaceFilter(
     }
   }
   const byName = scriptContext.dirByPackageName.get(filter);
-  if (byName !== undefined) {
-    return { kind: 'dir', dir: byName };
+  if (byName && byName.length === 1) {
+    return { kind: 'dir', dir: byName[0] };
+  }
+  if (byName && byName.length > 1) {
+    return { kind: 'all' };
   }
   const byPath = resolvePmDirArg(filter, currentCwd);
   if (byPath !== undefined) {
@@ -2198,7 +2832,10 @@ function parsePackageScriptInvocation(
 }
 
 function collectAllWorkspaceContextDirs(scriptContext: WorkspaceScriptContext): Array<string> {
-  const dirs = new Set<string>();
+  const dirs = new Set<string>([scriptContext.workspaceRootDir]);
+  for (const dir of scriptContext.packageJsonByDir.keys()) {
+    dirs.add(dir);
+  }
   for (const dir of scriptContext.scriptsByDir.keys()) {
     dirs.add(dir);
   }
@@ -2331,6 +2968,11 @@ function evaluateVpRunInvocation(
     }
     if (flag.startsWith('-C=') || flag.startsWith('--cwd=')) {
       effectiveCwd = resolvePmDirArg(flag.slice(flag.indexOf('=') + 1), effectiveCwd);
+      i++;
+      continue;
+    }
+    if (flag.startsWith('-C') && flag.length > 2) {
+      effectiveCwd = resolvePmDirArg(flag.slice(2), effectiveCwd);
       i++;
       continue;
     }
@@ -2586,6 +3228,420 @@ function isHuskyInitSource(values: ReadonlyArray<string>, headIndex: number): bo
   );
 }
 
+const MAX_OXLINT_EXTENDS_DEPTH = 32;
+const SCRIPT_RUNNER_NAMES = ['pnpm', 'npm', 'yarn', 'bun', 'vpr'] as const;
+
+type SelectedConfigToolKind = 'oxlint' | 'oxfmt' | 'module';
+
+function isShellTokenBoundaryBefore(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    isAsciiWhitespaceChar(ch) ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === ';' ||
+    ch === '&' ||
+    ch === '|' ||
+    ch === '(' ||
+    ch === '`'
+  );
+}
+
+function isShellTokenBoundaryAfter(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    isAsciiWhitespaceChar(ch) ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === ';' ||
+    ch === '&' ||
+    ch === '|' ||
+    ch === ')' ||
+    ch === '`'
+  );
+}
+
+function hasConfigFlagPrefix(script: string): boolean {
+  for (let i = 0; i < script.length; i++) {
+    if (script[i] !== '-' || !isShellTokenBoundaryBefore(script[i - 1])) {
+      continue;
+    }
+    if (script.startsWith('--config', i)) {
+      const next = script[i + 8];
+      if (
+        next === undefined ||
+        next === '=' ||
+        isAsciiWhitespaceChar(next) ||
+        next === '"' ||
+        next === "'"
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (script[i + 1] === 'c') {
+      const next = script[i + 2];
+      if (
+        next === undefined ||
+        next === '=' ||
+        isAsciiWhitespaceChar(next) ||
+        next === '"' ||
+        next === "'" ||
+        next === '.' ||
+        next === '/' ||
+        next === '\\'
+      ) {
+        return true;
+      }
+      for (let j = i + 2; j < script.length; j++) {
+        const ch = script[j];
+        if (isShellTokenBoundaryAfter(ch)) {
+          break;
+        }
+        if (ch === '.' || ch === '/' || ch === '\\') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasBoundedWord(
+  text: string,
+  word: string,
+  allowPathPrefix: boolean,
+  allowWindowsExeSuffix: boolean,
+): boolean {
+  let index = text.indexOf(word);
+  while (index !== -1) {
+    const prev = text[index - 1];
+    const validBefore =
+      isShellTokenBoundaryBefore(prev) || (allowPathPrefix && (prev === '/' || prev === '\\'));
+    if (validBefore) {
+      let afterIndex = index + word.length;
+      if (
+        allowWindowsExeSuffix &&
+        (text.startsWith('.cmd', afterIndex) || text.startsWith('.exe', afterIndex))
+      ) {
+        afterIndex += 4;
+      }
+      if (isShellTokenBoundaryAfter(text[afterIndex])) {
+        return true;
+      }
+    }
+    index = text.indexOf(word, index + 1);
+  }
+  return false;
+}
+
+function mentionsScriptRunner(script: string): boolean {
+  for (const runner of SCRIPT_RUNNER_NAMES) {
+    if (hasBoundedWord(script, runner, true, true)) {
+      return true;
+    }
+  }
+  return hasBoundedWord(script, 'vp', true, true) && hasBoundedWord(script, 'run', false, false);
+}
+
+function scriptMightReferenceOxcConfig(
+  script: string,
+  targetBasename: string,
+  extraArgs: ReadonlyArray<string> = [],
+): boolean {
+  if (extraArgs.length > 0 || script.includes(targetBasename)) {
+    return true;
+  }
+  if (!containsAsciiWhitespace(script)) {
+    return false;
+  }
+  return hasConfigFlagPrefix(script) || mentionsScriptRunner(script);
+}
+
+function stripMatchingQuotes(value: string): string {
+  if (
+    value.length >= 2 &&
+    ((value[0] === '"' && value.at(-1) === '"') || (value[0] === "'" && value.at(-1) === "'"))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function applyTestRootOption(
+  args: ReadonlyArray<string>,
+  initialCwd: string | undefined,
+): string | undefined {
+  let cwd = initialCwd;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      break;
+    }
+    if (arg === '-c' || arg === '--config') {
+      i++;
+      continue;
+    }
+    if (arg === '-r' || arg === '--root') {
+      cwd = resolvePmDirArg(args[i + 1], initialCwd);
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--root=')) {
+      cwd = resolvePmDirArg(arg.slice('--root='.length), initialCwd);
+      continue;
+    }
+    if (arg.startsWith('-r=')) {
+      cwd = resolvePmDirArg(arg.slice('-r='.length), initialCwd);
+      continue;
+    }
+    if (arg.startsWith('-r') && arg.length > 2) {
+      cwd = resolvePmDirArg(arg.slice(2), initialCwd);
+    }
+  }
+  return cwd;
+}
+
+function oxlintJsonConfigReferencesTarget(
+  configPath: string,
+  targetRealPath: string,
+  visited: Set<string>,
+  depth: number,
+): boolean {
+  if (depth > MAX_OXLINT_EXTENDS_DEPTH) {
+    return false;
+  }
+  const resolvedPath = path.resolve(configPath);
+  const realPath = safeRealpath(resolvedPath);
+  if (realPath === targetRealPath) {
+    return true;
+  }
+  const visitKey = `${resolvedPath}\0${realPath}`;
+  if (visited.has(visitKey)) {
+    return false;
+  }
+  visited.add(visitKey);
+
+  if (!isExistingFile(resolvedPath)) {
+    return false;
+  }
+  let content: string;
+  try {
+    content = fs.readFileSync(resolvedPath, 'utf8');
+  } catch {
+    return false;
+  }
+  const errors: Array<ParseError> = [];
+  const parsed: unknown = parseJsonc(content, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !isJsonObject(parsed)) {
+    return false;
+  }
+  const rawExtends = parsed.extends;
+  const entries: Array<string> = [];
+  if (Array.isArray(rawExtends)) {
+    for (const item of rawExtends) {
+      if (typeof item === 'string') {
+        entries.push(item);
+      }
+    }
+  } else if (typeof rawExtends === 'string') {
+    entries.push(rawExtends);
+  }
+  if (entries.length === 0) {
+    return false;
+  }
+
+  const baseDirs = [path.dirname(resolvedPath)];
+  const realDir = path.dirname(realPath);
+  if (realDir !== baseDirs[0]) {
+    baseDirs.push(realDir);
+  }
+  for (const entry of entries) {
+    const trimmed = entry.trim();
+    if (!trimmed || isDynamicShellPath(trimmed)) {
+      continue;
+    }
+    const normalized = trimmed.replaceAll('\\', '/');
+    if (normalized.split('/').includes('node_modules')) {
+      continue;
+    }
+    for (const baseDir of baseDirs) {
+      const nextPath = path.resolve(baseDir, normalized);
+      if (oxlintJsonConfigReferencesTarget(nextPath, targetRealPath, visited, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function selectedConfigArgReferencesTarget(
+  configArg: string,
+  effectiveCwd: string | undefined,
+  toolKind: SelectedConfigToolKind,
+  configKey: 'lint' | 'fmt',
+  targetRealPath: string,
+  targetBasename: string,
+  scriptContext?: WorkspaceScriptContext,
+): boolean {
+  const unquoted = stripMatchingQuotes(configArg.trim());
+  if (!unquoted) {
+    return false;
+  }
+  const matchesToolConfigKey =
+    (toolKind === 'oxlint' && configKey === 'lint') ||
+    (toolKind === 'oxfmt' && configKey === 'fmt');
+  if (
+    matchesToolConfigKey &&
+    configArgMatchesTarget(unquoted, effectiveCwd, targetRealPath, targetBasename)
+  ) {
+    return true;
+  }
+  if (isDynamicShellPath(unquoted)) {
+    return false;
+  }
+
+  const normalized = unquoted.replaceAll('\\', '/');
+  const candidates: Array<{ filePath: string; ownerDir: string }> = [];
+  const seenCandidates = new Set<string>();
+  const addCandidate = (filePath: string, ownerDir: string): void => {
+    const resolved = path.resolve(filePath);
+    const key = `${resolved}\0${ownerDir}`;
+    if (seenCandidates.has(key)) {
+      return;
+    }
+    seenCandidates.add(key);
+    candidates.push({ filePath: resolved, ownerDir });
+  };
+
+  if (path.isAbsolute(normalized)) {
+    const ownerDir = effectiveCwd ?? path.dirname(normalized);
+    if (isExistingFile(normalized)) {
+      addCandidate(normalized, ownerDir);
+    } else if (toolKind === 'module' && scriptContext) {
+      for (const resolved of resolveLocalSpecifierPaths(
+        path.dirname(normalized),
+        `./${path.basename(normalized)}`,
+        scriptContext,
+        scriptContext.getResolvers,
+      )) {
+        addCandidate(resolved.path, ownerDir);
+      }
+    }
+  } else {
+    const baseDirs =
+      effectiveCwd !== undefined
+        ? [effectiveCwd]
+        : scriptContext
+          ? collectAllWorkspaceContextDirs(scriptContext)
+          : [];
+    for (const baseDir of baseDirs) {
+      const directPath = path.resolve(baseDir, normalized);
+      if (isExistingFile(directPath)) {
+        addCandidate(directPath, baseDir);
+        continue;
+      }
+      if (toolKind === 'module' && scriptContext) {
+        const specifiersToTry =
+          normalized.startsWith('./') ||
+          normalized.startsWith('../') ||
+          normalized.startsWith('#') ||
+          normalized.startsWith('file://')
+            ? [normalized]
+            : [`./${normalized}`, normalized];
+        for (const spec of specifiersToTry) {
+          for (const resolved of resolveLocalSpecifierPaths(
+            baseDir,
+            spec,
+            scriptContext,
+            scriptContext.getResolvers,
+          )) {
+            const resolvedReal = safeRealpath(resolved.path);
+            if (isPathInsideNodeModules(resolvedReal)) {
+              continue;
+            }
+            if (
+              !resolved.allowOutsideWorkspace &&
+              isBareModuleSpecifier(spec) &&
+              !isPathWithinDir(resolvedReal, scriptContext.workspaceRootDir)
+            ) {
+              continue;
+            }
+            addCandidate(resolved.path, baseDir);
+          }
+        }
+      }
+    }
+  }
+
+  for (const { filePath, ownerDir } of candidates) {
+    const realPath = safeRealpath(filePath);
+    if (matchesToolConfigKey && realPath === targetRealPath) {
+      return true;
+    }
+    if (!isExistingFile(filePath)) {
+      continue;
+    }
+    const fileExt = path.extname(filePath).toLowerCase();
+    const realExt = path.extname(realPath).toLowerCase();
+    const isModuleFile =
+      LOCAL_MODULE_EXTENSIONS.has(fileExt) || LOCAL_MODULE_EXTENSIONS.has(realExt);
+    const isOxlintJson = !isModuleFile && toolKind === 'oxlint' && configKey === 'lint';
+    if (!isModuleFile && !isOxlintJson) {
+      continue;
+    }
+    if (isModuleFile && !scriptContext) {
+      continue;
+    }
+    const cacheKey = `${realPath}\0${safeRealpath(ownerDir)}\0${toolKind}`;
+    if (scriptContext) {
+      const cached = scriptContext.selectedConfigCache.get(cacheKey);
+      if (cached !== undefined) {
+        if (cached) {
+          return true;
+        }
+        continue;
+      }
+      if (scriptContext.activeSelectedConfigs.has(cacheKey)) {
+        continue;
+      }
+      scriptContext.activeSelectedConfigs.add(cacheKey);
+    }
+    let matched = false;
+    try {
+      if (isModuleFile && scriptContext) {
+        try {
+          const source = fs.readFileSync(filePath, 'utf8');
+          const parsePath = LOCAL_MODULE_EXTENSIONS.has(fileExt) ? filePath : realPath;
+          matched = viteConfigReferencesJsonFile(
+            parsePath,
+            source,
+            ownerDir,
+            configKey,
+            targetRealPath,
+            targetBasename,
+            scriptContext,
+            scriptContext.getResolvers,
+          );
+        } catch {
+          matched = false;
+        }
+      } else if (isOxlintJson) {
+        matched = oxlintJsonConfigReferencesTarget(filePath, targetRealPath, new Set(), 0);
+      }
+    } finally {
+      scriptContext?.activeSelectedConfigs.delete(cacheKey);
+    }
+    if (scriptContext && (matched || scriptContext.activeSelectedConfigs.size === 0)) {
+      scriptContext.selectedConfigCache.set(cacheKey, matched);
+    }
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function segmentReferencesOxcConfig(
   rawValues: ReadonlyArray<string>,
   currentCwd: string | undefined,
@@ -2807,16 +3863,64 @@ function segmentReferencesOxcConfig(
     return false;
   }
 
-  const directTool = configKey === 'lint' ? 'oxlint' : 'oxfmt';
-  if (matchesCommandName(executable, directTool)) {
-    return extractConfigPaths(values.slice(start + 1)).some((configArg) =>
-      configArgMatchesTarget(configArg, currentCwd, targetRealPath, targetBasename),
+  const subArgs = values.slice(start + 1);
+  if (matchesCommandName(executable, 'oxlint')) {
+    return extractConfigPaths(subArgs).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        currentCwd,
+        'oxlint',
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
+    );
+  }
+  if (matchesCommandName(executable, 'oxfmt')) {
+    return extractConfigPaths(subArgs).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        currentCwd,
+        'oxfmt',
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
+    );
+  }
+  if (matchesCommandName(executable, 'vite') || matchesCommandName(executable, 'tsdown')) {
+    return extractConfigPaths(subArgs).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        currentCwd,
+        'module',
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
+    );
+  }
+  if (matchesCommandName(executable, 'vitest')) {
+    const testCwd = applyTestRootOption(subArgs, currentCwd);
+    return extractConfigPaths(subArgs).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        testCwd,
+        'module',
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
     );
   }
 
   if (matchesCommandName(executable, 'vpr')) {
     return evaluateVpRunInvocation(
-      values.slice(start + 1),
+      subArgs,
       currentCwd,
       configKey,
       targetRealPath,
@@ -2852,6 +3956,15 @@ function segmentReferencesOxcConfig(
         argIndex++;
         continue;
       }
+      if (arg.startsWith('-C') && arg.length > 2) {
+        const dirArg = arg.slice(2);
+        effectiveCwd =
+          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
+            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
+            : undefined;
+        argIndex++;
+        continue;
+      }
       if (arg.startsWith('--cwd=')) {
         const dirArg = arg.slice(6);
         effectiveCwd =
@@ -2871,14 +3984,69 @@ function segmentReferencesOxcConfig(
       }
       break;
     }
-    if (values[argIndex] === configKey) {
-      return extractConfigPaths(values.slice(argIndex + 1)).some((configArg) =>
-        configArgMatchesTarget(configArg, effectiveCwd, targetRealPath, targetBasename),
+    const subcommand = values[argIndex];
+    const vpSubArgs = values.slice(argIndex + 1);
+    if (subcommand === 'lint') {
+      return extractConfigPaths(vpSubArgs).some((configArg) =>
+        selectedConfigArgReferencesTarget(
+          configArg,
+          effectiveCwd,
+          'oxlint',
+          configKey,
+          targetRealPath,
+          targetBasename,
+          scriptContext,
+        ),
       );
     }
-    if (values[argIndex] === 'run') {
+    if (subcommand === 'fmt' || subcommand === 'format') {
+      return extractConfigPaths(vpSubArgs).some((configArg) =>
+        selectedConfigArgReferencesTarget(
+          configArg,
+          effectiveCwd,
+          'oxfmt',
+          configKey,
+          targetRealPath,
+          targetBasename,
+          scriptContext,
+        ),
+      );
+    }
+    if (
+      subcommand === 'build' ||
+      subcommand === 'dev' ||
+      subcommand === 'preview' ||
+      subcommand === 'pack'
+    ) {
+      return extractConfigPaths(vpSubArgs).some((configArg) =>
+        selectedConfigArgReferencesTarget(
+          configArg,
+          effectiveCwd,
+          'module',
+          configKey,
+          targetRealPath,
+          targetBasename,
+          scriptContext,
+        ),
+      );
+    }
+    if (subcommand === 'test') {
+      const testCwd = applyTestRootOption(vpSubArgs, effectiveCwd);
+      return extractConfigPaths(vpSubArgs).some((configArg) =>
+        selectedConfigArgReferencesTarget(
+          configArg,
+          testCwd,
+          'module',
+          configKey,
+          targetRealPath,
+          targetBasename,
+          scriptContext,
+        ),
+      );
+    }
+    if (subcommand === 'run') {
       return evaluateVpRunInvocation(
-        values.slice(argIndex + 1),
+        vpSubArgs,
         effectiveCwd,
         configKey,
         targetRealPath,
@@ -2904,7 +4072,7 @@ function scriptReferencesOxcConfig(
 ): boolean {
   if (
     depth > MAX_SCRIPT_RECURSION_DEPTH ||
-    (!script.includes(targetBasename) && !extraArgs.some((arg) => arg.includes(targetBasename)))
+    !scriptMightReferenceOxcConfig(script, targetBasename, extraArgs)
   ) {
     return false;
   }
@@ -3183,15 +4351,26 @@ function extractViteConfigTasks(
 function buildWorkspaceScriptContext(
   workspaceDirs: ReadonlyArray<string>,
   workspaceRootDir: string,
+  getResolvers: () => SpecifierResolvers,
   context?: ExistingOxcConfigReferenceContext,
 ): WorkspaceScriptContext {
   const scriptsByDir = new Map<string, Record<string, string>>();
-  const dirByPackageName = new Map<string, string>();
+  const dirByPackageName = new Map<string, Array<string>>();
   const tasksByDir = new Map<string, Map<string, WorkspaceTaskInfo>>();
+  const packageJsonByDir = new Map<string, JsonObject>();
+  const missingPackageJsonDirs = new Set<string>();
+  const registerPackageDir = (name: string, realDir: string): void => {
+    const existing = dirByPackageName.get(name);
+    if (!existing) {
+      dirByPackageName.set(name, [realDir]);
+    } else if (!existing.includes(realDir)) {
+      existing.push(realDir);
+    }
+  };
 
   for (const pkg of context?.packages ?? []) {
-    if (pkg.name.length > 0 && !dirByPackageName.has(pkg.name)) {
-      dirByPackageName.set(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
+    if (pkg.name.length > 0) {
+      registerPackageDir(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
     }
   }
 
@@ -3199,8 +4378,9 @@ function buildWorkspaceScriptContext(
     const realDir = safeRealpath(dir);
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json')) as JsonObject | undefined;
     if (pkg) {
-      if (typeof pkg.name === 'string' && pkg.name.length > 0 && !dirByPackageName.has(pkg.name)) {
-        dirByPackageName.set(pkg.name, realDir);
+      packageJsonByDir.set(realDir, pkg);
+      if (typeof pkg.name === 'string' && pkg.name.length > 0) {
+        registerPackageDir(pkg.name, realDir);
       }
       if (isObjectValue(pkg.scripts)) {
         const scripts: Record<string, string> = {};
@@ -3211,6 +4391,8 @@ function buildWorkspaceScriptContext(
         }
         scriptsByDir.set(realDir, scripts);
       }
+    } else {
+      missingPackageJsonDirs.add(realDir);
     }
     for (const filename of VITE_CONFIG_FILES) {
       const configPath = path.join(dir, filename);
@@ -3239,6 +4421,11 @@ function buildWorkspaceScriptContext(
     scriptsByDir,
     dirByPackageName,
     tasksByDir,
+    getResolvers,
+    packageJsonByDir,
+    missingPackageJsonDirs,
+    selectedConfigCache: new Map<string, boolean>(),
+    activeSelectedConfigs: new Set<string>(),
   };
 }
 
@@ -3249,7 +4436,7 @@ function findReferencingViteConfig(
   targetRealPath: string,
   targetBasename: string,
   scriptContext: WorkspaceScriptContext,
-  getResolver: () => ResolverFactory,
+  getResolvers: () => SpecifierResolvers,
 ): string | undefined {
   const checked = new Set<string>();
   const checkFile = (configPath: string): boolean => {
@@ -3268,7 +4455,7 @@ function findReferencingViteConfig(
         targetRealPath,
         targetBasename,
         scriptContext,
-        getResolver,
+        getResolvers,
       );
     } catch {
       return false;
@@ -3327,7 +4514,7 @@ function findReferencingLintStagedConfig(
   targetRealPath: string,
   targetBasename: string,
   scriptContext: WorkspaceScriptContext,
-  getResolver: () => ResolverFactory,
+  getResolvers: () => SpecifierResolvers,
 ): string | undefined {
   for (const dir of workspaceDirs) {
     for (const filename of LINT_STAGED_ALL_CONFIG_FILES) {
@@ -3427,7 +4614,7 @@ function findReferencingLintStagedConfig(
             targetRealPath,
             targetBasename,
             scriptContext,
-            getResolver,
+            getResolvers,
           )
         ) {
           return configPath;
@@ -3476,7 +4663,7 @@ function findReferencingHookFile(
         } catch {
           continue;
         }
-        if (!content.includes(targetBasename)) {
+        if (!scriptMightReferenceOxcConfig(content, targetBasename)) {
           continue;
         }
         if (
@@ -3555,21 +4742,51 @@ function inspectExistingOxcConfigPreserve(
   const targetBasename = path.basename(fullJsonConfigPath);
   const workspaceDirs = collectWorkspaceDirs(projectPath, context);
   const workspaceRootDir = safeRealpath(context?.workspaceRoot ?? projectPath);
-  const scriptContext = buildWorkspaceScriptContext(workspaceDirs, workspaceRootDir, context);
-  let resolver: ResolverFactory | undefined;
-  const getResolver = (): ResolverFactory => {
-    resolver ??= new ResolverFactory({
-      conditionNames: ['node', 'import', 'require', 'module-sync', 'default'],
-      extensions: ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
-      extensionAlias: {
-        '.js': ['.ts', '.js'],
-        '.mjs': ['.mts', '.mjs'],
-        '.cjs': ['.cts', '.cjs'],
-      },
-      nodePath: false,
-    });
-    return resolver;
+  const baseResolverOptions = {
+    extensions: ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
+    extensionAlias: {
+      '.js': ['.ts', '.js'],
+      '.mjs': ['.mts', '.mjs'],
+      '.cjs': ['.cts', '.cjs'],
+    },
+    nodePath: false,
   };
+  let resolvers: SpecifierResolvers | undefined;
+  const getResolvers = (): SpecifierResolvers => {
+    if (!resolvers) {
+      const importResolver = new ResolverFactory({
+        ...baseResolverOptions,
+        conditionNames: ['node', 'import', 'module-sync', 'default'],
+      });
+      let requireResolver: ResolverFactory | undefined;
+      let moduleResolver: ResolverFactory | undefined;
+      resolvers = {
+        importResolver,
+        getRequireResolver: () => {
+          requireResolver ??= importResolver.cloneWithOptions({
+            ...baseResolverOptions,
+            conditionNames: ['node', 'require', 'module-sync', 'default'],
+          });
+          return requireResolver;
+        },
+        getModuleResolver: () => {
+          moduleResolver ??= importResolver.cloneWithOptions({
+            ...baseResolverOptions,
+            conditionNames: ['node', 'import', 'module', 'module-sync', 'default'],
+            mainFields: ['module', 'main'],
+          });
+          return moduleResolver;
+        },
+      };
+    }
+    return resolvers;
+  };
+  const scriptContext = buildWorkspaceScriptContext(
+    workspaceDirs,
+    workspaceRootDir,
+    getResolvers,
+    context,
+  );
   const referencingViteConfig = findReferencingViteConfig(
     fullViteConfigPath,
     workspaceDirs,
@@ -3577,7 +4794,7 @@ function inspectExistingOxcConfigPreserve(
     targetRealPath,
     targetBasename,
     scriptContext,
-    getResolver,
+    getResolvers,
   );
   if (referencingViteConfig) {
     return {
@@ -3604,7 +4821,7 @@ function inspectExistingOxcConfigPreserve(
     targetRealPath,
     targetBasename,
     scriptContext,
-    getResolver,
+    getResolvers,
   );
   if (referencingLintStaged) {
     return {
@@ -3730,14 +4947,766 @@ function readsWholeImport(
   return value !== undefined && bindings.includes(value.text.trim());
 }
 
-function hasConfigKeyInContent(content: string, configKey: string): boolean {
-  const tempPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.ts`);
-  fs.writeFileSync(tempPath, content);
-  try {
-    return hasConfigKey(tempPath, configKey);
-  } finally {
-    fs.rmSync(tempPath, { force: true });
+function isAstNode(value: unknown): value is Node {
+  return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
+}
+
+function isConfigTypeWrapper(node: Node): node is Extract<
+  Node,
+  {
+    type:
+      | 'TSAsExpression'
+      | 'TSSatisfiesExpression'
+      | 'TSNonNullExpression'
+      | 'TSTypeAssertion'
+      | 'ParenthesizedExpression';
   }
+> {
+  return (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'ParenthesizedExpression'
+  );
+}
+
+function unwrapConfigExpression(node: Node): Node {
+  let current = node;
+  while (
+    current.type === 'TSAsExpression' ||
+    current.type === 'TSSatisfiesExpression' ||
+    current.type === 'TSNonNullExpression' ||
+    current.type === 'TSTypeAssertion' ||
+    current.type === 'ParenthesizedExpression'
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function isDefineConfigCallee(callee: Node): boolean {
+  const current = unwrapConfigExpression(callee);
+  if (current.type === 'Identifier') {
+    return current.name === 'defineConfig';
+  }
+  if (current.type === 'MemberExpression' && !current.computed && !current.optional) {
+    return propertyName(current.property) === 'defineConfig';
+  }
+  return false;
+}
+
+function unwrapSingleDefineConfigCall(node: Node): Node {
+  const unwrapped = unwrapConfigExpression(node);
+  if (
+    unwrapped.type === 'CallExpression' &&
+    !unwrapped.optional &&
+    isDefineConfigCallee(unwrapped.callee) &&
+    unwrapped.arguments.length === 1 &&
+    unwrapped.arguments[0].type !== 'SpreadElement'
+  ) {
+    return unwrapConfigExpression(unwrapped.arguments[0]);
+  }
+  return unwrapped;
+}
+
+function walkAstNodes(
+  node: Node,
+  parent: Node | undefined,
+  visit: (node: Node, parent: Node | undefined) => void,
+): void {
+  visit(node, parent);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || key === 'loc') {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (isAstNode(item)) {
+          walkAstNodes(item, node, visit);
+        }
+      }
+    } else if (isAstNode(value)) {
+      walkAstNodes(value, node, visit);
+    }
+  }
+}
+
+function collectFunctionOwnReturnStatements(
+  stmts: ReadonlyArray<Directive | Statement | ModuleDeclaration>,
+  out: Array<{ argument: Node | null }>,
+): void {
+  const visitStatement = (
+    stmt: Directive | Statement | ModuleDeclaration | null | undefined,
+  ): void => {
+    if (!stmt) {
+      return;
+    }
+    switch (stmt.type) {
+      case 'ReturnStatement':
+        out.push({ argument: stmt.argument });
+        return;
+      case 'BlockStatement':
+        collectFunctionOwnReturnStatements(stmt.body, out);
+        return;
+      case 'IfStatement':
+        visitStatement(stmt.consequent);
+        visitStatement(stmt.alternate);
+        return;
+      case 'SwitchStatement':
+        for (const switchCase of stmt.cases) {
+          collectFunctionOwnReturnStatements(switchCase.consequent, out);
+        }
+        return;
+      case 'TryStatement':
+        visitStatement(stmt.block);
+        visitStatement(stmt.handler?.body);
+        visitStatement(stmt.finalizer);
+        return;
+      case 'ForStatement':
+      case 'ForInStatement':
+      case 'ForOfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+      case 'LabeledStatement':
+      case 'WithStatement':
+        visitStatement(stmt.body);
+        return;
+      default:
+        // Never descend into nested functions, classes, or expressions.
+        return;
+    }
+  };
+  for (const stmt of stmts) {
+    visitStatement(stmt);
+  }
+}
+
+interface ControlFlowResult {
+  fallsThrough: boolean;
+  escapesUnlabeled: boolean;
+  escapesLabeled: boolean;
+}
+
+function analyzeStatementControlFlow(
+  stmt: Directive | Statement | ModuleDeclaration,
+): ControlFlowResult {
+  switch (stmt.type) {
+    case 'ReturnStatement':
+    case 'ThrowStatement':
+      return { fallsThrough: false, escapesUnlabeled: false, escapesLabeled: false };
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return {
+        fallsThrough: false,
+        escapesUnlabeled: stmt.label === null,
+        escapesLabeled: stmt.label !== null,
+      };
+    case 'BlockStatement':
+      return analyzeStatementListControlFlow(stmt.body);
+    case 'IfStatement': {
+      const consequent = analyzeStatementControlFlow(stmt.consequent);
+      const alternate = stmt.alternate
+        ? analyzeStatementControlFlow(stmt.alternate)
+        : { fallsThrough: true, escapesUnlabeled: false, escapesLabeled: false };
+      return {
+        fallsThrough: consequent.fallsThrough || alternate.fallsThrough,
+        escapesUnlabeled: consequent.escapesUnlabeled || alternate.escapesUnlabeled,
+        escapesLabeled: consequent.escapesLabeled || alternate.escapesLabeled,
+      };
+    }
+    case 'TryStatement': {
+      const block = analyzeStatementControlFlow(stmt.block);
+      const handler = stmt.handler
+        ? analyzeStatementControlFlow(stmt.handler.body)
+        : { fallsThrough: false, escapesUnlabeled: false, escapesLabeled: false };
+      const finalizer = stmt.finalizer
+        ? analyzeStatementControlFlow(stmt.finalizer)
+        : { fallsThrough: true, escapesUnlabeled: false, escapesLabeled: false };
+      if (!finalizer.fallsThrough && !finalizer.escapesUnlabeled && !finalizer.escapesLabeled) {
+        return { fallsThrough: false, escapesUnlabeled: false, escapesLabeled: false };
+      }
+      return {
+        fallsThrough: block.fallsThrough || handler.fallsThrough,
+        escapesUnlabeled:
+          block.escapesUnlabeled || handler.escapesUnlabeled || finalizer.escapesUnlabeled,
+        escapesLabeled: block.escapesLabeled || handler.escapesLabeled || finalizer.escapesLabeled,
+      };
+    }
+    case 'SwitchStatement': {
+      const hasDefault = stmt.cases.some((switchCase) => switchCase.test === null);
+      const caseResults = stmt.cases.map((switchCase) =>
+        analyzeStatementListControlFlow(switchCase.consequent),
+      );
+      let escapesLabeled = false;
+      let anyBreaksOut = false;
+      for (const result of caseResults) {
+        if (result.escapesLabeled) {
+          escapesLabeled = true;
+        }
+        if (result.escapesUnlabeled) {
+          anyBreaksOut = true;
+        }
+      }
+      let tailFallsThrough = true;
+      let anyCaseFallsOffEnd = false;
+      for (let i = caseResults.length - 1; i >= 0; i--) {
+        if (!caseResults[i].fallsThrough) {
+          tailFallsThrough = false;
+        } else if (tailFallsThrough) {
+          anyCaseFallsOffEnd = true;
+        }
+      }
+      return {
+        fallsThrough: !hasDefault || anyBreaksOut || anyCaseFallsOffEnd,
+        escapesUnlabeled: false,
+        escapesLabeled,
+      };
+    }
+    case 'ForStatement':
+    case 'ForInStatement':
+    case 'ForOfStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement': {
+      const body = analyzeStatementControlFlow(stmt.body);
+      return {
+        fallsThrough: true,
+        escapesUnlabeled: false,
+        escapesLabeled: body.escapesLabeled,
+      };
+    }
+    case 'LabeledStatement': {
+      const body = analyzeStatementControlFlow(stmt.body);
+      return {
+        fallsThrough: true,
+        escapesUnlabeled: body.escapesUnlabeled,
+        escapesLabeled: body.escapesLabeled,
+      };
+    }
+    case 'WithStatement':
+      return analyzeStatementControlFlow(stmt.body);
+    default:
+      return { fallsThrough: true, escapesUnlabeled: false, escapesLabeled: false };
+  }
+}
+
+function analyzeStatementListControlFlow(
+  stmts: ReadonlyArray<Directive | Statement | ModuleDeclaration>,
+): ControlFlowResult {
+  let fallsThrough = true;
+  let escapesUnlabeled = false;
+  let escapesLabeled = false;
+  for (const stmt of stmts) {
+    if (!fallsThrough) {
+      break;
+    }
+    const result = analyzeStatementControlFlow(stmt);
+    escapesUnlabeled ||= result.escapesUnlabeled;
+    escapesLabeled ||= result.escapesLabeled;
+    fallsThrough = result.fallsThrough;
+  }
+  return { fallsThrough, escapesUnlabeled, escapesLabeled };
+}
+
+function exportedConfigGuaranteesPack(
+  filePath: string,
+  content: string,
+  expectedIdentifier?: string,
+): boolean {
+  if (expectedIdentifier !== undefined && filePath.toLowerCase().endsWith('.cjs')) {
+    return false;
+  }
+  let parsed: ReturnType<typeof parseSource>;
+  try {
+    parsed = parseSource(filePath, content);
+  } catch {
+    return false;
+  }
+
+  const bindingByDeclStart = new Map<
+    number,
+    { start: number; references: Array<number>; constant: boolean }
+  >();
+  const bindingDeclStartByRefOffset = new Map<number, number>();
+  for (const binding of parsed.bindings) {
+    bindingByDeclStart.set(binding.start, binding);
+    for (const refStart of binding.references) {
+      bindingDeclStartByRefOffset.set(refStart, binding.start);
+    }
+  }
+
+  const isUnboundIdentifier = (node: Node, name: string): boolean =>
+    node.type === 'Identifier' &&
+    node.name === name &&
+    !bindingDeclStartByRefOffset.has(node.start);
+
+  const isCjsExportsTarget = (node: Node): boolean =>
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    !node.optional &&
+    ((isUnboundIdentifier(node.object, 'module') && propertyName(node.property) === 'exports') ||
+      (isUnboundIdentifier(node.object, 'exports') && propertyName(node.property) === 'default'));
+
+  const touchesCjsExports = (node: Node): boolean => {
+    let current: Node = unwrapConfigExpression(node);
+    while (current.type === 'MemberExpression') {
+      if (
+        !current.computed &&
+        !current.optional &&
+        isUnboundIdentifier(current.object, 'module') &&
+        propertyName(current.property) === 'exports'
+      ) {
+        return true;
+      }
+      current = unwrapConfigExpression(current.object);
+    }
+    return isUnboundIdentifier(current, 'exports');
+  };
+
+  let expectedImportStart: number | undefined;
+  if (expectedIdentifier !== undefined) {
+    for (const stmt of parsed.program.body) {
+      if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') {
+        continue;
+      }
+      for (const spec of stmt.specifiers) {
+        if (spec.type === 'ImportDefaultSpecifier' && spec.local.name === expectedIdentifier) {
+          if (bindingByDeclStart.get(spec.local.start)?.constant === true) {
+            expectedImportStart = spec.local.start;
+          }
+          break;
+        }
+      }
+    }
+    if (expectedImportStart === undefined) {
+      return false;
+    }
+  }
+
+  const parentByNode = new Map<Node, Node>();
+  const constantDecls = new Map<number, Node>();
+  const refIdentifiers: Array<{ node: Node; declStart: number }> = [];
+  let totalExportsMutationCount = 0;
+
+  walkAstNodes(parsed.program, undefined, (node, parent) => {
+    if (parent) {
+      parentByNode.set(node, parent);
+    }
+    if (
+      node.type === 'VariableDeclarator' &&
+      node.id.type === 'Identifier' &&
+      node.init !== null &&
+      bindingByDeclStart.get(node.id.start)?.constant === true
+    ) {
+      constantDecls.set(node.id.start, node.init);
+    } else if (
+      node.type === 'FunctionDeclaration' &&
+      node.id !== null &&
+      (parent === parsed.program || parent?.type === 'ExportNamedDeclaration') &&
+      bindingByDeclStart.get(node.id.start)?.constant === true
+    ) {
+      constantDecls.set(node.id.start, node);
+    } else if (node.type === 'Identifier') {
+      const declStart = bindingDeclStartByRefOffset.get(node.start);
+      if (declStart !== undefined) {
+        refIdentifiers.push({ node, declStart });
+      }
+    } else if (node.type === 'AssignmentExpression' && touchesCjsExports(node.left)) {
+      totalExportsMutationCount++;
+    } else if (
+      node.type === 'UnaryExpression' &&
+      node.operator === 'delete' &&
+      touchesCjsExports(node.argument)
+    ) {
+      totalExportsMutationCount++;
+    } else if (
+      node.type === 'CallExpression' &&
+      node.arguments.length > 0 &&
+      node.arguments[0].type !== 'SpreadElement' &&
+      touchesCjsExports(node.arguments[0])
+    ) {
+      totalExportsMutationCount++;
+    }
+  });
+
+  let esmExport: Node | undefined;
+  let cjsExport: Node | undefined;
+  let cjsExportCount = 0;
+
+  for (const stmt of parsed.program.body) {
+    if (stmt.type === 'ExportDefaultDeclaration') {
+      esmExport = stmt.declaration;
+    } else if (
+      stmt.type === 'ExportNamedDeclaration' &&
+      stmt.source === null &&
+      stmt.exportKind !== 'type'
+    ) {
+      for (const spec of stmt.specifiers) {
+        if (spec.exportKind !== 'type' && propertyName(spec.exported) === 'default') {
+          esmExport = spec.local;
+        }
+      }
+    } else if (
+      expectedIdentifier === undefined &&
+      stmt.type === 'ExpressionStatement' &&
+      stmt.expression.type === 'AssignmentExpression' &&
+      stmt.expression.operator === '=' &&
+      isCjsExportsTarget(stmt.expression.left)
+    ) {
+      cjsExport = stmt.expression.right;
+      cjsExportCount++;
+    }
+  }
+
+  let rootExport: Node | undefined;
+  const hasSingleCjsExport =
+    expectedIdentifier === undefined &&
+    esmExport === undefined &&
+    cjsExport !== undefined &&
+    cjsExportCount === 1 &&
+    totalExportsMutationCount === 1;
+  if (esmExport !== undefined) {
+    rootExport = esmExport;
+  } else if (hasSingleCjsExport) {
+    rootExport = cjsExport;
+  }
+  if (rootExport === undefined) {
+    return false;
+  }
+
+  const findEnclosingFunction = (returnStmt: Node): Node | undefined => {
+    let current = parentByNode.get(returnStmt);
+    while (current) {
+      switch (current.type) {
+        case 'ArrowFunctionExpression':
+        case 'FunctionExpression':
+        case 'FunctionDeclaration':
+          return current;
+        case 'BlockStatement':
+        case 'IfStatement':
+        case 'SwitchStatement':
+        case 'SwitchCase':
+        case 'TryStatement':
+        case 'CatchClause':
+        case 'ForStatement':
+        case 'ForInStatement':
+        case 'ForOfStatement':
+        case 'WhileStatement':
+        case 'DoWhileStatement':
+        case 'LabeledStatement':
+        case 'WithStatement':
+          current = parentByNode.get(current);
+          break;
+        default:
+          return undefined;
+      }
+    }
+    return undefined;
+  };
+
+  const unsafeBindingDecls = new Set<number>();
+  // Reverse alias/flow edges: if binding `target` becomes unsafe, every binding
+  // flowing into `target` (e.g. `const alias = base; alias.pack = undefined;`)
+  // also becomes unsafe.
+  const reverseFlowDeps = new Map<number, Set<number>>();
+  const addFlowDep = (sourceDeclStart: number, targetDeclStart: number): void => {
+    let deps = reverseFlowDeps.get(targetDeclStart);
+    if (!deps) {
+      deps = new Set<number>();
+      reverseFlowDeps.set(targetDeclStart, deps);
+    }
+    deps.add(sourceDeclStart);
+  };
+
+  const classifyReferenceFlow = (refNode: Node, declStart: number): boolean => {
+    let child: Node = refNode;
+    let parent = parentByNode.get(child);
+    while (parent) {
+      if (isConfigTypeWrapper(parent) && parent.expression === child) {
+        child = parent;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (
+        parent.type === 'ConditionalExpression' &&
+        (parent.consequent === child || parent.alternate === child)
+      ) {
+        child = parent;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (
+        parent.type === 'LogicalExpression' &&
+        parent.operator === '&&' &&
+        parent.right === child
+      ) {
+        child = parent;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (
+        parent.type === 'CallExpression' &&
+        !parent.optional &&
+        isDefineConfigCallee(parent.callee) &&
+        parent.arguments.length === 1 &&
+        parent.arguments[0] === child
+      ) {
+        child = parent;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (parent.type === 'ArrowFunctionExpression' && parent.body === child) {
+        child = parent;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (parent.type === 'ReturnStatement' && parent.argument === child) {
+        const enclosingFn = findEnclosingFunction(parent);
+        if (!enclosingFn) {
+          return false;
+        }
+        if (enclosingFn.type === 'FunctionDeclaration') {
+          const fnParent = parentByNode.get(enclosingFn);
+          if (
+            fnParent?.type === 'ExportDefaultDeclaration' &&
+            fnParent.declaration === enclosingFn
+          ) {
+            return (
+              enclosingFn.id === null ||
+              (bindingByDeclStart.get(enclosingFn.id.start)?.references.length ?? 0) === 0
+            );
+          }
+          if (
+            fnParent === parsed.program &&
+            enclosingFn.id !== null &&
+            constantDecls.has(enclosingFn.id.start)
+          ) {
+            addFlowDep(declStart, enclosingFn.id.start);
+            return true;
+          }
+          return false;
+        }
+        if (
+          enclosingFn.type === 'FunctionExpression' &&
+          enclosingFn.id !== null &&
+          (bindingByDeclStart.get(enclosingFn.id.start)?.references.length ?? 0) > 0
+        ) {
+          return false;
+        }
+        child = enclosingFn;
+        parent = parentByNode.get(child);
+        continue;
+      }
+      if (parent.type === 'SpreadElement' && parent.argument === child) {
+        return parentByNode.get(parent)?.type === 'ObjectExpression';
+      }
+      if (parent.type === 'ExportDefaultDeclaration' && parent.declaration === child) {
+        return true;
+      }
+      if (
+        parent.type === 'ExportSpecifier' &&
+        parent.local === child &&
+        propertyName(parent.exported) === 'default'
+      ) {
+        const exportDecl = parentByNode.get(parent);
+        return (
+          exportDecl?.type === 'ExportNamedDeclaration' &&
+          exportDecl.source === null &&
+          exportDecl.exportKind !== 'type'
+        );
+      }
+      if (
+        hasSingleCjsExport &&
+        parent.type === 'AssignmentExpression' &&
+        parent.operator === '=' &&
+        parent.right === child &&
+        isCjsExportsTarget(parent.left)
+      ) {
+        const stmt = parentByNode.get(parent);
+        return stmt?.type === 'ExpressionStatement' && parentByNode.get(stmt) === parsed.program;
+      }
+      if (
+        parent.type === 'VariableDeclarator' &&
+        parent.id.type === 'Identifier' &&
+        parent.init === child &&
+        constantDecls.has(parent.id.start)
+      ) {
+        const varDecl = parentByNode.get(parent);
+        if (varDecl && parentByNode.get(varDecl)?.type === 'ExportNamedDeclaration') {
+          return false;
+        }
+        addFlowDep(declStart, parent.id.start);
+        return true;
+      }
+      return false;
+    }
+    return false;
+  };
+
+  for (const { node: refNode, declStart } of refIdentifiers) {
+    if (!constantDecls.has(declStart)) {
+      continue;
+    }
+    if (!classifyReferenceFlow(refNode, declStart)) {
+      unsafeBindingDecls.add(declStart);
+    }
+  }
+
+  const unsafeQueue = [...unsafeBindingDecls];
+  for (let i = 0; i < unsafeQueue.length; i++) {
+    const unsafeDecl = unsafeQueue[i];
+    const sources = reverseFlowDeps.get(unsafeDecl);
+    if (!sources) {
+      continue;
+    }
+    for (const sourceDecl of sources) {
+      if (!unsafeBindingDecls.has(sourceDecl)) {
+        unsafeBindingDecls.add(sourceDecl);
+        unsafeQueue.push(sourceDecl);
+      }
+    }
+  }
+
+  const resolveSafeConstantBinding = (
+    ident: Node,
+    visitedBindings: ReadonlySet<number>,
+  ): { declStart: number; target: Node } | undefined => {
+    if (ident.type !== 'Identifier') {
+      return undefined;
+    }
+    const declStart = bindingDeclStartByRefOffset.get(ident.start);
+    if (
+      declStart === undefined ||
+      visitedBindings.has(declStart) ||
+      unsafeBindingDecls.has(declStart)
+    ) {
+      return undefined;
+    }
+    const target = constantDecls.get(declStart);
+    return target ? { declStart, target } : undefined;
+  };
+
+  const spreadObjectOmitsPack = (node: Node, visitedBindings: ReadonlySet<number>): boolean => {
+    const current = unwrapSingleDefineConfigCall(node);
+    if (current.type === 'Identifier') {
+      const resolved = resolveSafeConstantBinding(current, visitedBindings);
+      if (!resolved) {
+        return false;
+      }
+      const nextVisited = new Set(visitedBindings);
+      nextVisited.add(resolved.declStart);
+      return spreadObjectOmitsPack(resolved.target, nextVisited);
+    }
+    if (current.type === 'ConditionalExpression') {
+      return (
+        spreadObjectOmitsPack(current.consequent, visitedBindings) &&
+        spreadObjectOmitsPack(current.alternate, visitedBindings)
+      );
+    }
+    if (current.type === 'LogicalExpression' && current.operator === '&&') {
+      return spreadObjectOmitsPack(current.right, visitedBindings);
+    }
+    if (current.type !== 'ObjectExpression') {
+      return false;
+    }
+    for (const prop of current.properties) {
+      if (prop.type === 'SpreadElement') {
+        if (!spreadObjectOmitsPack(prop.argument, visitedBindings)) {
+          return false;
+        }
+        continue;
+      }
+      if (prop.computed || propertyName(prop.key) === 'pack') {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const exprGuaranteesPack = (
+    node: Node,
+    insideFunction: boolean,
+    visitedBindings: ReadonlySet<number>,
+  ): boolean => {
+    const current = unwrapSingleDefineConfigCall(node);
+    if (current.type === 'ObjectExpression') {
+      for (let i = current.properties.length - 1; i >= 0; i--) {
+        const prop = current.properties[i];
+        if (prop.type === 'SpreadElement') {
+          if (!spreadObjectOmitsPack(prop.argument, visitedBindings)) {
+            return false;
+          }
+          continue;
+        }
+        if (prop.computed) {
+          return false;
+        }
+        if (propertyName(prop.key) === 'pack') {
+          if (prop.kind !== 'init' || prop.method) {
+            return false;
+          }
+          const value = unwrapConfigExpression(prop.value);
+          if (expectedIdentifier !== undefined) {
+            return (
+              value.type === 'Identifier' &&
+              value.name === expectedIdentifier &&
+              bindingDeclStartByRefOffset.get(value.start) === expectedImportStart
+            );
+          }
+          if (
+            (value.type === 'Identifier' && value.name === 'undefined') ||
+            (value.type === 'UnaryExpression' && value.operator === 'void')
+          ) {
+            return false;
+          }
+          return true;
+        }
+      }
+      return false;
+    }
+    if (current.type === 'ConditionalExpression') {
+      return (
+        exprGuaranteesPack(current.consequent, insideFunction, visitedBindings) &&
+        exprGuaranteesPack(current.alternate, insideFunction, visitedBindings)
+      );
+    }
+    if (
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'FunctionExpression' ||
+      current.type === 'FunctionDeclaration'
+    ) {
+      if (insideFunction || current.generator || !current.body) {
+        return false;
+      }
+      if (current.body.type !== 'BlockStatement') {
+        return exprGuaranteesPack(current.body, true, visitedBindings);
+      }
+      const returns: Array<{ argument: Node | null }> = [];
+      collectFunctionOwnReturnStatements(current.body.body, returns);
+      if (returns.length === 0) {
+        return false;
+      }
+      for (const ret of returns) {
+        if (ret.argument === null || !exprGuaranteesPack(ret.argument, true, visitedBindings)) {
+          return false;
+        }
+      }
+      const flow = analyzeStatementListControlFlow(current.body.body);
+      return !flow.fallsThrough && !flow.escapesUnlabeled && !flow.escapesLabeled;
+    }
+    if (current.type === 'Identifier') {
+      const resolved = resolveSafeConstantBinding(current, visitedBindings);
+      if (!resolved) {
+        return false;
+      }
+      const nextVisited = new Set(visitedBindings);
+      nextVisited.add(resolved.declStart);
+      return exprGuaranteesPack(resolved.target, insideFunction, nextVisited);
+    }
+    return false;
+  };
+
+  return exprGuaranteesPack(rootExport, false, new Set());
 }
 
 /**
@@ -3752,20 +5721,21 @@ export function mergeTsdownConfigFile(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
-  options?: { preserveExisting?: boolean },
+  options?: { preserveExisting?: boolean; deferJsonRemoval?: boolean },
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
     return false;
   }
   const preserveExisting = options?.preserveExisting === true;
+  const deferJsonRemoval = options?.deferJsonRemoval === true;
   const createdViteConfig = !configs.viteConfig;
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
 
   const fullViteConfigPath = path.join(projectPath, viteConfig);
   const fullTsdownConfigPath = path.join(projectPath, configs.tsdownConfig);
 
-  // For JSON files, merge content directly and delete the file
+  // For JSON files, merge content directly and delete the file unless deferred
   if (configs.tsdownConfig.endsWith('.json')) {
     const merged = mergeAndRemoveJsonConfig(
       projectPath,
@@ -3775,10 +5745,12 @@ export function mergeTsdownConfigFile(
       silent,
       report,
       undefined,
-      false,
+      deferJsonRemoval,
       preserveExisting,
     );
-    return preserveExisting ? merged : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
+    return preserveExisting || deferJsonRemoval
+      ? merged
+      : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
   }
 
   // For TS/JS files, import the config file
@@ -3809,8 +5781,12 @@ export function mergeTsdownConfigFile(
   const result = mergeTsdownConfig(fullViteConfigPath, tsdownRelativePath);
   // Native `mergeTsdownConfig` prepends the import even when the config's export
   // shape is not recognized (e.g. `const options = ...; export default options;`).
-  // Only write the file when `pack` was actually wired into the exported config.
-  const wiredPackConfig = result.updated && hasConfigKeyInContent(result.content, 'pack');
+  // On the preserveExisting path (which gates script/dep rewrites on this return
+  // value), require proof that the effective exported config guarantees `pack`.
+  const wiredPackConfig =
+    result.updated &&
+    (!preserveExisting ||
+      exportedConfigGuaranteesPack(fullViteConfigPath, result.content, 'tsdownConfig'));
   if (wiredPackConfig) {
     fs.writeFileSync(fullViteConfigPath, result.content);
     if (report) {
@@ -4777,6 +6753,22 @@ function mergeAndRemoveJsonConfig(
   } catch (error) {
     warnMigration(
       `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}: ${String(error)}`,
+      report,
+    );
+    return false;
+  }
+
+  if (
+    preserveExisting &&
+    configKey === 'pack' &&
+    !exportedConfigGuaranteesPack(fullViteConfigPath, content)
+  ) {
+    warnMigration(
+      `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}`,
+      report,
+    );
+    infoMigration(
+      `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
       report,
     );
     return false;

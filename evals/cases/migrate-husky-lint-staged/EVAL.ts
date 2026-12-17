@@ -831,6 +831,7 @@ void test('pre-commit hook blocks git commit on unfixable TypeScript and JavaScr
 const ALLOWED_COMMIT_MESSAGES = [
   'feat: add feature\n',
   'fix: resolve issue\n',
+  'fix:no space\n',
   'chore: update config\n',
   'docs: document usage\n',
   'refactor: simplify helper\n',
@@ -838,6 +839,7 @@ const ALLOWED_COMMIT_MESSAGES = [
 ] as const;
 
 const DISALLOWED_COMMIT_MESSAGES = [
+  'feat(cli): text\n',
   'perf: forbidden by this fixture\n',
   'build: forbidden by this fixture\n',
   'ci: forbidden by this fixture\n',
