@@ -76,6 +76,10 @@ export default defineConfig({
       "typescript/no-non-null-assertion": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
+    overrides: [
+      { files: ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"], env: { svelte: true } },
+      { files: ["**/*.vue"], env: { vue: true } },
+    ],
   },
   run: {
     cache: true,
