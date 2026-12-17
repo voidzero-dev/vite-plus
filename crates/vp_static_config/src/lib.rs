@@ -243,7 +243,11 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                             has_trusted_define_config_binding,
                         );
                     }
-                    extract_config_from_expr(expr, has_trusted_define_config_binding).fields
+                    extract_config_from_expr(
+                        expr,
+                        has_trusted_define_config_binding,
+                        ExportKind::Esm,
+                    )
                 }
             }
         } else if let Statement::ExpressionStatement(expr_stmt) = stmt
@@ -255,15 +259,11 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
                     && m.static_property_name().is_some_and(|name| name == "exports")
             })
         {
-            let ConfigExport { fields, is_factory } =
-                extract_config_from_expr(&assign.right, has_trusted_define_config_binding);
-            // Vite checks module.exports.__esModule (even if inherited) before calling a factory.
-            if !is_factory
-                && (fields.get("__esModule").is_some() || fields.get("__proto__").is_some())
-            {
-                return FieldMap::unanalyzable();
-            }
-            fields
+            extract_config_from_expr(
+                &assign.right,
+                has_trusted_define_config_binding,
+                ExportKind::CommonJs,
+            )
         } else {
             continue;
         };
@@ -302,47 +302,57 @@ fn extract_exported_const(
         }
     }
     initializer.map_or_else(FieldMap::unanalyzable, |expr| {
-        extract_config_from_expr(expr, has_trusted_define_config_binding).fields
+        extract_config_from_expr(expr, has_trusted_define_config_binding, ExportKind::Esm)
     })
 }
 
-struct ConfigExport {
-    fields: FieldMap,
-    is_factory: bool,
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Esm,
+    CommonJs,
 }
 
 /// A trusted defineConfig preserves tool fields on both objects and factories.
 fn extract_config_from_expr(
     expr: &Expression<'_>,
     has_trusted_define_config_binding: bool,
-) -> ConfigExport {
+    export_kind: ExportKind,
+) -> FieldMap {
     let mut expr = expr.get_inner_expression();
-    if let Expression::CallExpression(call) = expr
-        && has_trusted_define_config_binding
-        && call.callee.is_specific_id(DEFINE_CONFIG)
-        && let [arg] = call.arguments.as_slice()
-        && let Some(arg) = arg.as_expression()
-    {
+    if let Expression::CallExpression(call) = expr {
+        if !has_trusted_define_config_binding || !call.callee.is_specific_id(DEFINE_CONFIG) {
+            return FieldMap::unanalyzable();
+        }
+        let [arg] = call.arguments.as_slice() else { return FieldMap::unanalyzable() };
+        let Some(arg) = arg.as_expression() else { return FieldMap::unanalyzable() };
         expr = arg.get_inner_expression();
     }
 
-    let fields = match expr {
-        Expression::ObjectExpression(obj) => extract_object_fields(obj),
+    match expr {
+        Expression::ObjectExpression(obj) => {
+            let fields = extract_object_fields(obj);
+            // Vite checks module.exports.__esModule (even if inherited) before calling a factory.
+            if matches!(export_kind, ExportKind::CommonJs)
+                && (fields.get("__esModule").is_some() || fields.get("__proto__").is_some())
+            {
+                return FieldMap::unanalyzable();
+            }
+            fields
+        }
         Expression::ArrowFunctionExpression(arrow) => {
             if let Some(body) = arrow.body.as_function_body() {
-                extract_config_from_function_body(body)
-            } else if let Some(expr) = arrow.body.as_expression()
+                return extract_config_from_function_body(body);
+            }
+            if let Some(expr) = arrow.body.as_expression()
                 && let Expression::ObjectExpression(obj) = expr.get_inner_expression()
             {
-                extract_object_fields(obj)
-            } else {
-                FieldMap::unanalyzable()
+                return extract_object_fields(obj);
             }
+            FieldMap::unanalyzable()
         }
         Expression::FunctionExpression(func) => extract_function(func),
         _ => FieldMap::unanalyzable(),
-    };
-    ConfigExport { fields, is_factory: expr.is_function() }
+    }
 }
 
 fn extract_function(func: &oxc_ast::ast::Function<'_>) -> FieldMap {
