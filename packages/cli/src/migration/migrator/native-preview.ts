@@ -170,14 +170,20 @@ function realpath(dir: string): string {
   }
 }
 
-// The declaration plugin in core loads the TypeScript that resolves from core.
-// Find the manifest that controls that compiler after a reinstall.
+// The manifest to edit and the compiler loaded by core can be in different packages.
+type InstalledCompiler = { provider: Project; path: string; version?: string; hoisted: boolean };
+
+function resolvesCompiler(dir: string, target: string): boolean {
+  const installed = detectPackageMetadata(dir, 'typescript');
+  return !!installed && realpath(installed.path) === target;
+}
+
 function installedCompiler(
   dir: string,
   declared: Project,
   root: Project,
   projects: ReadonlyArray<Project>,
-): { compiler: Project; version?: string } | undefined {
+): InstalledCompiler | undefined {
   const vitePlus = detectPackageMetadata(dir, 'vite-plus');
   if (!vitePlus) {
     return undefined;
@@ -199,29 +205,28 @@ function installedCompiler(
   const rootModules = path.join(realpath(root.dir), 'node_modules');
   const hoisted =
     path.dirname(core.path) === rootModules || path.dirname(vitePlus.path) === rootModules;
-  const suppliesCompiler = (candidate: Project) => {
-    const installed =
-      installField(candidate.pkg, 'typescript') &&
-      detectPackageMetadata(candidate.dir, 'typescript');
-    return installed && realpath(installed.path) === target;
-  };
-  // Isolated installs can link several importers to the same store entry.
-  // The package that declares the CLI controls its peers after a reinstall.
-  const compiler =
+  const suppliesCompiler = (candidate: Project) =>
+    installField(candidate.pkg, 'typescript') && resolvesCompiler(candidate.dir, target);
+  const provider =
     !hoisted && suppliesCompiler(declared) ? declared : projects.find(suppliesCompiler);
-  if (!compiler) {
+  if (!provider) {
     return undefined;
+  }
+  const installed = { path: target, version: typescript.version, hoisted };
+  // Isolated importers can link to the same store entry. A sibling cannot
+  // control the CLI's peers, so add TypeScript next to the CLI in that case.
+  if (!hoisted && provider !== root) {
+    return { provider: declared, ...installed };
   }
   // Projects start with the root. If only members supply a hoisted compiler,
   // upgrading just one of several providers can leave core on the old version.
   if (
-    hoisted &&
-    compiler !== root &&
-    projects.some((other) => other !== compiler && suppliesCompiler(other))
+    provider !== root &&
+    projects.some((other) => other !== provider && suppliesCompiler(other))
   ) {
-    return { compiler: root, version: typescript.version };
+    return { provider: root, ...installed };
   }
-  return { compiler };
+  return { provider, ...installed };
 }
 
 // Vite+ and its core alias accept the target version.
@@ -240,7 +245,7 @@ export type NativePreviewMigration = { changed: boolean; warnings: Array<string>
 
 // A tool such as knip or TypeDoc loads the TypeScript that satisfies its peer range.
 // Only an installed manifest has that range, so report dependencies that are missing.
-function classicCompilerTool(project: Project): ToolCheck {
+function classicCompilerTool(project: Project, target: string | undefined): ToolCheck {
   let unchecked = false;
   for (const field of INSTALL_FIELDS) {
     for (const name of Object.keys(project.pkg[field] ?? {})) {
@@ -260,7 +265,12 @@ function classicCompilerTool(project: Project): ToolCheck {
       }
       const manifest = readPackageJsonIfExists(path.join(installed.path, 'package.json'));
       const peer = manifest?.peerDependencies?.typescript;
-      if (peer && normalizeRange(peer) && !satisfies(TYPESCRIPT, peer)) {
+      if (
+        peer &&
+        normalizeRange(peer) &&
+        !satisfies(TYPESCRIPT, peer) &&
+        (!target || resolvesCompiler(installed.path, target))
+      ) {
         return { tool: name, unchecked };
       }
     }
@@ -276,8 +286,9 @@ function classicCompilerReason(
   root: Project,
   projects: ReadonlyArray<Project>,
   classicPack: string | undefined,
-  rootDir: string,
+  installed: InstalledCompiler | undefined,
 ): ClassicCheck {
+  const rootDir = root.dir;
   if (classicPack) {
     return {
       reason: `${displayRelative(classicPack, rootDir)} selects a declaration generator that needs the classic TypeScript API from the same compiler`,
@@ -287,17 +298,23 @@ function classicCompilerReason(
   let unchecked = false;
   for (const project of projects) {
     const { dir, file, pkg } = project;
-    if (dir !== compiler.dir && (compiler !== root || installField(pkg, 'typescript'))) {
+    const sharesCompiler = installed?.hoisted
+      ? resolvesCompiler(dir, installed.path)
+      : project === compiler || (compiler === root && !installField(pkg, 'typescript'));
+    // A hoisted tool can load core's TypeScript even if the package that
+    // declares the tool has a private compiler.
+    if (!sharesCompiler && !installed?.hoisted) {
       continue;
     }
     const peer = pkg.peerDependencies?.typescript;
-    if (peer && !satisfies(TYPESCRIPT, peer)) {
+    if (sharesCompiler && peer && !satisfies(TYPESCRIPT, peer)) {
       return {
         reason: `${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
         unchecked,
       };
     }
     if (
+      sharesCompiler &&
       sourceTreeMatches(dir, (source) =>
         /\b(?:from\s*|(?:import|require)\s*\(\s*)['"]typescript(?:\/lib\/typescript(?:\.js)?)?['"]/.test(
           source,
@@ -309,8 +326,8 @@ function classicCompilerReason(
         unchecked,
       };
     }
-    const check = classicCompilerTool(project);
-    unchecked ||= check.unchecked;
+    const check = classicCompilerTool(project, installed?.path);
+    unchecked ||= sharesCompiler && check.unchecked;
     if (check.tool) {
       return {
         reason: `${check.tool} in ${displayRelative(file, rootDir)} declares a TypeScript peer range that excludes ${TYPESCRIPT}`,
@@ -366,7 +383,7 @@ export function migrateNativePreviewPack(
   }
   const rootTypeScript =
     root.pkg[installField(root.pkg, 'typescript') ?? 'devDependencies']?.typescript;
-  const candidates = new Map<Project, Set<Project>>();
+  const candidates = new Map<Project, { owners: Set<Project>; installed?: InstalledCompiler }>();
   // Each compiler under review, and the first config that put it under review.
   const reviewCompiler = new Map<Project, string>();
   const retainPreview = new Set<Project>();
@@ -388,7 +405,7 @@ export function migrateNativePreviewPack(
     const installed = installedCompiler(project.dir, declared, root, projects);
     unresolvedCompiler ||=
       !installed && declared !== root && workspace.packageManager !== PackageManager.pnpm;
-    const compiler = installed?.compiler ?? declared;
+    const compiler = installed?.provider ?? declared;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
@@ -427,9 +444,9 @@ export function migrateNativePreviewPack(
       );
       continue;
     }
-    const owners = candidates.get(compiler) ?? new Set<Project>();
-    owners.add(owner);
-    candidates.set(compiler, owners);
+    const candidate = candidates.get(compiler) ?? { owners: new Set<Project>(), installed };
+    candidate.owners.add(owner);
+    candidates.set(compiler, candidate);
     nativePacks.push({ project, compiler, pack });
   }
 
@@ -438,7 +455,7 @@ export function migrateNativePreviewPack(
   const upgrades = new Set<Project>();
   const keepClassic = new Map<Project, string>();
   let unchecked = false;
-  for (const compiler of candidates.keys()) {
+  for (const [compiler, { installed }] of candidates) {
     if (reviewCompiler.has(compiler)) {
       continue;
     }
@@ -447,7 +464,7 @@ export function migrateNativePreviewPack(
       root,
       projects,
       classicPacks.get(compiler),
-      workspace.rootDir,
+      installed,
     );
     if (check.reason) {
       keepClassic.set(compiler, check.reason);
@@ -550,7 +567,7 @@ export function migrateNativePreviewPack(
     }
   }
   const removePreview = new Set<Project>();
-  for (const [compiler, owners] of candidates) {
+  for (const [compiler, { owners }] of candidates) {
     const migrated = upgrades.has(compiler) || keepClassic.has(compiler);
     for (const owner of owners) {
       (migrated ? removePreview : retainPreview).add(owner);
