@@ -1169,7 +1169,10 @@ describe('enable / disable / status', () => {
       }
 
       expect(enable().isError).toBe(false);
+      writeFileSync(trace, '');
       const active = status();
+      const activeCalls = readFileSync(trace, 'utf8').split('\n');
+      expect(activeCalls.filter((line) => line.endsWith(' vp.hooks.dir'))).toHaveLength(1);
       expect(active.isError).toBe(false);
       expect(active.status?.userDisabled).toBe(false);
       expect(active.status?.dispatcherInstalled).toBe(true);
