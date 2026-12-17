@@ -12875,7 +12875,7 @@ export default { ...options };
     expect(rootPkg.devDependencies).toEqual({ 'vite-plus': 'latest', tsdown: '0.22.14' });
   });
 
-  it('preserves unparseable cd scripts targeting an unconnected workspace package while rewriting root redirects', () => {
+  it('preserves unparsable cd scripts targeting an unconnected workspace package while rewriting root redirects', () => {
     const legacyDir = path.join(tmpDir, 'packages', 'legacy');
     const legacyViteConfigPath = path.join(legacyDir, 'vite.config.ts');
     const legacyTsdownConfigPath = path.join(legacyDir, 'tsdown.config.ts');
