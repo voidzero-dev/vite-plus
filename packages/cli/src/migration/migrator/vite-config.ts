@@ -245,6 +245,54 @@ function configImports(
   );
 }
 
+function tryConfigImports(
+  filename: string,
+  source: string,
+  importPaths: ReadonlyArray<string>,
+): Array<ImportDeclaration> {
+  try {
+    return configImports(filename, source, importPaths);
+  } catch {
+    // CommonJS allows a top-level return that the import scan rejects.
+    return [];
+  }
+}
+
+function shouldPreserveExistingOxcConfig(
+  fullViteConfigPath: string,
+  viteConfig: string,
+  fullJsonConfigPath: string,
+  jsonConfig: string,
+  configKey: 'lint' | 'fmt',
+  silent: boolean,
+  report?: MigrationReport,
+): boolean {
+  // Check live imports before `hasConfigKey` so configs imported into an opaque
+  // callback variable (e.g. `const options = { fmt }; export default defineConfig(() => options)`)
+  // are never deleted out from under `vite.config.*`.
+  const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+  const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfig}`]);
+  if (imports.length > 0) {
+    if (!silent) {
+      promptLog.info(
+        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} imports it`,
+      );
+    }
+    return true;
+  }
+  if (!hasConfigKey(fullViteConfigPath, configKey)) {
+    return false;
+  }
+  if (readInjectedDefaults(fullViteConfigPath, configKey)) {
+    return false;
+  }
+  warnMigration(
+    `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig} already has a ${configKey} config. Merge it manually.`,
+    report,
+  );
+  return true;
+}
+
 /** Whether the `configKey` value is the default binding of one of `imports`, so it reads the whole file. */
 function readsWholeImport(
   viteConfigPath: string,
@@ -263,6 +311,16 @@ function readsWholeImport(
   return value !== undefined && bindings.includes(value.text.trim());
 }
 
+function hasConfigKeyInContent(content: string, configKey: string): boolean {
+  const tempPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.ts`);
+  fs.writeFileSync(tempPath, content);
+  try {
+    return hasConfigKey(tempPath, configKey);
+  } finally {
+    fs.rmSync(tempPath, { force: true });
+  }
+}
+
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -275,11 +333,13 @@ export function mergeTsdownConfigFile(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
+  options?: { preserveExisting?: boolean },
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
     return false;
   }
+  const preserveExisting = options?.preserveExisting === true;
   const createdViteConfig = !configs.viteConfig;
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
 
@@ -288,8 +348,18 @@ export function mergeTsdownConfigFile(
 
   // For JSON files, merge content directly and delete the file
   if (configs.tsdownConfig.endsWith('.json')) {
-    mergeAndRemoveJsonConfig(projectPath, viteConfig, configs.tsdownConfig, 'pack', silent, report);
-    return createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
+    const merged = mergeAndRemoveJsonConfig(
+      projectPath,
+      viteConfig,
+      configs.tsdownConfig,
+      'pack',
+      silent,
+      report,
+      undefined,
+      false,
+      preserveExisting,
+    );
+    return preserveExisting ? merged : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
   }
 
   // For TS/JS files, import the config file
@@ -304,8 +374,10 @@ export function mergeTsdownConfigFile(
       .replace(/\.cts$/, '.cjs')
       .replace(/\.ts$/, '.js');
     if (
-      configImports(fullViteConfigPath, viteConfigContent, [tsdownRelativePath, runtimeImportPath])
-        .length === 0
+      tryConfigImports(fullViteConfigPath, viteConfigContent, [
+        tsdownRelativePath,
+        runtimeImportPath,
+      ]).length === 0
     ) {
       infoMigration(
         `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
@@ -316,7 +388,11 @@ export function mergeTsdownConfigFile(
   }
 
   const result = mergeTsdownConfig(fullViteConfigPath, tsdownRelativePath);
-  if (result.updated) {
+  // Native `mergeTsdownConfig` prepends the import even when the config's export
+  // shape is not recognized (e.g. `const options = ...; export default options;`).
+  // Only write the file when `pack` was actually wired into the exported config.
+  const wiredPackConfig = result.updated && hasConfigKeyInContent(result.content, 'pack');
+  if (wiredPackConfig) {
     fs.writeFileSync(fullViteConfigPath, result.content);
     if (report) {
       report.tsdownImportCount++;
@@ -328,11 +404,21 @@ export function mergeTsdownConfigFile(
     }
   }
   // Show documentation link for manual merging since we only added the import
+  // (or could not automatically wire `pack` into an unrecognized export shape).
   infoMigration(
     `Please manually merge ${displayRelative(fullTsdownConfigPath)} into ${displayRelative(fullViteConfigPath)}, see ${documentationUrl('/guide/migrate#tsdown')}`,
     report,
   );
-  return createdViteConfig || result.updated;
+  return preserveExisting ? wiredPackConfig : createdViteConfig || wiredPackConfig;
+}
+
+export interface MergeViteConfigOptions {
+  /** Skip merging/deleting standalone `.oxlintrc.*` when `vite.config.*` already has a user `lint` block. */
+  preserveExistingLint?: boolean;
+  /** Skip merging/deleting standalone `.oxfmtrc.*` when `vite.config.*` already has a user `fmt` block. */
+  preserveExistingFmt?: boolean;
+  /** Preserve converted `.oxlintrc.*` on conflict even when no `MigrationReport` is passed. */
+  eslintMigrated?: boolean;
 }
 
 /**
@@ -349,6 +435,7 @@ export function mergeViteConfigFiles(
   // projectPath IS the workspace root).
   workspaceRoot?: string,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
+  options?: MergeViteConfigOptions,
 ): void {
   const configs = detectConfigs(projectPath);
   // A package that declares oxlint or oxfmt at runtime keeps running that tool, which
@@ -362,8 +449,43 @@ export function mergeViteConfigFiles(
   if (!oxfmtConfig && !oxlintConfig) {
     return;
   }
+  const existingViteConfig = configs.viteConfig;
+  const existingViteConfigPath = existingViteConfig
+    ? path.join(projectPath, existingViteConfig)
+    : undefined;
+  const skipOxlint =
+    !!oxlintConfig &&
+    !!existingViteConfig &&
+    !!existingViteConfigPath &&
+    options?.preserveExistingLint === true &&
+    shouldPreserveExistingOxcConfig(
+      existingViteConfigPath,
+      existingViteConfig,
+      path.join(projectPath, oxlintConfig),
+      oxlintConfig,
+      'lint',
+      silent,
+      report,
+    );
+  const skipOxfmt =
+    !!oxfmtConfig &&
+    !!existingViteConfig &&
+    !!existingViteConfigPath &&
+    options?.preserveExistingFmt === true &&
+    shouldPreserveExistingOxcConfig(
+      existingViteConfigPath,
+      existingViteConfig,
+      path.join(projectPath, oxfmtConfig),
+      oxfmtConfig,
+      'fmt',
+      silent,
+      report,
+    );
+  if ((!oxlintConfig || skipOxlint) && (!oxfmtConfig || skipOxfmt)) {
+    return;
+  }
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
-  if (oxlintConfig) {
+  if (oxlintConfig && !skipOxlint) {
     mergeOxlintConfigFile(
       projectPath,
       viteConfig,
@@ -373,9 +495,10 @@ export function mergeViteConfigFiles(
       packages,
       workspaceRoot,
       preparedOxlintConfigs,
+      options?.eslintMigrated === true,
     );
   }
-  if (oxfmtConfig) {
+  if (oxfmtConfig && !skipOxfmt) {
     // merge oxfmt config into vite.config.ts
     mergeAndRemoveJsonConfig(projectPath, viteConfig, oxfmtConfig, 'fmt', silent, report);
   }
@@ -438,6 +561,7 @@ function mergeOxlintConfigFile(
   packages?: Array<WorkspacePackage>,
   workspaceRoot?: string,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
+  preserveExisting = false,
 ): void {
   const fullOxlintPath = path.join(projectPath, oxlintConfig);
   function recordPendingMigration(): void {
@@ -578,6 +702,7 @@ function mergeOxlintConfigFile(
       report,
       plan,
       preparedOxlintConfigs !== undefined,
+      preserveExisting,
     );
     if (!migration.migrated) {
       recordPendingMigration();
@@ -1104,6 +1229,7 @@ function mergeAndRemoveJsonConfig(
   report?: MigrationReport,
   modulePlan?: OxlintModulePlan,
   deferRemoval = false,
+  preserveExisting = false,
 ): boolean {
   const fullViteConfigPath = path.join(projectPath, viteConfigPath);
   const fullJsonConfigPath = path.join(projectPath, jsonConfigPath);
@@ -1121,13 +1247,14 @@ function mergeAndRemoveJsonConfig(
   const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
   if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-    const imports = configImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
+    const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
     // keeps that true for later runs, until the user merges the rules.
     if (
       configKey === 'lint' &&
       (report?.eslintMigrated ||
+        preserveExisting ||
         viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath))) &&
       !readsWholeImport(fullViteConfigPath, configKey, imports)
     ) {
@@ -1143,6 +1270,13 @@ function mergeAndRemoveJsonConfig(
           `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
         );
       }
+      return false;
+    }
+    if (preserveExisting) {
+      warnMigration(
+        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
+        report,
+      );
       return false;
     }
     if (!deferRemoval) {

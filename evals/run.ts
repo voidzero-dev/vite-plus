@@ -76,6 +76,8 @@ interface CaseConfig {
   description: string;
   baseline: Array<Array<string>>;
   timeoutMinutes: number;
+  /** Whether plain `vp migrate --no-interactive` is expected to pass this case (default: true). */
+  reference: boolean;
 }
 
 function isStringArray(value: JsonValue | undefined): value is Array<string> {
@@ -84,19 +86,20 @@ function isStringArray(value: JsonValue | undefined): value is Array<string> {
 
 function parseCaseConfig(text: string, source: string): CaseConfig {
   const value = parseJsonObject(text, source);
-  const { description, baseline, timeoutMinutes } = value;
+  const { description, baseline, timeoutMinutes, reference } = value;
   if (
     typeof description !== 'string' ||
     !Array.isArray(baseline) ||
     !baseline.every(isStringArray) ||
     typeof timeoutMinutes !== 'number' ||
-    timeoutMinutes <= 0
+    timeoutMinutes <= 0 ||
+    (reference !== undefined && typeof reference !== 'boolean')
   ) {
     throw new TypeError(
-      `${source} needs a "description" string, a "baseline" list of commands, and a positive "timeoutMinutes"`,
+      `${source} needs a "description" string, a "baseline" list of commands, a positive "timeoutMinutes", and an optional boolean "reference"`,
     );
   }
-  return { description, baseline, timeoutMinutes };
+  return { description, baseline, timeoutMinutes, reference: reference ?? true };
 }
 
 interface EvalCase {
@@ -341,12 +344,12 @@ async function inSandbox(
 
 async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, logFile: string) {
   const steps: Array<Array<string>> = [
-    ['npm', 'install'],
     ['git', 'init', '-q'],
+    ['npm', 'install'],
     ...evalCase.config.baseline,
     ['rm', '-rf', 'dist'],
     ['git', 'add', '-A'],
-    ['git', 'commit', '-q', '-m', 'Before migration'],
+    ['git', 'commit', '--no-verify', '-q', '-m', 'Before migration'],
   ];
   for (const [command, ...args] of steps) {
     const result = await inSandbox(sandbox, profile, command, args, 10 * 60_000, logFile);
@@ -685,6 +688,17 @@ const trials: Array<TrialResult> = [];
 try {
   const plan: Array<TrialVariant> = mode === 'agent' ? variantNames : [mode];
   for (const evalCase of cases) {
+    if (mode === 'reference' && !evalCase.config.reference) {
+      if (positionals.length === 0) {
+        console.log(
+          `– reference/${evalCase.name}  skipped (reference: false; requires manual steps beyond vp migrate)`,
+        );
+        continue;
+      }
+      console.log(
+        `! reference/${evalCase.name}  note: case.json marks reference: false (vp migrate alone is not expected to pass every check)`,
+      );
+    }
     for (const variant of plan) {
       for (let run = 1; run <= runs; run++) {
         console.log(`… ${variant}/${evalCase.name} run-${run}`);

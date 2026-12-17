@@ -3,29 +3,51 @@ import path from 'node:path';
 
 import { rewriteScripts } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { rulesDir } from '../../utils/path.ts';
+import { detectConfigs } from '../detector.ts';
 import {
   dropDeadOxlintPluginsDependency,
   getWorkspaceProjectPaths,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
+  mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
+  prepareOxlintConfigs,
+  removeMigratedOxlintConfigs,
   rewriteAllImports,
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
-import { declaresRuntimeDependency, rewriteScriptMap } from './shared.ts';
+import {
+  DISABLED_IMPORT_RULE_CONFIG,
+  collectOxlintOwnerDirs,
+  declaresRuntimeDependency,
+  packageDeclaresRuntimeDependency,
+  readPackageJsonIfExists,
+  removeReplacedDevDependency,
+  rewriteScriptMap,
+} from './shared.ts';
 
 const RULES_YAML_PATH = path.join(rulesDir, 'vite-tools.yml');
 
 const PREPARE_RULES_YAML_PATH = path.join(rulesDir, 'vite-prepare.yml');
 
-// Cache YAML content to avoid repeated disk reads (called once per package in monorepos)
-let cachedRulesYaml: string | undefined;
+function readYamlIfExists(filePath: string): string | undefined {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+// Eagerly read and cache YAML rules at module load time to avoid repeated disk
+// reads in monorepos and prevent ENOENT if node_modules/vite-plus changes on disk.
+let cachedRulesYaml: string | undefined = readYamlIfExists(RULES_YAML_PATH);
 let cachedRulesYamlNoLintStaged: string | undefined;
-let cachedPrepareRulesYaml: string | undefined;
+let cachedPrepareRulesYaml: string | undefined = readYamlIfExists(PREPARE_RULES_YAML_PATH);
 
 export function readRulesYaml(): string {
   cachedRulesYaml ??= fs.readFileSync(RULES_YAML_PATH, 'utf8');
@@ -98,6 +120,7 @@ export function readPrepareRulesYaml(): string {
 
 type CoreMigrationWorkspace = {
   rootDir: string;
+  isMonorepo?: boolean;
   workspacePatterns?: Array<string>;
   packages?: Array<WorkspacePackage>;
 };
@@ -221,4 +244,267 @@ export function finalizeCoreMigrationForExistingVitePlus(
   }
 
   return result;
+}
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+function isPathInside(targetPath: string, parentDir: string): boolean {
+  const rel = path.relative(parentDir, targetPath);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function workspaceListsVitePlusDependency(workspaceInfo: CoreMigrationWorkspace): boolean {
+  for (const projectPath of getWorkspaceProjectPaths(workspaceInfo)) {
+    const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+    if (
+      pkg &&
+      (pkg.dependencies?.[VITE_PLUS_NAME] !== undefined ||
+        pkg.devDependencies?.[VITE_PLUS_NAME] !== undefined ||
+        pkg.optionalDependencies?.[VITE_PLUS_NAME] !== undefined)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detect whether a pre-migration install against the current workspace manifests
+ * would delete the currently running `vite-plus` CLI from `node_modules/`.
+ */
+export function wouldPreMigrationInstallPruneRunningCli(
+  workspaceInfo: CoreMigrationWorkspace,
+  runningCliPath: string,
+): boolean {
+  if (workspaceListsVitePlusDependency(workspaceInfo)) {
+    return false;
+  }
+  const realCliPath = safeRealpath(runningCliPath);
+  for (const projectPath of getWorkspaceProjectPaths(workspaceInfo)) {
+    const nodeModulesDir = path.join(safeRealpath(projectPath), 'node_modules');
+    if (!isPathInside(realCliPath, nodeModulesDir)) {
+      continue;
+    }
+    const relFromNodeModules = path.relative(nodeModulesDir, realCliPath);
+    if (relFromNodeModules.split(path.sep).includes(VITE_PLUS_NAME)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectMergeableOxcConfigFiles(rootDir: string): Array<string> {
+  const files: Array<string> = [];
+  const configs = detectConfigs(rootDir);
+  if (configs.oxlintConfig && !packageDeclaresRuntimeDependency(rootDir, 'oxlint')) {
+    files.push(path.join(rootDir, configs.oxlintConfig));
+  }
+  if (configs.oxfmtConfig && !packageDeclaresRuntimeDependency(rootDir, 'oxfmt')) {
+    files.push(path.join(rootDir, configs.oxfmtConfig));
+  }
+  return files;
+}
+
+/**
+ * Whether the workspace root has a standalone `.oxlintrc.json(c)` or
+ * `.oxfmtrc.json(c)` file that can be merged into `vite.config.*`.
+ */
+export function hasStandaloneOxcConfigs(workspaceInfo: CoreMigrationWorkspace): boolean {
+  return collectMergeableOxcConfigFiles(workspaceInfo.rootDir).length > 0;
+}
+
+function finalizeMigratedTsdownPackageJson(projectPath: string): boolean {
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  if (!fs.existsSync(packageJsonPath)) {
+    return false;
+  }
+  let changed = false;
+  editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
+    if (pkg.scripts) {
+      const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
+        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+      );
+      if (updated) {
+        pkg.scripts = updated;
+        changed = true;
+      }
+    }
+    if (removeReplacedDevDependency(pkg, 'tsdown')) {
+      changed = true;
+    }
+    return changed ? pkg : undefined;
+  });
+  return changed;
+}
+
+/**
+ * Rewrite `'tsdown'` imports only inside the generated `tsdown.config.*` files
+ * whose targets were wired into `vite.config.*` and do not declare `tsdown` as
+ * a runtime dependency, avoiding any directory walk that could touch conflicted
+ * or runtime-tsdown packages.
+ */
+function rewriteConnectedTsdownConfigFiles(
+  tsdownConfigFiles: ReadonlyArray<string>,
+  silent: boolean,
+  report: MigrationReport | undefined,
+  oxlintOwnerDirs: Array<string>,
+): void {
+  for (const configFile of tsdownConfigFiles) {
+    if (!fs.existsSync(configFile)) {
+      continue;
+    }
+    rewriteAllImports(configFile, silent, report, {
+      oxlintOwnerDirs,
+      importRuleConfig: DISABLED_IMPORT_RULE_CONFIG,
+    });
+  }
+}
+
+export interface ExistingVitePlusFullConfigOptions {
+  eslintMigrated: boolean;
+  prettierMigrated: boolean;
+  tsupMigrated: boolean;
+  mergeStandaloneOxc?: boolean;
+  report?: MigrationReport;
+  // null defers import rewriting until dynamic lint settings can be resolved.
+  importRuleConfig?: string | null;
+  oxlintOwnerDirs?: Array<string>;
+  silent?: boolean;
+}
+
+export interface ExistingVitePlusFullConfigResult {
+  changed: boolean;
+  needsInstall: boolean;
+}
+
+/**
+ * Merge newly migrated or pre-existing standalone Oxlint/Oxfmt configs into
+ * `vite.config.*` and finalize `tsup` -> `vp pack` migrations on the
+ * existing-Vite+ `--full` path.
+ */
+export function finalizeExistingVitePlusFullConfigs(
+  workspaceInfo: CoreMigrationWorkspace,
+  options: ExistingVitePlusFullConfigOptions,
+): ExistingVitePlusFullConfigResult {
+  const {
+    eslintMigrated,
+    prettierMigrated,
+    tsupMigrated,
+    mergeStandaloneOxc = false,
+    report,
+    importRuleConfig,
+    oxlintOwnerDirs,
+    silent = true,
+  } = options;
+  const rootDir = workspaceInfo.rootDir;
+  const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  const beforeOxcFiles = collectMergeableOxcConfigFiles(rootDir);
+  const toolMigrated = eslintMigrated || prettierMigrated || tsupMigrated;
+  const hasStandaloneOxc = mergeStandaloneOxc && beforeOxcFiles.length > 0;
+  if (!toolMigrated && !hasStandaloneOxc) {
+    return { changed: false, needsInstall: false };
+  }
+
+  let oxcConfigChanged = false;
+  if (eslintMigrated || prettierMigrated || hasStandaloneOxc) {
+    const beforeConfigCount =
+      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
+    // Full setup only merges the root here; untouched workspace packages still
+    // need their JSON dependencies, so prepareOxlintConfigs still inspects the
+    // full workspace graph to preserve shared root JSON files.
+    const usePreparedOxlint =
+      workspaceInfo.isMonorepo === true || (workspaceInfo.packages?.length ?? 0) > 0;
+    const oxlintConfigs = usePreparedOxlint ? prepareOxlintConfigs(projectPaths) : undefined;
+    const mergeOptions = {
+      preserveExistingLint: !eslintMigrated,
+      preserveExistingFmt: true,
+      eslintMigrated,
+    };
+    mergeViteConfigFiles(
+      rootDir,
+      silent,
+      report,
+      workspaceInfo.packages,
+      rootDir,
+      oxlintConfigs,
+      mergeOptions,
+    );
+    const removedOxlintConfigs = oxlintConfigs ? removeMigratedOxlintConfigs(oxlintConfigs) : false;
+    const migratedPreparedOxlint = oxlintConfigs
+      ? Array.from(oxlintConfigs.configs.values()).some(
+          (entry) => !(entry instanceof Error) && entry.migrated === true,
+        )
+      : false;
+
+    const afterConfigCount =
+      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
+    oxcConfigChanged =
+      afterConfigCount > beforeConfigCount ||
+      removedOxlintConfigs ||
+      migratedPreparedOxlint ||
+      beforeOxcFiles.some((filePath) => !fs.existsSync(filePath));
+  }
+
+  if (tsupMigrated) {
+    const connectedTsdownConfigFiles: Array<string> = [];
+    const connectedTsdownTargets: Array<string> = [];
+    const conflictedTsdownTargets: Array<string> = [];
+    for (const projectPath of projectPaths) {
+      const configs = detectConfigs(projectPath);
+      const hasRuntimeTsdown = packageDeclaresRuntimeDependency(projectPath, 'tsdown');
+      const hasMigratableTsdown = !!configs.tsdownConfig && !hasRuntimeTsdown;
+      const connected = mergeTsdownConfigFile(projectPath, silent, report, {
+        preserveExisting: true,
+      });
+      if (connected) {
+        connectedTsdownTargets.push(projectPath);
+        if (configs.tsdownConfig && !hasRuntimeTsdown) {
+          connectedTsdownConfigFiles.push(path.join(projectPath, configs.tsdownConfig));
+        }
+        finalizeMigratedTsdownPackageJson(projectPath);
+      } else if (hasMigratableTsdown) {
+        conflictedTsdownTargets.push(projectPath);
+      }
+    }
+    if (connectedTsdownTargets.length > 0) {
+      const resolvedOxlintOwnerDirs =
+        oxlintOwnerDirs ?? collectOxlintOwnerDirs(rootDir, workspaceInfo.packages);
+      if (conflictedTsdownTargets.length === 0 && importRuleConfig !== null) {
+        rewriteAllImports(rootDir, silent, report, {
+          oxlintOwnerDirs: resolvedOxlintOwnerDirs,
+          importRuleConfig,
+        });
+      } else {
+        rewriteConnectedTsdownConfigFiles(
+          connectedTsdownConfigFiles,
+          silent,
+          report,
+          resolvedOxlintOwnerDirs,
+        );
+      }
+    }
+  }
+
+  if (report) {
+    if (eslintMigrated) {
+      report.eslintMigrated = true;
+    }
+    if (prettierMigrated) {
+      report.prettierMigrated = true;
+    }
+    if (tsupMigrated) {
+      report.tsupMigrated = true;
+    }
+  }
+
+  return {
+    changed: toolMigrated || oxcConfigChanged,
+    needsInstall: toolMigrated,
+  };
 }

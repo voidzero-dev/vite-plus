@@ -15,7 +15,7 @@ pnpm eval
   │                                    forwards everything else to npm    (both modes)
   │
   └─ for each case × variant × run:
-       1. copy fixture/ to a temp sandbox, npm install, git commit, run the baseline commands
+       1. copy fixture/ to a temp sandbox, git init, npm install, run the baseline commands, git commit --no-verify
        2. check the sandbox: no grader, no repository, no network, read-only Node.js
        3. start an API gateway on 127.0.0.1 ─▶ api.anthropic.com
        4. Claude Agent SDK query()   model: claude-haiku-5-5, no WebSearch or WebFetch
@@ -93,7 +93,7 @@ Add a folder under `cases/`:
 
 - `PROMPT.md`: what a user would type. Describe the goal, not the solution.
 - `fixture/`: the starting project. It needs a `package.json`.
-- `case.json`: a description, the `baseline` commands that must pass before the agent starts, and `timeoutMinutes`.
+- `case.json`: a description, the `baseline` commands that must pass before the agent starts, `timeoutMinutes`, and optional `reference: false` when plain `vp migrate --no-interactive` requires manual follow-up steps.
 - `EVAL.ts`: `node:test` checks that use `lib/eval-utils.ts` to read files and run commands in the migrated project.
 
 Prefer checks of behavior over checks of text. In `migrate-vite-oxlint-oxfmt`, probe files show whether `vp lint` and `vp fmt` still apply each rule at its severity, each rule option and category, each formatter option, and each ignore pattern. Each lint probe breaks one rule only, so one rule cannot pass for another. Run `pnpm eval <case> --reference` to confirm that `vp migrate` passes every check.

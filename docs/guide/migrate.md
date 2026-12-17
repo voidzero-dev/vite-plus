@@ -14,15 +14,18 @@ Use it when you want to take an existing project and move it onto the Vite+ defa
 
 ## Manual Migration Checklist
 
-Run `vp migrate` before you add `vite-plus` to `package.json`. On a project that already depends on `vite-plus`, `vp migrate` defaults to [upgrade-only mode](./migrate-rules.md#upgrade-vs-full-setup) (it can resume a pending Oxlint merge, but skips ESLint/Prettier setup and standalone Oxlint/Oxfmt config merges). Pass `--full` to opt into setup actions such as ESLint and Prettier migration.
+Run `vp migrate` before adding `vite-plus` to `package.json` — without global `vp`, run `npx --package=vite-plus vp migrate --no-interactive` (add `--no-hooks --no-agent --no-editor` to skip optional setup files). On a project that already depends on `vite-plus`, `vp migrate` defaults to [upgrade-only mode](./migrate-rules.md#upgrade-vs-full-setup) (it can resume a pending Oxlint merge, but skips setup and standalone Oxlint/Oxfmt config merges). Pass `--full` to opt into full setup (ESLint, Prettier, tsup, tsx, hooks, and agent).
 
 If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrate-rules.md) describes each step in full.
 
-1. **Dependencies:** Add `vite-plus` to `devDependencies`, keep `typescript`, and remove standalone tools (`eslint`, `@eslint/js`, `typescript-eslint`, `eslint-config-prettier`, `prettier`, `oxlint`, `oxfmt`, `tsdown`, and `vitest` unless the package [directly requires it](./migrate-rules.md#when-vitest-is-directly-required)).
+1. **Dependencies:** Add `vite-plus` to `devDependencies`, keep `typescript`, and remove replaced standalone tools (`eslint`, `@eslint/js`, `typescript-eslint`, `eslint-config-prettier`, `prettier`, `oxlint`, `oxfmt`, `tsdown`, `tsup`, `tsx`, `oxnode`, `ts-node`, `husky`, `lint-staged`, and `vitest` unless the package [directly requires it](./migrate-rules.md#when-vitest-is-directly-required)).
 2. **Imports:** In `vite.config.ts`, import `defineConfig` from `vite-plus`. Rewrite eligible `vitest` imports in test files to `vite-plus/test`, `vitest/*` to `vite-plus/test*`, and `tsdown` to `vite-plus/pack`. Keep [preserved references](./migrate-rules.md#what-is-never-rewritten) unchanged (such as `declare module 'vitest'` augmentations and `vitest` imports in packages declaring `@nuxt/test-utils`, which must [keep or add a direct `vitest` dependency](./migrate-rules.md#when-vitest-is-directly-required)).
-3. **Configuration:** Move `eslint.config.*`, `.prettierrc*`, `.oxlintrc.json`, `.oxfmtrc.json`, and `tsdown.config.*` into `lint`, `fmt`, and `pack` in `vite.config.ts`, then delete the standalone config files. Vite+ does not read `.oxlintrc.json` or `.oxfmtrc.json`.
+3. **Configuration:** Move `eslint.config.*`, `.prettierrc*`, `.oxlintrc.json`, `.oxfmtrc.json`, `tsdown.config.*`, `tsup.config.*`, and `.lintstagedrc*` / `lint-staged.config.*` into `lint`, `fmt`, `pack`, and `staged` in `vite.config.ts`, then delete the standalone config files. Vite+ does not read `.oxlintrc.json`, `.oxfmtrc.json`, or standalone lint-staged configs.
    - **From ESLint ([details](#eslint)):** Oxlint's default `correctness` category reports **warnings** (exit 0) and omits recommended rules in `pedantic`/`restriction`/`nursery` (`no-fallthrough`, `no-prototype-builtins`, `typescript/no-empty-object-type`, JS `no-undef`). Inspect effective ESLint rules for **both `.js` and `.ts` files** (e.g. `eslint --print-config`), preserve each rule's severity and scope (for unmodified recommended presets, keep JS `'no-undef': 'error'` at top level and disable TS-redundant JS rules only in a TS override), set `options: { typeAware: true }` for type-aware rules, and **do not** disable core `no-unused-vars`, `no-array-constructor`, or `no-unused-expressions` in TS overrides (Oxlint aliases `typescript/*` to them).
    - **From Prettier ([details](#prettier)):** Copy options into `fmt` (or run `vp fmt --migrate=prettier`, then verify `fmt` before deleting Prettier files). Set `printWidth` and `sortPackageJson` explicitly when matching Prettier defaults (Oxfmt defaults to `100` and `true` vs. Prettier's `80` and `false`), and move `.prettierignore` entries into `fmt.ignorePatterns`.
+   - **From tsup ([details](#tsup)):** Move `noExternal` → `deps.alwaysBundle` and `external` → `deps.neverBundle`; set `fixedExtension: false` when `"type": "module"` `package.json` exports point to `.js`/`.d.ts`; update `tsconfig.json` `include`.
+   - **From tsx ([details](#tsx)):** Use `vpx <file>`, `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import vite-plus/register`, and keep `#!/usr/bin/env vpx` in shebangs.
+   - **From Husky / lint-staged ([details](#git-hook-tools)):** Move hooks to `.vite-hooks/` (`vp staged`), move staged rules to `staged` in `vite.config.ts`, and remove `husky` from `package.json` **before** running `vp hooks enable --replace-husky` (or remove `.husky/` and run `vp config`).
 4. **Import check:** Enable the Vite+ lint rule so that `vp lint` reports any `vitest` import that remains:
 
    ```ts
@@ -32,8 +35,8 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    },
    ```
 
-5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, and `tsdown` to `vp pack`. Keep compatible arguments.
-6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications or `vp pack` for libraries.
+5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, `tsdown` / `tsup` to `vp pack`, `tsx <file>` to `vpx <file>`, `tsx watch <file>` to `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import tsx` to `node --import vite-plus/register`, `#!/usr/bin/env tsx` to `#!/usr/bin/env vpx`, `lint-staged` to `vp staged`, and `prepare: "husky"` to `"vp config"` (never put `--replace-husky` in `prepare`). Keep compatible arguments.
+6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications or `vp pack` for libraries, and `vp hooks status`, `vp staged`, and `git hook run pre-commit` when migrating hooks.
 
 ## Usage
 
@@ -41,6 +44,11 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
 vp migrate
 vp migrate <path>
 vp migrate --no-interactive
+
+# Without global `vp` installed (do not run `npx vite-plus migrate`):
+npx --package=vite-plus vp migrate --no-interactive
+# Skip optional hooks, agent, and editor setup files:
+npx --package=vite-plus vp migrate --no-interactive --no-hooks --no-agent --no-editor
 ```
 
 ## Target Path
@@ -65,7 +73,7 @@ vp migrate my-app
 - `--hooks` sets up pre-commit hooks
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
-- `--full` - Also run full setup (ESLint, Prettier, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
+- `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
 
 ## Migration Flow
 
@@ -286,6 +294,42 @@ export default defineConfig({
 
 See the [Format guide](/guide/fmt) for configuration details.
 
+### tsup
+
+Move `tsup.config.*` options into the `pack` block in `vite.config.ts`, delete `tsup.config.*`, remove `tsup` from `devDependencies`, and rewrite `tsup` scripts to `vp pack`. Update `tsconfig.json` `include` if it listed `tsup.config.ts` (replace it with `vite.config.ts`).
+
+| `tsup` option   | `vp pack` (`tsdown`) option                                                               |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| `noExternal`    | `deps.alwaysBundle`                                                                       |
+| `external`      | `deps.neverBundle`                                                                        |
+| `publicDir`     | `copy`                                                                                    |
+| `bundle: false` | `unbundle: true`                                                                          |
+| `outExtension`  | `outExtensions` (receives normalized `format`, e.g. `format === 'es'` instead of `'esm'`) |
+
+Common options such as `entry`, `format`, `dts`, `sourcemap`, `clean`, and `banner` carry over directly.
+
+- **Output extensions (`fixedExtension: false`):** `vp pack` (tsdown) defaults to `fixedExtension: true` on Node, emitting `.mjs`/`.d.mts` and `.cjs`/`.d.cts`. For `"type": "module"` libraries whose `package.json` `exports`, `module`, or `types` point to `./dist/*.js` and `./dist/*.d.ts`, set `fixedExtension: false` in `pack` (or update `package.json` to `.mjs`/`.d.mts`).
+- **Bundling hints (`deps.onlyBundle: false`):** When bundling a runtime dependency with `deps.alwaysBundle` and `dts: true`, set `deps.onlyBundle: false` to silence bundling hints without triggering unused-entry notices on the declaration pass.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    entry: ['src/index.ts'],
+    format: ['esm', 'cjs'],
+    dts: true,
+    fixedExtension: false,
+    deps: {
+      alwaysBundle: ['bundled-pkg'],
+      onlyBundle: false,
+    },
+  },
+});
+```
+
+See the [Pack guide](/guide/pack) and [Pack Config](/config/pack) for details.
+
 ### tsdown
 
 `vp migrate` updates supported static options in `pack` blocks and `tsdown.config.*` for tsdown 0.23. This also runs for existing Vite+ projects and workspace packages without `--full`. See [Pack Configuration](./migrate-rules.md#pack-configuration) for the option mappings and cases that require manual review.
@@ -325,6 +369,21 @@ export default defineConfig({
 
 After merging, delete `tsdown.config.ts`. See the [Pack guide](/guide/pack) for the full configuration reference.
 
+### tsx
+
+Replace `tsx` commands with `vpx` and remove `tsx` from `devDependencies` once nothing references it:
+
+| `tsx` usage          | Vite+ equivalent                                   |
+| -------------------- | -------------------------------------------------- |
+| `tsx <file>`         | `vpx <file>`                                       |
+| `tsx watch <file>`   | `vpx --watch <file>` (not `vpx watch` or `vpx -w`) |
+| `node --import tsx`  | `node --import vite-plus/register`                 |
+| `#!/usr/bin/env tsx` | `#!/usr/bin/env vpx`                               |
+
+- **Shebang scripts without global `vp`:** Keep `#!/usr/bin/env vpx` — do not replace it with `#!/usr/bin/env -S node --import vite-plus/register`. When `vite-plus` is only installed locally without global `vp`, execute shebang scripts via `npm run <script>`, `vp run`, or `PATH="$PWD/node_modules/.bin:$PATH" ./scripts/foo.ts` — the same way `#!/usr/bin/env tsx` works.
+
+See [Coming from tsx](/guide/vpx#coming-from-tsx) and [tsx to `vpx`](./migrate-rules.md#tsx-to-vpx) for compiler and watch-mode differences.
+
 ### lint-staged
 
 Vite+ replaces lint-staged with its own `staged` block in `vite.config.ts`. `vp staged` reads its configuration from the `staged` block in `vite.config.ts`, not from standalone lint-staged configuration files. Standalone `.lintstagedrc` in non-JSON format and `lint-staged.config.*` are not migrated automatically.
@@ -351,9 +410,15 @@ Existing project-owned Vite+ hooks are also preserved. The default staged workfl
 
 If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
 
-If you want to move one of those tools over to Vite+ manually, you can follow these steps. First, move your staged-file commands into the `staged` block within `vite.config.ts`. Then, update your lifecycle script so it runs `vp config`. You will also need to create a Vite+ hook at `.vite-hooks/pre-commit` that runs `vp staged`. Run `vp hooks enable` (or `vp config`) to install the dispatcher and set `core.hooksPath`. Finally, once you have confirmed that the Vite+ hook is working as expected, you can remove the old tool's configuration and dependency.
+To migrate from Husky (or another hook tool) manually, follow these steps in order:
 
-Use `vp hooks status` to verify the dispatcher is active, and `vp hooks disable` if you need to turn it off again in this clone. You can find more details about the full Vite+ hook setup in the [Commit Hooks](/guide/commit-hooks).
+1. Move staged-file commands into `staged` in `vite.config.ts` (updating `oxlint`, `oxfmt`, `eslint`, or `prettier` commands to `vp lint --fix`, `vp fmt`, or `vp check --fix`) and remove `.lintstagedrc*`, `lint-staged.config.*`, or `package.json#lint-staged`.
+2. Move hook scripts from `.husky/` into `.vite-hooks/` (replace `lint-staged` with `vp staged`; other POSIX `sh` hooks such as `commit-msg` move over unchanged with Git arguments like `$1` forwarded).
+3. Remove `husky` and `lint-staged` from `package.json` and update `"prepare": "vp config"` (never put `--replace-husky` in `prepare`).
+4. Run `vp hooks enable --replace-husky` (requires removing `husky` from `package.json` and creating `.vite-hooks/<hook>` first), then delete `.husky/` — or delete `.husky/` first and run `vp config`.
+5. Verify with `vp hooks status`, `vp staged`, and `git hook run pre-commit` / `git hook run commit-msg -- <file>` without creating test commits.
+
+Use `vp hooks disable` if you need to turn hooks off again in this clone. You can find more details about the full Vite+ hook setup in [Commit Hooks](/guide/commit-hooks).
 
 ## Examples
 

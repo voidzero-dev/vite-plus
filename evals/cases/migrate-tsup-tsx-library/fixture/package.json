@@ -1,0 +1,39 @@
+{
+  "name": "eval-tsup-tsx-lib",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "inspect": "tsx scripts/inspect.ts",
+    "inspect:watch": "tsx watch scripts/inspect.ts",
+    "check:register": "node --import tsx scripts/register-check.ts",
+    "release:note": "./scripts/release-note.ts"
+  },
+  "dependencies": {
+    "picocolors": "^1.1.1",
+    "tiny-invariant": "^1.3.3"
+  },
+  "devDependencies": {
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

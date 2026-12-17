@@ -432,6 +432,19 @@ function projectListsVitestEcosystemDep(pkg: {
   );
 }
 
+// Bundled or migration-replaced dev tools that never declare a required
+// `vitest` peer. Tool migrations (for example `tsdown-migrate --no-install`)
+// can add them to `devDependencies` before `node_modules` is updated, and
+// migration strips them from `devDependencies` unless they are also runtime
+// dependencies. Skipping their metadata lookup when dev-only avoids falsely
+// triggering the unknown-metadata fallback.
+const MIGRATED_NON_VITEST_DEV_TOOLS: ReadonlySet<string> = new Set([
+  ...REMOVE_PACKAGES.filter((name) => !name.includes('vitest')),
+  'tsup',
+  'tsx',
+  'oxnode',
+]);
+
 // Detect installed dependencies whose package metadata declares a required
 // Vitest peer. Package names are not authoritative: integrations such as
 // `vite-plugin-gherkin` require Vitest without containing "vitest" in their
@@ -458,6 +471,11 @@ export function projectListsRequiredVitestPeer(
   dependencyNames.delete(VITE_PLUS_NAME);
   for (const name of VITEST_DIRECT_USAGE_EXCLUDED) {
     dependencyNames.delete(name);
+  }
+  for (const name of MIGRATED_NON_VITEST_DEV_TOOLS) {
+    if (pkg.dependencies?.[name] === undefined && pkg.optionalDependencies?.[name] === undefined) {
+      dependencyNames.delete(name);
+    }
   }
   let metadataUnavailable = false;
 
