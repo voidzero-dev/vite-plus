@@ -401,7 +401,7 @@ export function migrateNativePreviewPack(
     const installed = installedCompiler(project.dir, declared, root, projects);
     unresolvedCompiler ||=
       !installed && declared !== root && workspace.packageManager !== PackageManager.pnpm;
-    const compiler = installed?.provider ?? declared;
+    const compiler: Project = installed?.provider ?? declared;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
