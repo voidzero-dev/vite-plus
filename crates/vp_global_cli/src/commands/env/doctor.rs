@@ -1006,17 +1006,6 @@ async fn read_workspace_root_doc(
     Some((serde_json::from_str(&content).ok()?, serde_json::from_str(&content).ok()?))
 }
 
-/// An exact pin needs no index. Bound the optional lookup and keep the offline
-/// fallback if the mirror is slow or unavailable.
-async fn resolve_lts_for_exact_pin(alias: &str) -> Option<vt_str::Str> {
-    let provider = NodeProvider::new();
-    let lookup = provider.resolve_lts_alias(alias);
-    match tokio::time::timeout(std::time::Duration::from_secs(1), lookup).await {
-        Ok(result) => result.ok(),
-        Err(_) => provider.resolve_cached_alias(alias).await,
-    }
-}
-
 async fn nvmrc_conflict_finding(
     resolution: Option<&config::VersionResolution>,
 ) -> Option<DevEnginesFinding> {
@@ -1032,12 +1021,13 @@ async fn nvmrc_conflict_finding(
     let declared = vp_js_runtime::read_nvmrc_file(project_root).await?;
     let version = js_semver::Version::parse(&resolution.version).ok()?;
     let compatible = if NodeProvider::is_lts_alias(&declared) {
-        // An LTS alias covers the release line, including older patches.
         let lts = if let Some(index) = &resolution.project_index {
             NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?
         } else {
-            resolve_lts_for_exact_pin(&declared).await?
+            // Exact pins resolve offline. Keep this optional check offline too.
+            NodeProvider::new().resolve_cached_alias(&declared).await?
         };
+        // An LTS alias covers the release line, including older patches.
         version.major == js_semver::Version::parse(&lts).ok()?.major
             && version.pre_release.is_empty()
     } else {
@@ -1535,6 +1525,7 @@ mod tests {
     async fn test_dev_engines_findings_nvmrc_lts_aliases() {
         let home = TempDir::new().unwrap();
         config::with_mock_node_index([(env_vars::VP_HOME, home.path().as_os_str())], || async {
+            NodeProvider::new().fetch_version_index().await.unwrap();
             for (alias, version) in [
                 ("lts/jod", "24.11.0"),
                 ("lts/*", "22.20.0"),
@@ -1602,43 +1593,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doctor_falls_back_to_the_expired_index_for_an_exact_pin() {
-        let home = TempDir::new().unwrap();
-        let server = httpmock::MockServer::start_async().await;
-        let index = server.mock(|when, then| {
-            when.path("/index.json");
-            then.status(503);
-        });
-        vp_shared::EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-            ],
-            |config| async move {
-                let dir = config.dirs.data.join("js_runtime").join("node");
-                tokio::fs::create_dir_all(&dir).await.unwrap();
-                tokio::fs::write(
-                    dir.join("index_cache.json"),
-                    r#"{"expires_at":0,"versions":[{"version":"v22.23.4","lts":"Jod"}]}"#,
-                )
-                .await
-                .unwrap();
-                let findings = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    dev_engines_findings_for(
-                        &[(".node-version", "24.22.1"), (".nvmrc", "lts/jod")],
-                        Some(("24.22.1", ".node-version")),
-                    ),
-                )
-                .await
-                .expect("an optional diagnostic must not wait for all mirror retries");
-                assert_eq!(findings.len(), 1);
-                assert!(findings[0].warn);
-                assert!(findings[0].message.contains("lts/jod"));
-                assert!(index.calls_async().await > 0);
-            },
-        )
-        .await;
+    async fn doctor_checks_exact_pins_without_fetching_the_node_index() {
+        for cache_control in [Some("max-age=3600"), Some("max-age=0"), None] {
+            let home = TempDir::new().unwrap();
+            let project = TempDir::new().unwrap();
+            let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+            tokio::fs::write(cwd.join(".node-version"), "24.22.1").await.unwrap();
+            tokio::fs::write(cwd.join(".nvmrc"), "lts/jod").await.unwrap();
+            let server = httpmock::MockServer::start_async().await;
+            vp_shared::EnvConfig::with_vars_async(
+                [
+                    (env_vars::VP_HOME, home.path().as_os_str()),
+                    (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                ],
+                |_| async {
+                    if let Some(value) = cache_control {
+                        let seed = server.mock(|when, then| {
+                            when.path("/index.json");
+                            then.status(200)
+                                .header("Cache-Control", value)
+                                .body(r#"[{"version":"v22.23.4","lts":"Jod"}]"#);
+                        });
+                        NodeProvider::new().fetch_version_index().await.unwrap();
+                        seed.delete_async().await;
+                    }
+                    let requests = server.mock(|when, then| {
+                        when.any_request();
+                        then.status(200).body("[]");
+                    });
+                    let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                    let finding = nvmrc_conflict_finding(Some(&resolution)).await;
+                    requests.assert_calls_async(0).await;
+                    assert_eq!(finding.is_some(), cache_control.is_some(), "{cache_control:?}");
+                    if let Some(finding) = finding {
+                        assert!(finding.warn);
+                        assert!(finding.message.contains("lts/jod"));
+                    }
+                },
+            )
+            .await;
+        }
     }
 
     // npm-install-checks: "invalid name"
