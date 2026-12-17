@@ -1,8 +1,0 @@
-{
-  "name": "preview-advisories",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "verkit": "0.5.0"
-  }
-}

@@ -276,6 +276,19 @@ jobs:
         timeout-minutes: 5
         run: node .github/scripts/bundled-sbom.ts
 
+      - name: Check bundled npm versions against the GitHub Advisory Database
+        if: steps.sbom.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { reportBundledUpdates } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/query.mjs`
+            );
+            const report = await reportBundledUpdates(github, 'tmp/bundled-sbom');
+            await core.summary.addRaw(report).write();
+
       - name: Upload bundled dependency report
         if: steps.sbom.outcome == 'success'
         continue-on-error: true
@@ -288,4 +301,5 @@ jobs:
             tmp/bundled-sbom/*.cdx.json
             tmp/bundled-sbom/report.json
             tmp/bundled-sbom/report.md
+            tmp/bundled-sbom/updates.json
           if-no-files-found: warn

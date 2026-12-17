@@ -1,23 +1,27 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { compare, isValid, isValidRange, satisfies } from 'verkit';
-
 const packageNames = new Map([
   ['cli', 'CLI'],
   ['core', 'Core'],
   ['prompts', 'Prompts'],
 ]);
 
-// report.json contains the component IDs read back from the final CycloneDX
-// files. Never render Markdown or execute code from the preview artifact.
-async function readInventory(directory) {
-  const path = join(directory, 'report.json');
+// The registration workflow runs on the default branch. Only read bounded
+// JSON data from the preview artifact, never code or pre-rendered Markdown.
+async function readReport(path) {
   const info = await lstat(path);
   if (!info.isFile() || info.size > 2 * 1024 * 1024) {
     throw new Error('Invalid preview report file');
   }
-  const { changed, results } = JSON.parse(await readFile(path, 'utf8'));
+  return JSON.parse(await readFile(path, 'utf8'));
+}
+
+const versionPattern = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i;
+
+// report.json contains the component IDs read back from the final CycloneDX files.
+export async function readInventory(directory) {
+  const { changed, results } = await readReport(join(directory, 'report.json'));
   if (!Array.isArray(changed) || changed.length || !Array.isArray(results)) {
     throw new Error('Cannot verify the inventory against the preview build');
   }
@@ -39,8 +43,7 @@ async function readInventory(directory) {
       if (
         split < 1 ||
         !/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name) ||
-        !/^[a-z0-9.+-]+$/i.test(version) ||
-        !isValid(version)
+        !versionPattern.test(version)
       ) {
         throw new Error('Invalid npm component');
       }
@@ -55,76 +58,40 @@ async function readInventory(directory) {
   return inventory;
 }
 
-// Only relay existing repository alerts for published npm advisories. Keep
-// private alert URLs, manifest paths, descriptions and dismissals out of PRs.
-function publishedUpdates(alerts) {
-  const updates = new Map();
-  for (const { state, security_advisory: advisory, security_vulnerability: notice } of alerts) {
-    if (
-      state !== 'open' ||
-      !advisory?.published_at ||
-      advisory.withdrawn_at ||
-      notice?.package?.ecosystem !== 'npm'
-    ) {
-      continue;
-    }
-    const { name } = notice.package;
-    const range = notice.vulnerable_version_range.replaceAll(',', ' ');
-    const fixed = notice.first_patched_version?.identifier;
-    if (
-      !isValidRange(range) ||
-      (fixed && !isValid(fixed)) ||
-      !/^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(advisory.ghsa_id)
-    ) {
-      throw new Error('Invalid public advisory metadata');
-    }
-    const entries = updates.get(name) ?? [];
-    entries.push({ range, fixed, id: advisory.ghsa_id });
-    updates.set(name, entries);
-  }
-  return updates;
-}
-
-export async function previewAdvisories({ directory, alerts }) {
+export async function previewAdvisories(directory) {
   const inventory = await readInventory(directory);
-  const updates = publishedUpdates(alerts);
+  const updates = await readReport(join(directory, 'updates.json'));
   const rows = [];
-  for (const { name, version, packages } of inventory.values()) {
-    const entries = updates.get(name);
-    if (!entries) {
+  for (const [component, { name, version, packages }] of inventory) {
+    // Only an explicit null means that the lookup found no published notice.
+    // Missing results must not look like a successful check.
+    if (!Object.hasOwn(updates, component)) {
+      throw new Error('Incomplete dependency update report');
+    }
+    if (updates[component] === null) {
       continue;
     }
-    const applicable = entries.filter(({ range }) => satisfies(version, range));
-    if (!applicable.length) {
-      continue;
+    const { fixed, ids } = updates[component];
+    if (
+      (fixed !== null &&
+        (typeof fixed !== 'string' || fixed.length > 256 || !versionPattern.test(fixed))) ||
+      !Array.isArray(ids) ||
+      !ids.length ||
+      !ids.every(
+        (id) => typeof id === 'string' && /^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(id),
+      )
+    ) {
+      throw new Error('Invalid dependency update');
     }
-
-    // A fix for one notice can still fall within another reported range.
-    const fixed = applicable.every((entry) => entry.fixed)
-      ? applicable
-          .map((entry) => entry.fixed)
-          .toSorted(compare)
-          .find(
-            (candidate) =>
-              compare(candidate, version) > 0 &&
-              entries.every(({ range }) => !satisfies(candidate, range)),
-          )
-      : undefined;
-    const ids = [...new Set(applicable.map((entry) => entry.id))].toSorted((a, b) =>
-      a.localeCompare(b),
-    );
     const links = ids.map((id) => `[${id}](https://github.com/advisories/${id})`);
     rows.push(
       `| \`${name}\` | \`${version}\` | ${fixed ? '`' + fixed + '`' : 'No confirmed fix'} | ${[...packages].join(', ')} | ${links.join(', ')} |`,
     );
   }
   const heading = '### Bundled dependency updates';
-  const coverage =
-    'This report compares the preview SBOM with open npm Dependabot alerts on the default branch.';
+  const coverage = `Checked ${inventory.size} bundled npm package versions against the [GitHub Advisory Database](https://github.com/advisories).`;
   if (!rows.length) {
-    return [heading, '', 'No matching Dependabot alerts for bundled packages.', '', coverage].join(
-      '\n',
-    );
+    return [heading, '', 'No matching GitHub-reviewed advisories.', '', coverage].join('\n');
   }
   const lines = [
     heading,
