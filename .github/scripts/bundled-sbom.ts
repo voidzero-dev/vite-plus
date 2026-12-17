@@ -2,6 +2,7 @@
 /// <reference types="node" />
 
 // Run after the release build. All publishable artifacts have already been uploaded.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -193,15 +194,12 @@ function difference(a: Set<string>, b: Set<string>) {
   return [...a].filter((key) => !b.has(key)).toSorted();
 }
 
-function compare(raw: Set<string>, final: Set<string>, output: Set<string>) {
+function compare(raw: Set<string>, final: Set<string>) {
   return {
     rawCount: raw.size,
     added: difference(final, raw),
     removed: difference(raw, final),
     sbomCount: final.size,
-    outputCount: output.size,
-    sbomOnly: difference(final, output),
-    outputOnly: difference(output, final),
   };
 }
 
@@ -221,12 +219,13 @@ for (const pkg of packages) {
   const path = join(reportDir, `${pkg}.cdx.json`);
   writeFileSync(path, JSON.stringify(bom, null, 2) + '\n');
   const final = new Set(readBundleBom(readJsonObject(path)).components.keys());
+  assert.deepEqual(final, included, `Component IDs changed after writing the ${pkg} SBOM`);
   results.push({
     pkg,
     inputs: inputs.map(([file]) => file),
     rawComponents: [...raw].toSorted(),
     components: [...final].toSorted(),
-    ...compare(raw, final, included),
+    ...compare(raw, final),
     nested: [...nested].toSorted(),
     evidence: Object.fromEntries(
       [...evidence]
@@ -239,7 +238,6 @@ for (const pkg of packages) {
 const combined = compare(
   new Set(results.flatMap((result) => result.rawComponents)),
   new Set(results.flatMap((result) => result.components)),
-  new Set(results.flatMap((result) => Object.keys(result.evidence))),
 );
 const summary = [
   '## Bundled JavaScript dependencies',
@@ -248,12 +246,12 @@ const summary = [
     ? `**Rebuild differs from release** in ${changed.length} files. See report.json.`
     : `All ${before.size} JavaScript files match the release build (SHA-256).`,
   '',
-  '| Package | Plugin | Added | Removed | Final SBOM | Output | SBOM only | Output only |',
-  '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+  '| Package | Plugin | Added | Removed | Final SBOM |',
+  '| --- | ---: | ---: | ---: | ---: |',
 ];
 for (const row of [...results, { pkg: 'Unique across packages', ...combined }]) {
   summary.push(
-    `| ${row.pkg} | ${row.rawCount} | ${row.added.length} | ${row.removed.length} | ${row.sbomCount} | ${row.outputCount} | ${row.sbomOnly.length} | ${row.outputOnly.length} |`,
+    `| ${row.pkg} | ${row.rawCount} | ${row.added.length} | ${row.removed.length} | ${row.sbomCount} |`,
   );
 }
 summary.push(
@@ -264,8 +262,6 @@ for (const result of results) {
   for (const [label, list] of [
     ['Added', result.added],
     ['Removed', result.removed],
-    ['SBOM only', result.sbomOnly],
-    ['Output only', result.outputOnly],
   ] as const) {
     if (list.length) {
       summary.push(
