@@ -470,14 +470,10 @@ function buildHooksLocation(
   return { toplevel: git.toplevel, baseDir, dir: hooksDir, prefix, target };
 }
 
-function tryAdoptEffectiveDispatcher(git: {
-  toplevel: string;
-  prefix: string;
-}): HooksLocation | null {
-  const existing = getEffectiveHooksPath();
-  if (!existing) {
-    return null;
-  }
+function tryAdoptEffectiveDispatcher(
+  git: { toplevel: string; prefix: string },
+  existing: string,
+): HooksLocation | null {
   const abs = isAbsolute(existing) ? existing : resolve(git.toplevel, existing);
   let dispatcherDir: string;
   try {
@@ -518,35 +514,35 @@ export function resolveHooksLocation(
   dir?: string,
   options: ResolveHooksLocationOptions = {},
 ): HooksLocation | InstallResult {
+  return resolveHooksLocationWithConfig(dir, options).location;
+}
+
+function resolveHooksLocationWithConfig(
+  dir: string | undefined,
+  options: ResolveHooksLocationOptions,
+) {
   const git = getGitWorktree();
   if ('isError' in git) {
-    return git;
+    return { location: git };
   }
-
-  let prefix: string;
-  let hooksDir: string;
   if (dir !== undefined) {
-    prefix = git.prefix;
-    hooksDir = dir;
-  } else {
-    const storedDir = getStoredHooksDir();
-    if (storedDir) {
-      hooksDir = storedDir;
-      prefix = getStoredHooksPrefix() ?? git.prefix;
-    } else if (options.adoptEffectiveDispatcher) {
-      const adopted = tryAdoptEffectiveDispatcher(git);
-      if (adopted) {
-        return adopted;
-      }
-      hooksDir = DEFAULT_HOOKS_DIR;
-      prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
-    } else {
-      hooksDir = DEFAULT_HOOKS_DIR;
-      prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
-    }
+    return { location: buildHooksLocation(git, dir, git.prefix) };
   }
 
-  return buildHooksLocation(git, hooksDir, prefix);
+  const storedDir = getStoredHooksDir();
+  if (storedDir) {
+    const prefix = getStoredHooksPrefix() ?? git.prefix;
+    return { location: buildHooksLocation(git, storedDir, prefix), storedDir };
+  }
+
+  const effectiveHooksPath = options.adoptEffectiveDispatcher ? getEffectiveHooksPath() : undefined;
+  const adopted = effectiveHooksPath ? tryAdoptEffectiveDispatcher(git, effectiveHooksPath) : null;
+  const prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
+  return {
+    location: adopted ?? buildHooksLocation(git, DEFAULT_HOOKS_DIR, prefix),
+    storedDir,
+    effectiveHooksPath,
+  };
 }
 
 function validateHooksDir(dir: string): InstallResult | null {
@@ -962,7 +958,7 @@ export function disable(dir?: string): InstallResult {
  * Report whether Vite+ hooks are set up, disabled by preference, and active.
  */
 export function status(dir?: string): InstallResult & { status?: HooksStatus } {
-  const location = resolveHooksLocation(dir, {
+  const { location, storedDir, effectiveHooksPath } = resolveHooksLocationWithConfig(dir, {
     unstoredPrefix: 'root',
     adoptEffectiveDispatcher: true,
   });
@@ -970,7 +966,7 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
     return location;
   }
   const hooksDir = displayHooksDir(location);
-  const existingHooksPath = getEffectiveHooksPath();
+  const existingHooksPath = effectiveHooksPath ?? getEffectiveHooksPath();
   const userDisabled = isHooksUserDisabled();
   const dispatcherInstalled = existsSync(join(location.baseDir, location.dir, '_', 'h'));
   const ownsHooksPath =
@@ -993,9 +989,10 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
   // - disabled (local): user ran `vp hooks disable`
   // - enabled: enable ran (or hooks are currently owned/installed)
   // - not set: no disable preference and no evidence of a prior enable
+  const preferenceDir = !userDisabled && storedDir === undefined ? getStoredHooksDir() : storedDir;
   const preferenceLabel = userDisabled
     ? 'disabled (local)'
-    : getStoredHooksDir() || dispatcherInstalled || ownsHooksPath
+    : preferenceDir || dispatcherInstalled || ownsHooksPath
       ? 'enabled'
       : 'not set';
   const hooksPathLabel = existingHooksPath || '(unset)';
