@@ -205,26 +205,22 @@ function installedCompiler(
   const rootModules = path.join(realpath(root.dir), 'node_modules');
   const hoisted =
     path.dirname(core.path) === rootModules || path.dirname(vitePlus.path) === rootModules;
+  const installed = { path: target, version: typescript.version, hoisted };
+  // A tool can keep its TypeScript dependency at the root even if the only
+  // member that declares TypeScript upgrades. Pin the compiler where core loads it.
+  if (hoisted && resolvesCompiler(root.dir, target)) {
+    return { provider: root, ...installed };
+  }
   const suppliesCompiler = (candidate: Project) =>
     installField(candidate.pkg, 'typescript') && resolvesCompiler(candidate.dir, target);
-  const provider =
-    !hoisted && suppliesCompiler(declared) ? declared : projects.find(suppliesCompiler);
+  const provider = suppliesCompiler(declared) ? declared : projects.find(suppliesCompiler);
   if (!provider) {
     return undefined;
   }
-  const installed = { path: target, version: typescript.version, hoisted };
   // Isolated importers can link to the same store entry. A sibling cannot
   // control the CLI's peers, so add TypeScript next to the CLI in that case.
   if (!hoisted && provider !== root) {
     return { provider: declared, ...installed };
-  }
-  // Projects start with the root. If only members supply a hoisted compiler,
-  // upgrading just one of several providers can leave core on the old version.
-  if (
-    provider !== root &&
-    projects.some((other) => other !== provider && suppliesCompiler(other))
-  ) {
-    return { provider: root, ...installed };
   }
   return { provider, ...installed };
 }
