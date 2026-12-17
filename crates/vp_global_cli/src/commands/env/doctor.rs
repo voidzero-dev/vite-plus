@@ -1006,6 +1006,17 @@ async fn read_workspace_root_doc(
     Some((serde_json::from_str(&content).ok()?, serde_json::from_str(&content).ok()?))
 }
 
+/// An exact pin needs no index. Bound the optional lookup and keep the offline
+/// fallback if the mirror is slow or unavailable.
+async fn resolve_lts_for_exact_pin(alias: &str) -> Option<vt_str::Str> {
+    let provider = NodeProvider::new();
+    let lookup = provider.resolve_lts_alias(alias);
+    match tokio::time::timeout(std::time::Duration::from_secs(1), lookup).await {
+        Ok(result) => result.ok(),
+        Err(_) => provider.resolve_cached_alias(alias).await,
+    }
+}
+
 async fn nvmrc_conflict_finding(
     resolution: Option<&config::VersionResolution>,
 ) -> Option<DevEnginesFinding> {
@@ -1022,7 +1033,11 @@ async fn nvmrc_conflict_finding(
     let version = js_semver::Version::parse(&resolution.version).ok()?;
     let compatible = if NodeProvider::is_lts_alias(&declared) {
         // An LTS alias covers the release line, including older patches.
-        let lts = NodeProvider::new().resolve_lts_alias(&declared).await.ok()?;
+        let lts = if let Some(index) = &resolution.project_index {
+            NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?
+        } else {
+            resolve_lts_for_exact_pin(&declared).await?
+        };
         version.major == js_semver::Version::parse(&lts).ok()?.major
             && version.pre_release.is_empty()
     } else {
@@ -1378,6 +1393,7 @@ mod tests {
         let resolution = resolved.map(|(version, source)| config::VersionResolution {
             version: version.into(),
             project_version_spec: None,
+            project_index: None,
             source: source.into(),
             source_path: None,
             project_root: Some(temp_path.clone()),
@@ -1547,6 +1563,81 @@ mod tests {
                 assert!(findings.is_empty(), "{alias}: {:?}", messages(&findings));
             }
         })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn doctor_reuses_the_project_index_for_nvmrc_aliases() {
+        let home = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        tokio::fs::write(cwd.join("package.json"), r#"{"engines":{"node":">=22"}}"#).await.unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        let index = server.mock(|when, then| {
+            when.path("/index.json");
+            // Expire immediately so the disk cache cannot hide a second lookup.
+            then.status(200).header("Cache-Control", "max-age=0").json_body(serde_json::json!([
+                {"version": "v24.22.1", "lts": "Krypton"},
+                {"version": "v22.23.4", "lts": "Jod"}
+            ]));
+        });
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |_| async {
+                for (run, alias) in ["lts/jod", "lts/-1"].into_iter().enumerate() {
+                    tokio::fs::write(cwd.join(".nvmrc"), alias).await.unwrap();
+                    let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+                    assert_eq!(resolution.version, "24.22.1");
+                    let finding = nvmrc_conflict_finding(Some(&resolution)).await.unwrap();
+                    assert!(finding.warn);
+                    assert!(finding.message.contains(alias));
+                    index.assert_calls_async(run + 1).await;
+                }
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn doctor_falls_back_to_the_expired_index_for_an_exact_pin() {
+        let home = TempDir::new().unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        let index = server.mock(|when, then| {
+            when.path("/index.json");
+            then.status(503);
+        });
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |config| async move {
+                let dir = config.dirs.data.join("js_runtime").join("node");
+                tokio::fs::create_dir_all(&dir).await.unwrap();
+                tokio::fs::write(
+                    dir.join("index_cache.json"),
+                    r#"{"expires_at":0,"versions":[{"version":"v22.23.4","lts":"Jod"}]}"#,
+                )
+                .await
+                .unwrap();
+                let findings = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    dev_engines_findings_for(
+                        &[(".node-version", "24.22.1"), (".nvmrc", "lts/jod")],
+                        Some(("24.22.1", ".node-version")),
+                    ),
+                )
+                .await
+                .expect("an optional diagnostic must not wait for all mirror retries");
+                assert_eq!(findings.len(), 1);
+                assert!(findings[0].warn);
+                assert!(findings[0].message.contains("lts/jod"));
+                assert!(index.calls_async().await > 0);
+            },
+        )
         .await;
     }
 

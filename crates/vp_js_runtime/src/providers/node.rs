@@ -151,13 +151,15 @@ impl NodeProvider {
         }
     }
 
-    /// Resolve `lts` or `latest` from the cached version index without fetching it.
+    /// Resolve an LTS or `latest` alias from the cached version index without fetching it.
     /// As in the offline fallback of [`Self::fetch_version_index`], any cached index answers.
     pub async fn resolve_cached_alias(&self, alias: &str) -> Option<Str> {
         crate::runtime::ensure_managed_node_allowed().ok()?;
         let cache = load_cache(&index_cache_path()).await?;
         if alias.eq_ignore_ascii_case("lts") {
             find_latest_lts_version(&cache.versions).ok()
+        } else if Self::is_lts_alias(alias) {
+            Self::resolve_lts_alias_from_list(alias, &cache.versions).ok()
         } else if Self::is_latest_alias(alias) {
             find_absolute_latest_version(&cache.versions).ok()
         } else {
@@ -426,13 +428,29 @@ impl NodeProvider {
     /// - The codename is not recognized
     /// - The offset is too large (not enough LTS lines)
     pub async fn resolve_lts_alias(&self, alias: &str) -> Result<Str, Error> {
+        if !Self::is_lts_alias(alias) {
+            return Err(Error::InvalidLtsAlias { alias: alias.into() });
+        }
+        let versions = self.fetch_version_index().await?;
+        Self::resolve_lts_alias_from_list(alias, &versions)
+    }
+
+    /// Resolve an LTS alias against the same index used to select a project version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid alias or a missing LTS line.
+    pub fn resolve_lts_alias_from_list(
+        alias: &str,
+        versions: &[NodeVersionEntry],
+    ) -> Result<Str, Error> {
         let suffix = alias
             .strip_prefix("lts/")
             .ok_or_else(|| Error::InvalidLtsAlias { alias: alias.into() })?;
 
         // lts/* - latest LTS
         if suffix == "*" {
-            return self.resolve_latest_version().await;
+            return find_latest_lts_version(versions);
         }
 
         // lts/-n - nth-highest LTS (e.g., lts/-1 = second highest)
@@ -440,16 +458,18 @@ impl NodeProvider {
             && let Ok(n) = suffix.parse::<i32>()
             && n < 0
         {
-            return self.resolve_lts_by_offset(n).await;
+            return Self::resolve_lts_by_offset(n, versions);
         }
 
         // lts/<codename> - specific LTS line
-        self.resolve_lts_by_codename(suffix).await
+        Self::resolve_lts_by_codename(suffix, versions)
     }
 
     /// Resolve LTS by codename (e.g., "iron" → 20.x, "jod" → 22.x).
-    async fn resolve_lts_by_codename(&self, codename: &str) -> Result<Str, Error> {
-        let versions = self.fetch_version_index().await?;
+    fn resolve_lts_by_codename(
+        codename: &str,
+        versions: &[NodeVersionEntry],
+    ) -> Result<Str, Error> {
         let target = codename.to_lowercase();
 
         // Find all versions matching the codename
@@ -479,13 +499,11 @@ impl NodeProvider {
     /// Resolve LTS by offset (e.g., -1 = second highest LTS line).
     ///
     /// The offset is negative: lts/-1 means "one below the latest LTS line".
-    async fn resolve_lts_by_offset(&self, offset: i32) -> Result<Str, Error> {
-        let versions = self.fetch_version_index().await?;
-
+    fn resolve_lts_by_offset(offset: i32, versions: &[NodeVersionEntry]) -> Result<Str, Error> {
         // Get unique LTS codenames ordered by highest version in each line
         let mut lts_lines: Vec<(String, u64)> = Vec::new();
 
-        for entry in &versions {
+        for entry in versions {
             if let LtsInfo::Codename(name) = &entry.lts {
                 let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
                 if let Ok(ver) = Version::parse(version_str) {
@@ -508,7 +526,7 @@ impl NodeProvider {
             .get(index)
             .ok_or_else(|| Error::InvalidLtsOffset { offset, available: lts_lines.len() })?;
 
-        self.resolve_lts_by_codename(codename).await
+        Self::resolve_lts_by_codename(codename, versions)
     }
 }
 
@@ -1360,10 +1378,15 @@ fedcba987654  node-v22.13.1-win-x64.zip";
     async fn cached_alias_resolution_reads_only_the_local_index() {
         with_mock_index(|provider| async move {
             assert_eq!(provider.resolve_cached_alias("lts").await, None);
+            assert_eq!(provider.resolve_cached_alias("lts/jod").await, None);
 
             let lts = provider.resolve_latest_version().await.unwrap();
             let latest = provider.resolve_absolute_latest_version().await.unwrap();
+            assert_eq!(provider.resolve_cached_alias("lts/*").await, Some(lts.clone()));
             assert_eq!(provider.resolve_cached_alias("lts").await, Some(lts));
+            for alias in ["lts/Jod", "lts/-1"] {
+                assert_eq!(provider.resolve_cached_alias(alias).await.as_deref(), Some("22.21.0"));
+            }
             assert_eq!(provider.resolve_cached_alias("LATEST").await, Some(latest));
             assert_eq!(provider.resolve_cached_alias("22").await, None);
         })
