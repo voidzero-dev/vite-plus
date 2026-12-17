@@ -47,7 +47,7 @@ describe('native-preview declaration migration', () => {
 
   function migrateWith(
     packageManager: PackageManager,
-    options: { deferUnchecked?: boolean },
+    options: { deferUnchecked?: boolean; convertYarnPnp?: boolean },
     ...members: Array<string>
   ) {
     return migrateNativePreviewPack(
@@ -337,17 +337,26 @@ describe('native-preview declaration migration', () => {
     expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
   });
 
-  it('upgrades the compiler that a hoisted core loads', () => {
+  it.each([
+    ['npm hoists the vite alias', 'vite', {}],
+    ['npm deduplicates TypeScript', 'vite', { typescript: '5.9.3' }],
+    [
+      'the alias is nested under the hoisted CLI',
+      'vite-plus/node_modules/vite',
+      { typescript: '5.9.3' },
+    ],
+    ['core is installed by name', '@voidzero-dev/vite-plus-core', {}],
+  ] as const)('upgrades the root compiler when %s', (_, core, deps) => {
     const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    const devDependencies = { 'vite-plus': '^1.6.0', ...deps };
     const library = write('packages/library/package.json', {
       name: 'library',
-      devDependencies: { 'vite-plus': '^1.6.0', ...preview },
+      devDependencies: { ...devDependencies, ...preview },
     });
     write('packages/library/vite.config.ts', nativeConfig);
-    // npm hoists the library's toolchain next to the root's compiler.
     write('node_modules/typescript/package.json', { name: 'typescript', version: '5.9.3' });
     write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.6.0' });
-    write('node_modules/@voidzero-dev/vite-plus-core/package.json', {
+    write(`node_modules/${core}/package.json`, {
       name: '@voidzero-dev/vite-plus-core',
       version: '8.4.0',
     });
@@ -357,14 +366,17 @@ describe('native-preview declaration migration', () => {
       warnings: [],
     });
     expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
-    expect(readJsonFile(library)).toEqual({
-      name: 'library',
-      devDependencies: { 'vite-plus': '^1.6.0' },
-    });
+    expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies });
   });
 
-  it('defers the decision for a member toolchain that npm can hoist', () => {
-    const pkg = { name: 'library', devDependencies: { 'vite-plus': '^1.6.0', ...preview } };
+  it.each([
+    ['inherits TypeScript', {}],
+    ['declares TypeScript 7 but core might load TypeScript 5', { typescript: '7.0.2' }],
+  ] as const)('waits for npm to install core when the member %s', (_, deps) => {
+    const pkg = {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.6.0', ...deps, ...preview },
+    };
     write('package.json', { devDependencies: { typescript: '5.9.3' } });
     const library = write('packages/library/package.json', pkg);
     write('packages/library/vite.config.ts', nativeConfig);
@@ -377,52 +389,72 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(library)).toEqual(pkg);
   });
 
-  it('keeps a classic member config when npm installs core under the vite alias', () => {
-    const rootManifest = write('package.json', {
-      devDependencies: { typescript: '7.0.2', 'vite-plus': '^1.11.0' },
-    });
-    const libraryManifest = write('packages/library/package.json', {
+  it("waits for Yarn to switch from Plug'n'Play before choosing the compiler", () => {
+    const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    const pkg = {
       name: 'library',
-      devDependencies: { 'vite-plus': '^1.11.0' },
-    });
-    const config = write('packages/library/vite.config.ts', classicConfig);
-    // A real npm install puts core at its `vite` alias, never under its package name.
-    write('node_modules/typescript/package.json', { name: 'typescript', version: '7.0.2' });
-    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
-    write('node_modules/vite/package.json', {
+      devDependencies: { 'vite-plus': '^1.11.0', typescript: '5.9.3', ...preview },
+    };
+    const library = write('packages/library/package.json', pkg);
+    write('packages/library/vite.config.ts', nativeConfig);
+    // The old linker resolves a private compiler. Yarn will hoist core on install.
+    write('packages/library/node_modules/vite-plus/package.json', { name: 'vite-plus' });
+    write('packages/library/node_modules/vite/package.json', {
       name: '@voidzero-dev/vite-plus-core',
-      version: '8.4.0',
+    });
+    write('packages/library/node_modules/typescript/package.json', {
+      name: 'typescript',
+      version: '5.9.3',
     });
 
-    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+    expect(
+      migrateWith(PackageManager.yarn, { deferUnchecked: true, convertYarnPnp: true }, 'library'),
+    ).toEqual({
       changed: false,
       warnings: [],
+      deferred: true,
     });
-    expect(readJsonFile(rootManifest)).toEqual({
-      devDependencies: { typescript: '7.0.2', 'vite-plus': '^1.11.0' },
-    });
-    expect(readJsonFile(libraryManifest)).toEqual({
-      name: 'library',
-      devDependencies: { 'vite-plus': '^1.11.0' },
-    });
-    expect(fs.readFileSync(config, 'utf8')).toBe(classicConfig);
+    expect(readJsonFile(library)).toEqual(pkg);
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: '5.9.3' } });
   });
 
-  it('does not defer a classic member config before the install', () => {
-    write('package.json', { devDependencies: { typescript: '7.0.2' } });
-    const library = write('packages/library/package.json', {
+  it('does not mistake upstream Vite for the core that loads TypeScript', () => {
+    write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    write('packages/library/package.json', {
       name: 'library',
-      devDependencies: { 'vite-plus': '^1.11.0' },
+      devDependencies: { 'vite-plus': '^1.11.0', ...preview },
     });
-    write('packages/library/vite.config.ts', classicConfig);
+    write('packages/library/vite.config.ts', nativeConfig);
+    write('node_modules/typescript/package.json', { name: 'typescript', version: '5.9.3' });
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
+    write('node_modules/vite/package.json', { name: 'vite', version: '8.4.0' });
 
     expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
       changed: false,
       warnings: [],
+      deferred: true,
     });
-    expect(readJsonFile(library)).toEqual({
+  });
+
+  it.each([
+    ['a classic generator', classicConfig, {}],
+    [
+      'a dynamic pack array without the preview',
+      "export default { pack: ['lib'].map(name => ({ name })) };",
+      {},
+    ],
+    ['a classic generator with an unrelated preview dependency', classicConfig, preview],
+  ] as const)('skips %s before npm install', (_, config, deps) => {
+    write('package.json', { devDependencies: { typescript: '7.0.2' } });
+    write('packages/library/package.json', {
       name: 'library',
-      devDependencies: { 'vite-plus': '^1.11.0' },
+      devDependencies: { 'vite-plus': '^1.11.0', ...deps },
+    });
+    write('packages/library/vite.config.ts', config);
+
+    expect(migrateWith(PackageManager.npm, { deferUnchecked: true }, 'library')).toEqual({
+      changed: false,
+      warnings: [],
     });
   });
 

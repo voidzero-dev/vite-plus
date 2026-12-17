@@ -182,19 +182,27 @@ function installedCompiler(
   if (!vitePlus) {
     return undefined;
   }
-  // npm installs core under its `vite` alias, so also accept that path when its
-  // manifest is core. pnpm installs core under its real package name, checked first.
-  let core = detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME);
+  // Follow the `vite/pack` import. Older CLIs depended on core by its package name.
+  const vite = detectPackageMetadata(vitePlus.path, 'vite');
+  const core =
+    vite?.name === VITE_PLUS_CORE_NAME
+      ? vite
+      : detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME);
   if (!core) {
-    const vite = detectPackageMetadata(vitePlus.path, 'vite');
-    core = vite && vite.name === VITE_PLUS_CORE_NAME ? vite : undefined;
+    return undefined;
   }
-  const typescript = core ? detectPackageMetadata(core.path, 'typescript') : undefined;
+  const typescript = detectPackageMetadata(core.path, 'typescript');
   if (!typescript) {
     return undefined;
   }
   const target = realpath(typescript.path);
-  return [project, root, ...projects].find((candidate) => {
+  // When npm deduplicates TypeScript, upgrading only the member leaves a
+  // hoisted core loading the root's old compiler.
+  const rootModules = path.join(realpath(root.dir), 'node_modules');
+  const hoisted =
+    path.dirname(core.path) === rootModules || path.dirname(vitePlus.path) === rootModules;
+  const preferred = hoisted ? [root, project] : [project, root];
+  return [...preferred, ...projects].find((candidate) => {
     const installed =
       installField(candidate.pkg, 'typescript') &&
       detectPackageMetadata(candidate.dir, 'typescript');
@@ -310,7 +318,7 @@ export function migrateNativePreviewPack(
     'rootDir' | 'packages' | 'packageManager' | 'packageManagerVersion'
   >,
   report: MigrationReport,
-  options: { deferUnchecked?: boolean } = {},
+  options: { deferUnchecked?: boolean; convertYarnPnp?: boolean } = {},
 ): NativePreviewMigration {
   const warnings: Array<string> = [];
   let changed = false;
@@ -321,10 +329,27 @@ export function migrateNativePreviewPack(
     return pkg ? [{ dir, file, pkg }] : [];
   });
   const root = projects.find(({ dir }) => dir === workspace.rootDir);
-  if (!root) {
+  const previewProjects = new Set(
+    projects.filter(({ pkg }) => installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW]),
+  );
+  if (!root || previewProjects.size === 0) {
     return { changed, warnings };
   }
   const rootProvider = installField(root.pkg, PREVIEW) ? root : undefined;
+  const packs = projects.flatMap((project) => {
+    const pack = packGenerator(project.dir, workspace.rootDir);
+    const owner = previewProjects.has(project) ? project : rootProvider;
+    return pack ? [{ project, pack, owner }] : [];
+  });
+  // A member can declare TypeScript 7 while its hoisted core loads TypeScript 6.
+  // Check for preview use before relying on the pre-install compiler guess.
+  if (!packs.some(({ pack, owner }) => owner && pack.kind !== 'classic')) {
+    return { changed, warnings };
+  }
+  // The new node_modules layout can hoist core to a different compiler.
+  if (options.convertYarnPnp) {
+    return { changed, warnings, deferred: true };
+  }
   const rootTypeScript =
     root.pkg[installField(root.pkg, 'typescript') ?? 'devDependencies']?.typescript;
   const candidates = new Map<Project, Set<Project>>();
@@ -340,12 +365,8 @@ export function migrateNativePreviewPack(
   const typescript7Users = new Map<string, Project>();
   let unresolvedCompiler = false;
 
-  for (const project of projects) {
-    const { dir, pkg } = project;
-    const pack = packGenerator(dir, workspace.rootDir);
-    if (!pack) {
-      continue;
-    }
+  for (const { project, pack, owner } of packs) {
+    const { pkg } = project;
     // Without an install, assume the package that declares `vite-plus` installs
     // core. pnpm resolves core's peers per importer. Other package managers can
     // hoist a member's core to the root, so the member's decision waits.
@@ -378,8 +399,6 @@ export function migrateNativePreviewPack(
       }
       continue;
     }
-    const owner: Project | undefined =
-      installField(pkg, PREVIEW) || pkg.peerDependencies?.[PREVIEW] ? project : rootProvider;
     if (!owner) {
       continue;
     }
@@ -424,12 +443,8 @@ export function migrateNativePreviewPack(
     }
   }
   // An upgrade could break a tool whose manifest is not installed yet, or change
-  // a compiler that core does not load. A member's compiler attribution can be
-  // wrong before the install, but only a config under review or upgrade hangs on
-  // it: a workspace whose configs keep a classic generator and declare no preview
-  // decides nothing, so it does not wait for an install.
-  const attributionUnderDecision = candidates.size > 0 || reviewCompiler.size > 0;
-  if ((unchecked || (unresolvedCompiler && attributionUnderDecision)) && options.deferUnchecked) {
+  // a compiler that core does not load.
+  if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
   }
   // One config builds every package that loads it, so they must use one generator.
