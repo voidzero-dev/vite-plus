@@ -8,14 +8,7 @@ use crate::{commands::env::package_metadata::PackageMetadata, error::Error};
 
 /// Execute the packages command.
 pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Error> {
-    let all_packages = PackageMetadata::list_all().await?;
-
-    let mut packages: Vec<_> = if let Some(pat) = pattern {
-        let pat_lower = pat.to_lowercase();
-        all_packages.into_iter().filter(|p| p.name.to_lowercase().contains(&pat_lower)).collect()
-    } else {
-        all_packages
-    };
+    let mut packages = PackageMetadata::list_matching(pattern).await?;
 
     if packages.is_empty() {
         if json {
