@@ -171,12 +171,33 @@ fn print_invalid_subcommand_error(error: &clap::Error) -> bool {
     true
 }
 
+fn find_local_docs_path() -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    find_local_docs_path_from(&cwd)
+}
+
+fn find_local_docs_path_from(start_dir: &std::path::Path) -> Option<String> {
+    for (depth, dir) in start_dir.ancestors().enumerate() {
+        if dir.join("package.json").is_file()
+            && dir.join("node_modules").join("vite-plus").join("docs").is_dir()
+        {
+            let prefix = "../".repeat(depth);
+            return Some(format!("{prefix}node_modules/vite-plus/docs"));
+        }
+    }
+    None
+}
+
 pub(super) fn print_help() {
     let header = if vp_shared::header::should_print_header() {
         format!("{}\n\n", vp_shared::header::vite_plus_header())
     } else {
         String::new()
     };
+    let docs_url = vp_shared::documentation_url("/guide/");
+    let local_docs_suffix = find_local_docs_path()
+        .map(|local_docs| format!(" (local: {local_docs})"))
+        .unwrap_or_default();
     let bold = "\x1b[1m";
     let bold_underline = "\x1b[1;4m";
     let reset = "\x1b[0m";
@@ -207,7 +228,9 @@ pub(super) fn print_help() {
 
 Options:
   -C <DIR>    Run as if vp was started in <DIR> instead of the current working directory
-  -h, --help  Print help"
+  -h, --help  Print help
+
+{bold_underline}Documentation:{reset} {docs_url}{local_docs_suffix}"
     );
 }
 
@@ -370,5 +393,44 @@ mod tests {
                 error.kind()
             );
         }
+    }
+
+    #[test]
+    fn find_local_docs_path_resolves_root_nested_and_missing_dirs() {
+        let missing_dir = tempfile::tempdir().unwrap();
+        assert_eq!(find_local_docs_path_from(missing_dir.path()), None);
+
+        let bare_node_modules_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(
+            bare_node_modules_dir.path().join("node_modules").join("vite-plus").join("docs"),
+        )
+        .unwrap();
+        let bare_nested_dir = bare_node_modules_dir.path().join("work").join("case");
+        std::fs::create_dir_all(&bare_nested_dir).unwrap();
+        assert_eq!(find_local_docs_path_from(bare_node_modules_dir.path()), None);
+        assert_eq!(find_local_docs_path_from(&bare_nested_dir), None);
+
+        let file_dir = tempfile::tempdir().unwrap();
+        let vite_plus_dir = file_dir.path().join("node_modules").join("vite-plus");
+        std::fs::create_dir_all(&vite_plus_dir).unwrap();
+        std::fs::write(file_dir.path().join("package.json"), "{}").unwrap();
+        std::fs::write(vite_plus_dir.join("docs"), "not a directory").unwrap();
+        assert_eq!(find_local_docs_path_from(file_dir.path()), None);
+
+        let project_root = tempfile::tempdir().unwrap();
+        let docs_dir = project_root.path().join("node_modules").join("vite-plus").join("docs");
+        let nested_dir = project_root.path().join("packages").join("app");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        std::fs::write(project_root.path().join("package.json"), "{}").unwrap();
+
+        assert_eq!(
+            find_local_docs_path_from(project_root.path()).as_deref(),
+            Some("node_modules/vite-plus/docs")
+        );
+        assert_eq!(
+            find_local_docs_path_from(&nested_dir).as_deref(),
+            Some("../../node_modules/vite-plus/docs")
+        );
     }
 }

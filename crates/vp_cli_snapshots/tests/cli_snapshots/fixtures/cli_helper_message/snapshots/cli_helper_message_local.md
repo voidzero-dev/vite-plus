@@ -34,6 +34,8 @@ Package Manager Commands:
 Options:
   -C <DIR>    Run as if vp was started in <DIR> instead of the current working directory
   -h, --help  Print help
+
+Documentation: https://viteplus.dev/guide/
 ```
 
 ## `vp -V`
