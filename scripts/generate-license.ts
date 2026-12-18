@@ -5,15 +5,23 @@ import type { JsonObject, JsonValue } from '../packages/cli/src/utils/json-value
 import { isObjectValue } from '../packages/cli/src/utils/json-value.ts';
 import { readJsonObject } from './json.ts';
 
-interface GenerateLicenseFileOptions {
+export interface GenerateLicenseFileOptions {
   title: string;
   packageName: string;
   outputPath: string;
   coreLicensePath: string;
   bundledPaths: Array<string>;
+  bundledPackageNames?: Iterable<string>;
   resolveFrom?: Array<string>;
   extraPackages?: Array<PackageReference>;
   excludePackageNames?: Array<string>;
+}
+
+export type BundledPackagesCollector = Set<string> | ((packages: Set<string>) => void);
+
+interface OutputBundleEntryLike {
+  type: string;
+  moduleIds?: ReadonlyArray<string>;
 }
 
 interface PackageReference {
@@ -64,15 +72,27 @@ const TEXT_FILE_SUFFIXES = [
   '.html',
 ] as const;
 
-const NODE_MODULES_REGION_RE = /\/\/#region\s+([^\r\n]*node_modules[^\r\n]*)/g;
+// Match both legacy Rolldown/esbuild `//#region <path>` and Rolldown 1.2.15+
+// `// <path>` module start comments (including cwd-relative `node_modules/...`
+// paths and optional `with { ... }` import-attribute clauses), while ignoring
+// ordinary prose comments that merely mention `node_modules`.
+const NODE_MODULES_REGION_RE =
+  /^\/\/(?:#region[ \t]+| )((?:(?:\.\.?[\\/]|\/|[A-Za-z]:[\\/])[^\r\n]*?[\\/]|[^\s:/\\][^\s:]*?[\\/])?node_modules[\\/][^\s'"`<>()[\]{}]+)(?: with \{[^}\r\n]*\})?[ \t]*$/gm;
 const pnpmStoreResolutionCache = new Map<string, Map<string, string | null>>();
 
 export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   const packageRefs = new Map<string, PackageReference>();
   const resolveFrom = options.resolveFrom ?? [process.cwd()];
   const excludedPackageNames = new Set(options.excludePackageNames ?? []);
+  const bundledPackageNames = collectBundledPackageNames(options.bundledPaths);
 
-  for (const packageName of collectBundledPackageNames(options.bundledPaths)) {
+  if (options.bundledPackageNames) {
+    for (const packageName of options.bundledPackageNames) {
+      bundledPackageNames.add(packageName);
+    }
+  }
+
+  for (const packageName of bundledPackageNames) {
     if (excludedPackageNames.has(packageName)) {
       continue;
     }
@@ -213,6 +233,39 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   }
 }
 
+export function collectBundledPackageNamesFromModuleIds(
+  moduleIds: Iterable<string>,
+  target: Set<string> = new Set(),
+): Set<string> {
+  for (const moduleId of moduleIds) {
+    const packageName = extractPackageName(moduleId);
+    if (packageName) {
+      target.add(packageName);
+    }
+  }
+
+  return target;
+}
+
+export function createCollectBundledPackagesPlugin(onPackages: BundledPackagesCollector) {
+  return {
+    name: 'collect-bundled-packages',
+    generateBundle(_options: unknown, bundle: Record<string, OutputBundleEntryLike>) {
+      const target = typeof onPackages === 'function' ? new Set<string>() : onPackages;
+
+      for (const output of Object.values(bundle)) {
+        if (output.type === 'chunk' && output.moduleIds) {
+          collectBundledPackageNamesFromModuleIds(output.moduleIds, target);
+        }
+      }
+
+      if (typeof onPackages === 'function' && target.size > 0) {
+        onPackages(target);
+      }
+    },
+  };
+}
+
 function collectBundledPackageNames(bundledPaths: Array<string>): Set<string> {
   const packageNames = new Set<string>();
 
@@ -267,16 +320,27 @@ function isTextFile(filePath: string): boolean {
 }
 
 function extractPackageName(regionPath: string): string | undefined {
-  const normalized = regionPath.replaceAll('\\', '/');
-  const nodeModulesIndex = normalized.lastIndexOf('/node_modules/');
-  if (nodeModulesIndex === -1) {
+  if (regionPath.startsWith('\0')) {
     return undefined;
   }
 
-  const afterNodeModules = normalized.slice(nodeModulesIndex + '/node_modules/'.length);
+  const queryIndex = regionPath.indexOf('?');
+  const cleanPath = queryIndex === -1 ? regionPath : regionPath.slice(0, queryIndex);
+  const normalized = cleanPath.replaceAll('\\', '/');
+
+  let afterNodeModules: string;
+  const nodeModulesIndex = normalized.lastIndexOf('/node_modules/');
+  if (nodeModulesIndex !== -1) {
+    afterNodeModules = normalized.slice(nodeModulesIndex + '/node_modules/'.length);
+  } else if (normalized.startsWith('node_modules/')) {
+    afterNodeModules = normalized.slice('node_modules/'.length);
+  } else {
+    return undefined;
+  }
+
   if (afterNodeModules.startsWith('@')) {
     const parts = afterNodeModules.split('/');
-    if (parts.length < 2) {
+    if (parts.length < 2 || parts[0].length <= 1 || !parts[1] || parts[1].startsWith('.')) {
       return undefined;
     }
     return `${parts[0]}/${parts[1]}`;

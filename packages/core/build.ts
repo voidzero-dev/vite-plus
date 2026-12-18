@@ -18,7 +18,10 @@ import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
 import { findMinimumForRange, isRangeSubset } from 'verkit';
 
-import { generateLicenseFile } from '../../scripts/generate-license.js';
+import {
+  createCollectBundledPackagesPlugin,
+  generateLicenseFile,
+} from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
 import type { PackageManifest } from '../tools/src/package-manifest.ts';
@@ -68,6 +71,8 @@ try {
     { cause: error },
   );
 }
+const bundledPackageNames = new Set<string>();
+const collectBundledPackagesPlugin = createCollectBundledPackagesPlugin(bundledPackageNames);
 // The copy and build steps below only add files. Remove the previous output so
 // chunks from an earlier Rolldown or Vite checkout do not ship in the package.
 await rm(join(projectDir, 'dist'), { recursive: true, force: true });
@@ -83,6 +88,7 @@ generateLicenseFile({
   outputPath: join(projectDir, 'LICENSE'),
   coreLicensePath: join(projectDir, '..', '..', 'LICENSE'),
   bundledPaths: [join(projectDir, 'dist')],
+  bundledPackageNames,
   resolveFrom: [
     projectDir,
     join(projectDir, '..', '..'),
@@ -250,7 +256,12 @@ async function buildVite() {
             (plugin.name === 'rollup-plugin-license' || plugin.name === 'bundle-limit')
           );
         }),
+        collectBundledPackagesPlugin,
       ];
+    } else if (config.plugins) {
+      config.plugins = [config.plugins, collectBundledPackagesPlugin];
+    } else {
+      config.plugins = [collectBundledPackagesPlugin];
     }
 
     if (!hasSingleOutput(config)) {
@@ -536,10 +547,13 @@ async function bundleTsdown() {
           return undefined;
         },
       },
+      collectBundledPackagesPlugin,
     ],
   });
 
-  await buildCjsDeps(thirdPartyCjsModules, join(projectDir, 'dist/tsdown'));
+  await buildCjsDeps(thirdPartyCjsModules, join(projectDir, 'dist/tsdown'), [
+    collectBundledPackagesPlugin,
+  ]);
 
   await build({
     input: {
@@ -557,6 +571,7 @@ async function bundleTsdown() {
         generator: 'oxc',
         dtsOnly: true,
       }),
+      collectBundledPackagesPlugin,
     ],
   });
 
