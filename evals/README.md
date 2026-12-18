@@ -18,7 +18,7 @@ pnpm eval
        1. copy fixture/ to a temp sandbox, git init, npm install, run the baseline commands, git commit --no-verify
        2. check the sandbox: no grader, no repository, no network, read-only Node.js
        3. start an API gateway on 127.0.0.1 ─▶ api.anthropic.com
-       4. Claude Agent SDK query()   model: claude-haiku-5-5, no WebSearch or WebFetch
+       4. Claude Agent SDK query()   model: claude-haiku-5-5, no WebSearch, WebFetch, or Skill
        5. kill what the agent left running
        6. node --test cases/<case>/EVAL.ts   (after the agent has exited)
        7. results/<time>/<variant>/<case>/run-<n>/
@@ -69,6 +69,7 @@ Both variants use the same prompt and grader. Each result records the `vp migrat
 
 ```bash
 pnpm eval                                          # every case, both variants, Claude Haiku
+pnpm eval --concurrency 2                          # run 2 trials in parallel
 pnpm eval migrate-vite-oxlint-oxfmt --variant manual --runs 5
 pnpm eval --model claude-opus-5-5                  # compare with a frontier model
 pnpm eval --vite-plus npm                          # the published vite-plus, no build needed

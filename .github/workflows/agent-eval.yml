@@ -27,6 +27,10 @@ on:
         description: Trials per case and variant
         type: number
         default: 1
+      concurrency:
+        description: Trials to run in parallel
+        type: number
+        default: 2
       vite-plus:
         description: 'vite-plus under test: npm is the published package, local builds this ref'
         type: choice
@@ -86,13 +90,14 @@ jobs:
           MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
           VARIANT: ${{ inputs.variant || 'both' }}
           RUNS: ${{ inputs.runs || 1 }}
+          CONCURRENCY: ${{ inputs.concurrency || 2 }}
           CASES: ${{ inputs.cases }}
         run: |
           if [[ -z "$ANTHROPIC_API_KEY" ]]; then
             echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
             exit 1
           fi
-          args=(--model "$MODEL" --runs "$RUNS" --vite-plus "$VITE_PLUS_SOURCE")
+          args=(--model "$MODEL" --runs "$RUNS" --concurrency "$CONCURRENCY" --vite-plus "$VITE_PLUS_SOURCE")
           if [[ "$VARIANT" != both ]]; then
             args+=(--variant "$VARIANT")
           fi
