@@ -9134,7 +9134,7 @@ describe('framework shim', () => {
       addFrameworkShim(tmpDir, 'vue');
       const content = fs.readFileSync(path.join(tmpDir, 'src', 'env.d.ts'), 'utf8');
       expect(content).toContain("declare module '*.vue'");
-      expect(content).toContain('DefineComponent');
+      expect(content).toContain('DefineComponent<object, object, unknown>');
     });
 
     it('creates root env.d.ts with vue shim when no src/ dir', () => {
