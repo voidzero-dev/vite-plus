@@ -265,6 +265,8 @@ defineConfig<UserConfig>({
 });
 // @ts-expect-error An explicit type argument still restricts the config.
 defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
+// @ts-expect-error A required option in an explicit type cannot be omitted.
+defineConfig<{ server: { port: number } }>({ server: {} });
 // @ts-expect-error Extra fields do not change the type of a declared option.
 defineConfig({ server: { port: '3000', custom: true } });
 // @ts-expect-error Deeply nested options must still match their declared types.

@@ -992,33 +992,25 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Keep UserConfig as the source of hover docs, even for nested options (#3923).
-type ConfigFields<T, Base> = {
-  [K in keyof T]: K extends keyof Base ? ExtraOptions<T[K], NonNullable<Base[K]>> : T[K];
-};
-
-// Keep inline plugins intact. Stop at declared types to avoid recursion,
-// and omit branches whose keys are all covered by the declared options.
-type ExtraOptions<T, Base> =
-  T extends ReadonlyArray<unknown>
-    ? T
-    : Base extends T
-      ? unknown
-      : Required<Base> extends ConfigFields<T, Base>
-        ? unknown
-        : ConfigFields<T, Base>;
-
-type ConfigInput<T, Base> = T extends UserConfig
-  ? UserConfig & Partial<ConfigFields<T, Base>>
+// Use Vite's UserConfig for hover docs (#3923) and infer inline plugins separately.
+// One callback type keeps 'warn' and other literals narrow in async returns (#2802).
+type ConfigInput<T, Plugins> = T extends UserConfig
+  ? UserConfig & { [K in 'plugins']?: Plugins }
   : T extends ViteUserConfigFn
     ? ViteUserConfigFn
     : T;
 
-export function defineConfig<T extends ViteUserConfigExport, Base extends UserConfig>(
-  config: ConfigInput<T, Base>,
+type ExtraOptions<T> = T extends object ? { [K in keyof T]?: Partial<T[K]> } : unknown;
+
+export function defineConfig<T extends ViteUserConfigExport, Plugins extends UserConfig['plugins']>(
+  config: ConfigInput<T, Plugins>,
 ): DefinedViteUserConfig<T>;
-// Preserve explicit type arguments and generic wrappers without losing the
-// contextual types of conditional plugins and generated rules.
+// Only map nested options when a config has extra fields. UserConfig still
+// supplies the documented properties and checks their values.
+export function defineConfig<T extends UserConfig, Keys extends keyof UserConfig>(
+  config: UserConfig & { [K in keyof T]?: K extends Keys ? ExtraOptions<T[K]> : T[K] },
+): UserConfig;
+// Explicit type arguments and generic wrappers must keep all constraints on T.
 export function defineConfig<T extends ViteUserConfigExport>(
   config: T & ViteUserConfigExport,
 ): DefinedViteUserConfig<T>;
