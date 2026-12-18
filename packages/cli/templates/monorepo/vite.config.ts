@@ -5,7 +5,7 @@ export default defineConfig({
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: cloudflare.ignorePatterns,
+    ignorePatterns: [...cloudflare.ignorePatterns, '**/worker-configuration.d.ts'],
     options: { typeCheck: true },
     jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
     rules: {
