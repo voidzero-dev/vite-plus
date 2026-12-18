@@ -15,6 +15,7 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
+  "include": ["**/*", ".github/scripts/**/*.ts"],
   "exclude": [
     // PTY snapshot fixtures are workspaces under test, not repo code
     "crates/vp_cli_snapshots/tests",
