@@ -390,14 +390,14 @@ Examples:
   vp env pin 24 --target node-version  # Force the .node-version file
 
 Notes:
-  Node.js pins use the current directory. Package-manager pins use the workspace
-  root package.json, or the current project package.json outside a workspace.
-  Pinning both components can update two different files. --target selects a pin
-  source, not a project directory.
+  Node.js pins use the current directory. Package-manager pins use the
+  workspace root package.json or the current project's package.json
+  outside a workspace. Pinning both components can update two files.
+  --target selects a pin source, not a project directory.
 
-  By default, vp updates an existing .node-version or an effective .nvmrc in the
-  current directory. Otherwise, it writes to package.json#devEngines.runtime or
-  creates .node-version if the directory has no package.json.")]
+  For Node.js, vp updates an existing .node-version or an effective .nvmrc
+  in the current directory. Otherwise, it writes to devEngines.runtime in
+  package.json or creates .node-version if there is no package.json.")]
     Pin {
         /// Versions to pin. Bare versions select Node.js; package managers use name@version.
         specs: Vec<String>,
@@ -422,10 +422,10 @@ Notes:
     /// Remove Node.js pins locally and package-manager pins at the workspace root
     #[command(after_long_help = "\
 Notes:
-  Alias for pin --unpin. Node.js pins use the current directory. Package-manager
-  pins use the workspace root package.json, or the current project package.json
-  outside a workspace. Removing both components can update two different files.
-  --target selects a pin source, not a project directory.")]
+  Alias for pin --unpin. Node.js pins use the current directory.
+  Package-manager pins use the workspace root package.json or the current
+  project's package.json outside a workspace. Removing both pins can
+  update two files. --target selects a pin source, not a project directory.")]
     Unpin {
         /// Limit removal to node, pm, or a package-manager family
         scope: Option<String>,
