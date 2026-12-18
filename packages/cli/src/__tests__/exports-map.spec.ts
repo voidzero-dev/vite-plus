@@ -263,10 +263,6 @@ defineConfig({
 defineConfig<UserConfig>({
   lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
 });
-// @ts-expect-error An explicit type argument still restricts the config.
-defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
-// @ts-expect-error A required option in an explicit type cannot be omitted.
-defineConfig<{ server: { port: number } }>({ server: {} });
 // @ts-expect-error Extra fields do not change the type of a declared option.
 defineConfig({ server: { port: '3000', custom: true } });
 // @ts-expect-error Deeply nested options must still match their declared types.
@@ -277,13 +273,40 @@ defineConfig(async () => ({ appType: 'invalid' }));
     ).toEqual([]);
   });
 
-  it('preserves promise and union types passed to defineConfig', () => {
+  it('checks defineConfig inputs against the explicit type argument', () => {
     expect(
       typeDiagnostics(`
-import { defineConfig, type UserConfig } from 'vite-plus';
+import { defineConfig, type UserConfig, type ViteUserConfigFnObject } from 'vite-plus';
+const config = { server: { port: 3000 } };
+defineConfig<UserConfig>(config);
+defineConfig<Promise<UserConfig>>(Promise.resolve(config));
+defineConfig<ViteUserConfigFnObject>(() => config);
+// @ts-expect-error An explicit object type cannot accept a callback.
+defineConfig<UserConfig>(async () => config);
+// @ts-expect-error An explicit object type cannot accept a promise.
+defineConfig<UserConfig>(Promise.resolve(config));
+// @ts-expect-error A synchronous callback cannot be async.
+defineConfig<ViteUserConfigFnObject>(async () => config);
+// @ts-expect-error An explicit type argument still restricts the config.
+defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
+// @ts-expect-error A required option in an explicit type cannot be omitted.
+defineConfig<{ server: { port: number } }>({ server: {} });
+`),
+    ).toEqual([]);
+  });
+
+  it('preserves promise and union types through generic defineConfig calls', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig, type ViteUserConfigExport } from 'vite-plus';
 const promised: Promise<UserConfig> = defineConfig(Promise.resolve({ appType: 'spa' }));
 declare const input: UserConfig | Promise<UserConfig>;
 const config: UserConfig | Promise<UserConfig> = defineConfig(input);
+function wrap<T extends ViteUserConfigExport>(value: T) {
+  return defineConfig(value);
+}
+const object: UserConfig = wrap({ appType: 'spa' });
+const promise: Promise<UserConfig> = wrap(promised);
 `),
     ).toEqual([]);
   });

@@ -1010,10 +1010,11 @@ export function defineConfig<T extends ViteUserConfigExport, Plugins extends Use
 export function defineConfig<T extends UserConfig, Keys extends keyof UserConfig>(
   config: UserConfig & { [K in keyof T]?: K extends Keys ? ExtraOptions<T[K]> : T[K] },
 ): UserConfig;
-// Explicit type arguments and generic wrappers must keep all constraints on T.
-export function defineConfig<T extends ViteUserConfigExport>(
-  config: T & ViteUserConfigExport,
-): DefinedViteUserConfig<T>;
+// Inferred calls need the full config context. With an explicit type argument,
+// Input defaults to that type alone so a callback cannot pass as an object.
+export function defineConfig<T extends ViteUserConfigExport, Input extends T = T>(
+  config: Input & (ViteUserConfigExport extends T ? ViteUserConfigExport : unknown),
+): DefinedViteUserConfig<Input>;
 export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   return viteDefineConfig(injectPluginIntoConfig(config));
 }
