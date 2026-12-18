@@ -12,7 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 • Dependencies:
     vite-plus   1.6.0 → <version>
     vite              → <version>
-    typescript  5.9.3 → 7.1.1-rc
+    typescript  5.9.3 → 7.1.2
 • 1 file had imports rewritten
 • Package manager settings configured
 ```
@@ -26,7 +26,7 @@ VITE+ - The Unified Toolchain for the Web
   "type": "module",
   "types": "./dist/index.d.mts",
   "devDependencies": {
-    "typescript": "7.1.1-rc",
+    "typescript": "7.1.2",
     "vite-plus": "catalog:"
   },
   "packageManager": "pnpm@11.24.0"
@@ -52,7 +52,7 @@ This project is already using Vite+! Happy coding!
 ```
 VITE+ - The Unified Toolchain for the Web
 
-Version 7.1.1-rc
+Version 7.1.2
 ```
 
 ## `cd packages/classic && vp exec tsc --version`
