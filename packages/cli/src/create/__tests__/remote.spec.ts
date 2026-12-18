@@ -3,14 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
 import { resolveApproveBuildTargets } from '../../utils/approve-builds.ts';
 import { runCommandSilently } from '../../utils/command.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
+import type { CommandRunSummary } from '../../utils/prompts.ts';
 import { updateWorkspaceConfig } from '../../utils/workspace.ts';
-import { removeStandalonePnpmConfig, runRemoteTemplateCommand } from '../templates/remote.ts';
+import {
+  generateTanStackRoutes,
+  removeStandalonePnpmConfig,
+  runRemoteTemplateCommand,
+  shouldGenerateTanStackRoutes,
+} from '../templates/remote.ts';
 import type { TemplateInfo } from '../templates/types.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
@@ -344,6 +351,93 @@ describe('runRemoteTemplateCommand', () => {
 
     expect(runCommandSilently).toHaveBeenLastCalledWith(
       expect.objectContaining({ envs: { VP_PACKAGE_MANAGER: 'pnpm@10.18.0+sha512.abc' } }),
+    );
+  });
+});
+
+it.each([
+  ['@tanstack/cli@latest', 'remote', [], true],
+  ['@tanstack/cli', 'remote', ['--no-install'], false],
+  ['create-vite@latest', 'remote', [], false],
+  ['@tanstack/cli', 'bundled', [], false],
+] as const)('checks TanStack template eligibility (%s, %s, %j)', (command, type, args, wanted) => {
+  expect(shouldGenerateTanStackRoutes({ command, type, args: [...args], envs: {} })).toBe(wanted);
+});
+
+const fileRouter = (framework: string) => JSON.stringify({ mode: 'file-router', framework });
+
+describe('generateTanStackRoutes', () => {
+  const run = vi.mocked(runCommandSilently);
+  const react = fileRouter('react');
+  const build = 'vp build';
+  let app: string;
+  beforeEach(() => {
+    app = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-tanstack-'));
+    run.mockReset();
+    vi.spyOn(log, 'step').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(app, { recursive: true, force: true });
+  });
+
+  const generate = (
+    pm: PackageManager,
+    metadata: string | undefined,
+    script: unknown,
+    status: CommandRunSummary['status'] = 'installed',
+  ) => {
+    if (metadata !== undefined) {
+      fs.writeFileSync(path.join(app, '.cta.json'), metadata);
+    }
+    writeJsonFile(path.join(app, 'package.json'), { scripts: { 'generate-routes': script } });
+    const workspace = makeWorkspaceInfo(path.dirname(app), { packageManager: pm });
+    workspace.downloadPackageManager.binPaths[pm] = path.join(app, pm);
+    return generateTanStackRoutes(workspace, app, status);
+  };
+
+  it.each([
+    ['skipped install', 'skipped', react, build],
+    ['failed install', 'failed', react, build],
+    ['missing metadata', 'installed', undefined, build],
+    ['malformed metadata', 'installed', '{', build],
+    ['code router', 'installed', '{"mode":"code-router","framework":"react"}', build],
+    ['other framework', 'installed', fileRouter('vue'), build],
+    ['missing script', 'installed', react, undefined],
+    ['empty script', 'installed', react, ''],
+    ['non-string script', 'installed', react, 42],
+  ] as const)('skips %s', async (_, status, metadata, script) => {
+    await generate('pnpm', metadata, script, status);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pnpm', 'react', ['--config.verify-deps-before-run=false']],
+    ['npm', 'solid', []],
+    ['yarn', 'react', []],
+    ['bun', 'solid', ['--bun']],
+  ] as const)('runs the script with %s for %s', async (pm, framework, flags) => {
+    await generate(pm, fileRouter(framework), build);
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      command: path.join(app, pm),
+      args: [...flags, 'run', 'generate-routes'],
+      cwd: app,
+      envs: process.env,
+    });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['nonzero exit', 'spawn error'])('warns once on %s', async (failure) => {
+    if (failure === 'spawn error') {
+      run.mockRejectedValueOnce(new Error('ENOENT'));
+    } else {
+      run.mockResolvedValueOnce({ exitCode: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    }
+    await generate('pnpm', react, build);
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+      'TanStack route generation failed. Run `pnpm run generate-routes` in the new app to retry.',
     );
   });
 });

@@ -95,7 +95,9 @@ import {
   executeBundledTemplate,
   executeMonorepoTemplate,
   executeRemoteTemplate,
+  generateTanStackRoutes,
   removeStandalonePnpmConfig,
+  shouldGenerateTanStackRoutes,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 import { runTransition } from './transition.ts';
@@ -1006,6 +1008,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       getInstallOptions(merged, hooksSetUp),
     );
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
+    if (shouldGenerateRoutes) {
+      await generateTanStackRoutes(workspaceInfo, fullPath, installSummary.status);
+    }
     // A scaffold around existing files formats only the files that it added.
     const formatPaths = merged?.written;
     const fmtSummary = await formatProject(fullPath, installSummary, formatPaths);
@@ -1039,6 +1044,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     promptLog.error(errorMessage(error));
     cancelAndExit('Failed to generate code', 1);
   }
+  const shouldGenerateRoutes = shouldGenerateTanStackRoutes(templateInfo);
 
   if (selectedParentDir) {
     templateInfo.parentDir = selectedParentDir;
@@ -1433,6 +1439,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installOptions,
     );
     await handleIgnoredBuilds(fullPath, rootDir, installSummary, templateBuildPolicy);
+    if (shouldGenerateRoutes) {
+      await generateTanStackRoutes(workspaceInfo, fullPath, installSummary.status);
+    }
     // Generator registration and route tree ignores can also change the root config.
     formatPaths = updatedRootConfig
       ? [projectDir, path.relative(rootDir, updatedRootConfig)]

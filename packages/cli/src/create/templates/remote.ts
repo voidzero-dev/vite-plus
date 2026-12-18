@@ -6,17 +6,21 @@ import colors from 'picocolors';
 import { isScalar, isSeq, parseDocument } from 'yaml';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import type { TemplateBuildPolicy } from '../../utils/approve-builds.ts';
 import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/command.ts';
+import { errorMessage } from '../../utils/error.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
-import { editJsonFile } from '../../utils/json.ts';
+import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
+import type { CommandRunSummary } from '../../utils/prompts.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
 import type { TemplateInfo } from './types.ts';
+import { TemplateType } from './types.ts';
 
 const { gray, yellow } = colors;
 const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltDependencies']);
@@ -283,4 +287,65 @@ export function autoFixRemoteTemplateCommand(
       templateInfo.args.push('--no-git');
     }
   }
+}
+
+export function shouldGenerateTanStackRoutes({ type, command, args }: TemplateInfo): boolean {
+  return (
+    type === TemplateType.remote &&
+    splitPackageSpecifier(command).name === '@tanstack/cli' &&
+    !args.includes('--no-install')
+  );
+}
+
+export async function generateTanStackRoutes(
+  workspaceInfo: WorkspaceInfo,
+  cwd: string,
+  installStatus: CommandRunSummary['status'],
+) {
+  if (installStatus !== 'installed') {
+    return;
+  }
+  try {
+    const { mode, framework } = readJsonFile(path.join(cwd, '.cta.json'));
+    if (mode !== 'file-router' || (framework !== 'react' && framework !== 'solid')) {
+      return;
+    }
+    const { scripts } = readJsonFile(path.join(cwd, 'package.json'));
+    const script = isObjectValue(scripts) ? scripts['generate-routes'] : undefined;
+    if (typeof script !== 'string' || script.length === 0) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
+  const { packageManager, downloadPackageManager } = workspaceInfo;
+  const retryArgs = ['run', 'generate-routes'];
+  if (packageManager === PackageManager.bun) {
+    retryArgs.unshift('--bun');
+  }
+  // pnpm run can reinstall after pnpm install updates minimumReleaseAgeExclude.
+  const args =
+    packageManager === PackageManager.pnpm
+      ? ['--config.verify-deps-before-run=false', ...retryArgs]
+      : retryArgs;
+  log.step('Generating TanStack route tree…');
+  try {
+    const { exitCode, stdout, stderr } = await runCommandSilently({
+      command: downloadPackageManager.binPaths[packageManager],
+      args,
+      cwd,
+      envs: process.env,
+    });
+    if (exitCode === 0) {
+      return;
+    }
+    log.info(stdout.toString());
+    log.error(stderr.toString());
+  } catch (error) {
+    log.error(errorMessage(error));
+  }
+  log.warn(
+    `TanStack route generation failed. Run \`${packageManager} ${retryArgs.join(' ')}\` in the new app to retry.`,
+  );
 }
