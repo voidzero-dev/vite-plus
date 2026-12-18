@@ -98,7 +98,7 @@ fn parse_rows_with_alias_normalization(
     lines: &[String],
     normalize_alias_suffixes: bool,
 ) -> Vec<HelpRow> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<HelpRow> = Vec::new();
 
     for line in lines {
         if line.trim().is_empty() {
@@ -108,6 +108,15 @@ fn parse_rows_with_alias_normalization(
         let leading = line.chars().take_while(|c| *c == ' ').count();
         let content = line.trim_start();
         if content.is_empty() {
+            continue;
+        }
+
+        // Clap pads possible values with spaces that would otherwise split them into rows.
+        if leading >= 4
+            && content.starts_with("- ")
+            && let Some(last) = rows.last_mut()
+        {
+            last.description.push(content.to_string().into());
             continue;
         }
 
@@ -575,6 +584,26 @@ mod tests {
         assert_eq!(rows[0].description, vec!["Do not install devDependencies"]);
         assert_eq!(rows[1].label, "--no-optional");
         assert_eq!(rows[1].description, vec!["Do not install optionalDependencies"]);
+    }
+
+    #[test]
+    fn parse_rows_keeps_possible_values_with_their_option() {
+        let lines = [
+            "      --target <TARGET>",
+            "          Possible values:",
+            "          - nvmrc:        .nvmrc",
+            "          - node-version: .node-version",
+            "      --force  Overwrite an existing pin",
+        ]
+        .map(String::from);
+
+        let rows = parse_rows(&lines);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].description,
+            ["Possible values:", "- nvmrc:        .nvmrc", "- node-version: .node-version"]
+        );
+        assert_eq!(rows[1].label, "--force");
     }
 
     #[test]
