@@ -6,7 +6,7 @@
 use std::{collections::HashSet, ffi::OsStr, process::ExitStatus};
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use clap_complete::ArgValueCompleter;
+use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use console::style;
 use dialoguer::{Confirm, theme::ColorfulTheme};
 use tokio::runtime::Runtime;
@@ -447,16 +447,30 @@ Notes:
     },
 
     /// List available Node.js and package-manager versions from registries
-    #[command(name = "list-remote", visible_alias = "ls-remote")]
+    #[command(
+        name = "list-remote",
+        visible_alias = "ls-remote",
+        after_long_help = "\
+Examples:
+  vp env list-remote          # List Node.js and package manager versions
+  vp env list-remote 22       # Match a prefix across all components
+  vp env list-remote node 22  # List Node.js versions starting with 22
+  vp env list-remote pm       # List package manager versions only
+  vp env list-remote pnpm 10  # List pnpm versions starting with 10
+  vp env list-remote --lts    # List only Node.js LTS versions"
+    )]
     ListRemote {
-        /// Optional component selector followed by a version pattern
-        values: Vec<String>,
+        /// Limit output to node, pm, npm, pnpm, yarn, or bun
+        scope: Option<String>,
 
-        /// Show only LTS versions
+        /// Filter by version prefix, such as 22 or 22.11, with or without a scope
+        pattern: Option<String>,
+
+        /// Show only Node.js LTS versions
         #[arg(long)]
         lts: bool,
 
-        /// Show all versions (not just recent)
+        /// Show all major versions instead of the latest 10
         #[arg(long)]
         all: bool,
 
@@ -464,8 +478,13 @@ Notes:
         #[arg(long)]
         json: bool,
 
-        /// Version sorting order
-        #[arg(long, value_enum, default_value_t = SortingMethod::Asc)]
+        /// Sort versions from oldest to newest (asc) or newest to oldest (desc)
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = SortingMethod::Asc,
+            add = ArgValueCandidates::new(sort_completions)
+        )]
         sort: SortingMethod,
     },
 
@@ -570,11 +589,18 @@ pub enum PinTarget {
 /// Version sorting order for list-remote command
 #[derive(clap::ValueEnum, Clone, Debug, Default)]
 pub enum SortingMethod {
-    /// Sort versions in ascending order (earliest to latest)
     #[default]
     Asc,
-    /// Sort versions in descending order (latest to earliest)
     Desc,
+}
+
+fn sort_completions() -> Vec<clap_complete::CompletionCandidate> {
+    vec![
+        clap_complete::CompletionCandidate::new("asc")
+            .help(Some("Sort versions in ascending order (earliest to latest)".into())),
+        clap_complete::CompletionCandidate::new("desc")
+            .help(Some("Sort versions in descending order (latest to earliest)".into())),
+    ]
 }
 
 fn has_flag_before_terminator(args: &[String], flag: &str) -> bool {
@@ -1493,6 +1519,18 @@ mod tests {
                 "alias {alias} should be hidden from candidates: {candidates:?}"
             );
             assert_eq!(cmd.find_subcommand(alias).unwrap().get_name(), name);
+        }
+    }
+
+    #[test]
+    fn list_remote_sort_completions_describe_both_directions() {
+        let mut cmd = super::command_for_completion();
+        let args = ["vp", "env", "list-remote", "--sort", ""].map(Into::into);
+        let candidates = clap_complete::engine::complete(&mut cmd, args.into(), 4, None).unwrap();
+
+        for (value, direction) in [("asc", "ascending"), ("desc", "descending")] {
+            let candidate = candidates.iter().find(|c| c.get_value() == value).unwrap();
+            assert!(candidate.get_help().is_some_and(|help| help.to_string().contains(direction)));
         }
     }
 

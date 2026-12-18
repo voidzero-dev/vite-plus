@@ -1,4 +1,10 @@
 [[case]]
+name = "command_env_list_remote_help"
+vp = "global"
+seed-runtime = false
+steps = [["vp", "env", "list-remote", "--help"]]
+
+[[case]]
 name = "command_env_list_remote"
 vp = "global"
 skip-platforms = ["windows"]
