@@ -683,6 +683,18 @@ export async function approveInstallBuilds(options: InstallBuildsOptions): Promi
     templateBuildPolicy,
   );
   if (targets.length === 0) {
+    const installPendingBuilds = summary.pendingBuilds;
+    if (
+      options.packageManager === PackageManager.pnpm &&
+      options.cwd === options.projectDir &&
+      installPendingBuilds?.length
+    ) {
+      const showHint = async () => {
+        printApproveBuildsGuidance(installPendingBuilds, PackageManager.pnpm, true);
+        return true;
+      };
+      await (wrapPrompt ? wrapPrompt(showHint) : showHint());
+    }
     return;
   }
   const approve = () => approveBuilds({ ...approveOptions, targets });
