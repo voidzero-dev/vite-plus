@@ -7,9 +7,9 @@ use vp_shared::EnvConfig;
 use vt_path::AbsolutePath;
 use vt_workspace::find_workspace_root;
 
-const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmjs.org";
+pub(crate) const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmjs.org";
 
-/// npm configuration used while bootstrapping a package manager.
+/// npm configuration for registry requests.
 /// Authentication values stay private and are only applied to matching URLs.
 #[derive(Clone)]
 pub(crate) struct NpmConfig {
@@ -23,13 +23,14 @@ enum NpmAuth<'a> {
 }
 
 impl NpmConfig {
-    pub(crate) fn load() -> Self {
-        vt_path::current_dir()
-            .ok()
-            .map_or_else(|| Self::load_for_project(None), |cwd| Self::load_for_cwd(&cwd))
+    /// Projects can select a package manager version, but only user, global and
+    /// environment settings may select its registry, credentials or config files.
+    /// Explicit relative config paths resolve from the process working directory.
+    pub(crate) fn load_for_package_manager() -> Self {
+        Self::load_for_project(None)
     }
 
-    pub(crate) fn load_for_cwd(cwd: &AbsolutePath) -> Self {
+    fn load_for_cwd(cwd: &AbsolutePath) -> Self {
         let project_root = find_workspace_root(cwd).map_or_else(
             |_| cwd.as_path().to_path_buf(),
             |(root, _)| root.path.as_path().to_path_buf(),
@@ -548,6 +549,121 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn package_manager_ignores_project_registry_credentials_and_file_selectors() {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join(".npmrc"),
+            "registry=https://user.example/\nglobalconfig=~/global.npmrc\n\
+             //user.example/:_authToken=USER\n",
+        )
+        .unwrap();
+        fs::write(home.path().join("global.npmrc"), "@yarnpkg:registry=https://global.example/\n")
+            .unwrap();
+        let project = project_with_npmrc(
+            "registry=https://project.example/\n@yarnpkg:registry=https://yarn.example/\n\
+             //user.example/:_authToken=PROJECT\nuserconfig=user.npmrc\nglobalconfig=global.npmrc\n",
+        );
+        fs::write(project.path().join("user.npmrc"), "//project.example/:_authToken=SELECTED\n")
+            .unwrap();
+        fs::write(
+            project.path().join("global.npmrc"),
+            "@pnpm:registry=https://selected.example/\n",
+        )
+        .unwrap();
+        EnvConfig::with_vars(
+            [
+                ("HOME", Some(home.path().as_os_str())),
+                ("USERPROFILE", Some(home.path().as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                ("npm_config_userconfig", None),
+                ("NPM_CONFIG_USERCONFIG", None),
+                ("npm_config_globalconfig", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ],
+            |_| {
+                let cwd = AbsolutePath::new(project.path()).unwrap();
+                let user_url = "https://user.example/pnpm";
+                let project_url = "https://project.example/pnpm";
+                assert_eq!(npm_registry_for_scope(cwd, None), "https://project.example");
+                assert_eq!(npm_registry_for_scope(cwd, Some("yarnpkg")), "https://yarn.example");
+                assert_eq!(npm_registry_for_scope(cwd, Some("pnpm")), "https://selected.example");
+                assert_eq!(
+                    npm_authorization_for_url(cwd, user_url).as_deref(),
+                    Some("Bearer PROJECT")
+                );
+                assert_eq!(
+                    npm_authorization_for_url(cwd, project_url).as_deref(),
+                    Some("Bearer SELECTED")
+                );
+
+                let config = NpmConfig::load_for_package_manager();
+                assert_eq!(config.registry_for_package("pnpm"), "https://user.example");
+                assert_eq!(config.registry_for_package("@pnpm/exe"), "https://user.example");
+                assert_eq!(
+                    config.registry_for_package("@yarnpkg/cli-dist"),
+                    "https://global.example"
+                );
+                assert_eq!(config.authorization_header(user_url).as_deref(), Some("Bearer USER"));
+                assert_eq!(config.authorization_header(project_url), None);
+            },
+        );
+    }
+
+    #[test]
+    fn package_manager_resolves_explicit_config_from_process_cwd() {
+        let process = TempDir::new_in(vt_path::current_dir().unwrap().as_path()).unwrap();
+        let relative = process.path().file_name().unwrap();
+        let project = project_with_npmrc("");
+        let target = project.path().join(relative);
+        fs::create_dir(&target).unwrap();
+        for (dir, name) in [(process.path(), "process"), (target.as_path(), "target")] {
+            fs::write(
+                dir.join("user.npmrc"),
+                vt_str::format!(
+                    "registry=https://user.example/\n//env.example/:_authToken={name}\n"
+                )
+                .as_str(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("global.npmrc"),
+                vt_str::format!("@yarnpkg:registry=https://{name}.example/\n").as_str(),
+            )
+            .unwrap();
+        }
+        let user = PathBuf::from(relative).join("user.npmrc");
+        let global = PathBuf::from(relative).join("global.npmrc");
+        EnvConfig::with_vars(
+            [
+                ("npm_config_userconfig", None),
+                ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
+                ("npm_config_globalconfig", None),
+                ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (
+                    env_vars::NPM_CONFIG_REGISTRY_UPPER,
+                    Some(std::ffi::OsStr::new("https://env.example")),
+                ),
+            ],
+            |_| {
+                let url = "https://env.example/pnpm";
+                let cwd = AbsolutePath::new(project.path()).unwrap();
+                assert_eq!(npm_registry_for_scope(cwd, Some("yarnpkg")), "https://target.example");
+                assert_eq!(npm_authorization_for_url(cwd, url).as_deref(), Some("Bearer target"));
+
+                let config = NpmConfig::load_for_package_manager();
+                assert_eq!(config.registry_for_package("pnpm"), "https://env.example");
+                assert_eq!(
+                    config.registry_for_package("@yarnpkg/cli-dist"),
+                    "https://process.example"
+                );
+                assert_eq!(config.authorization_header(url).as_deref(), Some("Bearer process"));
+            },
+        );
     }
 
     #[test]

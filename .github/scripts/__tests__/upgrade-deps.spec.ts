@@ -36,7 +36,7 @@ test.each([false, true])(
       'pnpm-workspace.yaml',
       'packages/tools/.upstream-versions.json',
       'packages/cli/src/utils/constants.ts',
-      'crates/vp_setup/src/install.rs',
+      'crates/vp_pm_cli/src/package_manager/bootstrap.rs',
       'packages/cli/generate-install-lockfile.ts',
       'crates/vp_pm_cli/tests/package_manager_pin_verification.rs',
       'packages/cli/install-legacy.sh',
@@ -50,7 +50,7 @@ test.each([false, true])(
     const packageJsonPath = join(tempDir, 'package.json');
     writeJson(packageJsonPath, { packageManager: 'pnpm@12.11.2' });
     const packageJsonBefore = readFileSync(packageJsonPath, 'utf8');
-    const installerPath = join(tempDir, 'crates/vp_setup/src/install.rs');
+    const installerPath = join(tempDir, 'crates/vp_pm_cli/src/package_manager/bootstrap.rs');
     const oldPnpmVersion = /const PINNED_PNPM_VERSION: &str = "([^"]+)";/.exec(
       readFileSync(installerPath, 'utf8'),
     )![1];

@@ -1554,6 +1554,8 @@ echo "All tests passed!"
 
 The `vp env list` (alias `ls`) command lists managed Node.js and package-manager versions. It lists each version once, even when several registries supplied it. A listed version may be unavailable offline after a registry change.
 
+The inventory includes complete `.cache-v1` installs and [confirmed `.verified-v1` installs](./package-manager-detection.md#when-vite-verifies-a-pin). It excludes the pnpm copy used only by setup. The example below assumes the project selects a separately installed `pnpm@10.18.0`.
+
 ### Usage
 
 ```bash
@@ -1671,6 +1673,8 @@ $ vp env clean
 ## Current Command (JSON)
 
 `vp env current --json` reports the selected tools and their executable paths. In this example, the project specifies an npm version without an integrity hash. The `r-<key>` directory identifies the registry that supplied npm.
+
+With a project integrity hash, new installs use `p-<key>` instead. The key includes both the hash and the registry selection. Vite+ ignores project and workspace `.npmrc` files when it [selects registries for managed package managers](./package-manager-detection.md#registry-selection).
 
 ```json
 {

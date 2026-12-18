@@ -171,11 +171,11 @@ mod tests {
     #[tokio::test]
     async fn uninstall_removes_a_pinned_only_install() {
         let temp = TempDir::new().unwrap();
-        let verified_version = temp.path().join("package_manager/pnpm/.verified-v1/10.34.7");
-        seed(&verified_version.join("0123456789abcdef0123456789abcdef/pnpm"));
+        let cache_version = temp.path().join("package_manager/pnpm/.cache-v1/10.34.7");
+        seed(&cache_version.join("p-0123456789abcdef0123456789abcdef/pnpm"));
 
         assert!(run_uninstall(temp.path()).await.unwrap().success());
-        assert!(!verified_version.exists(), "the pinned install must be removed");
+        assert!(!cache_version.exists(), "the pinned install must be removed");
     }
 
     #[tokio::test]
@@ -193,17 +193,20 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let unpinned_version = temp.path().join("package_manager/pnpm/10.34.7");
         let cache_version = temp.path().join("package_manager/pnpm/.cache-v1/10.34.7");
-        let verified_version = temp.path().join("package_manager/pnpm/.verified-v1/10.34.7");
+        let legacy_verified = temp.path().join("package_manager/pnpm/.verified-v1/10.34.7");
         seed(&unpinned_version.join("pnpm"));
-        seed(&cache_version.join("r-00000000000000000000000000000000/pnpm"));
-        seed(&cache_version.join("r-11111111111111111111111111111111/pnpm"));
-        seed(&verified_version.join("00000000000000000000000000000000/pnpm"));
-        seed(&verified_version.join("11111111111111111111111111111111/pnpm"));
+        for hash in ["00000000000000000000000000000000", "11111111111111111111111111111111"] {
+            seed(&cache_version.join(format!("r-{hash}/pnpm")));
+            seed(&cache_version.join(format!("p-{hash}/pnpm")));
+        }
+        let legacy_key = legacy_verified.join("00000000000000000000000000000000");
+        seed(&legacy_key.join("pnpm"));
+        std::fs::write(legacy_key.join("verified.json"), "{}").unwrap();
 
         assert!(run_uninstall(temp.path()).await.unwrap().success());
         assert!(!unpinned_version.exists(), "the unpinned install must be removed");
-        assert!(!cache_version.exists(), "every registry key must be removed");
-        assert!(!verified_version.exists(), "every pinned key must be removed");
+        assert!(!cache_version.exists(), "all registry and pinned keys must be removed");
+        assert!(!legacy_verified.exists(), "legacy pins and their records must be removed");
     }
 
     #[tokio::test]

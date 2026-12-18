@@ -195,7 +195,7 @@ export async function getPnpmInstallerIntegrity(version: string): Promise<string
 export function updatePnpmInstallerPins(root: string, version: string, integrity: string) {
   const files = [
     {
-      path: 'crates/vp_setup/src/install.rs',
+      path: 'crates/vp_pm_cli/src/package_manager/bootstrap.rs',
       pattern: /const PINNED_PNPM_VERSION: &str = "([^"]+)";/g,
     },
     {

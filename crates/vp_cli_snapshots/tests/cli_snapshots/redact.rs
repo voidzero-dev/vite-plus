@@ -165,7 +165,7 @@ static PM_INSTALL_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // fingerprint, which can depend on the test registry's ephemeral port.
 static PM_INSTALL_KEY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(/package_manager/[^/]+/\.(?:verified-v1/<version>/|cache-v1/<version>/r-))[0-9a-f]{32}([/:])",
+        r"(/package_manager/[^/]+/\.(?:verified-v1/<version>/|cache-v1/<version>/[rp]-))[0-9a-f]{32}([/:])",
     )
     .unwrap()
 });

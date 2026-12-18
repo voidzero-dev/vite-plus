@@ -275,7 +275,6 @@ async fn resolve_package_manager_info(
     let project_root = resolution.project_root.map(|path| path.as_path().display().to_string());
     // Report only the install the shim selects for this workspace.
     let install_dir = resolve_package_manager_install_dir(
-        cwd,
         package_manager_type,
         &version,
         resolution.hash.as_deref(),
@@ -317,11 +316,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn current_reports_only_the_install_for_the_workspace_registry() {
+    async fn current_uses_the_user_registry_and_ignores_the_project_registry() {
         let temp = tempfile::tempdir().unwrap();
         let cwd = AbsolutePathBuf::new(temp.path().join("project")).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("package.json"), r#"{"packageManager":"pnpm@10.18.0"}"#).unwrap();
+        let user_config = temp.path().join("user.npmrc");
+        std::fs::write(&user_config, "registry=https://example.org/first/").unwrap();
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, Some(temp.path().as_os_str())),
@@ -329,13 +330,15 @@ mod tests {
                 (env_vars::VP_PNPM_VERSION, None),
                 (env_vars::NPM_CONFIG_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                ("npm_config_userconfig", Some(user_config.as_os_str())),
+                ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
+                ("npm_config_globalconfig", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
             ],
             |_| async {
                 let scope = EnvScope::PackageManager(vp_pm_cli::PackageManagerType::Pnpm);
                 let config = config::Config::default();
                 let current = || resolve_package_manager_info(&cwd, scope, &config);
-                let npmrc = cwd.join(".npmrc");
-                std::fs::write(&npmrc, "registry=https://example.org/first/").unwrap();
                 let first = current().await.unwrap().unwrap();
                 for bin in first.bin_paths.values() {
                     std::fs::create_dir_all(std::path::Path::new(bin).parent().unwrap()).unwrap();
@@ -343,7 +346,13 @@ mod tests {
                 }
                 assert!(current().await.unwrap().unwrap().installed);
 
-                std::fs::write(&npmrc, "registry=https://example.org/second/").unwrap();
+                std::fs::write(cwd.join(".npmrc"), "registry=https://example.org/project/")
+                    .unwrap();
+                let project = current().await.unwrap().unwrap();
+                assert_eq!(first.bin_paths, project.bin_paths);
+                assert!(project.installed);
+
+                std::fs::write(&user_config, "registry=https://example.org/second/").unwrap();
                 let second = current().await.unwrap().unwrap();
                 assert_eq!(first.version, second.version);
                 assert_ne!(first.bin_paths, second.bin_paths);

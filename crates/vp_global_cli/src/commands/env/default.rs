@@ -210,7 +210,7 @@ async fn install_defaults(
             version
         };
         let installed =
-            resolve_package_manager_install_dir(cwd, kind, &concrete_version, hash.as_deref())
+            resolve_package_manager_install_dir(kind, &concrete_version, hash.as_deref())
                 .is_ok_and(|directory| {
                     kind.bin_names()
                         .iter()
