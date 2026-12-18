@@ -10,6 +10,7 @@ import { PackageManager } from '../../types/index.ts';
 import {
   addYarnBuiltDependenciesMeta,
   approveBuilds,
+  approveInstallBuilds,
   collectDirectDependencyNames,
   filterToDirectDependencies,
   isPnpmIgnoredBuildsError,
@@ -385,6 +386,46 @@ describe('resolveApproveBuildTargets', () => {
   it('returns [] when the project package.json is missing', () => {
     expect(resolveApproveBuildTargets(dir, ['better-sqlite3'], PackageManager.pnpm)).toEqual([]);
   });
+});
+
+describe('approveInstallBuilds', () => {
+  it.each([PackageManager.pnpm, PackageManager.npm])(
+    'prints guidance for pending transitive builds only on pnpm in a standalone project (%s)',
+    async (packageManager) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-approve-builds-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'package.json'),
+          JSON.stringify({ dependencies: { nuxt: '*' } }),
+        );
+        const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+        const warn = vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+        const multiselect = vi.spyOn(prompts, 'multiselect').mockResolvedValue([]);
+
+        await approveInstallBuilds({
+          cwd: dir,
+          projectDir: dir,
+          packageManager,
+          summary: { status: 'installed', durationMs: 1, pendingBuilds: ['esbuild'] },
+          interactive: true,
+          autoApprove: false,
+        });
+
+        const showHint = packageManager === PackageManager.pnpm;
+        const guidance =
+          `These dependencies may not work until built. Run ${accent('vp pm approve-builds')} ` +
+          'in the project to approve them.';
+        expect(warn.mock.calls).toEqual(
+          showHint ? [[`Build scripts were not run for: ${accent('esbuild')}.`]] : [],
+        );
+        expect(info.mock.calls).toEqual(showHint ? [[guidance]] : []);
+        expect(multiselect).not.toHaveBeenCalled();
+      } finally {
+        vi.restoreAllMocks();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('approveBuilds', () => {
