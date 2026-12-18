@@ -1,0 +1,10 @@
+{
+  "name": "pnp-rules",
+  "private": true,
+  "devDependencies": {
+    "@oxlint/plugins": "1.98.0",
+    "typescript": "6.0.3",
+    "vite-plus": "latest"
+  },
+  "packageManager": "yarn@4.12.0"
+}

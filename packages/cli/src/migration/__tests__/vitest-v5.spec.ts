@@ -2795,6 +2795,21 @@ export default defineConfig(CONFIG);`,
     },
   );
 
+  it('keeps an ambiguous runner version unresolved when only a PnP loader can identify it', () => {
+    const rootDir = project({
+      'package.json': JSON.stringify({ devDependencies: { vitest: '4.1.11 || 5.0.0' } }),
+      '.yarnrc.yml': 'nodeLinker: pnp\n',
+      '.yarn/cache/vitest/package.json': JSON.stringify({ name: 'vitest', version: '4.1.11' }),
+      '.pnp.cjs':
+        "module.exports = { resolveToUnqualified: () => __dirname + '/.yarn/cache/vitest' };",
+    });
+    const plan = planVitestV5Migration({ rootDir, packageManager: PackageManager.yarn });
+    expect(plan.projects[0].sourceVersion).toBeUndefined();
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ code: 'source-version', severity: 'block' }),
+    );
+  });
+
   it.each(['4.1.11', '5.0.0'])(
     'uses installed runner %s to disambiguate a cross-major range',
     (version) => {

@@ -84,6 +84,7 @@ import {
   detectVitePlusBootstrapPending,
   detectYarnPnpMode,
   DISABLED_IMPORT_RULE_CONFIG,
+  dropDeadOxlintPluginsDependency,
   ensureVitePlusBootstrap,
   finalizeCoreMigrationForExistingVitePlus,
   finalizeExistingVitePlusFullConfigs,
@@ -1798,6 +1799,7 @@ async function main() {
       }
     }
 
+    let installedAfterPnpConversion = false;
     async function installExistingDependencies(): Promise<void> {
       await ensureExistingPackageManager();
       updateMigrationProgress('Installing dependencies');
@@ -1821,6 +1823,7 @@ async function main() {
         npmReinstallPreparation?.commit();
       }
       finalInstallOk = installSummary.status !== 'failed';
+      installedAfterPnpConversion = convertYarnPnp && installSummary.status === 'installed';
       canFormatMigratedProject = finalInstallOk && canFormatMigratedProject;
       installDurationMs += handleInstallResult(
         installSummary,
@@ -1856,6 +1859,7 @@ async function main() {
       }
     }
 
+    let resolvedDependencies = retainedImportDependencies;
     if (importRuleConfig === null) {
       let resolvedImportRuleConfig: string | null = null;
       if (needsInstall && finalInstallOk) {
@@ -1864,27 +1868,38 @@ async function main() {
       }
       if (resolvedImportRuleConfig === null) {
         warnUnresolvedImportRuleConfig(report);
+      } else {
+        resolvedDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          resolvedImportRuleConfig,
+        );
       }
-      const resolvedDependencies =
-        resolvedImportRuleConfig === null
-          ? retainedImportDependencies
-          : collectRetainedImportDependencies(workspaceInfoOptional, resolvedImportRuleConfig);
       updateMigrationProgress('Rewriting toolchain imports across the workspace');
       didMigrate =
         rewriteAllImports(workspaceInfoOptional.rootDir, true, report, {
           oxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
         }) || didMigrate;
-      // The first install used the owners we could identify without loading
-      // the config. Sync again only if the resolved rule changes dependencies.
-      if (
-        !isDeepStrictEqual(resolvedDependencies, retainedImportDependencies) &&
-        bootstrapPending(resolvedDependencies) &&
-        (await reconcileBootstrap(resolvedDependencies))
-      ) {
-        didMigrate = true;
-        await installExistingDependencies();
-      }
+    }
+
+    // After PnP conversion the installed manifests reveal which peers are
+    // required. Apply both dependency updates before a single reinstall.
+    const removedOxlintPlugins =
+      installedAfterPnpConversion &&
+      dropDeadOxlintPluginsDependency(
+        workspaceInfoOptional.rootDir,
+        workspaceInfoOptional.packages,
+      );
+    const shouldRecheckBootstrap =
+      installedAfterPnpConversion ||
+      !isDeepStrictEqual(resolvedDependencies, retainedImportDependencies);
+    const bootstrapChanged =
+      shouldRecheckBootstrap &&
+      bootstrapPending(resolvedDependencies) &&
+      (await reconcileBootstrap(resolvedDependencies));
+    if (removedOxlintPlugins || bootstrapChanged) {
+      didMigrate = true;
+      await installExistingDependencies();
     }
 
     if (plan.selectedAgentTargetPaths && plan.selectedAgentTargetPaths.length > 0) {
