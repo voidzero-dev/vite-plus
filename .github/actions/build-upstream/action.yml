@@ -169,7 +169,6 @@ runs:
         curl -fsSL --retry 3 "https://github.com/messense/cargo-portable/releases/download/${pin%@*}/$package.tar.xz" -o "$dir/archive.tar.xz"
         echo "${pin#*@sha256:}  $dir/archive.tar.xz" | sha256sum --check
         tar -xJf "$dir/archive.tar.xz" -C "$dir" --strip-components=1 "$package/cargo-portable"
-        echo "$dir" >> "$GITHUB_PATH"
         rustup target add "$INPUTS_TARGET"
         # Only cargo-portable accepts the glibc suffix. Keep the Cargo triple
         # for napi-rs and the output paths consumed by downstream jobs.
@@ -183,6 +182,7 @@ runs:
         INPUTS_TARGET: ${{ inputs.target }}
         PORTABLE_TARGET: ${{ steps.portable.outputs.target }}
       run: |
+        export PATH="$RUNNER_TEMP/cargo-portable:$PATH"
         # napi-rs links the musl addon dynamically. Keep its environment
         # separate from the size-optimized, statically linked musl CLI.
         (
@@ -200,6 +200,7 @@ runs:
         INPUTS_TARGET: ${{ inputs.target }}
         PORTABLE_TARGET: ${{ steps.portable.outputs.target }}
       run: |
+        export PATH="$RUNNER_TEMP/cargo-portable:$PATH"
         cli="${CARGO_TARGET_DIR:-target}/$INPUTS_TARGET/$INPUTS_PROFILE/vp"
         if [[ "$INPUTS_TARGET" == *-gnu ]]; then
           cargo portable audit --target "$PORTABLE_TARGET" "$cli" packages/cli/binding/*.node
