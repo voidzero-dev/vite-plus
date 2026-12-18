@@ -13,33 +13,33 @@ Arguments:
   [SPECS]...  Versions to pin. Bare versions select Node.js; package managers use name@version
 
 Options:
-  --unpin                                                        Remove Node.js pins locally and package-manager pins at the workspace root
-  --no-install                                                   Skip pre-downloading the pinned version
-  --force                                                        Overwrite an existing pin without confirmation
-  --target <TARGET>                                              Explicitly choose the write target (overrides the default selection)
-                                                                 Possible values:
-  - node-version:                                                Pin via the .node-version file
-  - nvmrc:                                                       Pin via the .nvmrc file
-  - dev-engines:                                                 Pin via package.json#devEngines (runtime or packageManager)
-  - package-manager: Pin via the top-level packageManager field
-  -h, --help                                                     Print help (see a summary with '-h')
+  --unpin            Remove Node.js pins locally and package-manager pins at the workspace root
+  --no-install       Skip pre-downloading the pinned version
+  --force            Overwrite an existing pin without confirmation
+  --target <TARGET>  Explicitly choose the write target (overrides the default selection)
+                     Possible values:
+                     - node-version:    .node-version
+                     - nvmrc:           .nvmrc
+                     - dev-engines:     package.json#devEngines (runtime or packageManager)
+                     - package-manager: package.json#packageManager
+  -h, --help         Print help (see a summary with '-h')
 
 Examples:
-  vp env pin lts                  # Pin Node.js to latest LTS
-  vp env pin pnpm@10              # Pin the package manager
-  vp env pin 22 pnpm@10           # Pin both components
-  vp env pin --unpin              # Remove both effective pins
-  vp env pin "^20.0.0" --force    # Overwrite existing pin
-  vp env pin 24 --target node-version   # Force the .node-version file
-Node.js pins use the current directory. Package-manager pins use the workspace
-root package.json, or the current project package.json outside a workspace.
-Pinning both components can update two different files. --target selects a pin
-source, not a project directory.
-The Node.js write target follows the compatibility-first rule: an existing
-.node-version keeps being updated, as does an effective .nvmrc in the current
-directory.
-Otherwise the pin is written to package.json#devEngines.runtime, or .node-version
-when the directory has no package.json.
+  vp env pin lts                       # Pin Node.js to latest LTS
+  vp env pin pnpm@10                   # Pin the package manager
+  vp env pin 22 pnpm@10                # Pin both components
+  vp env pin --unpin                   # Remove both effective pins
+  vp env pin "^20.0.0" --force         # Overwrite existing pin
+  vp env pin 24 --target node-version  # Force the .node-version file
+
+Notes:
+  Node.js pins use the current directory. Package-manager pins use the workspace
+  root package.json, or the current project package.json outside a workspace.
+  Pinning both components can update two different files. --target selects a pin
+  source, not a project directory.
+  By default, vp updates an existing .node-version or an effective .nvmrc in the
+  current directory. Otherwise, it writes to package.json#devEngines.runtime or
+  creates .node-version if the directory has no package.json.
 
 Documentation: https://viteplus.dev/guide/env
 ```
@@ -57,13 +57,15 @@ Arguments:
   [SCOPE]  Limit removal to node, pm, or a package-manager family
 
 Options:
-  --target <TARGET>                                                               Explicitly choose which pin source to remove
-                                                                                  Possible values:
-  - node-version:                                                                 Pin via the .node-version file
-  - nvmrc:                                                                        Pin via the .nvmrc file
-  - dev-engines:                                                                  Pin via package.json#devEngines (runtime or packageManager)
-  - package-manager: Pin via the top-level packageManager field
-  -h, --help                                                                      Print help (see a summary with '-h')
+  --target <TARGET>  Explicitly choose which pin source to remove
+                     Possible values:
+                     - node-version:    .node-version
+                     - nvmrc:           .nvmrc
+                     - dev-engines:     package.json#devEngines (runtime or packageManager)
+                     - package-manager: package.json#packageManager
+  -h, --help         Print help (see a summary with '-h')
+
+Notes:
   Alias for pin --unpin. Node.js pins use the current directory. Package-manager
   pins use the workspace root package.json, or the current project package.json
   outside a workspace. Removing both components can update two different files.
