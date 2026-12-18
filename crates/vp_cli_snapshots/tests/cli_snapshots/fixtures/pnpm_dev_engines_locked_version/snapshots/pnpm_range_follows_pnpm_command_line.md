@@ -2,10 +2,13 @@
 
 The flags of a pnpm command decide whether pnpm switches to the locked version, so they decide the version that Vite+ launches.
 
-## `vpt mkdir -p $VP_HOME/package_manager`
+## `vpt mkdir -p $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0`
 
 
-## `vpt cp -r pnpm-installs $VP_HOME/package_manager/pnpm`
+## `vpt cp -r pnpm-installs/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY`
+
+
+## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY`
 
 
 ## `pnpm install --no-lockfile`

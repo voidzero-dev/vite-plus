@@ -16,8 +16,8 @@ a nested project outside the workspace packages uses its own packageManager
     "source_path": "<workspace>/svc/package.json",
     "project_root": "<workspace>/svc",
     "bin_paths": {
-      "npm": "<home>/.vite-plus/package_manager/npm/<version>/npm/bin/npm",
-      "npx": "<home>/.vite-plus/package_manager/npm/<version>/npm/bin/npx"
+      "npm": "<home>/.vite-plus/package_manager/npm/.cache-v1/<version>/r-<key>/npm/bin/npm",
+      "npx": "<home>/.vite-plus/package_manager/npm/.cache-v1/<version>/r-<key>/npm/bin/npx"
     },
     "installed": true,
     "mode": "managed"
@@ -41,8 +41,8 @@ a workspace package uses the workspace's packageManager, even when it declares i
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"

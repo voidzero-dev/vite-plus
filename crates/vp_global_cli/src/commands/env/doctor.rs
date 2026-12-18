@@ -464,9 +464,9 @@ async fn check_package_manager_resolution(
                     .bright()
                     .to_string(),
             );
-            // Report the directory the shim selects for this pin, so the check
-            // matches the executable the shim runs rather than another cached install.
+            // Check only the install the shim selects for this workspace.
             let installed = resolve_package_manager_install_dir(
+                cwd,
                 resolution.package_manager_type,
                 &resolution.version,
                 resolution.hash.as_deref(),

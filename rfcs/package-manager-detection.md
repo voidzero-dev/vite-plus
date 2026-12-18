@@ -53,7 +53,7 @@ If there is no `packageManager` field, Vite+ checks `devEngines.packageManager`,
 
 - Accepts a single object or an array of objects; entries are evaluated in order and the first entry with a supported `name` wins.
 - `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. Unsupported names are skipped in array form. When no entry names a supported package manager, the effective `onFail` of the last entry decides: `ignore`/`warn` continue down the detection chain, `error`/`download` fail with a clear message.
-- `version` may be exact, a semver range, or absent (any version satisfies). A pnpm range resolves first to the version that `pnpm-lock.yaml` locks, when pnpm would switch to that version for the command (see [dev-engines §3.2](./dev-engines.md#32-resolving-a-devenginespackagemanager-entry)). Other ranges, and a pnpm range without a usable lock, resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
+- `version` may be exact, a semver range, or absent (any version satisfies). A pnpm range resolves first to the version that `pnpm-lock.yaml` locks, when pnpm would switch to that version for the command (see [dev-engines §3.2](./dev-engines.md#32-resolving-a-devenginespackagemanager-entry)). Other ranges, and a pnpm range without a usable lock, use the highest satisfying version cached for the configured registry. If no version matches, Vite+ requests the abbreviated metadata document from the registry and selects the latest satisfying version. Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
 - A range source is never frozen into an exact `packageManager` field; the range stays the source of truth.
 - `onFail` is otherwise parsed and preserved but not yet acted on: a selected (supported) entry whose version cannot be resolved or downloaded surfaces an error rather than falling back. See the RFC's [Deferred / Future Work](./dev-engines.md#deferred--future-work).
 
@@ -125,14 +125,14 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 
 ## Version Resolution
 
-| Detection method                              | Version used                                                                                             |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                               |
-| `devEngines.packageManager` (exact version)   | Exact version from field                                                                                 |
-| `devEngines.packageManager` (range or absent) | Highest already-downloaded satisfying version, otherwise latest satisfying version from the npm registry |
-| `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above              |
-| Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                          |
-| Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                          |
+| Detection method                              | Version used                                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                      |
+| `devEngines.packageManager` (exact version)   | Exact version from field                                                                        |
+| `devEngines.packageManager` (range or absent) | Highest match cached for the configured registry, otherwise the latest match from that registry |
+| `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above     |
+| Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                 |
+| Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                 |
 
 **Special cases**:
 
@@ -150,7 +150,7 @@ A `packageManager` field can carry an integrity hash: `yarn@4.17.1+sha512.ccbf�
 | pnpm ≥ 12                    | the main `pnpm` tarball          | the platform package against the registry `dist.integrity` |
 | bun                          | the main `bun` tarball           | the platform package against the registry `dist.integrity` |
 
-For a fresh Bun install, Vite+ downloads the main `bun` tarball only when a declared hash needs verification. It still installs the platform-specific binary and verifies that package against the registry's `dist.integrity` when present.
+For a fresh Bun install, Vite+ downloads the main `bun` tarball only when a declared hash needs verification. It still installs the platform-specific binary and verifies that package against the registry's required `dist.integrity`.
 
 Yarn 2 and later is the exception because Corepack installs Berry from a single file, `repo.yarnpkg.com/<version>/packages/yarnpkg-cli/bin/yarn.js`, and hashes that file. Vite+ downloads the `@yarnpkg/cli-dist` tarball instead, so it extracts `bin/yarn.js` and hashes that entry. The bytes are the same; only the basis differs. Vite+ hashed the tarball before, which made a pin written by `corepack use` fail (issue #2209).
 
@@ -164,11 +164,17 @@ Vite+ hashes the artifact when it downloads it, then stores the verified install
 - The pins differ. The request resolves to a different key directory, which does not exist, so Vite+ downloads and verifies again.
 - The hash disagrees with the pin. The command stops with `Hash mismatch for <name>@<version>`, and the message names the artifact the hash covers.
 
-A complete keyed directory is never replaced, so a verified install stays stable while a command runs it. An install with no pin has no integrity reference, so it stays on the shared `<version>/` directory outside the verified namespace, with no key segment; a pinned request never reuses it.
+A complete keyed directory is never replaced, so a verified install stays stable while a command runs it.
 
 Vite+ does not read the CLI again on every command. This assumes that only trusted users can write to the [data directory](./directory-layout.md#category-mapping) containing the verified install.
 
 An integrity failure stops the command that needs the package manager, including `vp run` and `vp exec`. Those commands otherwise continue when the managed package manager is missing, for example with no network or an unknown version. A swallowed integrity failure would surface later as "command not found".
+
+### Installs without an integrity hash
+
+When the project supplies no integrity hash, Vite+ verifies the download against the registry's `dist.integrity`. It stores the install under `<DATA>/package_manager/<name>/.cache-v1/<version>/r-<key>/`. The `r-` prefix marks an install verified with registry metadata. The key identifies the registry that serves the executable package, including the registry path. Vite+ uses the scoped registry for `@yarnpkg/cli-dist` or the native platform package when configured.
+
+Exact versions and ranges without an integrity hash reuse only complete `r-` installs with a matching registry key. Vite+ ignores older version directories that lack registry information and downloads the selected version again on first use. `vp env clean` and `vp env uninstall` can remove the older directories.
 
 ### The Yarn 2 boundary
 
@@ -216,9 +222,9 @@ Each package manager has specific files that trigger cache invalidation when cha
 
 - **File**: `crates/vp_pm_cli/src/package_manager.rs`
 - **Function**: `get_package_manager_type_and_version()` — priority-ordered detection
-- **Function**: `download_package_manager()` — download, hash, and store the verified install under its content key
+- **Function**: `download_package_manager()` — download, verify, and store the install under its integrity or registry key
 - **Function**: `ensure_package_manager_bin()` — resolve the executable, shared with the global shim
-- **Function**: `install_cache_key()` — derive a pinned install's content-key directory from the pin and, for a platform-binary manager, the registry origin
+- **Function**: `resolve_install()` — select the executable package and derive its install directory from the integrity hash or registry
 - **Enum**: `PackageManagerType` — `Pnpm`, `Yarn`, `Npm`, `Bun`
 - **File**: `crates/vp_pm_cli/src/local_cli.rs` — `is_available_for_local_cli()` and `provide_for_local_cli()` check availability and supply the selected manager
 

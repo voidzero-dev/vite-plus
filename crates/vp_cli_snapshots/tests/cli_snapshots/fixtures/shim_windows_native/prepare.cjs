@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const manager = process.argv[2];
 const version = manager === 'bun' ? '1.4.2' : '12.8.1';
 const aliases = manager === 'bun' ? ['bun', 'bunx'] : ['pnpm', 'pnpx'];
-const bin = join(process.env.VP_HOME, 'package_manager', manager, version, manager, 'bin');
+const bin = join(process.env.VP_HOME, 'package_manager', manager, '.cache-v1', version, process.env.VPT_REGISTRY_KEY, manager, 'bin');
 mkdirSync(bin, { recursive: true });
 // Node stands in for the cached native runtime so argument/stdin checks stay
 // offline. The old script wrappers deliberately fail if they are executed.

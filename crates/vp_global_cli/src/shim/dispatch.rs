@@ -781,7 +781,7 @@ async fn resolve_package_manager_tool(
 
     let bin_name = expected_type.bin_name_for_tool(tool);
     let bin_path =
-        ensure_package_manager_bin(expected_type, &version, hash.as_deref(), bin_name).await?;
+        ensure_package_manager_bin(cwd, expected_type, &version, hash.as_deref(), bin_name).await?;
     Ok(Some(bin_path))
 }
 
@@ -2873,6 +2873,12 @@ mod tests {
         fn path(&self) -> std::ffi::OsString {
             std::env::join_paths([&self.managed_bin, &self.system_bin]).unwrap()
         }
+
+        fn managed_pnpm_bin(&self) -> std::path::PathBuf {
+            self.home
+                .join("package_manager/pnpm/.cache-v1/10.0.0")
+                .join("r-0123456789abcdef0123456789abcdef/pnpm/bin")
+        }
     }
 
     fn node_install_dir_in(home: &std::path::Path, version: &str) -> std::path::PathBuf {
@@ -3085,7 +3091,7 @@ mod tests {
         let system_node = create_fake_executable(&layout.system_bin, "node");
         let system_pnpm = create_fake_executable(&layout.system_bin, "pnpm");
         let system_tsc = create_fake_executable(&layout.system_bin, "tsc");
-        let managed_pnpm_bin = layout.home.join("package_manager/pnpm/10.0.0/bin");
+        let managed_pnpm_bin = layout.managed_pnpm_bin();
         std::fs::create_dir_all(&managed_pnpm_bin).unwrap();
         create_fake_executable(&managed_pnpm_bin, "pnpm");
         let shim_dir = layout.home.join("bin");
@@ -3205,13 +3211,7 @@ mod tests {
     #[test]
     fn test_reuses_inherited_managed_tools_unless_env_forbidden() {
         let layout = ForbiddenLayout::new();
-        let pnpm_bin = layout
-            .home
-            .join("package_manager")
-            .join("pnpm")
-            .join("10.0.0")
-            .join("pnpm")
-            .join("bin");
+        let pnpm_bin = layout.managed_pnpm_bin();
         std::fs::create_dir_all(&pnpm_bin).unwrap();
         let pnpm = create_fake_executable(&pnpm_bin, "pnpm");
         let npm = layout.managed_bin.join(exe("npm"));

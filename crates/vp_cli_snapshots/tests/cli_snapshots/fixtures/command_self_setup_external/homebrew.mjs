@@ -198,16 +198,11 @@ function keg(version) {
   return prefix;
 }
 
-// Write a runnable stub pnpm install under `dataDir`, at both the pinned install's
-// content key and the version-directory root (for the unpinned `pn`/`pnx` shim),
-// so neither the setup bootstrap nor the shim downloads it.
+// Setup uses a pinned pnpm. The pn/pnx shims use the user's registry instead.
 function seedStubPnpm(dataDir) {
-  for (const key of [SETUP_PNPM_KEY, null]) {
-    // A pinned install lives under the hidden verified namespace; the unpinned
-    // install stays at the version-directory root.
-    const install = key
-      ? path.join(dataDir, 'package_manager/pnpm/.verified-v1', pin, key, 'pnpm')
-      : path.join(dataDir, 'package_manager/pnpm', pin, 'pnpm');
+  const registryKey = 'r-' + createHash('sha256').update(`${url}/registry`).digest('hex').slice(0, 32);
+  for (const [namespace, key] of [['.verified-v1', SETUP_PNPM_KEY], ['.cache-v1', registryKey]]) {
+    const install = path.join(dataDir, 'package_manager/pnpm', namespace, pin, key, 'pnpm');
     const bin = path.join(install, 'bin');
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(

@@ -134,7 +134,7 @@ setup when needed. Explicit installer requests also run setup.
 ├── js_runtime/node/<node-version>/
 │   ├── bin/node
 │   └── lib/node_modules/npm/        # included in the Node.js distribution
-├── package_manager/pnpm/<pnpm-version>/pnpm/
+├── package_manager/pnpm/.verified-v1/<pnpm-version>/<key>/pnpm/
 └── cli-packages/A/<platform>/
     ├── bin/vp-install-lock.yaml      # copy of the published lockfile
     ├── package.json

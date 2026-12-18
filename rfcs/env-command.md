@@ -80,8 +80,8 @@ vp env which npm
 vp env which pnpm
 
 # Output current environment info as JSON
-vp env --current --json
-# Output includes Node.js resolution and, when package.json#packageManager is present, package-manager resolution.
+vp env current --json
+# Output includes Node.js and the selected package manager, if any.
 
 # Print shell snippet for current session (fallback for special environments)
 vp env --print
@@ -110,11 +110,11 @@ vp env unpin          # Alternative syntax
 # Skip pre-downloading the pinned version
 vp env pin 20.18.0 --no-install
 
-# List locally installed Node.js versions
+# List installed Node.js and package-manager versions
 vp env list
 vp env ls             # Alias
 
-# List available Node.js versions from the registry
+# List Node.js and package-manager versions from their registries
 vp env list-remote
 vp env list-remote --lts     # Show only LTS versions
 vp env list-remote 20        # Show versions matching pattern
@@ -201,7 +201,7 @@ vp env uninstall 20.18.0
 vp env clean
 ```
 
-`vp env clean` removes all locally installed Node.js runtimes except the current resolved version and the configured default version. It also removes all downloaded Vite+ package-manager installs under `<DATA>/package_manager`.
+`vp env clean` keeps the current and configured default versions of Node.js and each package manager. It removes all cached copies of unused versions. See [Clean Command](#clean-command) for details.
 
 ### Global Package Commands
 
@@ -486,7 +486,7 @@ crates/vp_global_cli/
 │           ├── setup.rs              # setup subcommand implementation
 │           ├── doctor.rs             # doctor subcommand implementation
 │           ├── which.rs              # which subcommand implementation
-│           ├── current.rs            # --current implementation
+│           ├── current.rs            # current implementation
 │           ├── default.rs            # default subcommand implementation
 │           ├── on.rs                 # on subcommand implementation
 │           ├── off.rs                # off subcommand implementation
@@ -1552,15 +1552,16 @@ echo "All tests passed!"
 
 ## List Command (Local)
 
-The `vp env list` (alias `ls`) command displays locally installed Node.js versions.
+The `vp env list` (alias `ls`) command lists managed Node.js and package-manager versions. It lists each version once, even when several registries supplied it. A listed version may be unavailable offline after a registry change.
 
 ### Usage
 
 ```bash
-$ vp env list
-* v18.20.0
-* v20.18.0 default
-* v22.13.0 current
+$ vp env list node
+Node.js
+  * v18.20.0
+  * v20.18.0 default
+  * v22.13.0 current
 ```
 
 - Current version line is highlighted in blue
@@ -1576,39 +1577,41 @@ $ vp env list
 
 ```bash
 $ vp env list --json
-[
-  {"version": "18.20.0", "current": false, "default": false},
-  {"version": "20.18.0", "current": false, "default": true},
-  {"version": "22.13.0", "current": true, "default": false}
-]
+{
+  "node": [
+    {"version": "18.20.0", "current": false, "default": false},
+    {"version": "20.18.0", "current": false, "default": true},
+    {"version": "22.13.0", "current": true, "default": false}
+  ],
+  "package_managers": {
+    "bun": [],
+    "npm": [],
+    "pnpm": [{"version": "10.18.0", "current": true, "default": false}],
+    "yarn": []
+  }
+}
 ```
 
 ### Empty State
 
 ```bash
-$ vp env list
-No Node.js versions installed.
-
-Install a version with: vp env install <version>
+$ vp env list node
+Node.js
+  No versions installed.
 ```
 
 ## List-Remote Command
 
-The `vp env list-remote` (alias `ls-remote`) command displays available Node.js versions from the registry.
+The `vp env list-remote` (alias `ls-remote`) command lists Node.js and package-manager releases from the selected registries. The `installed` flag uses the same inventory as `vp env list`.
 
 ### Usage
 
 ```bash
 # List recent versions (default: last 10 major versions, ascending order)
 $ vp env list-remote
-v20.0.0
-v20.1.0
-...
-v20.18.0 (Iron)
-v22.0.0
-...
-v22.13.0 (Jod)
-v24.0.0
+
+# List only Node.js releases
+$ vp env list-remote node
 
 # List only LTS versions
 $ vp env list-remote --lts
@@ -1635,14 +1638,13 @@ $ vp env list-remote --sort desc
 ### JSON Output
 
 ```bash
-$ vp env list-remote --json
+$ vp env list-remote pnpm 10.18.0 --json
 {
-  "versions": [
-    {"version": "24.0.0", "lts": false, "latest": true},
-    {"version": "22.13.0", "lts": "Jod", "latest_lts": true},
-    {"version": "22.12.0", "lts": "Jod", "latest_lts": false},
-    ...
-  ]
+  "package_managers": {
+    "pnpm": [
+      {"version": "10.18.0", "latest": false, "installed": true, "current": true, "default": false}
+    ]
+  }
 }
 ```
 
@@ -1654,8 +1656,9 @@ The `vp env clean` command reclaims space used by managed runtime and package-ma
 
 - Preserves the Node.js version currently resolved for the working directory.
 - Preserves the configured global default Node.js version, when one is set.
-- Removes every other directory under `<DATA>/js_runtime/node/`.
-- Removes all downloaded package-manager installs under `<DATA>/package_manager/`.
+- Removes other managed Node.js versions and abandoned downloads.
+- Keeps the configured default for each package manager and the versions selected by `vp` and its shims. These versions can differ. If Vite+ cannot resolve them, it skips that package manager.
+- Removes all copies of unused package-manager versions across registries and integrity pins. Each removed version counts once.
 
 ### Example
 
@@ -1665,19 +1668,20 @@ $ vp env clean
 ✓ Removed 4 package manager installs
 ```
 
-### Current Command (JSON)
+## Current Command (JSON)
 
-```bash
-$ vp env --current --json
+`vp env current --json` reports the selected tools and their executable paths. In this example, the project specifies an npm version without an integrity hash. The `r-<key>` directory identifies the registry that supplied npm.
+
+```json
 {
-  "version": "20.18.0",
-  "source": ".node-version",
-  "project_root": "/Users/user/projects/my-app",
-  "node_path": "<DATA>/js_runtime/node/20.18.0/bin/node",
-  "tool_paths": {
-    "node": "<DATA>/js_runtime/node/20.18.0/bin/node",
-    "npm": "<DATA>/js_runtime/node/20.18.0/bin/npm",
-    "npx": "<DATA>/js_runtime/node/20.18.0/bin/npx"
+  "node": {
+    "version": "20.18.0",
+    "source": ".node-version",
+    "source_path": "/Users/user/projects/my-app/.node-version",
+    "project_root": "/Users/user/projects/my-app",
+    "bin_path": "<DATA>/js_runtime/node/20.18.0/bin/node",
+    "installed": true,
+    "mode": "managed"
   },
   "package_manager": {
     "name": "npm",
@@ -1685,7 +1689,12 @@ $ vp env --current --json
     "source": "packageManager",
     "source_path": "/Users/user/projects/my-app/package.json",
     "project_root": "/Users/user/projects/my-app",
-    "bin_path": "<DATA>/package_manager/npm/11.14.0/npm/bin/npm"
+    "bin_paths": {
+      "npm": "<DATA>/package_manager/npm/.cache-v1/11.14.0/r-<key>/npm/bin/npm",
+      "npx": "<DATA>/package_manager/npm/.cache-v1/11.14.0/r-<key>/npm/bin/npx"
+    },
+    "installed": true,
+    "mode": "managed"
   }
 }
 ```
@@ -1784,7 +1793,7 @@ env-doctor/
 
 1. Add shims for `npm`, `npx`
 2. Implement `vp env which`
-3. Implement `vp env --current --json`
+3. Implement `vp env current --json`
 4. Enhanced doctor with conflict detection
 5. Implement `vp install -g` / `vp remove -g` / `vp update -g` for managed global packages
 6. Implement package metadata storage

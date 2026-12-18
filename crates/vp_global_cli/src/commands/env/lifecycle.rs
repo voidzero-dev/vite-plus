@@ -113,9 +113,7 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     };
 
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
-    // Each target is one logical install with the directories that hold it. A Node
-    // runtime has one; a package-manager version has an unpinned directory and a
-    // verified-namespace directory, both from `package_manager_version_dirs`.
+    // One package-manager version can have several registry, pinned and legacy installs.
     let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
     if let Some(version) = node {
         targets.push((
@@ -181,7 +179,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uninstall_removes_an_unpinned_only_install() {
+    async fn uninstall_removes_a_legacy_only_install() {
         let temp = TempDir::new().unwrap();
         let unpinned_version = temp.path().join("package_manager/pnpm/10.34.7");
         seed(&unpinned_version.join("pnpm"));
@@ -191,16 +189,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uninstall_removes_unpinned_and_every_pinned_key() {
+    async fn uninstall_removes_all_copies_of_a_version() {
         let temp = TempDir::new().unwrap();
         let unpinned_version = temp.path().join("package_manager/pnpm/10.34.7");
+        let cache_version = temp.path().join("package_manager/pnpm/.cache-v1/10.34.7");
         let verified_version = temp.path().join("package_manager/pnpm/.verified-v1/10.34.7");
         seed(&unpinned_version.join("pnpm"));
+        seed(&cache_version.join("r-00000000000000000000000000000000/pnpm"));
+        seed(&cache_version.join("r-11111111111111111111111111111111/pnpm"));
         seed(&verified_version.join("00000000000000000000000000000000/pnpm"));
         seed(&verified_version.join("11111111111111111111111111111111/pnpm"));
 
         assert!(run_uninstall(temp.path()).await.unwrap().success());
         assert!(!unpinned_version.exists(), "the unpinned install must be removed");
+        assert!(!cache_version.exists(), "every registry key must be removed");
         assert!(!verified_version.exists(), "every pinned key must be removed");
     }
 
@@ -209,7 +211,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         assert!(
             run_uninstall(temp.path()).await.is_err(),
-            "uninstall must fail when neither install layout exists"
+            "uninstall must fail when no install exists"
         );
     }
 }

@@ -27,8 +27,8 @@ the nested project resolves the new root pin
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "yarn": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn",
-      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarnpkg"
+      "yarn": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn",
+      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarnpkg"
     },
     "installed": false,
     "mode": "managed"

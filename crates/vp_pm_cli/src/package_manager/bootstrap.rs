@@ -5,8 +5,8 @@ use vp_error::Error;
 use vt_path::AbsolutePathBuf;
 
 use super::{
-    PackageManagerType, download_package_manager_inner, install_cache_key,
-    is_package_manager_install_complete, package_manager_install_dir,
+    PackageManagerType, download_package_manager_inner, is_package_manager_install_complete,
+    verified_install_dir,
 };
 use crate::{
     config::NpmConfig, env_forbidden::ensure_managed_package_manager_allowed, request::HttpClient,
@@ -51,9 +51,7 @@ pub async fn bootstrap_pnpm(
     // install holds content verified against this pin; reuse it. An install a
     // different pin produced lives under a different key and is not reused, so it
     // triggers a fresh, verified download.
-    let cache_key = install_cache_key(Some(expected_integrity), None);
-    let install =
-        package_manager_install_dir(PackageManagerType::Pnpm, version, cache_key.as_deref());
+    let install = verified_install_dir(PackageManagerType::Pnpm, version, expected_integrity);
     if is_package_manager_install_complete(&install, "pnpm")? {
         return Ok(install);
     }
@@ -111,12 +109,7 @@ mod tests {
         // A complete cached install under the pin's key, as
         // `is_package_manager_install_complete` checks it on every platform.
         let cached = EnvConfig::with_vars_async(vars(None), |_| async {
-            let cache_key = install_cache_key(Some(&integrity), None);
-            let install = package_manager_install_dir(
-                PackageManagerType::Pnpm,
-                "10.0.0",
-                cache_key.as_deref(),
-            );
+            let install = verified_install_dir(PackageManagerType::Pnpm, "10.0.0", &integrity);
             let bin = install.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             for name in ["pnpm", "pnpm.cmd", "pnpm.ps1", "pnpm.cjs"] {

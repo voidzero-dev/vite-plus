@@ -15,7 +15,7 @@ const packageManagers = [
 ];
 
 for (const [name, version] of packageManagers) {
-  const binDir = join(vpHome, 'package_manager', name, version, name, 'bin');
+  const binDir = join(vpHome, 'package_manager', name, '.cache-v1', version, process.env.VPT_REGISTRY_KEY, name, 'bin');
   mkdirSync(binDir, { recursive: true });
 
   const fakePm = join(binDir, 'fake-pm.cjs');
