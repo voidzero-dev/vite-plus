@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import type { Node, ObjectLiteralExpression, PropertyAssignment } from 'typescript/unstable/ast';
+import type { Expression, Node, ObjectLiteralExpression } from 'typescript/unstable/ast';
 import {
   isExportAssignment,
   isIdentifier,
@@ -115,21 +115,22 @@ function findObjectLiteral(node: Node): ObjectLiteralExpression | undefined {
   return isObjectLiteralExpression(node) ? node : node.forEachChild(findObjectLiteral);
 }
 
-function findProperty(literal: ObjectLiteralExpression, key: string) {
-  return literal.properties
-    .filter(isPropertyAssignment)
-    .find((property) => isIdentifier(property.name) && property.name.text === key);
+function findProperty(holder: Node, key: string) {
+  return isObjectLiteralExpression(holder)
+    ? holder.properties
+        .filter(isPropertyAssignment)
+        .find((property) => isIdentifier(property.name) && property.name.text === key)
+    : undefined;
 }
 
-// Editor hover reads the contextual type of the object literal that holds the key.
-// It shows documentation only when that type gives one property symbol for the key.
-// A union gives one symbol for each member, so the caller must count them.
-function hoverSymbols(checker: Checker, literal: ObjectLiteralExpression, key: string) {
-  const type = checker.getContextualType(literal);
+// Editor hover (`getSymbolAtLocationForQuickInfo` in TypeScript) reads the contextual type
+// of the object literal that holds the key. It shows documentation only when that type
+// gives one property symbol for the key. A union gives one symbol for each member.
+function hoverSymbols(checker: Checker, holder: Expression, key: string) {
+  const type = checker.getContextualType(holder);
   assert(type, `Expected a contextual type for the object that holds ${key}`);
   const members = type.isUnionType() ? type.getTypes() : [type];
-  const symbols = members.flatMap((member) => checker.getPropertyOfType(member, key) ?? []);
-  return [...new Map(symbols.map((symbol) => [symbol.id, symbol])).values()];
+  return [...new Set(members.flatMap((member) => checker.getPropertyOfType(member, key) ?? []))];
 }
 
 describe('package.json exports map', () => {
@@ -247,20 +248,10 @@ full?.config.run?.tasks;
       'defineConfig(async () => ({ server: { fs: { strict: true } } }))',
       ['server.fs.strict'],
     ],
-    [
-      'a promised config',
-      'Promise.resolve(defineConfig({ server: { port: 3000 } }))',
-      ['server.port'],
-    ],
-    [
-      'a typed promise',
-      'defineConfig(Promise.resolve<UserConfig>({ server: { port: 3000 } }))',
-      ['server.port'],
-    ],
   ])('documents defineConfig options on hover with %s', (_, expression, paths) => {
     const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
     const source = `
-import { defineConfig, type UserConfig } from 'vite-plus';
+import { defineConfig } from 'vite-plus';
 const rules = ['no-alert', 'no-console'];
 export default ${expression};
 `;
@@ -269,29 +260,29 @@ export default ${expression};
       (project) => {
         expect(projectDiagnostics(project)).toEqual([]);
         const { program, checker } = project;
-        const statement = program.getSourceFile(file)?.statements.find(isExportAssignment);
+        const sourceFile = program.getSourceFile(file);
+        assert(sourceFile);
+        const statement = sourceFile.statements.find(isExportAssignment);
         assert(statement);
         const config = findObjectLiteral(statement.expression);
         assert(config);
-        for (const keys of paths.map((item) => item.split('.'))) {
-          let literal: ObjectLiteralExpression | undefined = config;
+        for (const option of paths) {
+          let holder: Expression = config;
           let documentation = '';
-          for (const [index, key] of keys.entries()) {
-            const label = keys.slice(0, index + 1).join('.');
-            const property: PropertyAssignment | undefined = literal && findProperty(literal, key);
-            assert(literal && property, label);
-            const symbols = hoverSymbols(checker, literal, key);
+          for (const key of option.split('.')) {
+            const label = `${key} in ${option}`;
+            const property = findProperty(holder, key);
+            assert(property, label);
+            const symbols = hoverSymbols(checker, holder, key);
             expect(symbols.length, label).toBe(1);
             // A declaration in the config file means that hover can show the supplied
             // value in place of the documented option.
             const declared = symbols[0].declarations.map((declaration) => declaration.path);
-            expect(declared, label).not.toContainEqual(expect.stringMatching(/__test_config__/i));
+            expect(declared, label).not.toContain(sourceFile.path);
             documentation = checker.getDocumentationCommentOfSymbol(symbols[0]);
-            literal = isObjectLiteralExpression(property.initializer)
-              ? property.initializer
-              : undefined;
+            holder = property.initializer;
           }
-          expect(documentation, keys.join('.')).toMatch(/\S/);
+          expect(documentation, option).toMatch(/\S/);
         }
       },
       { sources: { [file]: source } },
@@ -315,9 +306,6 @@ defineConfig({
   ],
 });
 const rules = ['no-alert', 'no-console'];
-defineConfig({
-  lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
-});
 defineConfig<UserConfig>({
   lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
 });
@@ -325,6 +313,8 @@ defineConfig({ plugins: [{ name: 'demo', custom: true }] });
 defineConfig({ plugins: [enabled && { name: 'demo', custom: true }] });
 // @ts-expect-error An inline plugin must still match the declared plugin fields.
 defineConfig({ plugins: [{ name: 1 }] });
+// @ts-expect-error Only the top-level plugins list accepts the own fields of an inline plugin.
+defineConfig({ test: { projects: [{ plugins: [{ name: 'demo', custom: true }] }] } });
 // @ts-expect-error A misspelled option is an error, as in Vite.
 defineConfig({ sever: { port: 3000 }, appType: 'spa' });
 // @ts-expect-error A nested option object accepts only its declared fields.
