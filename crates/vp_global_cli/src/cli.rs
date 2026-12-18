@@ -447,16 +447,30 @@ outside a workspace. Removing both components can update two different files.
     },
 
     /// List available Node.js and package-manager versions from registries
-    #[command(name = "list-remote", visible_alias = "ls-remote")]
+    #[command(
+        name = "list-remote",
+        visible_alias = "ls-remote",
+        after_long_help = "\
+Examples:
+  vp env list-remote          # List Node.js and package manager versions
+  vp env list-remote 22       # Match a prefix across all components
+  vp env list-remote node 22  # List Node.js versions starting with 22
+  vp env list-remote pm       # List package manager versions only
+  vp env list-remote pnpm 10  # List pnpm versions starting with 10
+  vp env list-remote --lts    # List only Node.js LTS versions"
+    )]
     ListRemote {
-        /// Optional component selector followed by a version pattern
-        values: Vec<String>,
+        /// Limit output to node, pm, npm, pnpm, yarn, or bun
+        scope: Option<String>,
 
-        /// Show only LTS versions
+        /// Filter by version prefix, such as 22 or 22.11, with or without a scope
+        pattern: Option<String>,
+
+        /// Show only Node.js LTS versions
         #[arg(long)]
         lts: bool,
 
-        /// Show all versions (not just recent)
+        /// Show all major versions instead of the latest 10
         #[arg(long)]
         all: bool,
 
@@ -464,7 +478,7 @@ outside a workspace. Removing both components can update two different files.
         #[arg(long)]
         json: bool,
 
-        /// Version sorting order
+        /// Sort versions from oldest to newest (asc) or newest to oldest (desc)
         #[arg(long, value_enum, default_value_t = SortingMethod::Asc)]
         sort: SortingMethod,
     },
@@ -570,10 +584,8 @@ pub enum PinTarget {
 /// Version sorting order for list-remote command
 #[derive(clap::ValueEnum, Clone, Debug, Default)]
 pub enum SortingMethod {
-    /// Sort versions in ascending order (earliest to latest)
     #[default]
     Asc,
-    /// Sort versions in descending order (latest to earliest)
     Desc,
 }
 
