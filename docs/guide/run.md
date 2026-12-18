@@ -42,7 +42,9 @@ Select a task (↑/↓, Enter to run, type to search):
     test: jest
 ```
 
-With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to complete task names from your project.
+With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to see script names from `package.json` and tasks that Vite+ can read from `run.tasks` without running project code.
+
+Vite+ checks each task separately. If one command depends on a variable, other tasks with literal commands can still appear. To see the full list, including dynamically generated tasks, run `vp run` without a task name.
 
 ## Built-in Commands vs Scripts
 

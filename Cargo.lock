@@ -8401,6 +8401,7 @@ dependencies = [
  "vp_pm_cli",
  "vp_setup",
  "vp_shared",
+ "vp_static_config",
  "vp_toolchain",
  "vt_path",
  "vt_pty_terminal_test_client",

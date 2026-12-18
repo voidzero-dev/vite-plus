@@ -12,6 +12,12 @@ The CLI and `loadUserConfig` use the same analysis. For example, in
 `{ ...base, fmt: {}, lint: getLint() }`, `fmt` is known, `lint` needs evaluation and
 `run` might come from `base`. Moving the spread to the end makes all three unknown.
 
+`resolve_static_config_entries(dir, &["run", "tasks"], "command")` reads each
+task command independently. A dynamic command in one task leaves other tasks
+available for completion. Settings such as `run.bail` and a task's `cache` do
+not affect the lookup. A spread or unknown computed key hides earlier entries
+that it could override.
+
 ## Supported patterns
 
 **ESM:**
