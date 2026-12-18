@@ -192,7 +192,9 @@ See [Automatic Version Updates](https://viteplus.dev/guide/ci#automatic-version-
 
 #### Manual Installation & Migration
 
-Full bundled documentation lives in `node_modules/vite-plus/docs/` — start with `docs/guide/migrate.md` for the manual migration checklist. Rewrite `vite` config imports to `vite-plus` and `vitest` test imports to `vite-plus/test`.
+Without global `vp`, run `npx --package=vite-plus vp migrate --no-interactive` (add `--no-hooks --no-agent --no-editor` to skip optional setup files) before adding `vite-plus` to `package.json`.
+
+Full bundled documentation lives in `node_modules/vite-plus/docs/` — start with `docs/guide/migrate.md` for the manual migration checklist. Rewrite `vite` config imports to `vite-plus`, `vitest` test imports to `vite-plus/test`, `tsdown` imports to `vite-plus/pack`, and `tsx` commands to `vpx`.
 
 If you are manually migrating a project to Vite+, install these dev dependencies first:
 

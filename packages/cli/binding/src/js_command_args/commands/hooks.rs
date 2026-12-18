@@ -30,7 +30,7 @@ struct HooksEnableArgs {
 
     #[arg(
         long,
-        help = "Replace a local Husky hooks path after migrating custom checks (old files are preserved but no longer run)"
+        help = "Replace a local Husky hooks path after removing husky from package.json and creating migrated hooks under .vite-hooks (old files are preserved but no longer run)"
     )]
     replace_husky: bool,
 }

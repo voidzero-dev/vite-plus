@@ -61,6 +61,8 @@ Check the `Dispatcher` and `core.hooksPath` lines to see whether hooks are actua
 
 `disable` / `enable` do **not** delete project-owned hook scripts (for example `.vite-hooks/pre-commit`), the `staged` block in `vite.config.ts`, or lifecycle scripts that call `vp config`.
 
+Supported project hooks under `.vite-hooks/` include `pre-commit`, `commit-msg`, `prepare-commit-msg`, `post-commit`, `pre-push`, `pre-merge-commit`, `pre-rebase`, `post-checkout`, `post-merge`, and `post-rewrite`. Each hook script runs via `sh -e` with all Git hook arguments forwarded (`$1`, `"$@"`), so Husky v9 hooks such as `commit-msg` move over unchanged.
+
 ### `vp config`
 
 `vp config` configures Vite+ for the current project. It installs the generated Git hook dispatcher (unless hooks were disabled with `vp hooks disable`) and can also handle related project integration such as agent setup. The hooks directory defaults to `.vite-hooks`, or the last directory used by `vp hooks` / `vp config` in this clone:
@@ -78,7 +80,7 @@ If `core.hooksPath` points to another hook directory, `vp config` skips dispatch
 
 After migrating from Husky, existing clones can retain a local `core.hooksPath` of `.husky` or `.husky/_`. `vp config` and `vp hooks enable` automatically replace this stale setting only when the old directory is missing or empty, no Husky hook files remain, the Vite+ hooks directory contains a hook script, and the repository and ancestor package manifests no longer declare Husky dependencies, configuration, or scripts.
 
-If old files remain, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. This includes unmodified Husky-generated files left in existing clones after pulling a migration commit. First migrate any custom checks you want to retain, remove Husky dependencies and lifecycle commands, then explicitly switch this clone:
+If old files remain, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. This includes unmodified Husky-generated files left in existing clones after pulling a migration commit. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
 
 ```bash
 vp hooks enable --replace-husky
@@ -115,6 +117,14 @@ vp staged --fail-on-changes
 
 ```sh [.vite-hooks/pre-commit]
 vp staged
+```
+
+#### Testing hooks without committing
+
+```bash
+vp staged                                # test staged-file rules directly
+git hook run pre-commit                  # run the installed pre-commit hook
+git hook run commit-msg -- /tmp/msg.txt  # run commit-msg against a message file
 ```
 
 ## Configuration

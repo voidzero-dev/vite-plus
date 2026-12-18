@@ -20,6 +20,35 @@ export default defineConfig({
 });
 ```
 
+## Key Options
+
+| Option              | Description                                                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fixedExtension`    | Defaults to `true` when `platform` is `'node'`, emitting `.mjs`/`.d.mts` + `.cjs`/`.d.cts`. Set to `false` in `"type": "module"` packages to emit `.js`/`.d.ts` + `.cjs`/`.d.cts`.                              |
+| `deps.alwaysBundle` | Force matching packages to be bundled even if listed in `dependencies` or `peerDependencies` (replaces `noExternal`).                                                                                           |
+| `deps.neverBundle`  | Keep matching packages external, or set `true` to externalize all dependencies (replaces `external`).                                                                                                           |
+| `deps.onlyBundle`   | Allowlist of `node_modules` packages allowed in the bundle. Set to `false` to silence bundling hints cleanly when using `deps.alwaysBundle` with `dts: true` (avoids unused-entry notices on the `.d.ts` pass). |
+| `banner`            | Prepend text (such as a license header or shebang) to emitted chunks. Accepts a string, `{ js?, css?, dts? }`, or a function `({ format, fileName }) => ...`.                                                   |
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    entry: ['src/index.ts'],
+    format: ['esm', 'cjs'],
+    dts: true,
+    fixedExtension: false,
+    banner: { js: '/* Copyright (c) Example */' },
+    deps: {
+      alwaysBundle: ['bundled-dep'],
+      neverBundle: ['optional-peer'],
+      onlyBundle: false,
+    },
+  },
+});
+```
+
 ## Workspace
 
 Set `workspace` in the root `pack` block to build several packages of a monorepo with one `vp pack` command. A glob or an array of globs selects package directories, and `true` selects every directory below the root that has a `package.json`. By default, `vp pack` skips `node_modules`, `dist`, `test`, `tests`, `temp`, and `tmp` directories. Set `workspace.exclude` to change this list.

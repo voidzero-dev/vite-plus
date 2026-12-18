@@ -10,11 +10,13 @@ Vite+ depends on Vitest `5.1.2`, which requires Node `^22.18.0 || ^24.11.0 || >=
 
 `vp test` is built on [Vitest](https://vitest.dev/), so you get a Vite-native test runner that reuses your Vite config and plugins, supports Jest-style expectations, snapshots, and coverage, and handles modern ESM, TypeScript, and JSX projects cleanly.
 
-Vitest APIs are available from `vite-plus/test`, so a single `vite-plus` install is enough — you do not need to install `vitest` directly:
+Import test APIs from `vite-plus/test` instead of `vitest`, so a single `vite-plus` install is enough and you do not need to install `vitest` directly:
 
 ```ts [src/example.test.ts]
 import { describe, expect, it, vi } from 'vite-plus/test';
 ```
+
+`vp test` still resolves bundled `vitest` at runtime (and flat installers like `npm` may hoist it), so leftover `'vitest'` imports can pass tests silently while breaking under TypeScript or strict package managers like pnpm — always rewrite test imports to `'vite-plus/test'` when removing `vitest`.
 
 For the browser mode subpaths (`vite-plus/test/browser*`), see [Migrating Vitest](/guide/migrate#vitest).
 
