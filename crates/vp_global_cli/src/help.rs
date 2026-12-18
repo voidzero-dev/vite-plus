@@ -456,7 +456,7 @@ fn should_skip_parent_help_for_unknown_direct_nested_child(
         && has_help_flag_before_terminator(&argv[index..])
 }
 
-pub fn maybe_print_unified_clap_subcommand_help(argv: &[String]) -> bool {
+pub fn maybe_print_unified_clap_subcommand_help(argv: &[String], explicit_help: bool) -> bool {
     if argv.len() < 3 {
         return false;
     }
@@ -510,6 +510,14 @@ pub fn maybe_print_unified_clap_subcommand_help(argv: &[String]) -> bool {
     // Respect `--` option terminator: flags after `--` belong to the wrapped
     // command and should not trigger CLI help rewriting.
     if !has_help_flag_before_terminator(&argv[1..]) {
+        return false;
+    }
+
+    // Clap returns DisplayHelp for `env exec --help`, but accepts help flags after the command.
+    if !explicit_help
+        && command_path == ["env", "exec"]
+        && command.try_get_matches_from(argv).is_ok()
+    {
         return false;
     }
 
