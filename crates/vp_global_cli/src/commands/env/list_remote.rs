@@ -297,7 +297,8 @@ fn build_node_versions(
         versions.iter().find(|entry| entry.is_lts()).map(|entry| entry.version.as_str());
     let mut filtered = filter_recent(
         versions.iter().filter(|entry| {
-            (!lts_only || entry.is_lts()) && matches_pattern(&entry.version, pattern)
+            (!lts_only || entry.is_lts())
+                && pattern.is_none_or(|pattern| matches_pattern(&entry.version, pattern))
         }),
         show_all || pattern.is_some(),
         |entry| &entry.version,
@@ -340,7 +341,8 @@ fn build_package_manager_versions(
         .find(|version| version.pre_release.is_empty())
         .map(ToString::to_string);
     versions.retain(|version| {
-        version.pre_release.is_empty() && matches_pattern(&version.to_string(), pattern)
+        version.pre_release.is_empty()
+            && pattern.is_none_or(|pattern| matches_pattern(&version.to_string(), pattern))
     });
     if !show_all && pattern.is_none() {
         let recent_majors = versions
@@ -399,12 +401,8 @@ fn major(version: &str) -> Option<u64> {
     version.strip_prefix('v').unwrap_or(version).split('.').next()?.parse().ok()
 }
 
-fn matches_pattern(version: &str, pattern: Option<&str>) -> bool {
-    let Some(pattern) = pattern else {
-        return true;
-    };
-    let version = version.strip_prefix('v').unwrap_or(version);
-    version.starts_with(pattern) || version.starts_with(&format!("{pattern}."))
+fn matches_pattern(version: &str, pattern: &str) -> bool {
+    version.strip_prefix('v').unwrap_or(version).starts_with(pattern)
 }
 
 #[cfg(test)]
@@ -536,6 +534,13 @@ mod tests {
         assert_eq!(latest, ["26.13.0"]);
         // The pre-release is still listed so it can be installed by its exact version.
         assert_eq!(entries[0].version, "27.0.0-alpha.0.0.0");
+    }
+
+    #[test]
+    fn version_patterns_match_partial_components() {
+        assert!(matches_pattern("v22.11.0", "22.1"));
+        assert!(matches_pattern("10.18.0", "1"));
+        assert!(!matches_pattern("v22.11.0", "22.2"));
     }
 
     #[test]

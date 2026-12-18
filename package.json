@@ -35,6 +35,8 @@
     "@typescript/native-preview": "catalog:",
     "@voidzero-dev/vite-plus-tools": "workspace:*",
     "playwright": "catalog:",
+    "rolldown": "workspace:*",
+    "rollup-plugin-sbom": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "verkit": "catalog:",
