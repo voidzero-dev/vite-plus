@@ -45,7 +45,7 @@ export const SKIP_LIFECYCLE_CONFIG_ENV = 'VP_SKIP_LIFECYCLE_CONFIG';
 // The TypeScript release that `vp migrate` installs for native declaration emit.
 // The dependency upgrade keeps it at the stable release that the bundled
 // rolldown-plugin-dts accepts, or else at the newest accepted rc or beta release.
-export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.1-rc';
+export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.2';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
