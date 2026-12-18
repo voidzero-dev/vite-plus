@@ -90,6 +90,46 @@ it('does not share settings across files, directories or custom config environme
   );
 });
 
+it('shares repeated references and still rejects cycles', async () => {
+  const snapshot = await publish(`
+    const env = { node: true };
+    const preset = { env, rules: {} };
+    export default () => ({ lint: { extends: [preset], env: preset.env } });
+  `);
+  expect(snapshot).toBeDefined();
+  const json = readFileSync(snapshot!, 'utf8');
+  const parsed = JSON.parse(json);
+  expect(parsed.covered).toEqual(['lint', 'fmt']);
+  expect(parsed.config.lint).toEqual({
+    extends: [{ env: { node: true }, rules: {} }],
+    env: { node: true },
+  });
+  writeFileSync(file, "export default () => { throw Error('reloaded') }");
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toStrictEqual({
+    extends: [{ env: { node: true }, rules: {} }],
+    env: { node: true },
+  });
+  vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
+  const cyclic = await publish(`
+    const a = {};
+    a.self = a;
+    export default () => ({ fmt: a });
+  `);
+  const cyclicJson = JSON.parse(readFileSync(cyclic!, 'utf8'));
+  expect(cyclicJson.covered).toEqual(['lint']);
+  expect(cyclicJson.config).toEqual({});
+  writeFileSync(file, "export default () => { throw Error('cyclic reload') }");
+  await expect(loadUserConfig({ cwd, fields: ['fmt'] })).rejects.toThrow('cyclic reload');
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config).toStrictEqual({});
+  vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
+  expect(
+    await publish(`
+    const shared = { semi: false };
+    export default () => ({ fmt: { a: shared, b: shared }, lint: { refs: [shared, shared] } });
+  `),
+  ).toBeDefined();
+});
+
 it('skips non-JSON settings independently without calling getters or proxy traps', async () => {
   await publish(`
     export default () => ({

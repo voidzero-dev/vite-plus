@@ -23,36 +23,59 @@ function findTempDir(cwd: string): string | undefined {
   }
 }
 
-// Only share plain data that survives a JSON round trip without invoking user code.
-function isShareable(value: unknown, seen: Set<object>): value is JsonValue {
+// Only share plain data that survives a JSON round trip without invoking user
+// code. JSON duplicates repeated references, so a link to an object that
+// finished its traversal is fine. Only a link back to an object still being
+// visited is a cycle, which JSON.stringify cannot serialize.
+function isShareable(
+  value: unknown,
+  visiting: Set<object>,
+  verified: Set<object>,
+): value is JsonValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return true;
   }
   if (typeof value === 'number') {
     return Number.isFinite(value) && !Object.is(value, -0);
   }
-  if (typeof value !== 'object' || types.isProxy(value) || seen.has(value)) {
+  if (typeof value !== 'object' || types.isProxy(value)) {
     return false;
   }
-  seen.add(value);
-  const array = Array.isArray(value);
-  if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
+  if (verified.has(value)) {
+    return true;
+  }
+  if (visiting.has(value)) {
     return false;
   }
-  const keys = Reflect.ownKeys(value);
-  if (array && keys.length !== value.length + 1) {
-    return false;
-  }
-  return keys.every((key, index) => {
-    if (array && index === value.length) {
-      return key === 'length';
-    }
-    if (typeof key !== 'string' || (array && key !== String(index))) {
+  visiting.add(value);
+  try {
+    const array = Array.isArray(value);
+    if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
       return false;
     }
-    const desc = Object.getOwnPropertyDescriptor(value, key);
-    return desc?.enumerable === true && 'value' in desc && isShareable(desc.value, seen);
-  });
+    const keys = Reflect.ownKeys(value);
+    if (array && keys.length !== value.length + 1) {
+      return false;
+    }
+    const shareable = keys.every((key, index) => {
+      if (array && index === value.length) {
+        return key === 'length';
+      }
+      if (typeof key !== 'string' || (array && key !== String(index))) {
+        return false;
+      }
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      return (
+        desc?.enumerable === true && 'value' in desc && isShareable(desc.value, visiting, verified)
+      );
+    });
+    if (shareable) {
+      verified.add(value);
+    }
+    return shareable;
+  } finally {
+    visiting.delete(value);
+  }
 }
 
 // Rust calls the fallback before launching either tool, so only the parent
@@ -71,7 +94,7 @@ export function writeCheckSnapshot(
     }
     if (Object.hasOwn(result.config, field)) {
       const value = result.config[field];
-      if (!isShareable(value, new Set())) {
+      if (!isShareable(value, new Set(), new Set())) {
         continue;
       }
       config[field] = value;
