@@ -393,7 +393,7 @@ describe('native-preview declaration migration', () => {
     write('packages/library/vite.config.ts', nativeConfig);
     installHoistedCompiler('5.9.3', corePath);
     if (corePath === '@voidzero-dev/vite-plus-core') {
-      // Shadow the runner's NODE_PATH. Only the named core resolves the root compiler.
+      // An upstream Vite is not core. Its private TypeScript is not the compiler.
       write('node_modules/vite/package.json', { name: 'vite' });
       write('node_modules/vite/node_modules/typescript/package.json', { name: 'typescript' });
     }
@@ -554,6 +554,149 @@ describe('native-preview declaration migration', () => {
       deferred: true,
     });
     expect(readJsonFile(library)).toEqual(pkg);
+  });
+
+  it('installs the compiler at the root when the hoisted core has none', () => {
+    const cli = { 'vite-plus': '^1.11.0' };
+    const manifest = write('package.json', { devDependencies: cli });
+    const library = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { ...cli, ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    // The preview was the only compiler. npm does not install core's optional peer.
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
+    write('node_modules/vite/package.json', {
+      name: '@voidzero-dev/vite-plus-core',
+      version: '8.4.0',
+    });
+
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { ...cli, typescript: upgraded } });
+    expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies: cli });
+  });
+
+  function link(target: string, from: string) {
+    fs.mkdirSync(path.dirname(path.join(root, from)), { recursive: true });
+    fs.symlinkSync(path.join(root, target), path.join(root, from), 'junction');
+  }
+
+  // The library declares the CLI. The root declares TypeScript 5.
+  function memberCli(deps: Record<string, string> = {}) {
+    const cli = { 'vite-plus': '^1.11.0' };
+    const rootPkg = { devDependencies: { typescript: '5.9.3' } };
+    const manifest = write('package.json', rootPkg);
+    const library = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { ...cli, ...deps, ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    return { cli, rootPkg, manifest, library };
+  }
+
+  it.each([
+    ['pnpm before the install', PackageManager.pnpm, false],
+    ['pnpm after the install', PackageManager.pnpm, true],
+    ['Bun after an isolated install', PackageManager.bun, true],
+  ] as const)(
+    'adds the compiler to the member that declares the CLI with %s',
+    (_, pm, installed) => {
+      const { cli, rootPkg, manifest, library } = memberCli();
+      if (installed) {
+        // The store links the root TypeScript next to core as its peer.
+        const compiler = 'node_modules/.store/typescript@5.9.3/node_modules/typescript';
+        const cliModules = 'node_modules/.store/vite-plus@1.11.0/node_modules';
+        write(`${compiler}/package.json`, { name: 'typescript', version: '5.9.3' });
+        write(`${cliModules}/vite-plus/package.json`, { name: 'vite-plus' });
+        write(`${cliModules}/vite/package.json`, { name: '@voidzero-dev/vite-plus-core' });
+        link(compiler, `${cliModules}/typescript`);
+        link(compiler, 'node_modules/typescript');
+        link(`${cliModules}/vite-plus`, 'packages/library/node_modules/vite-plus');
+      }
+
+      expect(migrateBeforeInstall(pm, 'library')).toEqual({ changed: true, warnings: [] });
+      expect(readJsonFile(manifest)).toEqual(rootPkg);
+      expect(readJsonFile(library)).toEqual({
+        name: 'library',
+        devDependencies: { ...cli, typescript: upgraded },
+      });
+    },
+  );
+
+  it('upgrades the pnpm member that declares the CLI when pnpm hoists core', () => {
+    const cli = { 'vite-plus': '^1.11.0' };
+    const manifest = write('package.json', { private: true });
+    const library = write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { ...cli, typescript: '5.9.3', ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    // With `nodeLinker: hoisted`, pnpm still gives core the library's TypeScript.
+    installHoistedCompiler('5.9.3');
+
+    expect(migrateBeforeInstall(PackageManager.pnpm, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ private: true });
+    expect(readJsonFile(library)).toEqual({
+      name: 'library',
+      devDependencies: { ...cli, typescript: upgraded },
+    });
+  });
+
+  it("upgrades the root compiler that core loads with Yarn's pnpm linker", () => {
+    const deps = { typescript: '5.9.3' };
+    const { cli, manifest, library } = memberCli(deps);
+    // Yarn gives core no TypeScript peer, so core finds the root TypeScript.
+    const store = 'node_modules/.store';
+    write(`${store}/typescript/package/package.json`, { name: 'typescript', version: '5.9.3' });
+    write(`${store}/vite-plus/package/package.json`, { name: 'vite-plus' });
+    write(`${store}/vite/package/package.json`, { name: '@voidzero-dev/vite-plus-core' });
+    link(`${store}/vite/package`, `${store}/vite-plus/node_modules/vite`);
+    link(`${store}/typescript/package`, 'node_modules/typescript');
+    link(`${store}/typescript/package`, 'packages/library/node_modules/typescript');
+    link(`${store}/vite-plus/package`, 'packages/library/node_modules/vite-plus');
+
+    expect(migrateBeforeInstall(PackageManager.yarn, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+    expect(readJsonFile(library)).toEqual({
+      name: 'library',
+      devDependencies: { ...cli, ...deps },
+    });
+  });
+
+  it('keeps the preview when a tool needs classic TypeScript and none is installed', () => {
+    const cli = { 'vite-plus': '^1.11.0' };
+    const rootPkg = { devDependencies: { ...cli, typedoc: '0.28.19' } };
+    const manifest = write('package.json', rootPkg);
+    const pkg = { name: 'library', devDependencies: { ...cli, ...preview } };
+    const library = write('packages/library/package.json', pkg);
+    const config = write('packages/library/vite.config.ts', nativeConfig);
+    write('node_modules/vite-plus/package.json', { name: 'vite-plus', version: '1.11.0' });
+    write('node_modules/vite/package.json', {
+      name: '@voidzero-dev/vite-plus-core',
+      version: '8.4.0',
+    });
+    installTypeDoc('5.0.x || 5.9.x');
+
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
+      changed: false,
+      warnings: [
+        expect.stringContaining(
+          "Install TypeScript 6 or older and select generator: 'tsc', because typedoc in package.json declares",
+        ),
+      ],
+    });
+    expect(readJsonFile(manifest)).toEqual(rootPkg);
+    expect(readJsonFile(library)).toEqual(pkg);
+    expect(fs.readFileSync(config, 'utf8')).toBe(nativeConfig);
   });
 
   it("waits for Yarn to switch from Plug'n'Play before choosing the compiler", () => {

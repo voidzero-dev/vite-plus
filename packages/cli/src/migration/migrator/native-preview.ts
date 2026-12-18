@@ -14,8 +14,9 @@ import {
   NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT,
   VITE_PLUS_CORE_NAME,
 } from '../../utils/constants.ts';
+import type { JsonObject } from '../../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
-import { writeJsonFile } from '../../utils/json.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { findNearestTsconfig, readTsconfigBooleanOption } from '../../utils/tsconfig.ts';
@@ -182,14 +183,17 @@ function realpath(dir: string): string {
   }
 }
 
-// The manifest to edit and the compiler loaded by core can be in different packages.
-type InstalledCompiler = { provider: Project; path: string; version?: string; hoisted: boolean };
+// The TypeScript that the installed core loads. `fromRoot` means that core finds
+// TypeScript in the root `node_modules`, where a root dependency selects it.
+type InstalledCompiler = { fromRoot: boolean; path?: string; version?: string };
 
 type NativePack = {
   project: Project;
   pack: PackGenerator;
   owner: Project;
   compiler: Project;
+  // The declared range or the installed version. Nothing when no TypeScript exists.
+  typescript: string | undefined;
   installed: InstalledCompiler | undefined;
 };
 
@@ -198,50 +202,51 @@ function resolvesCompiler(dir: string, target: string): boolean {
   return !!installed && realpath(installed.path) === target;
 }
 
-function installedCompiler(
+// Find a package from `dir` in the `node_modules` directories that Node searches.
+// NODE_PATH can also name a package that the workspace does not install.
+function findInstalled(
   dir: string,
-  cliProvider: Project,
-  root: Project,
-  projects: ReadonlyArray<Project>,
-): InstalledCompiler | undefined {
-  const vitePlus = detectPackageMetadata(dir, 'vite-plus');
+  name: string,
+): { path: string; modules: string; pkg: JsonObject } | undefined {
+  for (let current = realpath(dir); ; current = path.dirname(current)) {
+    const modules = path.join(current, 'node_modules');
+    const file = path.join(modules, name, 'package.json');
+    if (path.basename(current) !== 'node_modules' && fs.existsSync(file)) {
+      try {
+        return { path: realpath(path.dirname(file)), modules, pkg: readJsonFile(file) };
+      } catch {
+        return undefined;
+      }
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
+}
+
+// Returns nothing until the CLI and core are installed for the package in `dir`.
+function installedCompiler(dir: string, root: Project): InstalledCompiler | undefined {
+  const vitePlus = findInstalled(dir, 'vite-plus');
   if (!vitePlus) {
     return undefined;
   }
   // Follow the `vite/pack` import. Older CLIs depended on core by its package name.
-  const vite = detectPackageMetadata(vitePlus.path, 'vite');
+  const vite = findInstalled(vitePlus.path, 'vite');
   const core =
-    vite?.name === VITE_PLUS_CORE_NAME
+    vite?.pkg.name === VITE_PLUS_CORE_NAME
       ? vite
-      : detectPackageMetadata(vitePlus.path, VITE_PLUS_CORE_NAME);
+      : findInstalled(vitePlus.path, VITE_PLUS_CORE_NAME);
   if (!core) {
     return undefined;
   }
-  const typescript = detectPackageMetadata(core.path, 'typescript');
-  if (!typescript) {
-    return undefined;
-  }
-  const target = realpath(typescript.path);
-  const rootModules = path.join(realpath(root.dir), 'node_modules');
-  const hoisted =
-    path.dirname(core.path) === rootModules || path.dirname(vitePlus.path) === rootModules;
-  const installed = { path: target, version: typescript.version, hoisted };
-  // A tool can keep its TypeScript dependency at the root even if the only
-  // member that declares TypeScript upgrades. Pin the compiler where core loads it.
-  if (hoisted && resolvesCompiler(root.dir, target)) {
-    return { provider: root, ...installed };
-  }
-  function suppliesCompiler({ pkg, dir }: Project): boolean {
-    return !!installField(pkg, 'typescript') && resolvesCompiler(dir, target);
-  }
-  const match = suppliesCompiler(cliProvider) ? cliProvider : projects.find(suppliesCompiler);
-  if (!match) {
-    return undefined;
-  }
-  // Isolated importers can link to the same store entry. Only the CLI's
-  // package or the workspace root can supply its peers.
-  const provider = hoisted || match === root ? match : cliProvider;
-  return { provider, ...installed };
+  const typescript = findInstalled(core.path, 'typescript');
+  const version = typescript?.pkg.version;
+  return {
+    // Without a TypeScript, core would also find one that the root installs.
+    fromRoot: !typescript || typescript.modules === path.join(realpath(root.dir), 'node_modules'),
+    path: typescript?.path,
+    version: typeof version === 'string' ? version : undefined,
+  };
 }
 
 // Vite+ and its core alias accept the target version.
@@ -316,10 +321,12 @@ function classicCompilerReason(
     };
   }
   let unchecked = false;
+  // Each package that resolves the root TypeScript shares it with core.
+  const target = installed?.fromRoot ? installed.path : undefined;
   for (const project of projects) {
     const { dir, file, pkg } = project;
-    const sharesCompiler = installed?.hoisted
-      ? resolvesCompiler(dir, installed.path)
+    const sharesCompiler = target
+      ? resolvesCompiler(dir, target)
       : project === compiler || (compiler === root && !installField(pkg, 'typescript'));
     if (sharesCompiler) {
       const peer = pkg.peerDependencies?.typescript;
@@ -335,7 +342,7 @@ function classicCompilerReason(
           unchecked,
         };
       }
-    } else if (!installed?.hoisted) {
+    } else if (!target) {
       continue;
     }
     // A hoisted tool can load core's TypeScript even if the package that
@@ -406,14 +413,16 @@ export function migrateNativePreviewPack(
   let unresolvedCompiler = false;
 
   for (const { project, pack, owner } of packs) {
-    // Without an install, assume the package that declares `vite-plus` installs
-    // core. pnpm resolves core's peers per importer. Other package managers can
-    // hoist a member's core to the root, so the member's decision waits.
+    // pnpm gives core the TypeScript of the package that declares `vite-plus`, with
+    // each of its linkers. With npm, Yarn and Bun, core loads the TypeScript that
+    // Node finds from core's directory: the root TypeScript, unless a nearer one
+    // exists. A member's core has no directory before the install, so that
+    // decision waits.
     const cliProvider: Project = installField(project.pkg, 'vite-plus') ? project : root;
-    const installed = installedCompiler(project.dir, cliProvider, root, projects);
-    unresolvedCompiler ||=
-      !installed && cliProvider !== root && workspace.packageManager !== PackageManager.pnpm;
-    const compiler: Project = installed?.provider ?? cliProvider;
+    const pnpm = workspace.packageManager === PackageManager.pnpm;
+    const installed = pnpm ? undefined : installedCompiler(project.dir, root);
+    unresolvedCompiler ||= !installed && cliProvider !== root && !pnpm;
+    const compiler: Project = installed?.fromRoot ? root : cliProvider;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
         classicPacks.set(compiler, pack.file);
@@ -450,7 +459,7 @@ export function migrateNativePreviewPack(
       );
       continue;
     }
-    nativePacks.push({ project, pack, owner, compiler, installed });
+    nativePacks.push({ project, pack, owner, compiler, typescript: effective, installed });
   }
 
   // A compiler that something needs as classic TypeScript keeps its version. The
@@ -500,21 +509,22 @@ export function migrateNativePreviewPack(
       ?.compiler ?? typescript7Users.get(file);
   const classicConfigs = new Map<
     string,
-    { pack: PackGenerator; compiler: Project; reason: string }
+    { pack: PackGenerator; compiler: Project; reason: string; typescript: string | undefined }
   >();
-  for (const { compiler, pack } of nativePacks) {
+  for (const { compiler, pack, typescript } of nativePacks) {
     const reason = keepClassic.get(compiler);
     if (reason && !classicConfigs.has(pack.file)) {
-      classicConfigs.set(pack.file, { pack, compiler, reason });
+      classicConfigs.set(pack.file, { pack, compiler, reason, typescript });
     }
   }
-  for (const [file, { pack, compiler, reason }] of classicConfigs) {
+  for (const [file, { pack, compiler, reason, typescript }] of classicConfigs) {
     const config = displayRelative(file, workspace.rootDir);
     // A package that builds the config with TypeScript 7 cannot run `tsc`.
     const typescript7User = findTypescript7User(file);
-    // JSON configs cannot keep the rewritten JavaScript syntax.
+    // JSON configs cannot keep the rewritten JavaScript syntax, and `tsc` needs
+    // a classic TypeScript, which a package that only has the preview lacks.
     const source =
-      typescript7User || file.endsWith('.json') || reviewFiles.has(file)
+      typescript7User || file.endsWith('.json') || reviewFiles.has(file) || !typescript
         ? null
         : rewriteNativePreviewPackConfigToTsc(pack.source, pack.standalone, pack.tsdownConfig);
     if (source) {
@@ -537,7 +547,7 @@ export function migrateNativePreviewPack(
       continue;
     }
     warnings.push(
-      `Review ${config}. Keep TypeScript 6 or older and select generator: 'tsc', because ${reason}.`,
+      `Review ${config}. ${typescript ? 'Keep' : 'Install'} TypeScript 6 or older and select generator: 'tsc', because ${reason}.`,
     );
   }
   // A reviewed compiler keeps its version, so the other `tsgo` configs that load it
