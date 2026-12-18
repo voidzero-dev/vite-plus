@@ -18,8 +18,15 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import { isCallExpression, isExportAssignment, isStringLiteral } from 'typescript/unstable/ast';
-import type { Project } from 'typescript/unstable/sync';
+import type { Node, ObjectLiteralExpression, PropertyAssignment } from 'typescript/unstable/ast';
+import {
+  isExportAssignment,
+  isIdentifier,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isStringLiteral,
+} from 'typescript/unstable/ast';
+import type { Checker, Project } from 'typescript/unstable/sync';
 import { API } from 'typescript/unstable/sync';
 import { assert, describe, expect, it } from 'vitest';
 
@@ -104,6 +111,27 @@ function typeDiagnostics(source: string, separator: string = path.sep): Array<st
   });
 }
 
+function findObjectLiteral(node: Node): ObjectLiteralExpression | undefined {
+  return isObjectLiteralExpression(node) ? node : node.forEachChild(findObjectLiteral);
+}
+
+function findProperty(literal: ObjectLiteralExpression, key: string) {
+  return literal.properties
+    .filter(isPropertyAssignment)
+    .find((property) => isIdentifier(property.name) && property.name.text === key);
+}
+
+// Editor hover reads the contextual type of the object literal that holds the key.
+// It shows documentation only when that type gives one property symbol for the key.
+// A union gives one symbol for each member, so the caller must count them.
+function hoverSymbols(checker: Checker, literal: ObjectLiteralExpression, key: string) {
+  const type = checker.getContextualType(literal);
+  assert(type, `Expected a contextual type for the object that holds ${key}`);
+  const members = type.isUnionType() ? type.getTypes() : [type];
+  const symbols = members.flatMap((member) => checker.getPropertyOfType(member, key) ?? []);
+  return [...new Map(symbols.map((symbol) => [symbol.id, symbol])).values()];
+}
+
 describe('package.json exports map', () => {
   // The first full type check in this file takes up to about 3 s on the Alpine musl
   // runner, so a slow runner pushes it past Vitest's 5 s default.
@@ -184,23 +212,52 @@ full?.config.run?.tasks;
   });
 
   it.each([
-    ['plain options', "defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} })"],
+    [
+      'plain options',
+      "defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} })",
+      ['server', 'server.port', 'appType', 'lint'],
+    ],
+    [
+      'nested options',
+      'defineConfig({ server: { fs: { strict: true } }, lint: { options: { typeAware: true } } })',
+      ['server.fs.strict', 'lint.options.typeAware'],
+    ],
+    [
+      'options that also accept false or an array',
+      "defineConfig({ server: { cors: { origin: '*' } }, build: { lib: { entry: 'src/index.ts' } }, pack: { entry: ['src/index.ts'] } })",
+      ['server.cors.origin', 'build.lib.entry', 'pack.entry'],
+    ],
     [
       'generated lint rules',
       "defineConfig({ lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) } })",
+      ['lint.rules'],
     ],
     [
       'an inline plugin',
-      "defineConfig({ plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }] })",
+      "defineConfig({ plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }], server: { port: 3000 } })",
+      ['plugins', 'server.port'],
     ],
-    ['extra options', 'defineConfig({ custom: true, test: { globals: true, custom: true } })'],
     [
-      'deeply nested options',
-      'defineConfig({ server: { port: 3000, hmr: { port: 3001, custom: true } } })',
+      'a callback',
+      'defineConfig(() => ({ server: { fs: { strict: true } } }))',
+      ['server.fs.strict'],
     ],
-    ['a promised config', 'Promise.resolve(defineConfig({ server: { port: 3000 } }))'],
-    ['a typed promise', 'defineConfig(Promise.resolve<UserConfig>({ server: { port: 3000 } }))'],
-  ])('keeps documented defineConfig properties with %s', (_, expression) => {
+    [
+      'an async callback',
+      'defineConfig(async () => ({ server: { fs: { strict: true } } }))',
+      ['server.fs.strict'],
+    ],
+    [
+      'a promised config',
+      'Promise.resolve(defineConfig({ server: { port: 3000 } }))',
+      ['server.port'],
+    ],
+    [
+      'a typed promise',
+      'defineConfig(Promise.resolve<UserConfig>({ server: { port: 3000 } }))',
+      ['server.port'],
+    ],
+  ])('documents defineConfig options on hover with %s', (_, expression, paths) => {
     const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
     const source = `
 import { defineConfig, type UserConfig } from 'vite-plus';
@@ -213,28 +270,29 @@ export default ${expression};
         expect(projectDiagnostics(project)).toEqual([]);
         const { program, checker } = project;
         const statement = program.getSourceFile(file)?.statements.find(isExportAssignment);
-        assert(statement && isCallExpression(statement.expression));
-        // Hover uses the contextual type of the object in the innermost call.
-        const input = statement.expression.arguments[0];
-        const config = checker.getContextualType(
-          isCallExpression(input) ? input.arguments[0] : input,
-        );
+        assert(statement);
+        const config = findObjectLiteral(statement.expression);
         assert(config);
-        for (const key of ['server', 'appType', 'lint', 'plugins']) {
-          const property = checker.getPropertyOfType(config, key);
-          assert(property);
-          expect(property.getParent()?.name, key).toBe('UserConfig');
-          expect(checker.getDocumentationCommentOfSymbol(property), key).toMatch(/\S/);
+        for (const keys of paths.map((item) => item.split('.'))) {
+          let literal: ObjectLiteralExpression | undefined = config;
+          let documentation = '';
+          for (const [index, key] of keys.entries()) {
+            const label = keys.slice(0, index + 1).join('.');
+            const property: PropertyAssignment | undefined = literal && findProperty(literal, key);
+            assert(literal && property, label);
+            const symbols = hoverSymbols(checker, literal, key);
+            expect(symbols.length, label).toBe(1);
+            // A declaration in the config file means that hover can show the supplied
+            // value in place of the documented option.
+            const declared = symbols[0].declarations.map((declaration) => declaration.path);
+            expect(declared, label).not.toContainEqual(expect.stringMatching(/__test_config__/i));
+            documentation = checker.getDocumentationCommentOfSymbol(symbols[0]);
+            literal = isObjectLiteralExpression(property.initializer)
+              ? property.initializer
+              : undefined;
+          }
+          expect(documentation, keys.join('.')).toMatch(/\S/);
         }
-        const server = checker.getPropertyOfType(config, 'server');
-        assert(server);
-        const options = checker.getNonNullableType(
-          checker.getTypeOfSymbolAtLocation(server, input),
-        );
-        assert(options);
-        const hmr = checker.getPropertyOfType(options, 'hmr');
-        assert(hmr);
-        expect(checker.getDocumentationCommentOfSymbol(hmr)).toMatch(/\S/);
       },
       { sources: { [file]: source } },
     );
@@ -263,10 +321,16 @@ defineConfig({
 defineConfig<UserConfig>({
   lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
 });
-// @ts-expect-error Extra fields do not change the type of a declared option.
-defineConfig({ server: { port: '3000', custom: true } });
-// @ts-expect-error Deeply nested options must still match their declared types.
-defineConfig({ server: { hmr: { port: '3001', custom: true } } });
+defineConfig({ plugins: [{ name: 'demo', custom: true }] });
+defineConfig({ plugins: [enabled && { name: 'demo', custom: true }] });
+// @ts-expect-error An inline plugin must still match the declared plugin fields.
+defineConfig({ plugins: [{ name: 1 }] });
+// @ts-expect-error A misspelled option is an error, as in Vite.
+defineConfig({ sever: { port: 3000 }, appType: 'spa' });
+// @ts-expect-error A nested option object accepts only its declared fields.
+defineConfig({ server: { port: 3000, prot: 3001 } });
+// @ts-expect-error Deeply nested options must match their declared types.
+defineConfig({ server: { hmr: { port: '3001' } } });
 // @ts-expect-error Async callbacks must also return a valid config.
 defineConfig(async () => ({ appType: 'invalid' }));
 `),

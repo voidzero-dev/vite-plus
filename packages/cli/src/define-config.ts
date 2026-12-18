@@ -992,22 +992,20 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Keep the documented option type when it already covers the supplied fields.
-// Inline plugins and other extended options can also supply their own fields.
-type ExtraOptions<Value, Option> = [Value] extends [object]
-  ? Required<NonNullable<Option>> extends Value
-    ? unknown
-    : Partial<Value>
-  : unknown;
-
+// `UserConfig` alone types each option, so editor hover shows the declared JSDoc at
+// every depth and an undeclared option is an error, as in Vite. Only `plugins` also
+// takes the supplied type, because an inline plugin can carry its own fields.
 // Check each config form as a whole so mixed inputs keep their union type.
 type ConfigInput<T> = [T] extends [UserConfig]
-  ? UserConfig & { [K in keyof T]?: ExtraOptions<T[K], UserConfig[K & keyof UserConfig]> }
+  ? UserConfig & { [K in keyof T & 'plugins']?: T[K] }
   : [T] extends [ViteUserConfigFn]
     ? ViteUserConfigExport
     : T;
 
-// A single signature lets map(defineConfig) infer T from each array element.
+// A single signature lets map(defineConfig) infer T from each array element, and gives
+// callback returns one contextual type. Separate sync and async overloads make
+// TypeScript widen nested literals in async callbacks (a rule severity of `'warn'`
+// becomes `string`).
 // With an explicit T, Input defaults to never so the argument must match T.
 export function defineConfig<T extends ViteUserConfigExport, Input extends T = never>(
   config: [Input] extends [never] ? T : ConfigInput<Input>,
