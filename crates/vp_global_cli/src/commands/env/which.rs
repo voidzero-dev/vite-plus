@@ -179,9 +179,7 @@ async fn execute_package_manager_tool(
         ),
     };
 
-    // The directory the shim selects for this pin (an unpinned manager uses the
-    // version-directory root); the existence check below reports whether it is
-    // actually present.
+    // Report only the install the shim selects for this workspace.
     let install_dir =
         resolve_package_manager_install_dir(expected_type, &version, expected_hash.as_deref())?;
     let bin_name = expected_type.bin_name_for_tool(tool);

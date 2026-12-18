@@ -494,6 +494,8 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ### Yarn
 
 - Vite+ does not support Plug'n'Play. Migration detects explicit and implicit PnP and converts the project to `nodeLinker: node-modules`, preserving all unrelated `.yarnrc.yml` settings. `--no-interactive` accepts the conversion; a process-level `YARN_NODE_LINKER=pnp` must be fixed by the caller.
+- Before conversion, `vp migrate` can read the Vitest version from `yarn.lock` without loading `.pnp.cjs`. It looks for the workspace's direct `vitest` dependency first. If the workspace gets Vitest from `vite-plus`, it follows that dependency to the bundled `vitest` entry.
+- For `catalog:` and named catalogs such as `catalog:tools`, `vp migrate` checks that the workspace entry in `yarn.lock` matches the original reference. It then uses the range from `.yarnrc.yml` to find the locked version. For example, if a project declares `"vitest": "catalog:"`, the catalog specifies `^4 || ^5`, and Yarn locked Vitest to `5.1.3`, migration uses `5.1.3` for the version check.
 - Catalog references and user hoisting settings are preserved.
 - Migration avoids split Vitest copies under workspace hoisting isolation: it applies a package-level fix where possible and warns when the isolation cannot be changed safely.
 
@@ -507,7 +509,8 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ## After the Migration
 
 - Each Vite config is inspected for Rolldown-incompatible patterns (such as `manualChunks`). Anything found is reported as a warning; the config is not changed.
-- Dependencies are reinstalled once to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- Migration reinstalls dependencies to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- When upgrading an existing Vite+ project from Yarn PnP to `node-modules`, migration checks the installed packages after a successful install. It adds Vitest if a package requires it as a peer and removes `@oxlint/plugins` if no code or peer still needs it. These checks trigger one more install only if they change dependency declarations.
 - The project's lifecycle scripts run during these installs, but a `vp config` call from `prepare` or `postinstall` does nothing, and Husky skips its install (`HUSKY=0`). Migration applies the Git hook and agent file choices itself, so [a plain upgrade](#upgrade-vs-full-setup), `--no-hooks`, and `--no-agent` leave hooks, `core.hooksPath`, and agent files unchanged.
 - When the package manager skips dependency build scripts that still need an approval, the summary lists those packages once with the command to approve them: `vp pm approve-builds` for pnpm, npm, and Bun, or `dependenciesMeta` for Yarn. The list leaves out packages that the migration removed or approved. The migration still succeeds.
 - After a successful migration, `vp fmt` runs on the files changed during migration, excluding paths that were already dirty in the Git worktree. Oxfmt selects the supported formats; non-Git projects retain full-project formatting. Formatting is skipped while the project still uses Prettier. A formatter failure is reported as a warning so the migration result and the manual formatting command remain available.

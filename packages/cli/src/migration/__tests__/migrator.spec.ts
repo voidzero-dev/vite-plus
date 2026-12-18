@@ -3743,7 +3743,7 @@ describe('ensureVitePlusBootstrap', () => {
     expect(pkg).toHaveProperty(['devDependencies', 'vitest'], VITEST_VERSION);
   });
 
-  it('detects a required Vitest peer from Yarn PnP dependency metadata', () => {
+  it('detects a required Vitest peer only after switching from Yarn PnP to node_modules', () => {
     fs.writeFileSync(
       path.join(tmpDir, 'package.json'),
       JSON.stringify({
@@ -3787,12 +3787,21 @@ describe('ensureVitePlusBootstrap', () => {
     );
     fs.writeFileSync(path.join(tmpDir, '.yarnrc.yml'), 'nodeLinker: pnp\n');
 
-    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.yarn));
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.yarn, '4.12.0');
+    checkBootstrapPass(workspace, true);
+    const beforeInstall = readJson(path.join(tmpDir, 'package.json'));
+    expect(beforeInstall).not.toHaveProperty(['devDependencies', 'vitest']);
+    expect(beforeInstall).not.toHaveProperty(['resolutions', 'vitest']);
+    checkBootstrapPass(workspace, false);
+
+    configureYarnNodeModulesMode(tmpDir);
+    fs.renameSync(path.join(tmpDir, '.yarn/cache'), path.join(tmpDir, 'node_modules'));
+    checkBootstrapPass(workspace, true);
 
     const pkg = readJson(path.join(tmpDir, 'package.json'));
     expect(pkg).toHaveProperty(['devDependencies', 'vitest'], 'catalog:');
     expect(pkg).toHaveProperty(['resolutions', 'vitest'], VITEST_VERSION);
-    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.yarn)).toBe(false);
+    checkBootstrapPass(workspace, false);
   });
 
   it('preserves existing Vitest when dependency peer metadata is unavailable', () => {
@@ -3815,12 +3824,13 @@ describe('ensureVitePlusBootstrap', () => {
       }),
     );
 
-    ensureVitePlusBootstrap(makeWorkspaceInfo(tmpDir, PackageManager.npm));
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+    checkBootstrapPass(workspace, true);
 
     const pkg = readJson(path.join(tmpDir, 'package.json'));
     expect(pkg).toHaveProperty(['devDependencies', 'vitest'], VITEST_VERSION);
     expect(pkg).toHaveProperty(['overrides', 'vitest'], VITEST_VERSION);
-    expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.npm)).toBe(false);
+    checkBootstrapPass(workspace, false);
   });
 
   it.each([

@@ -157,8 +157,8 @@ pub async fn execute(cwd: AbsolutePathBuf, args: EnvArgs) -> Result<ExitStatus, 
             crate::cli::EnvSubcommands::List { scope, json } => {
                 list::execute(cwd, scope, json).await
             }
-            crate::cli::EnvSubcommands::ListRemote { values, lts, all, json, sort } => {
-                list_remote::execute(cwd, values, lts, all, json, sort).await
+            crate::cli::EnvSubcommands::ListRemote { scope, pattern, lts, all, json, sort } => {
+                list_remote::execute(cwd, scope, pattern, lts, all, json, sort).await
             }
             crate::cli::EnvSubcommands::Exec { node, npm, package_manager, command } => {
                 exec::execute(

@@ -8223,7 +8223,7 @@ dependencies = [
 
 [[package]]
 name = "vite-plus-cli"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8304,12 +8304,14 @@ dependencies = [
  "cp_r",
  "ctrlc",
  "dunce",
+ "hex",
  "junction",
  "libtest-mimic",
  "nix 0.32.0",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "shell-escape",
  "tempfile",
  "toml",
@@ -8360,7 +8362,7 @@ dependencies = [
 
 [[package]]
 name = "vp_global_cli"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -8399,6 +8401,7 @@ dependencies = [
  "vp_pm_cli",
  "vp_setup",
  "vp_shared",
+ "vp_static_config",
  "vp_toolchain",
  "vt_path",
  "vt_pty_terminal_test_client",

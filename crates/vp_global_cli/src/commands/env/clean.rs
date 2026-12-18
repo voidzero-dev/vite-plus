@@ -1,7 +1,6 @@
 //! Clean command for removing managed caches.
 //!
-//! Handles `vp env clean` by removing unused Node.js runtimes and all managed
-//! package manager installs.
+//! Handles `vp env clean` by removing unused Node.js and package manager installs.
 
 use std::{path::Path, process::ExitStatus};
 
@@ -141,8 +140,7 @@ async fn clean_package_managers(
             if protected_versions.contains(&version) {
                 continue;
             }
-            // Remove the unpinned and pinned locations for the version, counting the
-            // version once.
+            // Remove all copies of this version and count the version once.
             let mut version_removed = false;
             for dir in package_manager_version_dirs(&family, &version) {
                 version_removed |= remove_dir_all_if_exists(&dir).await?;
@@ -251,8 +249,22 @@ mod tests {
     async fn clean_package_managers_preserves_selected_version() {
         let temp_dir = TempDir::new().unwrap();
         let package_manager_dir = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        tokio::fs::create_dir_all(package_manager_dir.join("pnpm").join("10.0.0")).await.unwrap();
-        tokio::fs::create_dir_all(package_manager_dir.join("npm").join("11.0.0")).await.unwrap();
+        let protected =
+            package_manager_dir.join("pnpm/.cache-v1/10.0.0/r-00000000000000000000000000000000");
+        let legacy_key =
+            package_manager_dir.join("npm/.verified-v1/11.0.0/11111111111111111111111111111111");
+        let unused = [
+            package_manager_dir.join("npm/11.0.0"),
+            package_manager_dir.join("npm/.cache-v1/11.0.0/r-00000000000000000000000000000000"),
+            package_manager_dir.join("npm/.cache-v1/11.0.0/p-11111111111111111111111111111111"),
+            legacy_key.clone(),
+            package_manager_dir.join("pnpm/.cache-v1/9.0.0/r-00000000000000000000000000000000"),
+        ];
+        tokio::fs::create_dir_all(&protected).await.unwrap();
+        for dir in &unused {
+            tokio::fs::create_dir_all(dir).await.unwrap();
+        }
+        tokio::fs::write(legacy_key.join("verified.json"), "{}").await.unwrap();
         tokio::fs::write(package_manager_dir.join("pnpm").join("10.0.0.lock"), "").await.unwrap();
 
         let removed = clean_package_managers(
@@ -263,8 +275,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(removed, 1);
-        assert!(package_manager_dir.join("pnpm").join("10.0.0").as_path().exists());
-        assert!(!package_manager_dir.join("npm").join("11.0.0").as_path().exists());
+        assert_eq!(removed, 2);
+        assert!(protected.as_path().exists());
+        for dir in unused {
+            assert!(!dir.as_path().exists());
+        }
     }
 }

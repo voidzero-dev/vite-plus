@@ -1202,15 +1202,30 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-/**
- * Keep a single generic signature so callback returns receive one contextual
- * config type. Separate sync and async overloads make TypeScript widen nested
- * literals in async callbacks before overload resolution (for example, an
- * Oxlint rule severity of `'warn'` becomes `string`).
- */
-export function defineConfig<T extends ViteUserConfigExport>(config: T): DefinedViteUserConfig<T> {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Injection preserves the caller’s config overload while Vite returns the broader union.
-  return viteDefineConfig(injectPluginIntoConfig(config)) as DefinedViteUserConfig<T>;
+// Editor hover takes the symbol of a key from the contextual type of its object literal.
+// With `config: T` that type is the literal's own type, which has no JSDoc. An object
+// config therefore takes `UserConfig`, and an undeclared option is an error, as in Vite.
+// The top-level `plugins` also takes the supplied type. Without it, the stricter check
+// that TypeScript applies to a literal rejects the own fields of an inline plugin, and the
+// `{ order, handler }` form of `configureVitest`. Nested plugin lists keep the declared type.
+// `[T]` checks each config form as a whole, so a promise or a union keeps its own type.
+// The callback branch must stay the full union: a generic wrapper that passes its own `T`
+// fails with the function types alone.
+type ConfigInput<T> = [T] extends [UserConfig]
+  ? UserConfig & { [K in keyof T & 'plugins']?: T[K] }
+  : [T] extends [ViteUserConfigFn]
+    ? ViteUserConfigExport
+    : T;
+
+// One signature, because overloads stop `map(defineConfig)` from inferring T and widen
+// nested literals in async callbacks (a rule severity of `'warn'` becomes `string`).
+// With an explicit T, Input defaults to never so the argument must match T. Otherwise
+// TypeScript infers both from the argument.
+export function defineConfig<T extends ViteUserConfigExport, Input extends T = never>(
+  config: [Input] extends [never] ? T : ConfigInput<Input>,
+): DefinedViteUserConfig<T>;
+export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
+  return viteDefineConfig(injectPluginIntoConfig(config));
 }
 
 /**

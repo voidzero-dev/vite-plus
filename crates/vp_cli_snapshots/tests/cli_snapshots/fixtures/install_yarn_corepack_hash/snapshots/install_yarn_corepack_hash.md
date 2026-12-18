@@ -1,16 +1,21 @@
 # install_yarn_corepack_hash
 
-## `vpt rm -rf $VP_HOME/package_manager/yarn/4.17.1 $VP_HOME/package_manager/yarn/.verified-v1/4.17.1 $VP_HOME/package_manager/yarn/4.17.1.lock`
+## `vpt rm -rf $VP_HOME/package_manager/yarn/.cache-v1/4.17.1 $VP_HOME/package_manager/yarn/4.17.1.lock`
 
 Ensure the Corepack-pinned Yarn version is not cached
 
 
-## `vpt stat-file $VP_HOME/package_manager/yarn/.verified-v1/4.17.1 --assert missing`
+## `vpt write-file .npmrc @yarnpkg:registry=http://127.0.0.1:1/ignored/`
+
+The project registry for @yarnpkg must not select the managed Yarn CLI
+
+
+## `vpt stat-file $VP_HOME/package_manager/yarn/.cache-v1/4.17.1 --assert missing`
 
 Yarn 4.17.1 is not in the cache
 
 ```
-<home>/.vite-plus/package_manager/yarn/.verified-v1/<version>: missing
+<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>: missing
 ```
 
 ## `vp install`
@@ -30,10 +35,10 @@ VITE+ - The Unified Toolchain for the Web
 ➤ YN0000: · Done in <duration>
 ```
 
-## `vpt stat-file $VP_HOME/package_manager/yarn/.verified-v1/4.17.1/3156b767c366db0f2c765c40a66f4ace/yarn/bin/yarn.js --assert file`
+## `node verify-cache.cjs`
 
-The cache holds the Yarn CLI that vp verified, under the content key of the pinned hash (short_fingerprint of the packageManager hash)
+The cached Yarn CLI matches the pin and uses the cache key for the pin and trusted registry
 
 ```
-<home>/.vite-plus/package_manager/yarn/.verified-v1/<version>/<key>/yarn/bin/yarn.js: file
+<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/p-<key>/yarn/bin/yarn.js: file
 ```

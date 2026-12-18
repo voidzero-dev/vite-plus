@@ -4,14 +4,13 @@
 //! top-level fields whose values are pure JSON literals. This allows reading
 //! config like `run` without needing a Node.js runtime.
 
+use std::borrow::Cow;
+
 use oxc_allocator::Allocator;
-use oxc_ast::{
-    StaticPropertyName,
-    ast::{
-        AssignmentOperator, BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression,
-        ImportDeclarationSpecifier, ImportOrExportKind, ObjectPropertyKind, Program, Statement,
-        VariableDeclarationKind,
-    },
+use oxc_ast::ast::{
+    AssignmentOperator, BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression,
+    ImportDeclarationSpecifier, ImportOrExportKind, ObjectExpression, ObjectPropertyKind, Program,
+    Statement, VariableDeclarationKind,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -173,34 +172,110 @@ pub fn resolve_static_config(dir: &AbsolutePath) -> FieldMap {
 /// An unreadable file is unknown, unlike a directory with no config.
 #[must_use]
 pub fn read_static_config(config_path: &AbsolutePath) -> FieldMap {
-    let mut fields = match std::fs::read_to_string(config_path) {
-        Ok(source) => {
-            let extension =
-                config_path.as_path().extension().and_then(|e| e.to_str()).unwrap_or("");
-            parse_js_ts_config(&source, extension)
-        }
-        Err(_) => FieldMap::unanalyzable(),
-    };
+    let mut fields =
+        read_config(config_path, |config| config.fields()).unwrap_or_else(FieldMap::unanalyzable);
     fields.config_path = Some(config_path.to_absolute_path_buf());
     fields
 }
 
-/// Parse a JS/TS config file, extracting the default export object's fields.
-fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
+/// Read each entry in a config object independently. For object entries, read
+/// only `field`. For shorthand entries, read the value itself. For example,
+/// both `build: 'vp build'` and `build: { command: 'vp build' }` give the same
+/// command. Keep dynamic entries so callers can detect name conflicts.
+#[must_use]
+pub fn resolve_static_config_entries(
+    dir: &AbsolutePath,
+    path: &[&str],
+    field: &str,
+) -> FxHashMap<Box<str>, FieldValue> {
+    let Some(config_path) = resolve_config_path(dir) else { return FxHashMap::default() };
+    read_config(&config_path, |config| config.entries(path, field)).unwrap_or_default()
+}
+
+struct ConfigObject<'a> {
+    object: &'a ObjectExpression<'a>,
+    // Later code can mutate module.exports directly or an ESM export through a cycle.
+    overwritable: bool,
+}
+
+impl ConfigObject<'_> {
+    fn fields(self) -> FieldMap {
+        let mut fields = extract_object_fields(self.object, expr_to_json);
+        fields.overwritable = self.overwritable;
+        fields
+    }
+
+    fn entries(self, path: &[&str], field: &str) -> FxHashMap<Box<str>, FieldValue> {
+        if self.overwritable {
+            return FxHashMap::default();
+        }
+        let mut object = self.object;
+        for key in path {
+            let Some(child) = property_value(object, key).and_then(object_literal) else {
+                return FxHashMap::default();
+            };
+            object = child;
+        }
+        let mut fields = extract_object_fields(object, |entry| {
+            let value = match entry.get_inner_expression() {
+                Expression::ObjectExpression(obj) => property_value(obj, field)?,
+                shorthand => shorthand,
+            };
+            expr_to_json(value)
+        });
+        // A prototype setter does not declare an own property.
+        fields.map.remove("__proto__");
+        fields.map
+    }
+}
+
+fn object_literal<'a>(expr: &'a Expression<'a>) -> Option<&'a ObjectExpression<'a>> {
+    match expr.get_inner_expression() {
+        Expression::ObjectExpression(object) => Some(object),
+        _ => None,
+    }
+}
+
+// Spreads, dynamic keys and names with lone surrogates have no known UTF-8 key.
+fn static_key<'a>(prop: &ObjectPropertyKind<'a>) -> Option<Cow<'a, str>> {
+    prop.key()?.static_name()?.into_cow_str()
+}
+
+// Read from the end so a later declaration wins. A spread or unknown key
+// can replace any earlier value, including an entire parent object.
+fn property_value<'a>(object: &'a ObjectExpression<'a>, key: &str) -> Option<&'a Expression<'a>> {
+    for prop in object.properties.iter().rev() {
+        if static_key(prop)? == key {
+            return Some(&prop.as_property()?.value);
+        }
+    }
+    None
+}
+
+fn read_config<T>(
+    config_path: &AbsolutePath,
+    extract: impl FnOnce(ConfigObject<'_>) -> T,
+) -> Option<T> {
+    let source = std::fs::read_to_string(config_path).ok()?;
+    let extension = config_path.as_path().extension().and_then(|e| e.to_str()).unwrap_or("");
+    parse_config(&source, extension, extract)
+}
+
+fn parse_config<T>(
+    source: &str,
+    extension: &str,
+    extract: impl FnOnce(ConfigObject<'_>) -> T,
+) -> Option<T> {
     let allocator = Allocator::default();
     let source_type = match extension {
         "ts" | "mts" | "cts" => SourceType::ts(),
         _ => SourceType::mjs(),
     };
-
-    let parser = Parser::new(&allocator, source, source_type);
-    let result = parser.parse();
-
+    let result = Parser::new(&allocator, source, source_type).parse();
     if result.fatal_error || !result.diagnostics.is_empty() {
-        return FieldMap::unanalyzable();
+        return None;
     }
-
-    extract_config_fields(&result.program)
+    config_object(&result.program).map(extract)
 }
 
 // Static imports and re-exports run dependencies before the module body.
@@ -222,27 +297,22 @@ fn is_inert_statement(stmt: &Statement<'_>) -> bool {
 
 /// Look for a default export or a CommonJS assignment. Both can export an
 /// object or a factory, with or without a trusted defineConfig wrapper.
-fn extract_config_fields(program: &Program<'_>) -> FieldMap {
+fn config_object<'a>(program: &'a Program<'a>) -> Option<ConfigObject<'a>> {
     let has_trusted_define_config_binding = program.body.iter().any(|stmt| {
         is_trusted_define_config_import(stmt) || has_trusted_define_config_cjs_binding(stmt)
     });
 
     for (index, stmt) in program.body.iter().enumerate() {
         // ESM: export default ...
-        let mut fields = if let Statement::ExportDefaultDeclaration(decl) = stmt {
+        let object = if let Statement::ExportDefaultDeclaration(decl) = stmt {
             match &decl.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => extract_function(func),
                 _ => {
-                    let Some(expr) = decl.declaration.as_expression() else {
-                        return FieldMap::unanalyzable();
+                    let expr = decl.declaration.as_expression()?;
+                    let expr = match expr.get_inner_expression() {
+                        Expression::Identifier(id) => exported_const(program, id.name.as_str())?,
+                        _ => expr,
                     };
-                    if let Expression::Identifier(id) = expr.get_inner_expression() {
-                        return extract_exported_const(
-                            program,
-                            id.name.as_str(),
-                            has_trusted_define_config_binding,
-                        );
-                    }
                     extract_config_from_expr(
                         expr,
                         has_trusted_define_config_binding,
@@ -266,23 +336,16 @@ fn extract_config_fields(program: &Program<'_>) -> FieldMap {
             )
         } else {
             continue;
-        };
+        }?;
 
-        // Later code can mutate module.exports directly or an ESM export through a cycle.
-        fields.overwritable =
-            program.body[index + 1..].iter().any(|stmt| !is_inert_statement(stmt));
-        return fields;
+        let overwritable = program.body[index + 1..].iter().any(|stmt| !is_inert_statement(stmt));
+        return Some(ConfigObject { object, overwritable });
     }
-
-    FieldMap::unanalyzable()
+    None
 }
 
 // A named config can also be mutated between its declaration and the export.
-fn extract_exported_const(
-    program: &Program<'_>,
-    name: &str,
-    has_trusted_define_config_binding: bool,
-) -> FieldMap {
+fn exported_const<'a>(program: &'a Program<'a>, name: &str) -> Option<&'a Expression<'a>> {
     let mut initializer = None;
     for stmt in &program.body {
         match stmt {
@@ -294,16 +357,14 @@ fn extract_exported_const(
                 let declarator = &decl.declarations[0];
                 if !matches!(&declarator.id, BindingPattern::BindingIdentifier(id) if id.name == name)
                 {
-                    return FieldMap::unanalyzable();
+                    return None;
                 }
                 initializer = declarator.init.as_ref();
             }
-            _ => return FieldMap::unanalyzable(),
+            _ => return None,
         }
     }
-    initializer.map_or_else(FieldMap::unanalyzable, |expr| {
-        extract_config_from_expr(expr, has_trusted_define_config_binding, ExportKind::Esm)
-    })
+    initializer
 }
 
 #[derive(Clone, Copy)]
@@ -313,53 +374,48 @@ enum ExportKind {
 }
 
 /// A trusted defineConfig preserves tool fields on both objects and factories.
-fn extract_config_from_expr(
-    expr: &Expression<'_>,
+fn extract_config_from_expr<'a>(
+    expr: &'a Expression<'a>,
     has_trusted_define_config_binding: bool,
     export_kind: ExportKind,
-) -> FieldMap {
+) -> Option<&'a ObjectExpression<'a>> {
     let mut expr = expr.get_inner_expression();
     if let Expression::CallExpression(call) = expr {
         if !has_trusted_define_config_binding || !call.callee.is_specific_id(DEFINE_CONFIG) {
-            return FieldMap::unanalyzable();
+            return None;
         }
-        let [arg] = call.arguments.as_slice() else { return FieldMap::unanalyzable() };
-        let Some(arg) = arg.as_expression() else { return FieldMap::unanalyzable() };
-        expr = arg.get_inner_expression();
+        let [arg] = call.arguments.as_slice() else { return None };
+        expr = arg.as_expression()?.get_inner_expression();
     }
 
     match expr {
         Expression::ObjectExpression(obj) => {
-            let fields = extract_object_fields(obj);
             // Vite checks module.exports.__esModule (even if inherited) before calling a factory.
             if matches!(export_kind, ExportKind::CommonJs)
-                && (fields.get("__esModule").is_some() || fields.get("__proto__").is_some())
+                && obj.properties.iter().any(|prop| {
+                    matches!(static_key(prop).as_deref(), None | Some("__esModule" | "__proto__"))
+                })
             {
-                return FieldMap::unanalyzable();
+                return None;
             }
-            fields
+            Some(obj)
         }
         Expression::ArrowFunctionExpression(arrow) => {
             if let Some(body) = arrow.body.as_function_body() {
                 return extract_config_from_function_body(body);
             }
-            if let Some(expr) = arrow.body.as_expression()
-                && let Expression::ObjectExpression(obj) = expr.get_inner_expression()
-            {
-                return extract_object_fields(obj);
-            }
-            FieldMap::unanalyzable()
+            object_literal(arrow.body.as_expression()?)
         }
         Expression::FunctionExpression(func) => extract_function(func),
-        _ => FieldMap::unanalyzable(),
+        _ => None,
     }
 }
 
-fn extract_function(func: &oxc_ast::ast::Function<'_>) -> FieldMap {
+fn extract_function<'a>(func: &'a oxc_ast::ast::Function<'a>) -> Option<&'a ObjectExpression<'a>> {
     if func.generator {
-        return FieldMap::unanalyzable();
+        return None;
     }
-    func.body.as_deref().map_or_else(FieldMap::unanalyzable, extract_config_from_function_body)
+    extract_config_from_function_body(func.body.as_deref()?)
 }
 
 /// Handles a block body with exactly one return: `() => { ... return { ... }; }`
@@ -367,26 +423,19 @@ fn extract_function(func: &oxc_ast::ast::Function<'_>) -> FieldMap {
 /// are handled directly by the caller, since oxc represents them as an expression
 /// rather than a `FunctionBody`.
 ///
-/// Returns `FieldMap::unanalyzable()` if the body contains multiple `return` statements
-/// (at any nesting depth), since the returned config would depend on runtime control flow.
-fn extract_config_from_function_body(body: &oxc_ast::ast::FunctionBody<'_>) -> FieldMap {
-    // Reject functions with multiple returns — the config depends on control flow.
+/// Multiple returns can select different configs at runtime.
+fn extract_config_from_function_body<'a>(
+    body: &'a oxc_ast::ast::FunctionBody<'a>,
+) -> Option<&'a ObjectExpression<'a>> {
     if count_returns_in_stmts(&body.statements) > 1 {
-        return FieldMap::unanalyzable();
+        return None;
     }
-
     for stmt in &body.statements {
         if let Statement::ReturnStatement(ret) = stmt {
-            let Some(arg) = ret.argument.as_ref() else {
-                return FieldMap::unanalyzable();
-            };
-            if let Expression::ObjectExpression(obj) = arg.get_inner_expression() {
-                return extract_object_fields(obj);
-            }
-            return FieldMap::unanalyzable();
+            return object_literal(ret.argument.as_ref()?);
         }
     }
-    FieldMap::unanalyzable()
+    None
 }
 
 fn is_trusted_define_config_import(stmt: &Statement<'_>) -> bool {
@@ -531,40 +580,25 @@ fn count_returns_in_stmt(stmt: &Statement<'_>) -> usize {
 /// { a: 1, [k]: 2, b: 3 } // open{ b: Json(3) };  get("a") = NonStatic, get("b") = Json(3)
 /// { a: 1, b: 2 }         // closed{ a: Json(1), b: Json(2) }; get("c") = None
 /// ```
-fn extract_object_fields(obj: &oxc_ast::ast::ObjectExpression<'_>) -> FieldMap {
+fn extract_object_fields(
+    obj: &ObjectExpression<'_>,
+    read_value: impl Fn(&Expression<'_>) -> Option<serde_json::Value>,
+) -> FieldMap {
     let mut map = FxHashMap::default();
     let mut open = false;
 
     for prop in &obj.properties {
-        if prop.is_spread() {
-            map.clear();
-            open = true;
-            continue;
-        }
-        // A key with a lone surrogate is statically known but not
-        // UTF-8-representable, so it cannot key the map — treat it like a
-        // computed key and open the map.
-        let Some(key) =
-            prop.key().and_then(|key| key.static_name()).and_then(StaticPropertyName::into_cow_str)
-        else {
+        let Some(key) = static_key(prop) else {
             map.clear();
             open = true;
             continue;
         };
 
-        // Open and closed maps alike record explicit declarations, including
-        // NonStatic ones: `get_declared` must distinguish a written
-        // `key: expr` from a key that merely might exist behind a spread.
-        // A method or accessor (`get run() {}`) declares its key, but its value
-        // comes from running code.
-        let value = match prop {
-            ObjectPropertyKind::ObjectProperty(prop) => {
-                expr_to_json(&prop.value).map_or(FieldValue::NonStatic, FieldValue::Json)
-            }
-            ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => {
-                FieldValue::NonStatic
-            }
-        };
+        // Keep explicit keys for `get_declared`, even for methods and accessors.
+        let value = prop
+            .as_property()
+            .and_then(|property| read_value(&property.value))
+            .map_or(FieldValue::NonStatic, FieldValue::Json);
         map.insert(Box::from(key), value);
     }
 
@@ -663,6 +697,11 @@ mod tests {
 
     use super::*;
 
+    fn parse_js_ts_config(source: &str, extension: &str) -> FieldMap {
+        parse_config(source, extension, |config| config.fields())
+            .unwrap_or_else(FieldMap::unanalyzable)
+    }
+
     /// Helper: parse JS/TS source and return the field map.
     fn parse(source: &str) -> FieldMap {
         parse_js_ts_config(source, "ts")
@@ -756,6 +795,58 @@ mod tests {
     }
 
     // ── resolve_static_config from a config file─────────────────────────────────────────────
+
+    #[test]
+    fn reads_nested_entries_independently_without_changing_full_config_reads() {
+        let dir = TempDir::new().unwrap();
+        let root = AbsolutePath::new(dir.path()).unwrap();
+        std::fs::write(
+            root.join("vite.config.ts"),
+            r"
+            import { defineConfig } from 'vite-plus';
+            const config = defineConfig(() => ({
+                ...defaults,
+                run: { ...options, tasks: {
+                    docs: 'build',
+                    test: { command },
+                    lint: { command: 'lint', cache: getCache() },
+                    get dynamic() { return 'skip'; },
+                    __proto__: { inherited: 'skip' },
+                } as const, bail: process.env.CI } satisfies Run,
+            }));
+            export default config;
+            ",
+        )
+        .unwrap();
+
+        let entries = resolve_static_config_entries(root, &["run", "tasks"], "command");
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries["docs"], FieldValue::Json(serde_json::json!("build")));
+        assert_eq!(entries["lint"], FieldValue::Json(serde_json::json!("lint")));
+        assert_eq!(entries["test"], FieldValue::NonStatic);
+        assert_eq!(entries["dynamic"], FieldValue::NonStatic);
+        assert_non_static(&resolve_static_config(root), "run");
+    }
+
+    #[test]
+    fn skips_nested_values_that_can_be_overridden_or_require_evaluation() {
+        for source in [
+            "export default { run: { tasks: { build: 'build' } }, ...config }",
+            "export default { run: { tasks: { build: 'build' }, ...options } }",
+            "export default { run: { tasks: { build: 'build' }, [key]: value } }",
+            "export default { run: { tasks: { build: 'build' }, tasks: getTasks() } }",
+            "export default { run: { tasks: { build: 'build' }, get tasks() { return {}; } } }",
+            "export default { run: { tasks: { build: 'build', ...extra } } }",
+            "export default { run: { tasks: { build: 'build' } } }; changeExport();",
+            "module.exports = { run: { tasks: { build: 'build' } } }; change(module.exports);",
+            "module.exports = { __esModule: true, default: {}, run: { tasks: { build: 'build' } } }",
+            "module.exports = { ...base, run: { tasks: { build: 'build' } } }",
+        ] {
+            let entries =
+                parse_config(source, "ts", |config| config.entries(&["run", "tasks"], "command"));
+            assert!(entries.is_none_or(|entries| entries.is_empty()), "{source}");
+        }
+    }
 
     #[test]
     fn resolve_static_config_reads_run_from_config_file() {

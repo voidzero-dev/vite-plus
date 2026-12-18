@@ -30,18 +30,19 @@ const { generateInstallLockfile, installManifest, INSTALL_PNPM_VERSION } = await
   pathToFileURL(join(cli, 'generate-install-lockfile.ts')).href
 );
 const version = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8')).version;
-// Setup installs the pinned pnpm under a content key derived from its integrity:
-// short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs (the
-// first 32 hex of its SHA-256). Seed the install there so the pinned bootstrap
-// reuses it instead of downloading.
-const installer = readFileSync(resolve(cli, '../../crates/vp_setup/src/install.rs'), 'utf8');
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
+// Seed the install there so setup can reuse it without a download.
+const installer = readFileSync(
+  resolve(cli, '../../crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 
 // Only the pinned pnpm distribution uses the runner's cached registry. Real pnpm
 // is necessary to exercise configuration precedence and frozen-lockfile checks.
 await exec(join(runnerHome, 'bin/vp'), ['env', 'install', `pnpm@${INSTALL_PNPM_VERSION}`]);
-const pnpmRoot = join(runnerHome, 'package_manager/pnpm', INSTALL_PNPM_VERSION);
+const pnpmRoot = join(runnerHome, 'package_manager/pnpm/.cache-v1', INSTALL_PNPM_VERSION, process.env.VPT_REGISTRY_KEY);
 const pnpm = join(pnpmRoot, 'pnpm/bin/pnpm.cjs');
 assert.equal(
   (await exec(process.execPath, [pnpm, '--version'])).stdout.trim(),

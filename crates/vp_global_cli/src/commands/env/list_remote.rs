@@ -7,8 +7,7 @@ use futures::future::try_join_all;
 use serde::Serialize;
 use vp_js_runtime::{LtsInfo, NodeProvider, NodeVersionEntry, find_absolute_latest_version};
 use vp_pm_cli::{
-    PackageManagerType, fetch_package_manager_versions_for_cwd,
-    resolve_package_manager_version_for_cwd,
+    PackageManagerType, fetch_package_manager_versions, resolve_package_manager_version_for_cwd,
 };
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -56,13 +55,14 @@ struct PackageManagerVersionJson {
 
 pub async fn execute(
     cwd: AbsolutePathBuf,
-    values: Vec<String>,
+    scope: Option<String>,
+    pattern: Option<String>,
     lts_only: bool,
     show_all: bool,
     json: bool,
     sort: SortingMethod,
 ) -> Result<ExitStatus, Error> {
-    let (mut scope, pattern) = parse_scope_and_pattern(&values)?;
+    let (mut scope, pattern) = parse_scope_and_pattern(scope, pattern)?;
     if lts_only {
         if matches!(scope, EnvScope::PackageManagers | EnvScope::PackageManager(_)) {
             return Err(Error::Other("--lts can only be used with Node.js".into()));
@@ -81,15 +81,11 @@ pub async fn execute(
             Ok(None)
         }
     };
-    let cwd_ref = &cwd;
     let package_manager_future =
         try_join_all(package_manager_types.iter().copied().map(|kind| async move {
-            fetch_package_manager_versions_for_cwd(cwd_ref, kind)
-                .await
-                .map(|versions| (kind, versions))
-                .map_err(|error| {
-                    Error::Other(format!("failed to fetch {kind} versions: {error}").into())
-                })
+            fetch_package_manager_versions(kind).await.map(|versions| (kind, versions)).map_err(
+                |error| Error::Other(format!("failed to fetch {kind} versions: {error}").into()),
+            )
         }));
     let (node_versions, package_manager_versions) =
         futures::join!(node_future, package_manager_future);
@@ -269,15 +265,14 @@ fn format_remote_version(
     }
 }
 
-fn parse_scope_and_pattern(values: &[String]) -> Result<(EnvScope, Option<String>), Error> {
-    match values {
-        [] => Ok((EnvScope::All, None)),
-        [value] => match EnvScope::parse(Some(value)) {
-            Ok(scope) => Ok((scope, None)),
-            Err(_) => Ok((EnvScope::All, Some(value.clone()))),
-        },
-        [scope, pattern] => Ok((EnvScope::parse(Some(scope))?, Some(pattern.clone()))),
-        _ => Err(Error::Other("list-remote accepts at most a scope and version pattern".into())),
+fn parse_scope_and_pattern(
+    scope: Option<String>,
+    pattern: Option<String>,
+) -> Result<(EnvScope, Option<String>), Error> {
+    match EnvScope::parse(scope.as_deref()) {
+        Ok(scope) => Ok((scope, pattern)),
+        Err(_) if pattern.is_none() => Ok((EnvScope::All, scope)),
+        Err(err) => Err(err),
     }
 }
 
@@ -546,7 +541,7 @@ mod tests {
     #[test]
     fn legacy_pattern_keeps_all_components_selected() {
         assert_eq!(
-            parse_scope_and_pattern(&["20".into()]).unwrap(),
+            parse_scope_and_pattern(Some("20".into()), None).unwrap(),
             (EnvScope::All, Some("20".into()))
         );
     }
