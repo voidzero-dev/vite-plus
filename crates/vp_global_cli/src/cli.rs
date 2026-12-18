@@ -6,7 +6,7 @@
 use std::{collections::HashSet, ffi::OsStr, process::ExitStatus};
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use clap_complete::ArgValueCompleter;
+use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use console::style;
 use dialoguer::{Confirm, theme::ColorfulTheme};
 use tokio::runtime::Runtime;
@@ -479,7 +479,12 @@ Examples:
         json: bool,
 
         /// Sort versions from oldest to newest (asc) or newest to oldest (desc)
-        #[arg(long, value_enum, default_value_t = SortingMethod::Asc)]
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = SortingMethod::Asc,
+            add = ArgValueCandidates::new(sort_completions)
+        )]
         sort: SortingMethod,
     },
 
@@ -587,6 +592,15 @@ pub enum SortingMethod {
     #[default]
     Asc,
     Desc,
+}
+
+fn sort_completions() -> Vec<clap_complete::CompletionCandidate> {
+    vec![
+        clap_complete::CompletionCandidate::new("asc")
+            .help(Some("Sort versions in ascending order (earliest to latest)".into())),
+        clap_complete::CompletionCandidate::new("desc")
+            .help(Some("Sort versions in descending order (latest to earliest)".into())),
+    ]
 }
 
 fn has_flag_before_terminator(args: &[String], flag: &str) -> bool {
@@ -1505,6 +1519,18 @@ mod tests {
                 "alias {alias} should be hidden from candidates: {candidates:?}"
             );
             assert_eq!(cmd.find_subcommand(alias).unwrap().get_name(), name);
+        }
+    }
+
+    #[test]
+    fn list_remote_sort_completions_describe_both_directions() {
+        let mut cmd = super::command_for_completion();
+        let args = ["vp", "env", "list-remote", "--sort", ""].map(Into::into);
+        let candidates = clap_complete::engine::complete(&mut cmd, args.into(), 4, None).unwrap();
+
+        for (value, direction) in [("asc", "ascending"), ("desc", "descending")] {
+            let candidate = candidates.iter().find(|c| c.get_value() == value).unwrap();
+            assert!(candidate.get_help().is_some_and(|help| help.to_string().contains(direction)));
         }
     }
 
