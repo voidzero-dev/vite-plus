@@ -311,6 +311,22 @@ const promise: Promise<UserConfig> = wrap(promised);
     ).toEqual([]);
   });
 
+  it('infers the result of passing defineConfig directly to map', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig, type ViteUserConfigFnObject, type ViteUserConfigFnPromise } from 'vite-plus';
+const config = { server: { port: 3000 } };
+const objects = [config].map(defineConfig);
+objects[0].lint?.rules;
+const promises: Promise<UserConfig>[] = [Promise.resolve(config)].map(defineConfig);
+const sync: ViteUserConfigFnObject[] = [() => config].map(defineConfig);
+const asyncConfigs: ViteUserConfigFnPromise[] = [async () => config].map(defineConfig);
+// @ts-expect-error Each item must be a valid config.
+[{ server: { port: '3000' } }].map(defineConfig);
+`),
+    ).toEqual([]);
+  });
+
   it('accepts lazyPlugins in a config with exactOptionalPropertyTypes', () => {
     expect(
       typeDiagnostics(`

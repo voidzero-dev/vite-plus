@@ -992,29 +992,26 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
   return injectPlugin(config);
 }
 
-// Use Vite's UserConfig for hover docs (#3923) and infer inline plugins separately.
-// One callback type keeps 'warn' and other literals narrow in async returns (#2802).
-type ConfigInput<T, Plugins> = T extends UserConfig
-  ? UserConfig & { [K in 'plugins']?: Plugins }
-  : T extends ViteUserConfigFn
-    ? ViteUserConfigFn
+// Keep the documented option type when it already covers the supplied fields.
+// Inline plugins and other extended options can also supply their own fields.
+type ExtraOptions<Value, Option> = [Value] extends [object]
+  ? Required<NonNullable<Option>> extends Value
+    ? unknown
+    : Partial<Value>
+  : unknown;
+
+// Check each config form as a whole so mixed inputs keep their union type.
+type ConfigInput<T> = [T] extends [UserConfig]
+  ? UserConfig & { [K in keyof T]?: ExtraOptions<T[K], UserConfig[K & keyof UserConfig]> }
+  : [T] extends [ViteUserConfigFn]
+    ? ViteUserConfigExport
     : T;
 
-type ExtraOptions<T> = T extends object ? { [K in keyof T]?: Partial<T[K]> } : unknown;
-
-export function defineConfig<T extends ViteUserConfigExport, Plugins extends UserConfig['plugins']>(
-  config: ConfigInput<T, Plugins>,
+// A single signature lets map(defineConfig) infer T from each array element.
+// With an explicit T, Input defaults to never so the argument must match T.
+export function defineConfig<T extends ViteUserConfigExport, Input extends T = never>(
+  config: [Input] extends [never] ? T : ConfigInput<Input>,
 ): DefinedViteUserConfig<T>;
-// Only map nested options when a config has extra fields. UserConfig still
-// supplies the documented properties and checks their values.
-export function defineConfig<T extends UserConfig, Keys extends keyof UserConfig>(
-  config: UserConfig & { [K in keyof T]?: K extends Keys ? ExtraOptions<T[K]> : T[K] },
-): UserConfig;
-// Inferred calls need the full config context. With an explicit type argument,
-// Input defaults to that type alone so a callback cannot pass as an object.
-export function defineConfig<T extends ViteUserConfigExport, Input extends T = T>(
-  config: Input & (ViteUserConfigExport extends T ? ViteUserConfigExport : unknown),
-): DefinedViteUserConfig<Input>;
 export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   return viteDefineConfig(injectPluginIntoConfig(config));
 }
