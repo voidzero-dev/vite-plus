@@ -144,3 +144,61 @@ it('falls back to the source for a missing or corrupt file', async () => {
   rmSync(snapshot!);
   expect((await loadUserConfig(options))?.config.fmt).toEqual({ semi: true });
 });
+
+it('shares plain data with repeated non-cyclic object references', async () => {
+  const snapshot = await publish(`
+    const env = { node: true };
+    const preset = { env, rules: { a: ['error', { allow: ['x'] }] } };
+    const sharedRule = preset.rules.a;
+    export default () => ({
+      lint: {
+        extends: [preset],
+        env: preset.env,
+        rules: { a: sharedRule, b: sharedRule },
+      },
+    });
+  `);
+  expect(snapshot).toBeDefined();
+  writeFileSync(file, "export default () => { throw Error('reloaded') }");
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toStrictEqual({
+    extends: [{ env: { node: true }, rules: { a: ['error', { allow: ['x'] }] } }],
+    env: { node: true },
+    rules: {
+      a: ['error', { allow: ['x'] }],
+      b: ['error', { allow: ['x'] }],
+    },
+  });
+});
+
+it.each([
+  [
+    'direct object cycle',
+    `
+      const cycle = { node: true };
+      cycle.self = cycle;
+      export default () => ({ fmt: { semi: false }, lint: { env: cycle } });
+    `,
+  ],
+  [
+    'array cycle',
+    `
+      const arr = [];
+      arr.push(arr);
+      export default () => ({ fmt: { semi: false }, lint: { ignorePatterns: arr } });
+    `,
+  ],
+  [
+    'indirect cycle alongside a shared plain object',
+    `
+      const shared = { ok: true };
+      const indirect = { shared };
+      indirect.back = { shared, parent: indirect };
+      export default () => ({ fmt: { semi: false }, lint: { globals: indirect } });
+    `,
+  ],
+])('still rejects circular references (%s) without recursing infinitely', async (_name, source) => {
+  await publish(source);
+  writeFileSync(file, 'export default () => ({ fmt: { semi: true }, lint: { rules: {} } })');
+  expect((await loadUserConfig({ cwd, fields: ['fmt'] }))?.config.fmt).toEqual({ semi: false });
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toEqual({ rules: {} });
+});
