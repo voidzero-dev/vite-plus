@@ -41,6 +41,15 @@ export default defineConfig({
 });
 ```
 
+### Output Extensions, Dependencies, and Banners
+
+- **`fixedExtension`:** Defaults to `true` on Node, emitting `.mjs`/`.d.mts` and `.cjs`/`.d.cts`. Set `fixedExtension: false` in `"type": "module"` packages to keep `.js`/`.d.ts` for ESM alongside `.cjs`/`.d.cts` for CJS.
+- **`deps.alwaysBundle` / `deps.neverBundle`:** Force specific packages into the bundle with `deps.alwaysBundle` (replaces `noExternal`), or keep packages external with `deps.neverBundle` (replaces `external`; set `true` to externalize all dependencies).
+- **`deps.onlyBundle`:** Allowlist of `node_modules` packages permitted in the bundle. Set `deps.onlyBundle: false` to silence bundling hints cleanly when bundling a runtime dependency with `deps.alwaysBundle` and `dts: true` (avoids unused-entry notices on the declaration pass).
+- **`banner`:** Prepends text (such as a license header or shebang) to emitted chunks. Accepts a string, `{ js?, css?, dts? }`, or a function `({ format, fileName }) => ...`.
+
+See [Pack Config](/config/pack#key-options) for a full example.
+
 ### Plugins
 
 Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. To also use the top-level `plugins` array that `vp dev` and `vp build` use, run `vp pack --from-vite`.

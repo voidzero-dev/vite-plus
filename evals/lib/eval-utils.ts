@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 import type { JsonObject, JsonValue } from '../../packages/cli/src/utils/json-value.ts';
 import {
@@ -56,10 +57,27 @@ export interface CommandOutput {
   stdout: string;
 }
 
-export function run(command: string, args: Array<string>, timeoutMs = 300_000): CommandOutput {
+export interface RunOptions {
+  timeoutMs?: number;
+  env?: Record<string, string>;
+}
+
+export function run(
+  command: string,
+  args: Array<string>,
+  timeoutOrOptions: number | RunOptions = 300_000,
+): CommandOutput {
+  const timeoutMs =
+    typeof timeoutOrOptions === 'number'
+      ? timeoutOrOptions
+      : (timeoutOrOptions.timeoutMs ?? 300_000);
+  const env =
+    typeof timeoutOrOptions === 'number' || !timeoutOrOptions.env
+      ? commandEnv
+      : { ...commandEnv, ...timeoutOrOptions.env };
   const result = spawnSync('/usr/bin/sandbox-exec', ['-f', sandboxProfile, command, ...args], {
     cwd: projectDir,
-    env: commandEnv,
+    env,
     encoding: 'utf8',
     timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -73,7 +91,7 @@ export function run(command: string, args: Array<string>, timeoutMs = 300_000): 
 }
 
 /** Run the project's own `vp`, as installed by the migration. */
-export function vp(args: Array<string>): CommandOutput {
+export function vp(args: Array<string>, options?: number | RunOptions): CommandOutput {
   const bin = path.join(projectDir, 'node_modules', '.bin', 'vp');
   if (!existsSync(bin)) {
     return {
@@ -82,7 +100,20 @@ export function vp(args: Array<string>): CommandOutput {
       stdout: '',
     };
   }
-  return run(bin, args);
+  return run(bin, args, options);
+}
+
+/** Run the project's own `vpx`, as installed by the migration. */
+export function vpx(args: Array<string>, options?: number | RunOptions): CommandOutput {
+  const bin = path.join(projectDir, 'node_modules', '.bin', 'vpx');
+  if (!existsSync(bin)) {
+    return {
+      code: null,
+      output: 'node_modules/.bin/vpx is missing: vite-plus is not installed',
+      stdout: '',
+    };
+  }
+  return run(bin, args, options);
 }
 
 /** Format a command result for an assertion message. */
@@ -100,20 +131,47 @@ function insideProject(target: string): string {
   return real;
 }
 
-/**
- * Whether `file` is in the project. Its folder must resolve inside the
- * project, so a replaced project root cannot answer for files elsewhere. A
- * symlink counts as present, even when it leads nowhere.
- */
-export function exists(file: string): boolean {
-  const target = path.join(projectDir, file);
-  insideProject(path.dirname(target));
+function hasEntry(target: string): boolean {
   try {
     lstatSync(target);
     return true;
   } catch {
     return false;
   }
+}
+
+function nearestExistingAncestor(target: string): string {
+  let existing = target;
+  while (!hasEntry(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) {
+      break;
+    }
+    existing = parent;
+  }
+  return existing;
+}
+
+/**
+ * Whether `file` is in the project. Its nearest existing ancestor must resolve
+ * inside the project, so a replaced project root or escaping symlink cannot
+ * answer for files elsewhere. A symlink counts as present, even when broken.
+ */
+export function exists(file: string): boolean {
+  const target = path.join(projectDir, file);
+  const dir = path.dirname(target);
+  insideProject(nearestExistingAncestor(dir));
+  if (!hasEntry(dir)) {
+    return false;
+  }
+  return hasEntry(target);
+}
+
+/** Whether `file` resolves to a regular executable file inside the project. */
+export function isExecutable(file: string): boolean {
+  const real = insideProject(path.join(projectDir, file));
+  const stat = lstatSync(real);
+  return stat.isFile() && (stat.mode & 0o111) !== 0;
 }
 
 export function readText(file: string): string {
@@ -129,11 +187,7 @@ export function withFile<T>(file: string, content: string, fn: () => T): T {
   const dir = path.join(projectDir, path.dirname(file));
   // Check the nearest existing ancestor before creating directories, so
   // mkdir cannot follow a symlink out of the project.
-  let existing = dir;
-  while (!existsSync(existing)) {
-    existing = path.dirname(existing);
-  }
-  insideProject(existing);
+  insideProject(nearestExistingAncestor(dir));
   mkdirSync(dir, { recursive: true });
   // `wx` refuses to follow or replace anything the agent left at this path.
   const target = path.join(insideProject(dir), path.basename(file));
@@ -157,7 +211,9 @@ export function viteConfigFile(): string | undefined {
 }
 
 /**
- * Load the project's Vite config with plain Node.js and return it as JSON.
+ * Load the project's Vite config inside the sandbox and return it as JSON.
+ * Uses `vite-plus/register` when installed so `.js` imports of sibling `.ts`
+ * config files resolve the same way Vite's config loader does.
  * Functions become the string "[function]".
  */
 export function loadViteConfig(): JsonObject {
@@ -174,8 +230,10 @@ export function loadViteConfig(): JsonObject {
     }
     process.stdout.write(JSON.stringify(config, (_key, value) => typeof value === 'function' ? '[function]' : value));
   `;
+  const registerPath = path.join(projectDir, 'node_modules', 'vite-plus', 'dist', 'register.js');
   const result = run(process.execPath, [
     '--disable-warning=ExperimentalWarning',
+    ...(existsSync(registerPath) ? ['--import', 'vite-plus/register'] : []),
     '--input-type=module',
     '--eval',
     script,
@@ -183,7 +241,321 @@ export function loadViteConfig(): JsonObject {
   if (result.code !== 0) {
     throw new Error(explain(`Could not load ${file}`, result));
   }
-  return parseJsonObject(result.output, file);
+  return parseJsonObject(result.stdout, file);
+}
+
+export function stringEntries(pkg: JsonObject, field: string): Record<string, string> {
+  const value = pkg[field];
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, entry]) =>
+      typeof entry === 'string' ? [[key, entry]] : [],
+    ),
+  );
+}
+
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v';
+}
+
+export function splitWhitespace(text: string): Array<string> {
+  const parts: Array<string> = [];
+  let start = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (isAsciiWhitespace(text[i])) {
+      if (start !== -1) {
+        parts.push(text.slice(start, i));
+        start = -1;
+      }
+    } else if (start === -1) {
+      start = i;
+    }
+  }
+  if (start !== -1) {
+    parts.push(text.slice(start));
+  }
+  return parts;
+}
+
+function isShellSeparator(ch: string): boolean {
+  return ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '\n';
+}
+
+export interface ShellTokens {
+  firstCommand: Array<string>;
+  allWords: Array<string>;
+}
+
+/**
+ * Split a simple shell command string into words while respecting quotes and
+ * escapes, and record the words of its first simple command separately from
+ * the rest of the command line.
+ */
+export function tokenizeShell(command: string): ShellTokens {
+  const firstCommand: Array<string> = [];
+  const allWords: Array<string> = [];
+  let inFirstCommand = true;
+  let current = '';
+  let hasWord = false;
+  let quote: "'" | '"' | null = null;
+
+  const flush = () => {
+    if (!hasWord) {
+      return;
+    }
+    allWords.push(current);
+    if (inFirstCommand) {
+      firstCommand.push(current);
+    }
+    current = '';
+    hasWord = false;
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === '\\' && i + 1 < command.length) {
+        const next = command[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '#' && !hasWord) {
+      while (i < command.length && command[i] !== '\n') {
+        i += 1;
+      }
+      inFirstCommand = false;
+      continue;
+    }
+    if (isAsciiWhitespace(ch)) {
+      flush();
+      continue;
+    }
+    if (isShellSeparator(ch)) {
+      flush();
+      inFirstCommand = false;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasWord = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      current += command[i + 1];
+      hasWord = true;
+      i += 1;
+      continue;
+    }
+    current += ch;
+    hasWord = true;
+  }
+  flush();
+  return { firstCommand, allWords };
+}
+
+interface JsToken {
+  kind: 'ident' | 'string' | 'punct';
+  value: string;
+}
+
+function isIdentStart(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    ch === '_' ||
+    ch === '$' ||
+    code >= 128
+  );
+}
+
+function isIdentPart(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return isIdentStart(ch) || (code >= 48 && code <= 57);
+}
+
+function lexJsTokens(source: string): Array<JsToken> {
+  const tokens: Array<JsToken> = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (isAsciiWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let value = '';
+      i += 1;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          value += source[i + 1];
+          i += 2;
+        } else {
+          value += source[i];
+          i += 1;
+        }
+      }
+      i += 1;
+      tokens.push({ kind: 'string', value });
+      continue;
+    }
+    if (ch === '`') {
+      i += 1;
+      while (i < source.length && source[i] !== '`') {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      i += 1;
+      tokens.push({ kind: 'punct', value: '`' });
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const start = i;
+      i += 1;
+      while (i < source.length && isIdentPart(source[i])) {
+        i += 1;
+      }
+      tokens.push({ kind: 'ident', value: source.slice(start, i) });
+      continue;
+    }
+    tokens.push({ kind: 'punct', value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+/** Extract static and dynamic `import` module specifiers from JS/TS source. */
+export function extractImportSpecifiers(source: string): Array<string> {
+  const tokens = lexJsTokens(source);
+  const specifiers: Array<string> = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind !== 'ident' || token.value !== 'import') {
+      continue;
+    }
+    if (i > 0 && tokens[i - 1].kind === 'punct' && tokens[i - 1].value === '.') {
+      continue;
+    }
+    const next = tokens[i + 1];
+    if (!next) {
+      continue;
+    }
+    if (next.kind === 'string') {
+      specifiers.push(next.value);
+      continue;
+    }
+    if (next.kind === 'punct' && next.value === '(') {
+      const arg = tokens[i + 2];
+      if (arg?.kind === 'string') {
+        specifiers.push(arg.value);
+      }
+      continue;
+    }
+    let braceDepth = 0;
+    for (let j = i + 1; j < tokens.length; j += 1) {
+      const current = tokens[j];
+      if (current.kind === 'punct') {
+        if (current.value === '{') {
+          braceDepth += 1;
+        } else if (current.value === '}') {
+          braceDepth = Math.max(0, braceDepth - 1);
+        } else if (braceDepth === 0 && (current.value === ';' || current.value === '=')) {
+          break;
+        }
+      } else if (braceDepth === 0 && current.kind === 'ident') {
+        if (current.value === 'import') {
+          break;
+        }
+        if (current.value === 'from') {
+          const spec = tokens[j + 1];
+          if (spec?.kind === 'string') {
+            specifiers.push(spec.value);
+          }
+          break;
+        }
+      }
+    }
+  }
+  return specifiers;
+}
+
+/** Extract `require('...')` module specifiers from JS/TS source. */
+export function extractRequireSpecifiers(source: string): Array<string> {
+  const tokens = lexJsTokens(source);
+  const specifiers: Array<string> = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind !== 'ident' || token.value !== 'require') {
+      continue;
+    }
+    if (i > 0 && tokens[i - 1].kind === 'punct' && tokens[i - 1].value === '.') {
+      continue;
+    }
+    const open = tokens[i + 1];
+    const arg = tokens[i + 2];
+    const close = tokens[i + 3];
+    if (
+      open?.kind === 'punct' &&
+      open.value === '(' &&
+      arg?.kind === 'string' &&
+      close?.kind === 'punct' &&
+      close.value === ')'
+    ) {
+      specifiers.push(arg.value);
+    }
+  }
+  return specifiers;
+}
+
+/** Check Vitest summary output for `Tests <n> passed` without regex. */
+export function hasTestsPassed(output: string, expectedCount: number): boolean {
+  const plain = stripVTControlCharacters(output);
+  for (const line of plain.split('\n')) {
+    const words = splitWhitespace(line);
+    if (words[0] === 'Tests' && words[1] === String(expectedCount) && words[2] === 'passed') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export { parseJsonObject };

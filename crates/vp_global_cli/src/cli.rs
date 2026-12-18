@@ -382,23 +382,22 @@ Examples:
     /// Pin Node.js locally and package-manager versions at the workspace root
     #[command(after_long_help = "\
 Examples:
-  vp env pin lts                  # Pin Node.js to latest LTS
-  vp env pin pnpm@10              # Pin the package manager
-  vp env pin 22 pnpm@10           # Pin both components
-  vp env pin --unpin              # Remove both effective pins
-  vp env pin \"^20.0.0\" --force    # Overwrite existing pin
-  vp env pin 24 --target node-version   # Force the .node-version file
+  vp env pin lts                       # Pin Node.js to latest LTS
+  vp env pin pnpm@10                   # Pin the package manager
+  vp env pin 22 pnpm@10                # Pin both components
+  vp env pin --unpin                   # Remove both effective pins
+  vp env pin \"^20.0.0\" --force         # Overwrite existing pin
+  vp env pin 24 --target node-version  # Force the .node-version file
 
-Node.js pins use the current directory. Package-manager pins use the workspace
-root package.json, or the current project package.json outside a workspace.
-Pinning both components can update two different files. --target selects a pin
-source, not a project directory.
+Notes:
+  Node.js pins use the current directory. Package-manager pins use the
+  workspace root package.json or the current project's package.json
+  outside a workspace. Pinning both components can update two files.
+  --target selects a pin source, not a project directory.
 
-The Node.js write target follows the compatibility-first rule: an existing
-.node-version keeps being updated, as does an effective .nvmrc in the current
-directory.
-Otherwise the pin is written to package.json#devEngines.runtime, or .node-version
-when the directory has no package.json.")]
+  For Node.js, vp updates an existing .node-version or an effective .nvmrc
+  in the current directory. Otherwise, it writes to devEngines.runtime in
+  package.json or creates .node-version if there is no package.json.")]
     Pin {
         /// Versions to pin. Bare versions select Node.js; package managers use name@version.
         specs: Vec<String>,
@@ -422,10 +421,11 @@ when the directory has no package.json.")]
 
     /// Remove Node.js pins locally and package-manager pins at the workspace root
     #[command(after_long_help = "\
-Alias for pin --unpin. Node.js pins use the current directory. Package-manager
-pins use the workspace root package.json, or the current project package.json
-outside a workspace. Removing both components can update two different files.
---target selects a pin source, not a project directory.")]
+Notes:
+  Alias for pin --unpin. Node.js pins use the current directory.
+  Package-manager pins use the workspace root package.json or the current
+  project's package.json outside a workspace. Removing both pins can
+  update two files. --target selects a pin source, not a project directory.")]
     Unpin {
         /// Limit removal to node, pm, or a package-manager family
         scope: Option<String>,
@@ -557,13 +557,13 @@ impl EnvSubcommands {
 /// Write target for `vp env pin` / `vp env unpin` (see rfcs/dev-engines.md)
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinTarget {
-    /// Pin via the .node-version file
+    /// .node-version
     NodeVersion,
-    /// Pin via the .nvmrc file
+    /// .nvmrc
     Nvmrc,
-    /// Pin via package.json#devEngines (runtime or packageManager)
+    /// package.json#devEngines (runtime or packageManager)
     DevEngines,
-    /// Pin via the top-level packageManager field
+    /// package.json#packageManager
     PackageManager,
 }
 
