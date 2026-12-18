@@ -179,7 +179,9 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentRunResult
     // developer's settings, CLAUDE.md files, MCP servers, or web access.
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     tools: { type: 'preset', preset: 'claude_code' },
-    disallowedTools: ['WebSearch', 'WebFetch'],
+    // Disable web access and built-in interactive skills (such as `/init`, which
+    // overrides the task with a CLAUDE.md-generation prompt).
+    disallowedTools: ['WebSearch', 'WebFetch', 'Skill'],
     settingSources: [],
     strictMcpConfig: true,
     // The Seatbelt profile and the throwaway sandbox are the safety

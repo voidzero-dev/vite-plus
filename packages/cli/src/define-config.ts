@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
@@ -294,8 +294,209 @@ export function isVitestFamilySpecifier(id: string): boolean {
  *     does not throw), which silently yields unreliable coverage — so
  *     [[vitePlusCoverageVersionGuardPlugin]] fails fast on a mismatch instead.
  */
+const PACKAGE_DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+] as const;
+
+const CONFIG_FILE_BASENAMES: ReadonlySet<string> = new Set([
+  'vite.config.ts',
+  'vite.config.mts',
+  'vite.config.cts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'vite.config.cjs',
+  'vitest.config.ts',
+  'vitest.config.mts',
+  'vitest.config.cts',
+  'vitest.config.js',
+  'vitest.config.mjs',
+  'vitest.config.cjs',
+  'vitest.workspace.ts',
+  'vitest.workspace.mts',
+  'vitest.workspace.cts',
+  'vitest.workspace.js',
+  'vitest.workspace.mjs',
+  'vitest.workspace.cjs',
+]);
+
+function stripQueryAndHash(filePath: string): string {
+  const queryIndex = filePath.indexOf('?');
+  const hashIndex = filePath.indexOf('#');
+  if (queryIndex === -1 && hashIndex === -1) {
+    return filePath;
+  }
+  if (queryIndex === -1) {
+    return filePath.slice(0, hashIndex);
+  }
+  if (hashIndex === -1) {
+    return filePath.slice(0, queryIndex);
+  }
+  return filePath.slice(0, Math.min(queryIndex, hashIndex));
+}
+
+function isInNodeModules(filePath: string): boolean {
+  return filePath.replaceAll('\\', '/').split('/').includes('node_modules');
+}
+
+function isDirectVitestImport(id: string): boolean {
+  if (id === 'vitest') {
+    return true;
+  }
+  if (!id.startsWith('vitest/')) {
+    return false;
+  }
+  // `vitest/package.json` has no `vite-plus/test/package.json` shim, and
+  // `vitest/internal/*` is used by Vitest's own runtime and browser plumbing.
+  return id !== 'vitest/package.json' && !id.startsWith('vitest/internal/');
+}
+
+function isViteOrVitestConfigFile(filePath: string): boolean {
+  return CONFIG_FILE_BASENAMES.has(basename(filePath.replaceAll('\\', '/')));
+}
+
+function isSyntheticRootImporter(cleanImporter: string, baseRoot: string): boolean {
+  const lower = cleanImporter.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+    return true;
+  }
+  return relative(baseRoot, cleanImporter) === '';
+}
+
+function isInsideDirectory(child: string, parent: string): boolean {
+  const rel = relative(parent, child).replaceAll('\\', '/');
+  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+function hasPackageDependency(pkg: JsonObject, name: string): boolean {
+  return PACKAGE_DEPENDENCY_FIELDS.some((field) => {
+    const deps = pkg[field];
+    return isObjectValue(deps) && Object.hasOwn(deps, name) && deps[name] !== undefined;
+  });
+}
+
+function readPackageVitestDeclaration(
+  packageJsonPath: string,
+  readFile: (path: string) => string,
+): { hasVitePlus: boolean; hasVitestOrNuxt: boolean } | null {
+  try {
+    const pkg = parseJsonObject(readFile(packageJsonPath));
+    return {
+      hasVitePlus: hasPackageDependency(pkg, 'vite-plus'),
+      hasVitestOrNuxt:
+        hasPackageDependency(pkg, 'vitest') || hasPackageDependency(pkg, '@nuxt/test-utils'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Determine whether a direct `'vitest'` or `'vitest/*'` import from `importer`
+ * should emit a warning: true when an enclosing `package.json` up to the
+ * workspace root declares `vite-plus` and none of them declares `vitest` or
+ * `@nuxt/test-utils`.
+ *
+ * Exported for unit testing.
+ */
+export function shouldWarnDirectVitestImport(
+  importer: string,
+  workspaceRoot: string,
+  dirCache: Map<string, boolean> = new Map(),
+  deps: {
+    existsSync?: (path: string) => boolean;
+    readFileSync?: (path: string) => string;
+    searchForWorkspaceRoot?: (dir: string) => string;
+  } = {},
+): boolean {
+  const startDir = resolve(dirname(importer));
+  const cached = dirCache.get(startDir);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const fileExists = deps.existsSync ?? existsSync;
+  const readFile = deps.readFileSync ?? ((path: string) => readFileSync(path, 'utf8'));
+  const findWorkspaceRoot = deps.searchForWorkspaceRoot ?? searchForWorkspaceRoot;
+
+  const normalizedWorkspaceRoot = resolve(workspaceRoot);
+  const stopDir = isInsideDirectory(startDir, normalizedWorkspaceRoot)
+    ? normalizedWorkspaceRoot
+    : resolve(findWorkspaceRoot(startDir));
+
+  let hasVitePlus = false;
+  let hasVitestOrNuxt = false;
+  let current = startDir;
+  while (true) {
+    const packageJsonPath = join(current, 'package.json');
+    if (fileExists(packageJsonPath)) {
+      const decl = readPackageVitestDeclaration(packageJsonPath, readFile);
+      if (decl) {
+        if (decl.hasVitestOrNuxt) {
+          hasVitestOrNuxt = true;
+          break;
+        }
+        if (decl.hasVitePlus) {
+          hasVitePlus = true;
+        }
+      }
+    }
+    if (relative(stopDir, current) === '') {
+      break;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+
+  const shouldWarn = hasVitePlus && !hasVitestOrNuxt;
+  dirCache.set(startDir, shouldWarn);
+  return shouldWarn;
+}
+
 function vitePlusVitestResolverPlugin(): PluginOption {
   let isVitestServer = false;
+  let rootDir = '';
+  let workspaceRoot = '';
+  const warnedImporters = new Set<string>();
+  const packageDirCache = new Map<string, boolean>();
+
+  function maybeWarnDirectVitestImport(importer: string): void {
+    if (importer.startsWith('\0')) {
+      return;
+    }
+    const cleanImporter = stripQueryAndHash(importer);
+    if (
+      !cleanImporter ||
+      !isAbsolute(cleanImporter) ||
+      isInNodeModules(cleanImporter) ||
+      isViteOrVitestConfigFile(cleanImporter)
+    ) {
+      return;
+    }
+    const baseRoot = rootDir || resolve('.');
+    if (isSyntheticRootImporter(cleanImporter, baseRoot)) {
+      return;
+    }
+    const normalizedImporter = resolve(cleanImporter).replaceAll('\\', '/');
+    if (warnedImporters.has(normalizedImporter)) {
+      return;
+    }
+    workspaceRoot ||= resolve(searchForWorkspaceRoot(baseRoot));
+    if (!shouldWarnDirectVitestImport(cleanImporter, workspaceRoot, packageDirCache)) {
+      return;
+    }
+    warnedImporters.add(normalizedImporter);
+    const relPath = relative(baseRoot, cleanImporter).replaceAll('\\', '/');
+    process.stderr.write(
+      `[vite-plus] Direct "vitest" import in ${relPath}, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.\n`,
+    );
+  }
+
   return {
     name: 'vite-plus:vitest-resolver',
     enforce: 'pre',
@@ -306,6 +507,10 @@ function vitePlusVitestResolverPlugin(): PluginOption {
         // programmatic runners and child projects. A browser test config alone
         // must not redirect application dependencies during `vp dev` or `vp build`.
         isVitestServer = command === 'serve' && !!config.environments?.['__vitest__'];
+        rootDir = resolve(config.root ?? '.');
+        workspaceRoot = '';
+        warnedImporters.clear();
+        packageDirCache.clear();
         if (!isVitestServer || !config.test?.browser?.enabled) {
           return;
         }
@@ -363,6 +568,8 @@ function vitePlusVitestResolverPlugin(): PluginOption {
       },
     },
     configResolved(config) {
+      rootDir = config.root;
+      workspaceRoot = '';
       // Vite merges plugin arrays from inherited and referenced configs. Remove
       // duplicate Vite+ hooks before it creates the server's plugin container.
       const seen = new Set<string>();
@@ -400,6 +607,9 @@ function vitePlusVitestResolverPlugin(): PluginOption {
         // outside the scope of this resolver — let the default resolver handle it.
         if (id.includes('?')) {
           return null;
+        }
+        if (isVitestServer && importer && isDirectVitestImport(id)) {
+          maybeWarnDirectVitestImport(importer);
         }
         // Re-resolve from vite-plus's own (pinned) tree via Vite's resolver so the
         // runner and every imported Vitest module are a single physical instance.

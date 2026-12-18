@@ -1,12 +1,21 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRegExp } from 'node:util/types';
 
 import { preview } from '@vitest/browser-preview';
 import type { Alias, ConfigEnv, Plugin, UserConfig } from 'vite';
 import { build, resolveConfig } from 'vite';
-import { assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
-import { defineConfig, defineProject, isVitestFamilySpecifier } from '../define-config.ts';
+import {
+  defineConfig,
+  defineProject,
+  isVitestFamilySpecifier,
+  shouldWarnDirectVitestImport,
+} from '../define-config.ts';
 import { VITEST_RESOLVER_PACKAGES } from '../utils/vitest-ecosystem.ts';
 
 const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
@@ -515,5 +524,360 @@ describe('vitePlusVitestResolverPlugin resolveId (bundle-first)', () => {
 
     expect(idOf(await resolveId.call(ctx, 'vitest?v=1', PROJECT_IMPORTER, {}))).toBeUndefined();
     expect(calls).toHaveLength(0);
+  });
+});
+
+interface TempPackageJson {
+  name: string;
+  private: boolean;
+  type?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+}
+
+function createTempProject(pkgJson: TempPackageJson | null): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vp-direct-vitest-warn-')));
+  if (pkgJson !== null) {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2));
+  }
+  return dir;
+}
+
+function captureStderr(): Array<string> {
+  const chunks: Array<string> = [];
+  vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  });
+  return chunks;
+}
+
+function resolverForRoot(root: string, command: 'serve' | 'build' = 'serve', vitestServer = true) {
+  const plugin = findResolverPlugin(defineConfig({}).plugins)!;
+  plugin.config.handler(vitestServer ? { root, environments: { __vitest__: {} } } : { root }, {
+    command,
+    mode: 'test',
+  });
+  return plugin.resolveId.handler;
+}
+
+describe('shouldWarnDirectVitestImport', () => {
+  const tempDirs: Array<string> = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns true when package.json declares vite-plus without vitest or @nuxt/test-utils', () => {
+    const root = createTempProject({
+      name: 'app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+
+    expect(shouldWarnDirectVitestImport(join(root, 'src', 'app.test.ts'), root)).toBe(true);
+  });
+
+  it.each(['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const)(
+    'returns false when vitest is declared in %s',
+    (field) => {
+      const root = createTempProject({
+        name: 'app',
+        private: true,
+        devDependencies: { 'vite-plus': 'latest' },
+        [field]: { vitest: '^5.0.0' },
+      });
+      tempDirs.push(root);
+
+      expect(shouldWarnDirectVitestImport(join(root, 'src', 'app.test.ts'), root)).toBe(false);
+    },
+  );
+
+  it('returns false when @nuxt/test-utils is declared in package.json', () => {
+    const root = createTempProject({
+      name: 'nuxt-app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest', '@nuxt/test-utils': '^3.0.0' },
+    });
+    tempDirs.push(root);
+
+    expect(shouldWarnDirectVitestImport(join(root, 'test', 'nuxt.spec.ts'), root)).toBe(false);
+  });
+
+  it('checks enclosing workspace package.json files in a monorepo', () => {
+    const root = createTempProject({
+      name: 'monorepo',
+      private: true,
+      devDependencies: { 'vite-plus': 'workspace:*', vitest: '^5.0.0' },
+    });
+    tempDirs.push(root);
+    const pkgDir = join(root, 'packages', 'sub');
+    mkdirSync(join(pkgDir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({
+        name: 'sub',
+        private: true,
+        devDependencies: { 'vite-plus': 'workspace:*' },
+      }),
+    );
+
+    expect(shouldWarnDirectVitestImport(join(pkgDir, 'src', 'unit.test.ts'), root)).toBe(false);
+  });
+
+  it('warns in a monorepo when root declares vite-plus and neither package declares vitest', () => {
+    const root = createTempProject({
+      name: 'monorepo',
+      private: true,
+      devDependencies: { 'vite-plus': 'workspace:*' },
+    });
+    tempDirs.push(root);
+    const pkgDir = join(root, 'packages', 'sub');
+    mkdirSync(join(pkgDir, 'src'), { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'sub', private: true }));
+
+    expect(shouldWarnDirectVitestImport(join(pkgDir, 'src', 'unit.test.ts'), root)).toBe(true);
+  });
+
+  it('returns false when no enclosing package.json declares vite-plus', () => {
+    const root = createTempProject({ name: 'plain-project', private: true });
+    tempDirs.push(root);
+
+    expect(shouldWarnDirectVitestImport(join(root, 'src', 'app.test.ts'), root)).toBe(false);
+  });
+
+  it('caches per directory to avoid re-reading package.json', () => {
+    const root = createTempProject({
+      name: 'cached',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    const dirCache = new Map<string, boolean>();
+    let reads = 0;
+    const readSpy = () => {
+      reads += 1;
+      return JSON.stringify({
+        name: 'cached',
+        private: true,
+        devDependencies: { 'vite-plus': 'latest' },
+      });
+    };
+
+    expect(
+      shouldWarnDirectVitestImport(join(root, 'src', 'a.test.ts'), root, dirCache, {
+        readFileSync: readSpy,
+      }),
+    ).toBe(true);
+    expect(
+      shouldWarnDirectVitestImport(join(root, 'src', 'b.test.ts'), root, dirCache, {
+        readFileSync: readSpy,
+      }),
+    ).toBe(true);
+    expect(reads).toBe(1);
+  });
+});
+
+describe('direct vitest import warning in vitePlusVitestResolverPlugin', () => {
+  const tempDirs: Array<string> = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('warns once per file on direct vitest and vitest/* imports when vitest is undeclared', async () => {
+    const root = createTempProject({
+      name: 'app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    const stderr = captureStderr();
+    const resolveId = resolverForRoot(root);
+    const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
+
+    const firstFile = join(root, 'src', 'alpha.test.ts');
+    const secondFile = join(root, 'src', 'beta.test.ts');
+
+    await resolveId.call(ctx, 'vitest', `${firstFile}?import`, {});
+    await resolveId.call(ctx, 'vitest/utils', `${firstFile}#hash`, {});
+    await resolveId.call(ctx, 'vitest/config', secondFile, {});
+
+    expect(stderr).toEqual([
+      '[vite-plus] Direct "vitest" import in src/alpha.test.ts, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.\n',
+      '[vite-plus] Direct "vitest" import in src/beta.test.ts, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.\n',
+    ]);
+  });
+
+  it('does not warn on vite-plus/test, vitest/package.json, vitest/internal/*, or @vitest/*', async () => {
+    const root = createTempProject({
+      name: 'app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    const stderr = captureStderr();
+    const resolveId = resolverForRoot(root);
+    const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
+    const importer = join(root, 'src', 'app.test.ts');
+
+    await resolveId.call(ctx, 'vite-plus/test', importer, {});
+    await resolveId.call(ctx, 'vitest/package.json', importer, {});
+    await resolveId.call(ctx, 'vitest/internal/browser', importer, {});
+    await resolveId.call(ctx, '@vitest/mocker', importer, {});
+
+    expect(stderr).toEqual([]);
+  });
+
+  it('does not warn when package.json declares vitest or @nuxt/test-utils', async () => {
+    for (const dep of ['vitest', '@nuxt/test-utils']) {
+      const root = createTempProject({
+        name: 'app',
+        private: true,
+        devDependencies: { 'vite-plus': 'latest', [dep]: '^1.0.0' },
+      });
+      tempDirs.push(root);
+      const stderr = captureStderr();
+      const resolveId = resolverForRoot(root);
+      const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
+
+      await resolveId.call(ctx, 'vitest', join(root, 'src', 'app.test.ts'), {});
+
+      expect(stderr).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not warn for node_modules, config files, virtual modules, or synthetic root importers', async () => {
+    const root = createTempProject({
+      name: 'app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    const stderr = captureStderr();
+    const resolveId = resolverForRoot(root);
+    const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
+
+    for (const importer of [
+      join(root, 'node_modules', 'some-lib', 'index.js'),
+      join(root, 'vite.config.ts'),
+      join(root, 'vitest.config.ts'),
+      join(root, 'vitest.workspace.ts'),
+      '\0virtual:test',
+      join(root, 'index.html'),
+      root,
+    ]) {
+      await resolveId.call(ctx, 'vitest', importer, {});
+    }
+
+    expect(stderr).toEqual([]);
+  });
+
+  it('does not warn outside a Vitest server (vp dev / vp build)', async () => {
+    const root = createTempProject({
+      name: 'app',
+      private: true,
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    const stderr = captureStderr();
+    const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
+
+    await resolverForRoot(root, 'serve', false).call(
+      ctx,
+      'vitest',
+      join(root, 'src', 'app.test.ts'),
+      {},
+    );
+    await resolverForRoot(root, 'build', true).call(
+      ctx,
+      'vitest',
+      join(root, 'src', 'app.test.ts'),
+      {},
+    );
+
+    expect(stderr).toEqual([]);
+  });
+
+  it('warns on stderr without polluting JSON stdout in an end-to-end vp test run', () => {
+    const cliRoot = resolve(import.meta.dirname, '..', '..');
+    const root = createTempProject({
+      name: 'e2e-direct-vitest',
+      private: true,
+      type: 'module',
+      devDependencies: { 'vite-plus': 'latest' },
+    });
+    tempDirs.push(root);
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    mkdirSync(join(root, 'src'), { recursive: true });
+    symlinkSync(cliRoot, join(root, 'node_modules', 'vite-plus'), 'junction');
+    writeFileSync(
+      join(root, 'vite.config.js'),
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ test: { reporters: [['json', { stdout: true }]] } });\n",
+    );
+    writeFileSync(
+      join(root, 'src', 'sample.test.js'),
+      "import { expect, test } from 'vitest';\ntest('direct vitest import', () => expect(1 + 1).toBe(2));\n",
+    );
+
+    const directResult = spawnSync(
+      process.execPath,
+      [join(cliRoot, 'dist/bin.js'), 'test', 'run'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+      },
+    );
+    expect(directResult.status, `${directResult.stdout}\n${directResult.stderr}`).toBe(0);
+    expect(directResult.stderr).toContain(
+      '[vite-plus] Direct "vitest" import in src/sample.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.',
+    );
+    expect(directResult.stdout).not.toContain('[vite-plus]');
+    const parsed: unknown = JSON.parse(directResult.stdout);
+    expect(parsed).toMatchObject({ success: true });
+
+    // Switching to vite-plus/test must emit no warning.
+    writeFileSync(
+      join(root, 'src', 'sample.test.js'),
+      "import { expect, test } from 'vite-plus/test';\ntest('vite-plus/test import', () => expect(1 + 1).toBe(2));\n",
+    );
+    const cleanResult = spawnSync(
+      process.execPath,
+      [join(cliRoot, 'dist/bin.js'), 'test', 'run', '--no-fs-module-cache'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    expect(cleanResult.status, `${cleanResult.stdout}\n${cleanResult.stderr}`).toBe(0);
+    expect(cleanResult.stderr).not.toContain('[vite-plus]');
+
+    // Declaring vitest in package.json suppresses the warning even for direct imports.
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'e2e-direct-vitest',
+        private: true,
+        type: 'module',
+        devDependencies: { 'vite-plus': 'latest', vitest: '^5.0.0' },
+      }),
+    );
+    writeFileSync(
+      join(root, 'src', 'sample.test.js'),
+      "import { expect, test } from 'vitest';\ntest('declared vitest import', () => expect(1 + 1).toBe(2));\n",
+    );
+    const declaredResult = spawnSync(
+      process.execPath,
+      [join(cliRoot, 'dist/bin.js'), 'test', 'run', '--no-fs-module-cache'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    expect(declaredResult.status, `${declaredResult.stdout}\n${declaredResult.stderr}`).toBe(0);
+    expect(declaredResult.stderr).not.toContain('[vite-plus]');
   });
 });
