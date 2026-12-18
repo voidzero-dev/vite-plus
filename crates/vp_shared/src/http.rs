@@ -78,19 +78,39 @@ pub struct HttpClientError {
 }
 
 /// How the shared clients verify certificates.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TlsSettings {
-    /// Certificates trusted as roots together with the system store: those in
-    /// the bundles that `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` name, and
-    /// the bundled Mozilla roots when the system store was empty.
-    pub extra_roots: Vec<reqwest::Certificate>,
-    /// The system store's roots when vp loads them itself: on Android, where
-    /// rustls-platform-verifier needs an app's JVM. The clients then trust
-    /// these and `extra_roots` alone. `None` on other targets, where the
-    /// clients verify through the system store.
-    pub system_roots: Option<Vec<reqwest::Certificate>>,
+    pub roots: TlsRoots,
     /// `VP_INSECURE_TLS` turned off certificate verification.
     pub danger_accept_invalid_certs: bool,
+}
+
+/// The root certificates the shared clients trust. The extra roots are those
+/// in the bundles that `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS` name, plus
+/// the bundled Mozilla roots when the system store was empty.
+#[derive(Clone, Debug)]
+pub enum TlsRoots {
+    /// The system store and these extra roots.
+    System { extra: Vec<reqwest::Certificate> },
+    /// These roots alone: on Android, the system store that vp loads itself,
+    /// followed by the extra roots.
+    Only(Vec<reqwest::Certificate>),
+}
+
+impl TlsSettings {
+    fn new(extra_roots: Vec<reqwest::Certificate>, danger_accept_invalid_certs: bool) -> Self {
+        // With verification off, the clients need no system roots.
+        #[cfg(target_os = "android")]
+        let roots = {
+            let mut roots =
+                if danger_accept_invalid_certs { Vec::new() } else { android_system_root_certs() };
+            roots.extend(extra_roots);
+            TlsRoots::Only(roots)
+        };
+        #[cfg(not(target_os = "android"))]
+        let roots = TlsRoots::System { extra: extra_roots };
+        Self { roots, danger_accept_invalid_certs }
+    }
 }
 
 /// The outcome of building the shared clients, and what they trust.
@@ -248,25 +268,17 @@ fn shared() -> &'static SharedClients {
 fn build_clients() -> SharedClients {
     crate::ensure_tls_provider();
 
-    let mut tls = TlsSettings {
-        extra_roots: extra_certs_from_env(),
-        system_roots: None,
-        danger_accept_invalid_certs: is_env_truthy(env_vars::VP_INSECURE_TLS),
-    };
-    if tls.danger_accept_invalid_certs {
+    let extra_roots = extra_certs_from_env();
+    let insecure = is_env_truthy(env_vars::VP_INSECURE_TLS);
+    if insecure {
         output::warn(
             "VP_INSECURE_TLS is set — TLS certificate verification is disabled. \
              Do not use this in production.",
         );
     }
 
-    #[cfg(target_os = "android")]
-    let clients = build_clients_android(&mut tls);
-    #[cfg(not(target_os = "android"))]
-    let clients = match build_pair(tls.extra_roots.clone(), tls.danger_accept_invalid_certs) {
-        Ok(clients) => Ok(clients),
-        Err(err) => retry_with_bundled_roots(&mut tls, &err),
-    };
+    let mut tls = TlsSettings::new(extra_roots, insecure);
+    let clients = build_pair(&tls).or_else(|err| retry_with_bundled_roots(&mut tls, err));
     SharedClients { clients, tls }
 }
 
@@ -312,170 +324,84 @@ fn extra_certs_from_env() -> Vec<reqwest::Certificate> {
     extra_certs
 }
 
-#[cfg(not(target_os = "android"))]
-fn build_pair(
-    extra_certs: Vec<reqwest::Certificate>,
-    insecure: bool,
-) -> Result<(reqwest::Client, reqwest::Client), reqwest::Error> {
-    let default = build_with(extra_certs.clone(), insecure, true)?;
-    let without_redirects = build_with(extra_certs, insecure, false)?;
-    Ok((default, without_redirects))
-}
-
-#[cfg(target_os = "android")]
-fn build_clients_android(
-    tls: &mut TlsSettings,
-) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
-    if tls.danger_accept_invalid_certs {
-        // Verification is off, so the clients need no roots.
-        tls.system_roots = Some(Vec::new());
-        return build_pair_android(Vec::new(), true)
-            .map_err(|err| HttpClientError { cause: format_error_chain(&err).into() });
+fn build_pair(tls: &TlsSettings) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
+    // `tls_certs_only` accepts an empty list, and the clients then reject
+    // every certificate. Fail as rustls-platform-verifier does on Linux, so
+    // that `retry_with_bundled_roots` runs.
+    if let TlsRoots::Only(roots) = &tls.roots
+        && roots.is_empty()
+        && !tls.danger_accept_invalid_certs
+    {
+        return Err(HttpClientError {
+            cause: "no CA certificates were loaded from the system".into(),
+        });
     }
-
-    let system_roots = android_system_root_certs();
-    tls.system_roots = Some(system_roots.clone());
-    if system_roots.is_empty() && tls.extra_roots.is_empty() {
-        let bundled: Vec<reqwest::Certificate> = bundled_root_certs().collect();
-        let clients = build_pair_android(bundled.clone(), false)
-            .map_err(|err| HttpClientError { cause: format_error_chain(&err).into() })?;
-        if let Some(cause) = empty_trust_store_override() {
-            return Err(HttpClientError { cause });
-        }
-        tracing::debug!(
-            "system CA store is empty; using the bundled Mozilla root certificates for TLS \
-             verification"
-        );
-        tls.extra_roots = bundled;
-        return Ok(clients);
-    }
-
-    let mut roots = system_roots;
-    roots.extend(tls.extra_roots.iter().cloned());
-    build_pair_android(roots, false)
-        .map_err(|err| HttpClientError { cause: format_error_chain(&err).into() })
+    let build = |follow_redirects| {
+        build_with(tls, follow_redirects)
+            .map_err(|err| HttpClientError { cause: format_error_chain(&err).into() })
+    };
+    Ok((build(true)?, build(false)?))
 }
 
-#[cfg(target_os = "android")]
-fn build_pair_android(
-    roots: Vec<reqwest::Certificate>,
-    insecure: bool,
-) -> Result<(reqwest::Client, reqwest::Client), reqwest::Error> {
-    let default = build_with_android_roots(roots.clone(), insecure, true)?;
-    let without_redirects = build_with_android_roots(roots, insecure, false)?;
-    Ok((default, without_redirects))
-}
-
-/// Load root certificates from the Android filesystem for rustls.
+/// The system store on Android, loaded from the filesystem.
 ///
 /// When `SSL_CERT_FILE` or a non-empty `SSL_CERT_DIR` entry is set,
-/// `rustls-native-certs` reads only those locations (matching Linux and
-/// OpenSSL). Otherwise it probes standard paths (including Termux's CA bundle)
-/// and also reads Android's system CA directory
-/// (`/apex/com.android.conscrypt/cacerts` on Android 14+, falling back to
-/// `/system/etc/security/cacerts`).
+/// rustls-native-certs reads only those locations, as on Linux. Otherwise it
+/// reads the bundle that openssl-probe finds (Termux ships one), and vp adds
+/// Android's system CA directory: `/apex/com.android.conscrypt/cacerts` on
+/// Android 14 and later, `/system/etc/security/cacerts` before.
 #[cfg(target_os = "android")]
 fn android_system_root_certs() -> Vec<reqwest::Certificate> {
-    const SYSTEM_CA_DIRS: &[&str] =
-        &["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"];
+    const SYSTEM_CA_DIRS: [&str; 2] =
+        ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"];
 
     let mut native = rustls_native_certs::load_native_certs();
-    if empty_trust_store_override().is_none() {
-        for dir in SYSTEM_CA_DIRS {
-            let dir = Path::new(dir);
-            if dir.is_dir() {
-                let system = rustls_native_certs::load_certs_from_paths(None, Some(dir));
-                native.certs.extend(system.certs);
-                native.errors.extend(system.errors);
-                break;
-            }
-        }
+    if empty_trust_store_override().is_none()
+        && let Some(dir) = SYSTEM_CA_DIRS.into_iter().map(Path::new).find(|dir| dir.is_dir())
+    {
+        let system = rustls_native_certs::load_certs_from_paths(None, Some(dir));
+        native.certs.extend(system.certs);
+        native.errors.extend(system.errors);
     }
-
     for err in &native.errors {
         tracing::debug!(?err, "error loading Android CA certificate");
     }
 
-    // Filter out system certificates that rustls rejects so a single invalid
-    // entry in the system store does not fail client construction, matching
-    // `rustls-platform-verifier`'s behavior on Linux.
+    // The Termux bundle repeats the system CAs.
+    native.certs.sort_unstable_by(|a, b| a.cmp(b));
+    native.certs.dedup();
+    // reqwest fails the build on a root that rustls rejects. Skip those, as
+    // rustls-platform-verifier does on Linux.
+    let total = native.certs.len();
     let mut store = rustls::RootCertStore::empty();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut roots = Vec::with_capacity(native.certs.len());
-    let mut ignored = 0usize;
-    for cert in native.certs {
-        if !seen.insert(cert.as_ref().to_vec()) {
-            continue;
-        }
-        if store.add(cert.clone()).is_ok() {
-            if let Ok(reqwest_cert) = reqwest::Certificate::from_der(cert.as_ref()) {
-                roots.push(reqwest_cert);
-            }
-        } else {
-            ignored += 1;
-        }
-    }
-    if ignored > 0 {
-        tracing::debug!(ignored, "ignored invalid Android CA root certificates");
+    let roots: Vec<_> = native
+        .certs
+        .into_iter()
+        .filter(|cert| store.add(cert.clone()).is_ok())
+        .filter_map(|cert| reqwest::Certificate::from_der(&cert).ok())
+        .collect();
+    if roots.len() < total {
+        tracing::debug!(
+            ignored = total - roots.len(),
+            "ignored invalid Android CA root certificates"
+        );
     }
     roots
 }
 
-#[cfg(target_os = "android")]
-fn build_with_android_roots(
-    roots: Vec<reqwest::Certificate>,
-    insecure: bool,
+fn build_with(
+    tls: &TlsSettings,
     follow_redirects: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(user_agent(USER_AGENT_VERSION.get().copied()).as_str());
-    if insecure {
-        builder = builder.tls_danger_accept_invalid_certs(true);
-    } else {
-        builder = builder.tls_certs_only(roots);
-    }
-    if !follow_redirects {
-        builder = builder.redirect(reqwest::redirect::Policy::none());
-    }
-    #[cfg(feature = "test-utils")]
-    {
-        builder = builder.pool_max_idle_per_host(0);
-    }
-    builder.build()
-}
-
-#[cfg(all(test, target_os = "android"))]
-fn build_with(
-    extra_certs: Vec<reqwest::Certificate>,
-    insecure: bool,
-    follow_redirects: bool,
-) -> Result<reqwest::Client, reqwest::Error> {
-    if insecure {
-        return build_with_android_roots(Vec::new(), true, follow_redirects);
-    }
-    let mut roots = android_system_root_certs();
-    roots.extend(extra_certs);
-    build_with_android_roots(roots, false, follow_redirects)
-}
-
-#[cfg(not(target_os = "android"))]
-fn build_with(
-    extra_certs: Vec<reqwest::Certificate>,
-    insecure: bool,
-    follow_redirects: bool,
-) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(user_agent(USER_AGENT_VERSION.get().copied()).as_str());
-    if !extra_certs.is_empty() {
-        builder = builder.tls_certs_merge(extra_certs);
-    }
-    if insecure {
-        builder = builder.tls_danger_accept_invalid_certs(true);
-    }
+        .user_agent(user_agent(USER_AGENT_VERSION.get().copied()).as_str())
+        .tls_danger_accept_invalid_certs(tls.danger_accept_invalid_certs);
+    let mut builder = match &tls.roots {
+        TlsRoots::System { extra } => builder.tls_certs_merge(extra.iter().cloned()),
+        TlsRoots::Only(roots) => builder.tls_certs_only(roots.iter().cloned()),
+    };
     if !follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
@@ -492,11 +418,12 @@ fn build_with(
     builder.build()
 }
 
-/// Retry the build with the Mozilla root store compiled into vp merged in.
+/// Retry the build with the Mozilla root store compiled into vp added.
 ///
 /// The retry succeeds exactly when the first build failed only because the
 /// trust store is empty: rustls-platform-verifier accepts an empty system
-/// store once extra roots are present. Any other failure (malformed proxy, bad
+/// store once extra roots are present, and on Android `build_pair` reports an
+/// empty list itself. Any other failure (malformed proxy, bad
 /// `SSL_CERT_FILE`) is still present on the retry, so the original error is
 /// reported.
 ///
@@ -505,16 +432,15 @@ fn build_with(
 /// trust roots that the user left out.
 ///
 /// On success, adds the bundled roots to `tls`.
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 fn retry_with_bundled_roots(
     tls: &mut TlsSettings,
-    err: &reqwest::Error,
+    err: HttpClientError,
 ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
-    let mut extra_roots = tls.extra_roots.clone();
-    extra_roots.extend(bundled_root_certs());
-    let Ok(clients) = build_pair(extra_roots.clone(), tls.danger_accept_invalid_certs) else {
-        return Err(HttpClientError { cause: format_error_chain(err).into() });
-    };
+    let mut retry = tls.clone();
+    let (TlsRoots::System { extra: roots } | TlsRoots::Only(roots)) = &mut retry.roots;
+    roots.extend(bundled_root_certs());
+    let Ok(clients) = build_pair(&retry) else { return Err(err) };
     if let Some(cause) = empty_trust_store_override() {
         return Err(HttpClientError { cause });
     }
@@ -522,7 +448,7 @@ fn retry_with_bundled_roots(
         "system CA store is empty; using the bundled Mozilla root certificates for TLS \
          verification"
     );
-    tls.extra_roots = extra_roots;
+    *tls = retry;
     Ok(clients)
 }
 
@@ -532,9 +458,9 @@ fn retry_with_bundled_roots(
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 fn retry_with_bundled_roots(
     _tls: &mut TlsSettings,
-    err: &reqwest::Error,
+    err: HttpClientError,
 ) -> Result<(reqwest::Client, reqwest::Client), HttpClientError> {
-    Err(HttpClientError { cause: format_error_chain(err).into() })
+    Err(err)
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -754,7 +680,8 @@ mod tests {
                     .expect("write response");
                 buf[..len].to_vec()
             });
-            let client = build_with(Vec::new(), false, follow_redirects).expect("build client");
+            let client = build_with(&TlsSettings::new(Vec::new(), false), follow_redirects)
+                .expect("build client");
             client
                 .get(vt_str::format!("http://{addr}/").as_str())
                 .send()
@@ -897,12 +824,13 @@ mod tests {
 
         let ca = test_ca("vp test root", &rcgen::PKCS_ECDSA_P521_SHA512);
         let ca_cert = reqwest::Certificate::from_der(ca.der()).expect("CA as extra root");
+        let tls = TlsSettings::new(vec![ca_cert], false);
 
         for (leaf_key_type, leaf_alg) in
             [("P-521", &rcgen::PKCS_ECDSA_P521_SHA512), ("P-256", &rcgen::PKCS_ECDSA_P256_SHA256)]
         {
             let (url, server) = serve_https_once(&ca, leaf_alg);
-            let client = build_with(vec![ca_cert.clone()], false, true).expect("build client");
+            let client = build_with(&tls, true).expect("build client");
             if let Err(err) = client.get(url.as_str()).send().await {
                 panic!(
                     "request to a server with a {leaf_key_type} leaf under a P-521 CA failed: {}",
@@ -974,20 +902,14 @@ mod tests {
         for var in [env_vars::SSL_CERT_FILE, env_vars::NODE_EXTRA_CA_CERTS] {
             let tls = build_trusting(var, &bundle).tls;
             assert!(!tls.danger_accept_invalid_certs);
-            #[cfg(target_os = "android")]
-            let client = {
-                let mut roots = tls.system_roots.expect("Android loads the system roots");
-                roots.extend(tls.extra_roots);
-                reqwest::Client::builder().tls_certs_only(roots).build().expect("build client")
-            };
-            #[cfg(not(target_os = "android"))]
-            let client = {
-                assert!(tls.system_roots.is_none());
-                reqwest::Client::builder()
-                    .tls_certs_merge(tls.extra_roots)
-                    .build()
-                    .expect("build client")
-            };
+            assert_eq!(matches!(tls.roots, TlsRoots::Only(_)), cfg!(target_os = "android"));
+            let builder = reqwest::Client::builder();
+            let client = match tls.roots {
+                TlsRoots::System { extra } => builder.tls_certs_merge(extra),
+                TlsRoots::Only(roots) => builder.tls_certs_only(roots),
+            }
+            .build()
+            .expect("build client");
             let (url, server) = serve_https_once(&ca, &rcgen::PKCS_ECDSA_P256_SHA256);
             if let Err(err) = client.get(url.as_str()).send().await {
                 panic!("the TLS settings left out the CA of {var}: {}", format_error_chain(&err));
@@ -996,38 +918,22 @@ mod tests {
         }
     }
 
+    /// Android's roots come from the device. If none load, the bundled roots
+    /// keep the clients working and hide the gap, so this calls the loader
+    /// directly. `certificate_from_an_untrusted_ca_is_rejected` covers
+    /// rejection on Android.
     #[cfg(target_os = "android")]
-    #[tokio::test]
+    #[test]
     #[serial_test::serial(env)]
-    async fn android_default_client_loads_system_roots_and_rejects_untrusted_ca() {
-        let (system_roots, client) = temp_env::with_vars(
-            [
-                (env_vars::SSL_CERT_FILE, None::<&str>),
-                (env_vars::SSL_CERT_DIR, None),
-                (env_vars::NODE_EXTRA_CA_CERTS, None),
-                (env_vars::VP_INSECURE_TLS, None),
-            ],
-            || {
-                let roots = android_system_root_certs();
-                let (client, _) = build_clients().clients.expect("build clients");
-                (roots, client)
-            },
+    fn android_loads_the_system_store_from_the_filesystem() {
+        let roots = temp_env::with_vars(
+            [env_vars::SSL_CERT_FILE, env_vars::SSL_CERT_DIR].map(|name| (name, None::<&str>)),
+            android_system_root_certs,
         );
         assert!(
-            !system_roots.is_empty(),
-            "expected Android or Termux CA roots to be loaded from the filesystem"
+            !roots.is_empty(),
+            "no CA roots loaded from the Termux bundle or Android's CA directories"
         );
-
-        let untrusted = test_ca("vp android untrusted root", &rcgen::PKCS_ECDSA_P256_SHA256);
-        let (url, server) = serve_https_once(&untrusted, &rcgen::PKCS_ECDSA_P256_SHA256);
-        let err = client
-            .get(url.as_str())
-            .send()
-            .await
-            .expect_err("a certificate from an untrusted CA must fail the request");
-        let message = format_error_chain(&err);
-        assert!(message.contains("certificate"), "{message}");
-        server.join().expect("server thread");
     }
 
     #[test]
