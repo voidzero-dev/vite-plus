@@ -1321,7 +1321,7 @@ pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveC
     }
 
     // Cache miss - resolve version
-    let resolution = config::resolve_version(cwd).await.map_err(|e| format!("{e}"))?;
+    let resolution = config::resolve_version_from_files(cwd).await.map_err(|e| format!("{e}"))?;
 
     // Create cache entry
     let mtime = resolution.source_path.as_ref().and_then(|p| cache::get_file_mtime(p)).unwrap_or(0);
