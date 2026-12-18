@@ -238,8 +238,10 @@ function describeUnsafeHookInstallPath(unsafePath: UnsafeHookInstallPath): strin
   return `hook path "${unsafePath.relativePath}" is not a file`;
 }
 
+const GENERATED_HOOK_MODE = 0o755;
+
 /**
- * Replace a generated hook file with a new file. A hook shell that sourced an
+ * Replace a stale generated hook file with a new file. A hook shell that sourced an
  * older dispatcher keeps that file open and can read more of it after the hook
  * runs `vp config` (#3567). An in-place write would give that shell bytes of the
  * new file. A rename leaves the shell on the old file. Fall back to an in-place
@@ -247,14 +249,30 @@ function describeUnsafeHookInstallPath(unsafePath: UnsafeHookInstallPath): strin
  * the target.
  */
 function writeGeneratedHookFile(filePath: string, content: string): void {
+  try {
+    const stats = lstatSync(filePath, { throwIfNoEntry: false });
+    if (
+      stats?.isFile() &&
+      stats.size === Buffer.byteLength(content) &&
+      (process.platform === 'win32'
+        ? (stats.mode & 0o200) !== 0
+        : (stats.mode & 0o7777) === GENERATED_HOOK_MODE) &&
+      readFileSync(filePath, 'utf8') === content
+    ) {
+      return;
+    }
+  } catch {
+    // An unreadable file may still be replaceable.
+  }
+
   // A random name cannot match a temp file from a crashed run, or from a run in
   // another container that has the same pid.
   const tempPath = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     // `wx` refuses an existing path, so the write never follows a link at the
     // temp path. `findUnsafeHookInstallPath` checks only the final names.
-    writeFileSync(tempPath, content, { flag: 'wx', mode: 0o755 });
-    chmodSync(tempPath, 0o755);
+    writeFileSync(tempPath, content, { flag: 'wx', mode: GENERATED_HOOK_MODE });
+    chmodSync(tempPath, GENERATED_HOOK_MODE);
     renameSync(tempPath, filePath);
     return;
   } catch {
@@ -264,8 +282,8 @@ function writeGeneratedHookFile(filePath: string, content: string): void {
       // A temp file that Windows still locks stays behind. The fallback still runs.
     }
   }
-  writeFileSync(filePath, content, { mode: 0o755 });
-  chmodSync(filePath, 0o755);
+  writeFileSync(filePath, content, { mode: GENERATED_HOOK_MODE });
+  chmodSync(filePath, GENERATED_HOOK_MODE);
 }
 
 function gitConfigGet(key: string, options?: { local?: boolean; bool?: boolean }): string | null {

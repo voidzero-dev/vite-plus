@@ -13,6 +13,7 @@ import {
   rmSync,
   symlinkSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -140,7 +141,7 @@ describe('install', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'replaces the dispatcher with a new file instead of rewriting it in place',
+    'keeps unchanged hook files and replaces a stale dispatcher atomically',
     () => {
       const tmp = mkdtempSync(join(tmpdir(), 'hooks-atomic-'));
       const originalCwd = process.cwd();
@@ -150,12 +151,25 @@ describe('install', () => {
 
         const dispatcherPath = join(tmp, '.vite-hooks', '_', 'h');
         expect(install('.vite-hooks').isError).toBe(false);
-        const firstInode = statSync(dispatcherPath).ino;
+        const dispatcher = statSync(dispatcherPath);
+        const stubPath = join(tmp, '.vite-hooks', '_', 'pre-commit');
+        const stubInode = statSync(stubPath).ino;
+        const mtime = new Date('2000-01-01T00:00:00Z');
+        utimesSync(dispatcherPath, mtime, mtime);
+        utimesSync(stubPath, mtime, mtime);
+
+        expect(install('.vite-hooks').isError).toBe(false);
+        expect(statSync(dispatcherPath)).toMatchObject({ ino: dispatcher.ino, mtime });
+        expect(statSync(stubPath)).toMatchObject({ ino: stubInode, mtime });
 
         // A hook shell that has the old file open keeps reading the old file.
+        writeFileSync(dispatcherPath, Buffer.alloc(dispatcher.size));
         expect(install('.vite-hooks').isError).toBe(false);
-        expect(statSync(dispatcherPath).ino).not.toBe(firstInode);
-        expect(statSync(dispatcherPath).mode & 0o777).toBe(0o755);
+        const replacedDispatcher = statSync(dispatcherPath);
+        expect(replacedDispatcher.ino).not.toBe(dispatcher.ino);
+        expect(replacedDispatcher.mode & 0o777).toBe(0o755);
+        expect(readFileSync(dispatcherPath, 'utf8')).toBe(hookScript('.vite-hooks'));
+        expect(statSync(stubPath)).toMatchObject({ ino: stubInode, mtime });
         expect(
           readdirSync(join(tmp, '.vite-hooks', '_')).filter((name) => name.endsWith('.tmp')),
         ).toEqual([]);
@@ -1129,7 +1143,7 @@ describe('install', () => {
       const internalDir = join(tmp, '.vite-hooks', '_');
       mkdirSync(internalDir, { recursive: true });
       writeFileSync(join(internalDir, 'h'), 'stale\n');
-      writeFileSync(join(internalDir, 'pre-commit'), 'stale\n');
+      writeFileSync(join(internalDir, 'pre-commit'), HOOK_STUB_SCRIPT);
       chmodSync(join(internalDir, 'h'), 0o600);
       chmodSync(join(internalDir, 'pre-commit'), 0o600);
       process.chdir(tmp);
