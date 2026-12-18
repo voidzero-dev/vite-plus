@@ -1,6 +1,3 @@
-/// <reference lib="es2025" />
-/// <reference types="node" />
-
 // Run after the release build. All publishable artifacts have already been uploaded.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

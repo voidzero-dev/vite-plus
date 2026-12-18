@@ -1,6 +1,3 @@
-/// <reference lib="es2023.array" />
-/// <reference types="node" />
-
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
