@@ -1200,12 +1200,13 @@ mod tests {
             |env| async move {
                 // Key-address the seeded pnpm by its pin, so setup reuses it from
                 // the cache instead of fetching it from a registry.
-                let cache_key = vp_pm_cli::install_cache_key(Some(PINNED_PNPM_INTEGRITY), None);
-                let pnpm = vp_pm_cli::package_manager_install_dir(
+                let pnpm = vp_pm_cli::resolve_package_manager_install_dir(
+                    &env.dirs.data,
                     vp_pm_cli::PackageManagerType::Pnpm,
                     PINNED_PNPM_VERSION,
-                    cache_key.as_deref(),
-                );
+                    Some(PINNED_PNPM_INTEGRITY),
+                )
+                .unwrap();
                 tokio::fs::create_dir_all(pnpm.join("bin")).await.unwrap();
                 for name in ["pnpm", "pnpm.cmd", "pnpm.ps1", "pnpm.cjs"] {
                     tokio::fs::write(pnpm.join("bin").join(name), "").await.unwrap();

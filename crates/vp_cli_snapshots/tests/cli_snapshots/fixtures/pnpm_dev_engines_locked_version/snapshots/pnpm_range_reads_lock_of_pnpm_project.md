@@ -2,10 +2,13 @@
 
 pnpm reads the lockfile of the project that it runs in. --dir and --ignore-workspace select that project.
 
-## `vpt mkdir -p $VP_HOME/package_manager`
+## `vpt mkdir -p $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0`
 
 
-## `vpt cp -r pnpm-installs $VP_HOME/package_manager/pnpm`
+## `vpt cp -r pnpm-installs/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY`
+
+
+## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY`
 
 
 ## `pnpm -C docs install`

@@ -36,7 +36,7 @@ arguments, environment, cwd, and Node selection preserved
 ## `node prepare.cjs pnpm alias`
 
 
-## `vpt rm $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx.ps1`
+## `vpt rm $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx.ps1`
 
 
 ## `vp run probe`

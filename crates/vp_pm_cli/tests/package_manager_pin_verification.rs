@@ -1,4 +1,4 @@
-//! Integrity tests for the pinned package manager that setup installs.
+//! Integrity and cache isolation tests for managed package managers.
 //!
 //! A project `.npmrc` selects the registry that first-start setup uses to fetch
 //! its pinned pnpm. Setup must verify the download against an integrity value the
@@ -18,6 +18,7 @@
 //!    through a symlink.
 //! 7. A pin that vp cannot check, because of its format or algorithm, is an
 //!    integrity failure, so callers stop instead of falling back to another tool.
+//! 8. Without a pin, only a cache from the selected registry can be reused.
 
 // This test builds tarball fixtures and changes the working directory, so it
 // uses std helpers the workspace restricts in production code.
@@ -29,10 +30,12 @@ use httpmock::prelude::*;
 use sha2::{Digest, Sha512};
 use vp_error::Error;
 use vp_pm_cli::{
-    PackageManagerType, bootstrap_pnpm, download_package_manager, ensure_package_manager_bin,
-    installed_package_manager_dir, package_manager_install_dir,
+    PackageManagerType, bootstrap_pnpm, download_package_manager, download_package_manager_for_cwd,
+    ensure_package_manager_bin, is_package_manager_version_installed, package_manager_bin_path,
+    resolve_package_manager_install_dir,
 };
 use vp_shared::{EnvConfig, env_vars};
+use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 const PINNED_PNPM_VERSION: &str = "10.34.10";
 /// Content marker for bytes that do not match the pin, so a test can tell which
@@ -129,6 +132,18 @@ fn mount_pnpm_registry(server: &MockServer, tgz: Vec<u8>) {
     });
 }
 
+fn pnpm_dir() -> AbsolutePathBuf {
+    EnvConfig::get().dirs.data.join("package_manager").join("pnpm")
+}
+
+fn project_with_registry(registry_base: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("package.json"), r#"{"name":"demo","version":"1.0.0"}"#)
+        .unwrap();
+    std::fs::write(project.path().join(".npmrc"), format!("registry={registry_base}\n")).unwrap();
+    project
+}
+
 /// Run `f` with the working directory set to a project whose `.npmrc` names
 /// `registry_base`, a fresh `VP_HOME`, and the registry env cleared. Return the
 /// temporary `VP_HOME` so the caller keeps the install tree alive.
@@ -137,11 +152,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = R>,
 {
-    let project = tempfile::tempdir().unwrap();
-    std::fs::write(project.path().join("package.json"), r#"{"name":"demo","version":"1.0.0"}"#)
-        .unwrap();
-    std::fs::write(project.path().join(".npmrc"), format!("registry={registry_base}\n")).unwrap();
-
+    let project = project_with_registry(registry_base);
     let original_cwd = std::env::current_dir().unwrap();
     std::env::set_current_dir(project.path()).unwrap();
 
@@ -174,6 +185,7 @@ async fn pinned_integrity_gates_setup_pnpm() {
     shim_path_does_not_reuse_an_unpinned_cache().await;
     archive_entries_cannot_escape_the_install_directory().await;
     unverifiable_pins_are_integrity_failures().await;
+    unpinned_cache_follows_the_project_registry().await;
 }
 
 /// A declared pin with an unknown format or algorithm cannot verify the download.
@@ -191,7 +203,7 @@ async fn unverifiable_pins_are_integrity_failures() {
             )
             .await;
             let installed =
-                installed_package_manager_dir(PackageManagerType::Pnpm, PINNED_PNPM_VERSION);
+                is_package_manager_version_installed(PackageManagerType::Pnpm, PINNED_PNPM_VERSION);
             (result.map(|_| ()), installed)
         })
         .await;
@@ -203,7 +215,7 @@ async fn unverifiable_pins_are_integrity_failures() {
             "{unverifiable}: {error:?}"
         );
         assert!(error.is_integrity_failure(), "{unverifiable}: {error:?}");
-        assert!(installed.is_none(), "{unverifiable}: nothing must be installed");
+        assert!(!installed, "{unverifiable}: nothing must be installed");
     }
 }
 
@@ -217,7 +229,7 @@ async fn fresh_download_not_matching_the_pin_is_rejected() {
     let (result, _vp_home) = in_project_env(&server.base_url(), || async {
         let result = bootstrap_pnpm(PINNED_PNPM_VERSION, &official, None).await;
         let installed =
-            installed_package_manager_dir(PackageManagerType::Pnpm, PINNED_PNPM_VERSION);
+            is_package_manager_version_installed(PackageManagerType::Pnpm, PINNED_PNPM_VERSION);
         (result, installed)
     })
     .await;
@@ -225,7 +237,7 @@ async fn fresh_download_not_matching_the_pin_is_rejected() {
     let (result, installed) = result;
     let error = result.expect_err("a download not matching the pin must fail integrity");
     assert!(error.is_integrity_failure(), "expected an integrity failure, got: {error:?}");
-    assert!(installed.is_none(), "no mismatched pnpm must be installed");
+    assert!(!installed, "no mismatched pnpm must be installed");
 }
 
 /// A configured registry or private mirror serves the pinned bytes, so the fresh
@@ -349,6 +361,7 @@ async fn shim_path_does_not_reuse_an_unpinned_cache() {
                 .unwrap()
                 .contains(MARKER);
         let resolved = ensure_package_manager_bin(
+            &current_dir().unwrap(),
             PackageManagerType::Pnpm,
             PINNED_PNPM_VERSION,
             Some(official.as_str()),
@@ -365,7 +378,62 @@ async fn shim_path_does_not_reuse_an_unpinned_cache() {
     assert!(error.is_integrity_failure(), "expected an integrity failure, got: {error:?}");
 }
 
-/// The staging directory sits in the version directory's parent, so trusting the
+async fn unpinned_cache_follows_the_project_registry() {
+    let first = MockServer::start();
+    let second = MockServer::start();
+    mount_pnpm_registry(&first, pnpm_tgz("first registry"));
+    mount_pnpm_registry(&second, pnpm_tgz("second registry"));
+    let other_project = project_with_registry(&second.base_url());
+    let kind = PackageManagerType::Pnpm;
+    let version = PINNED_PNPM_VERSION;
+
+    in_project_env(&first.base_url(), || async {
+        let cwd = current_dir().unwrap();
+        let other = AbsolutePath::new(other_project.path()).unwrap();
+        let (first_dir, ..) = download_package_manager(kind, version, None).await.unwrap();
+
+        // The process stays in the first project while the shim selects the second.
+        let bin = ensure_package_manager_bin(other, kind, version, None, "pnpm").await.unwrap();
+        let second_dir = resolve_package_manager_install_dir(other, kind, version, None).unwrap();
+        assert_ne!(first_dir, second_dir);
+        assert_eq!(bin, package_manager_bin_path(&second_dir, "pnpm"));
+        assert!(
+            std::fs::read_to_string(second_dir.join("bin/pnpm.cjs"))
+                .unwrap()
+                .contains("second registry")
+        );
+
+        first.reset();
+        let offline = first.mock(|when, then| {
+            when.any_request();
+            then.status(404);
+        });
+        let bin = ensure_package_manager_bin(&cwd, kind, version, None, "pnpm").await.unwrap();
+        assert_eq!(bin, package_manager_bin_path(&first_dir, "pnpm"));
+        assert!(
+            std::fs::read_to_string(first_dir.join("bin/pnpm.cjs"))
+                .unwrap()
+                .contains("first registry")
+        );
+        offline.assert_hits(0);
+
+        // Simulate an upgrade with a complete legacy install and another registry's cache.
+        let legacy = pnpm_dir().join(version);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::rename(&first_dir, legacy.join("pnpm")).unwrap();
+        assert!(matches!(
+            ensure_package_manager_bin(&cwd, kind, version, None, "pnpm").await,
+            Err(Error::PackageManagerIntegrityUnavailable(_))
+        ));
+        assert!(matches!(
+            download_package_manager_for_cwd(&cwd, kind, version, None).await,
+            Err(Error::PackageManagerIntegrityUnavailable(_))
+        ));
+    })
+    .await;
+}
+
+/// The staging directory sits in the manager directory, so trusting the
 /// managed tree depends on extraction refusing to leave its destination, whether
 /// by a `..` entry or through a symlink. Either kind of entry may be skipped or
 /// may fail the extraction, but neither may write a file beside the version
@@ -389,14 +457,8 @@ async fn archive_entries_cannot_escape_the_install_directory() {
                 let extraction =
                     download_package_manager(PackageManagerType::Pnpm, PINNED_PNPM_VERSION, None)
                         .await;
-                let install = package_manager_install_dir(
-                    PackageManagerType::Pnpm,
-                    PINNED_PNPM_VERSION,
-                    None,
-                );
-                let manager_dir = install.parent().unwrap().parent().unwrap();
                 (
-                    manager_dir.join(escape_name).as_path().exists(),
+                    pnpm_dir().join(escape_name).as_path().exists(),
                     matches!(&extraction, Err(error) if error.is_integrity_failure()),
                     format!("{extraction:?}"),
                 )

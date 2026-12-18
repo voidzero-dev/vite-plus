@@ -13,7 +13,6 @@ const env = {
   VP_HOME: home,
   VP_PATH_INJECTED_TOOLS: '',
   VP_NODE_DIST_MIRROR: 'http://127.0.0.1:1',
-  NPM_CONFIG_REGISTRY: 'http://127.0.0.1:1',
   PATH: [bin, process.env.PATH].join(delimiter),
   TEST_NODE: process.execPath,
 };
@@ -53,7 +52,7 @@ writeFileSync(
   }),
 );
 pnpm(join(bin, 'pnpm'), '11.29.0');
-pnpm(join(home, 'package_manager/pnpm/10.34.9/pnpm/bin/pnpm'), '10.34.9');
+pnpm(join(home, 'package_manager/pnpm/.cache-v1/10.34.9', process.env.VPT_REGISTRY_KEY, 'pnpm/bin/pnpm'), '10.34.9');
 writeFileSync(
   'system-pnpm/package.json',
   JSON.stringify({

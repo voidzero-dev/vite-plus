@@ -41,7 +41,7 @@ const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').
 // Only the pinned pnpm distribution uses the runner's cached registry. Real pnpm
 // is necessary to exercise configuration precedence and frozen-lockfile checks.
 await exec(join(runnerHome, 'bin/vp'), ['env', 'install', `pnpm@${INSTALL_PNPM_VERSION}`]);
-const pnpmRoot = join(runnerHome, 'package_manager/pnpm', INSTALL_PNPM_VERSION);
+const pnpmRoot = join(runnerHome, 'package_manager/pnpm/.cache-v1', INSTALL_PNPM_VERSION, process.env.VPT_REGISTRY_KEY);
 const pnpm = join(pnpmRoot, 'pnpm/bin/pnpm.cjs');
 assert.equal(
   (await exec(process.execPath, [pnpm, '--version'])).stdout.trim(),

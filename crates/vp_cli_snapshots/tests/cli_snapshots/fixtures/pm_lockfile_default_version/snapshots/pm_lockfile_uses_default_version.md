@@ -26,8 +26,8 @@ pnpm-lock.yaml uses the pnpm default
     "source": "default",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"
@@ -47,8 +47,8 @@ The selected manager keeps the project root that the lockfile identified
     "source": "default",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"
@@ -74,8 +74,8 @@ yarn.lock uses the Yarn default
     "source": "default",
     "project_root": "<workspace>",
     "bin_paths": {
-      "yarn": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn",
-      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarnpkg"
+      "yarn": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn",
+      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarnpkg"
     },
     "installed": false,
     "mode": "managed"
@@ -101,8 +101,8 @@ bun.lock uses the Bun default
     "source": "default",
     "project_root": "<workspace>",
     "bin_paths": {
-      "bun": "<home>/.vite-plus/package_manager/bun/<version>/bun/bin/bun",
-      "bunx": "<home>/.vite-plus/package_manager/bun/<version>/bun/bin/bunx"
+      "bun": "<home>/.vite-plus/package_manager/bun/.cache-v1/<version>/r-<key>/bun/bin/bun",
+      "bunx": "<home>/.vite-plus/package_manager/bun/.cache-v1/<version>/r-<key>/bun/bin/bunx"
     },
     "installed": false,
     "mode": "managed"

@@ -25,9 +25,11 @@ nix = { workspace = true, features = ["fs", "poll", "socket"] }
 [dev-dependencies]
 cow-utils = { workspace = true }
 dunce = { workspace = true }
+hex = { workspace = true }
 libtest-mimic = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 shell-escape = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
