@@ -12,7 +12,7 @@ check Vue shim was added
 ```
 declare module "*.vue" {
   import type { DefineComponent } from "vue";
-  const component: DefineComponent<{}, {}, unknown>;
+  const component: DefineComponent<object, object, unknown>;
   export default component;
 }
 ```
