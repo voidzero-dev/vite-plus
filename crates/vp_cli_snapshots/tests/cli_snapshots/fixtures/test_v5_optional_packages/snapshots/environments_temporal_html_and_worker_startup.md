@@ -12,6 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 
  ✓  custom  custom.test.js (1 test) <duration>
  ✓  happy-dom  happy-dom.test.js (1 test) <duration>
+[vite-plus] Direct "vitest" import in jsdom.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
  ✓  jsdom  jsdom.test.js (1 test) <duration>
  ✓  temporal  temporal.test.js (3 tests) <duration>
 

@@ -26,6 +26,7 @@ VITE+ - The Unified Toolchain for the Web
 
  RUN  <version> <workspace>
 
+[vite-plus] Direct "vitest" import in identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
  ✓ identity.test.js (1 test) <duration>
    ✓ installed runner shares custom matchers and mock state <duration>
 

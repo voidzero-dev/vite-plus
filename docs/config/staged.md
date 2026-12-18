@@ -1,6 +1,6 @@
 # Staged Config
 
-`vp staged` reads staged-file rules from the `staged` block in `vite.config.ts`. See the [Commit Hooks](/guide/commit-hooks).
+`vp staged` reads staged-file rules exclusively from the `staged` block in `vite.config.ts`; standalone `.lintstagedrc*` and `lint-staged.config.*` files are ignored. See the [Commit Hooks](/guide/commit-hooks).
 
 In a monorepo, `vp staged` uses the nearest `vite.config.ts` that defines `staged`, from the current directory up to the workspace root, and runs the tasks from the directory of that config, or from `--cwd` when given. A package without its own `staged` block therefore uses the root rules, as the commit hook does.
 
@@ -14,6 +14,19 @@ import { defineConfig } from 'vite-plus';
 export default defineConfig({
   staged: {
     '*': 'vp check --fix',
+  },
+});
+```
+
+Use per-extension globs and command arrays to run different tools by file type (`vp fmt` writes formatted files in place by default, so no `--write` flag is needed):
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  staged: {
+    '*.{ts,js}': ['vp lint --fix', 'vp fmt'],
+    '*.{json,md}': 'vp fmt',
   },
 });
 ```
