@@ -7,10 +7,12 @@ import { pathToFileURL } from 'node:url';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
+import { build as buildPack } from 'vite/pack';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 import { readLiteralConfig, rewriteScripts } from '../../../binding/index.js';
+import { loadUserConfig } from '../../load-user-config.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import {
@@ -15221,6 +15223,414 @@ export default defineConfig({ ...base });
     expect(readJson(path.join(otherDir, 'package.json')).devDependencies).toEqual({
       'vite-plus': 'latest',
     });
+  });
+
+  it('wires pack into partial-return defineConfig on fresh migration and emits the configured build output', async () => {
+    const caseDir = path.join(tmpDir, 'fresh-migration-partial-returns');
+    const srcDir = path.join(caseDir, 'src');
+    const viteConfigPath = path.join(caseDir, 'vite.config.ts');
+    const tsdownConfigPath = path.join(caseDir, 'tsdown.config.ts');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(caseDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'partial-returns-migration',
+          scripts: { build: 'tsdown' },
+          devDependencies: { vite: '^7.0.0', tsdown: '0.22.14' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(
+      viteConfigPath,
+      `import { defineConfig } from 'vite';
+
+export default defineConfig(({ command }) => {
+  function devConfig() {
+    return { server: { port: 3000 } };
+  }
+  if (command === 'serve') return devConfig();
+  return { build: { sourcemap: true } };
+});
+`,
+    );
+    fs.writeFileSync(
+      tsdownConfigPath,
+      "import { defineConfig } from 'tsdown';\nexport default defineConfig({ entry: ['src/cli.ts'], format: ['cjs'] });\n",
+    );
+    fs.writeFileSync(path.join(srcDir, 'cli.ts'), "export const cli = 'ok';\n");
+    fs.writeFileSync(path.join(srcDir, 'index.ts'), "export const idx = 'fallback';\n");
+
+    rewriteStandaloneProject(caseDir, makeWorkspaceInfo(caseDir, PackageManager.npm), true, true);
+
+    const viteContent = fs.readFileSync(viteConfigPath, 'utf8');
+    const tsdownContent = fs.readFileSync(tsdownConfigPath, 'utf8');
+    const pkg = readJson(path.join(caseDir, 'package.json'));
+
+    expect(viteContent).toContain("import tsdownConfig from './tsdown.config.js';");
+    expect(viteContent).toContain("import { defineConfig } from 'vite-plus';");
+    expect(viteContent).toContain(
+      'function devConfig() {\n    return { server: { port: 3000 } };\n  }',
+    );
+    expect(viteContent).toContain("if (command === 'serve') return devConfig();");
+    expect(viteContent.split('pack: tsdownConfig').length - 1).toBe(1);
+    expect(viteContent).toContain(
+      'return {\n    pack: tsdownConfig,\n    build: { sourcemap: true }\n  }',
+    );
+    expect(tsdownContent).toContain("from 'vite-plus/pack'");
+    expect(pkg.scripts).toEqual({ build: 'vp pack' });
+    expect(pkg.devDependencies).not.toHaveProperty('tsdown');
+
+    // Load the migrated vite.config.ts offline via a minimal local vite-plus shim
+    // and execute the resolved build-branch pack config with bundled tsdown.
+    const realCaseDir = fs.realpathSync(caseDir);
+    const vitePlusShimDir = path.join(realCaseDir, 'node_modules', 'vite-plus');
+    fs.mkdirSync(vitePlusShimDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(vitePlusShimDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'vite-plus',
+          type: 'module',
+          exports: { '.': './index.js', './pack': './pack.js' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(
+      path.join(vitePlusShimDir, 'index.js'),
+      'export const defineConfig = (config) => config;\n',
+    );
+    fs.writeFileSync(
+      path.join(vitePlusShimDir, 'pack.js'),
+      'export const defineConfig = (config) => config;\n',
+    );
+
+    const buildBranch = await loadUserConfig({
+      cwd: realCaseDir,
+      configFile: path.join(realCaseDir, 'vite.config.ts'),
+      fields: ['pack'],
+    });
+    const serveBranch = await loadUserConfig({
+      cwd: realCaseDir,
+      configFile: path.join(realCaseDir, 'vite.config.ts'),
+      configEnv: { command: 'serve', mode: 'development', isSsrBuild: false, isPreview: false },
+      fields: ['pack'],
+    });
+    expect(serveBranch?.config.pack).toBeUndefined();
+    expect(buildBranch?.config.pack).toMatchObject({ entry: ['src/cli.ts'], format: ['cjs'] });
+
+    const rawPack = buildBranch?.config.pack;
+    if (!rawPack || Array.isArray(rawPack) || typeof rawPack === 'function') {
+      throw new Error('Expected a single pack config object');
+    }
+    await buildPack({
+      ...rawPack,
+      cwd: realCaseDir,
+      config: false,
+      logLevel: 'silent',
+    });
+    expect(fs.existsSync(path.join(realCaseDir, 'dist', 'cli.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(realCaseDir, 'dist', 'index.mjs'))).toBe(false);
+  });
+
+  it('handles vp exec shell-mode, filter, workspace-root, recursive, transitive, and cwd options for tsdown retention', () => {
+    const emptyViteConfig =
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n";
+    const jsonTsdownConfig = JSON.stringify({ entry: ['src/cli.ts'], format: ['cjs'] }, null, 2);
+
+    // 1. Single-package `vp exec -c 'tsdown --sourcemap'` keeps dep, JSON config, and script.
+    const singleDir = path.join(tmpDir, 'vp-exec-single-shell-mode');
+    fs.mkdirSync(singleDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(singleDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'vp-exec-single-shell-mode',
+          scripts: { build: "vp exec -c 'tsdown --sourcemap'" },
+          devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(path.join(singleDir, 'vite.config.ts'), emptyViteConfig);
+    fs.writeFileSync(path.join(singleDir, 'tsdown.config.json'), jsonTsdownConfig);
+
+    finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(singleDir, PackageManager.pnpm), {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: true,
+      mergeStandaloneOxc: true,
+      report: createMigrationReport(),
+    });
+
+    const singlePkg = readJson(path.join(singleDir, 'package.json'));
+    expect(singlePkg.scripts).toEqual({ build: "vp exec -c 'tsdown --sourcemap'" });
+    expect(singlePkg.devDependencies).toEqual({ 'vite-plus': 'latest', tsdown: '0.22.14' });
+    expect(fs.existsSync(path.join(singleDir, 'tsdown.config.json'))).toBe(true);
+
+    // 2. Monorepo root targeting members via --filter, -cF, and -C<dir> retains only those 3.
+    const monoDir = path.join(tmpDir, 'vp-exec-monorepo-targets');
+    const legacyDir = path.join(monoDir, 'packages', 'legacy');
+    const legacyShellDir = path.join(monoDir, 'packages', 'legacy-shell');
+    const legacyCwdDir = path.join(monoDir, 'packages', 'legacy-cwd');
+    const otherDir = path.join(monoDir, 'packages', 'other');
+    for (const dir of [legacyDir, legacyShellDir, legacyCwdDir, otherDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    fs.writeFileSync(
+      path.join(monoDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'root',
+          scripts: {
+            'build:legacy': 'vp exec --filter legacy -- tsdown',
+            'build:shell': "vp exec -cF legacy-shell 'tsdown --sourcemap'",
+            'build:cwd': 'vp -Cpackages/legacy-cwd exec tsdown',
+          },
+          devDependencies: { 'vite-plus': 'latest' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(path.join(monoDir, 'vite.config.ts'), emptyViteConfig);
+
+    for (const [dir, name, scripts] of [
+      [legacyDir, 'legacy', {}],
+      [legacyShellDir, 'legacy-shell', {}],
+      [legacyCwdDir, 'legacy-cwd', {}],
+      [otherDir, 'other', { build: 'tsdown' }],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify(
+          {
+            name,
+            scripts,
+            devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
+          },
+          null,
+          2,
+        ),
+      );
+      fs.writeFileSync(path.join(dir, 'vite.config.ts'), emptyViteConfig);
+      fs.writeFileSync(path.join(dir, 'tsdown.config.json'), jsonTsdownConfig);
+    }
+
+    finalizeExistingVitePlusFullConfigs(
+      {
+        ...makeWorkspaceInfo(monoDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [
+          { name: 'legacy', path: 'packages/legacy' },
+          { name: 'legacy-shell', path: 'packages/legacy-shell' },
+          { name: 'legacy-cwd', path: 'packages/legacy-cwd' },
+          { name: 'other', path: 'packages/other' },
+        ],
+      },
+      {
+        eslintMigrated: false,
+        prettierMigrated: false,
+        tsupMigrated: true,
+        mergeStandaloneOxc: true,
+        report: createMigrationReport(),
+      },
+    );
+
+    for (const retainedDir of [legacyDir, legacyShellDir, legacyCwdDir]) {
+      expect(readJson(path.join(retainedDir, 'package.json')).devDependencies).toEqual({
+        'vite-plus': 'latest',
+        tsdown: '0.22.14',
+      });
+      expect(fs.existsSync(path.join(retainedDir, 'tsdown.config.json'))).toBe(true);
+    }
+    const otherPkg = readJson(path.join(otherDir, 'package.json'));
+    expect(otherPkg.scripts).toEqual({ build: 'vp pack' });
+    expect(otherPkg.devDependencies).toEqual({ 'vite-plus': 'latest' });
+    expect(fs.existsSync(path.join(otherDir, 'tsdown.config.json'))).toBe(false);
+
+    // 3. Member `vp exec -w tsdown` retains root tsdown only; `-r` and `-t` retain all members.
+    const workspaceRootCaseDir = path.join(tmpDir, 'vp-exec-workspace-root');
+    const wsAppDir = path.join(workspaceRootCaseDir, 'packages', 'app');
+    const wsOtherDir = path.join(workspaceRootCaseDir, 'packages', 'other');
+    fs.mkdirSync(wsAppDir, { recursive: true });
+    fs.mkdirSync(wsOtherDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(workspaceRootCaseDir, 'package.json'),
+      JSON.stringify(
+        { name: 'root', devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' } },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(path.join(workspaceRootCaseDir, 'vite.config.ts'), emptyViteConfig);
+    fs.writeFileSync(path.join(workspaceRootCaseDir, 'tsdown.config.json'), jsonTsdownConfig);
+    fs.writeFileSync(
+      path.join(wsAppDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'app',
+          scripts: { 'build:root': 'vp exec -w tsdown' },
+          devDependencies: { 'vite-plus': 'latest' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(
+      path.join(wsOtherDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'other',
+          scripts: { build: 'tsdown' },
+          devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(path.join(wsOtherDir, 'vite.config.ts'), emptyViteConfig);
+    fs.writeFileSync(path.join(wsOtherDir, 'tsdown.config.json'), jsonTsdownConfig);
+
+    finalizeExistingVitePlusFullConfigs(
+      {
+        ...makeWorkspaceInfo(workspaceRootCaseDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [
+          { name: 'app', path: 'packages/app' },
+          { name: 'other', path: 'packages/other' },
+        ],
+      },
+      {
+        eslintMigrated: false,
+        prettierMigrated: false,
+        tsupMigrated: true,
+        mergeStandaloneOxc: true,
+        report: createMigrationReport(),
+      },
+    );
+
+    expect(readJson(path.join(workspaceRootCaseDir, 'package.json')).devDependencies).toEqual({
+      'vite-plus': 'latest',
+      tsdown: '0.22.14',
+    });
+    expect(fs.existsSync(path.join(workspaceRootCaseDir, 'tsdown.config.json'))).toBe(true);
+    expect(readJson(path.join(wsOtherDir, 'package.json')).scripts).toEqual({ build: 'vp pack' });
+    expect(readJson(path.join(wsOtherDir, 'package.json')).devDependencies).toEqual({
+      'vite-plus': 'latest',
+    });
+    expect(fs.existsSync(path.join(wsOtherDir, 'tsdown.config.json'))).toBe(false);
+
+    for (const [caseName, script] of [
+      ['vp-exec-recursive', 'vp exec -r tsdown'],
+      ['vp-exec-transitive', 'vp exec -t -F legacy tsdown'],
+    ] as const) {
+      const broadDir = path.join(tmpDir, caseName);
+      const broadLegacyDir = path.join(broadDir, 'packages', 'legacy');
+      const broadOtherDir = path.join(broadDir, 'packages', 'other');
+      fs.mkdirSync(broadLegacyDir, { recursive: true });
+      fs.mkdirSync(broadOtherDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(broadDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: 'root',
+            scripts: { 'build:all': script },
+            devDependencies: { 'vite-plus': 'latest' },
+          },
+          null,
+          2,
+        ),
+      );
+      fs.writeFileSync(path.join(broadDir, 'vite.config.ts'), emptyViteConfig);
+      for (const [dir, name, scripts] of [
+        [broadLegacyDir, 'legacy', {}],
+        [broadOtherDir, 'other', { build: 'tsdown' }],
+      ] as const) {
+        fs.writeFileSync(
+          path.join(dir, 'package.json'),
+          JSON.stringify(
+            { name, scripts, devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' } },
+            null,
+            2,
+          ),
+        );
+        fs.writeFileSync(path.join(dir, 'vite.config.ts'), emptyViteConfig);
+        fs.writeFileSync(path.join(dir, 'tsdown.config.json'), jsonTsdownConfig);
+      }
+
+      finalizeExistingVitePlusFullConfigs(
+        {
+          ...makeWorkspaceInfo(broadDir, PackageManager.pnpm),
+          isMonorepo: true,
+          packages: [
+            { name: 'legacy', path: 'packages/legacy' },
+            { name: 'other', path: 'packages/other' },
+          ],
+        },
+        {
+          eslintMigrated: false,
+          prettierMigrated: false,
+          tsupMigrated: true,
+          mergeStandaloneOxc: true,
+          report: createMigrationReport(),
+        },
+      );
+
+      for (const memberDir of [broadLegacyDir, broadOtherDir]) {
+        expect(readJson(path.join(memberDir, 'package.json')).devDependencies).toEqual({
+          'vite-plus': 'latest',
+          tsdown: '0.22.14',
+        });
+        expect(fs.existsSync(path.join(memberDir, 'tsdown.config.json'))).toBe(true);
+      }
+    }
+
+    // 4. Negative cases: `vp exec -c 'echo tsdown'` and `vp run build -- tsdown` do not retain tsdown.
+    const negativeDir = path.join(tmpDir, 'vp-exec-negative');
+    fs.mkdirSync(negativeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(negativeDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'vp-exec-negative',
+          scripts: {
+            build: 'tsdown',
+            noop: "vp exec -c 'echo tsdown'",
+            'run-arg': 'vp run build -- tsdown',
+          },
+          devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
+        },
+        null,
+        2,
+      ),
+    );
+    fs.writeFileSync(path.join(negativeDir, 'vite.config.ts'), emptyViteConfig);
+    fs.writeFileSync(path.join(negativeDir, 'tsdown.config.json'), jsonTsdownConfig);
+
+    finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(negativeDir, PackageManager.pnpm), {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: true,
+      mergeStandaloneOxc: true,
+      report: createMigrationReport(),
+    });
+
+    const negativePkg = readJson(path.join(negativeDir, 'package.json'));
+    expect(negativePkg.scripts).toEqual({
+      build: 'vp pack',
+      noop: "vp exec -c 'echo tsdown'",
+      'run-arg': 'vp run build -- tsdown',
+    });
+    expect(negativePkg.devDependencies).toEqual({ 'vite-plus': 'latest' });
+    expect(fs.existsSync(path.join(negativeDir, 'tsdown.config.json'))).toBe(false);
   });
 });
 

@@ -1520,6 +1520,12 @@ const CONCURRENTLY_VALUE_FLAGS = new Set([
 ]);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
 const BUN_SCOPE_VALUE_FLAGS = new Set(['--cwd', '--filter', '-F']);
+const VP_EXEC_BOOL_FLAGS = new Set([
+  '--parallel',
+  '--reverse',
+  '--report-summary',
+  '--fail-if-no-match',
+]);
 const BUN_VALUE_FLAGS = new Set([
   '--env-file',
   '-c',
@@ -1614,6 +1620,203 @@ function skipWrapperFlags(
     break;
   }
   return next;
+}
+
+interface VpExecInvocation {
+  dirArgs: Array<string | undefined>;
+  filters: Array<string>;
+  recursive: boolean;
+  workspaceRoot: boolean;
+  transitive: boolean;
+  shellMode: boolean;
+  uncertain: boolean;
+  commandIndex: number;
+}
+
+function splitAsciiWhitespace(value: string): Array<string> {
+  const tokens: Array<string> = [];
+  let start = -1;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    const isSpace = ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+    if (isSpace) {
+      if (start !== -1) {
+        tokens.push(value.slice(start, i));
+        start = -1;
+      }
+    } else if (start === -1) {
+      start = i;
+    }
+  }
+  if (start !== -1) {
+    tokens.push(value.slice(start));
+  }
+  return tokens;
+}
+
+function pushVpExecFilters(filters: Array<string>, rawValue: string | undefined): void {
+  if (rawValue === undefined) {
+    filters.push('');
+    return;
+  }
+  const tokens = splitAsciiWhitespace(rawValue);
+  if (tokens.length === 0) {
+    filters.push('');
+    return;
+  }
+  for (const token of tokens) {
+    filters.push(token);
+  }
+}
+
+function parseVpExecInvocation(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+): VpExecInvocation | undefined {
+  let next = startIndex;
+  const dirArgs: Array<string | undefined> = [];
+  let uncertain = false;
+
+  while (next < values.length) {
+    const arg = values[next];
+    if (arg === '--') {
+      next++;
+      break;
+    }
+    if (arg === '-C' || arg === '--cwd') {
+      dirArgs.push(values[next + 1]);
+      next += next + 1 < values.length ? 2 : 1;
+      continue;
+    }
+    if (arg.startsWith('-C=')) {
+      dirArgs.push(arg.slice(3));
+      next++;
+      continue;
+    }
+    if (arg.startsWith('--cwd=')) {
+      dirArgs.push(arg.slice('--cwd='.length));
+      next++;
+      continue;
+    }
+    if (arg.startsWith('-C') && arg.length > 2) {
+      dirArgs.push(arg.slice(2));
+      next++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      uncertain = true;
+      next++;
+      continue;
+    }
+    break;
+  }
+
+  if (values[next] !== 'exec') {
+    return undefined;
+  }
+  next++;
+
+  const filters: Array<string> = [];
+  let recursive = false;
+  let workspaceRoot = false;
+  let transitive = false;
+  let shellMode = false;
+
+  while (next < values.length) {
+    const arg = values[next];
+    if (arg === '--') {
+      next++;
+      break;
+    }
+    if (arg === '--shell-mode') {
+      shellMode = true;
+      next++;
+      continue;
+    }
+    if (arg === '--recursive') {
+      recursive = true;
+      next++;
+      continue;
+    }
+    if (arg === '--workspace-root') {
+      workspaceRoot = true;
+      next++;
+      continue;
+    }
+    if (arg === '--transitive') {
+      transitive = true;
+      next++;
+      continue;
+    }
+    if (arg === '--filter') {
+      pushVpExecFilters(filters, values[next + 1]);
+      next += next + 1 < values.length ? 2 : 1;
+      continue;
+    }
+    if (arg.startsWith('--filter=')) {
+      pushVpExecFilters(filters, arg.slice('--filter='.length));
+      next++;
+      continue;
+    }
+    if (arg === '--resume-from') {
+      next += next + 1 < values.length ? 2 : 1;
+      continue;
+    }
+    if (arg.startsWith('--resume-from=')) {
+      next++;
+      continue;
+    }
+    if (VP_EXEC_BOOL_FLAGS.has(arg)) {
+      next++;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      uncertain = true;
+      next++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      let consumedNext = false;
+      for (let j = 1; j < arg.length; j++) {
+        const ch = arg[j];
+        if (ch === 'c') {
+          shellMode = true;
+        } else if (ch === 'r') {
+          recursive = true;
+        } else if (ch === 'w') {
+          workspaceRoot = true;
+        } else if (ch === 't') {
+          transitive = true;
+        } else if (ch === 'F') {
+          if (j + 1 < arg.length) {
+            const rawFilter = arg.slice(j + 1);
+            pushVpExecFilters(filters, rawFilter.startsWith('=') ? rawFilter.slice(1) : rawFilter);
+          } else {
+            pushVpExecFilters(filters, values[next + 1]);
+            consumedNext = next + 1 < values.length;
+          }
+          break;
+        } else {
+          uncertain = true;
+          break;
+        }
+      }
+      next += consumedNext ? 2 : 1;
+      continue;
+    }
+    break;
+  }
+
+  return {
+    dirArgs,
+    filters,
+    recursive,
+    workspaceRoot,
+    transitive,
+    shellMode,
+    uncertain,
+    commandIndex: next,
+  };
 }
 
 function segmentRequiresTsdown(
@@ -1966,6 +2169,32 @@ function segmentRequiresTsdown(
         break;
       }
       index = next;
+      continue;
+    }
+
+    if (matchesCommandName(token, 'vp')) {
+      const invocation = parseVpExecInvocation(values, index + 1);
+      if (!invocation) {
+        return false;
+      }
+      if (
+        invocation.dirArgs.length > 0 ||
+        invocation.filters.length > 0 ||
+        invocation.recursive ||
+        invocation.workspaceRoot ||
+        invocation.transitive ||
+        invocation.uncertain
+      ) {
+        effectiveScriptNames = EMPTY_SCRIPT_NAMES;
+      }
+      if (invocation.shellMode) {
+        const remaining = values.slice(invocation.commandIndex);
+        return (
+          remaining.length > 0 &&
+          scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1)
+        );
+      }
+      index = invocation.commandIndex;
       continue;
     }
 
@@ -3543,6 +3772,55 @@ function resolveBunExecScope(state: BunFlagState, wsIndex: TsdownWorkspaceIndex)
   return state.baseScope;
 }
 
+function resolveVpExecScope(
+  invocation: VpExecInvocation,
+  initialScope: TsdownExecScope,
+  wsIndex: TsdownWorkspaceIndex,
+): TsdownExecScope {
+  let baseScope = initialScope;
+  for (const dirArg of invocation.dirArgs) {
+    baseScope = resolveScopeDirArg(baseScope, dirArg);
+  }
+  if (invocation.uncertain || invocation.recursive || invocation.transitive) {
+    return { kind: 'all' };
+  }
+  if (invocation.filters.length > 0) {
+    const dirs: Array<string> = [];
+    const seen = new Set<string>();
+    let hasUnresolvedFilter = false;
+    const addDir = (dir: string) => {
+      const canonical = safeRealpath(dir);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        dirs.push(canonical);
+      }
+    };
+    for (const filter of invocation.filters) {
+      const resolved = resolveWorkspaceFilterSelector(filter, baseScope, wsIndex, true);
+      if (resolved.kind === 'all') {
+        return { kind: 'all' };
+      }
+      if (resolved.kind === 'dirs') {
+        for (const dir of resolved.dirs) {
+          addDir(dir);
+        }
+      } else {
+        hasUnresolvedFilter = true;
+      }
+    }
+    if (invocation.workspaceRoot) {
+      addDir(wsIndex.rootRealPath);
+    }
+    return hasUnresolvedFilter
+      ? { kind: 'dirs', dirs, preserveRoot: true }
+      : { kind: 'dirs', dirs };
+  }
+  if (invocation.workspaceRoot) {
+    return { kind: 'dirs', dirs: [wsIndex.rootRealPath] };
+  }
+  return baseScope;
+}
+
 function advanceTsdownScriptCwd(
   rawValues: ReadonlyArray<string>,
   currentCwd: string | undefined,
@@ -4483,40 +4761,35 @@ function segmentCollectTsdownTargets(
     }
 
     if (matchesCommandName(token, 'vp')) {
-      let next = index + 1;
-      let vpScope = scope;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (arg === '-C' || arg === '--cwd') {
-          vpScope = resolveScopeDirArg(vpScope, values[next + 1]);
-          next += next + 1 < values.length ? 2 : 1;
-          continue;
-        }
-        if (arg.startsWith('-C=') || arg.startsWith('--cwd=')) {
-          vpScope = resolveScopeDirArg(vpScope, arg.slice(arg.indexOf('=') + 1));
-          next++;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
+      const invocation = parseVpExecInvocation(values, index + 1);
+      if (!invocation) {
+        return;
       }
-      if (values[next] === 'exec') {
-        next++;
-        if (values[next] === '--') {
-          next++;
+      const execScope = resolveVpExecScope(invocation, scope, wsIndex);
+      if (invocation.shellMode) {
+        const remaining = values.slice(invocation.commandIndex);
+        if (remaining.length === 1) {
+          collectTsdownTargetsFromScriptInScope(
+            remaining[0],
+            execScope,
+            wsIndex,
+            targets,
+            depth + 1,
+          );
+        } else if (remaining.length > 1) {
+          collectTsdownTargetsFromScriptInScope(
+            remaining.join(' '),
+            execScope,
+            wsIndex,
+            targets,
+            depth + 1,
+          );
         }
-        scope = vpScope;
-        index = next;
-        continue;
+        return;
       }
-      return;
+      scope = execScope;
+      index = invocation.commandIndex;
+      continue;
     }
 
     if (baseName === 'sh' || baseName === 'bash' || baseName === 'zsh') {

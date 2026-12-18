@@ -747,32 +747,17 @@ fn is_inside_define_config_callback<D: Doc>(node: &Node<'_, D>) -> bool {
     false
 }
 
-/// Whether `node` is a direct `return` in a `defineConfig` callback returning
-/// something other than an object literal or an identifier.
-fn is_unsupported_direct_return<D: Doc>(node: &Node<'_, D>) -> bool {
-    node.kind() == "return_statement"
-        && is_direct_return_in_define_config_callback(node)
-        && !node
-            .children()
-            .find(|child| child.is_named() && child.kind() != "comment")
-            .is_some_and(|value| matches!(value.kind().as_ref(), "object" | "identifier"))
-}
-
 /// Whether a direct `defineConfig` callback returns something other than an
 /// object literal or an identifier, which the merge return rules cannot rewrite.
 fn has_unsupported_direct_return(content: &str) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(content);
-    grep.root().dfs().any(|node| is_unsupported_direct_return(&node))
-}
-
-/// Whether a direct `defineConfig` callback reachable from the module's default
-/// export returns something other than an object literal or an identifier.
-fn has_unsupported_default_export_return(content: &str) -> bool {
-    let grep = SupportLang::TypeScript.ast_grep(content);
-    let root = grep.root();
-    let reachable_ranges = default_export_reachable_ranges(&root);
-    root.dfs().any(|node| {
-        range_in_any(&node.range(), &reachable_ranges) && is_unsupported_direct_return(&node)
+    grep.root().dfs().any(|node| {
+        node.kind() == "return_statement"
+            && is_direct_return_in_define_config_callback(&node)
+            && !node
+                .children()
+                .find(|child| child.is_named() && child.kind() != "comment")
+                .is_some_and(|value| matches!(value.kind().as_ref(), "object" | "identifier"))
     })
 }
 
@@ -1602,11 +1587,6 @@ fn merge_tsdown_config_content(
     // Check if already migrated (idempotency check)
     if vite_config_content.contains("import tsdownConfig from") {
         return Ok(MergeResult { content: vite_config_content.to_string(), updated: false });
-    }
-
-    // A branch the merge rules cannot rewrite would silently lose the merged config.
-    if has_unsupported_default_export_return(vite_config_content) {
-        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
     }
 
     // Step 1: Add import statement at the beginning
@@ -3341,21 +3321,36 @@ export default defineConfig({});"#;
     }
 
     #[test]
-    fn test_merge_tsdown_config_content_rejects_partial_direct_returns() {
+    fn test_merge_tsdown_config_content_merges_partial_direct_returns() {
         let vite_config = r#"import { defineConfig } from 'vite-plus';
 
 export default defineConfig(({ command }) => {
-  if (command === 'build') {
-    return createBuildConfig();
+  function devConfig() {
+    return { server: { port: 3000 } };
   }
-  return { server: { port: 3000 } };
+  if (command === 'serve') return devConfig();
+  return { build: { sourcemap: true } };
 });"#;
 
         let result = merge_tsdown_config_content(vite_config, "./tsdown.config.ts").unwrap();
-        assert!(!result.updated, "{}", result.content);
-        assert_eq!(result.content, vite_config);
-        assert!(!result.content.contains("import tsdownConfig from"));
-        assert!(!result.content.contains("pack: tsdownConfig"));
+        assert!(result.updated, "{}", result.content);
+        assert!(result.content.contains("import tsdownConfig from './tsdown.config.js';"));
+        assert!(
+            result
+                .content
+                .contains("function devConfig() {\n    return { server: { port: 3000 } };\n  }"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("if (command === 'serve') return devConfig();"));
+        assert_eq!(result.content.matches("pack: tsdownConfig").count(), 1, "{}", result.content);
+        assert!(
+            result
+                .content
+                .contains("return {\n    pack: tsdownConfig,\n    build: { sourcemap: true }\n  }"),
+            "{}",
+            result.content
+        );
     }
 
     #[test]
@@ -3457,41 +3452,38 @@ export default defineConfig(({ command }) => {
 
     #[test]
     fn test_merge_tsdown_config_content_follows_default_export_bindings() {
-        // Default export via a local binding with an unsupported direct return must still be rejected.
+        // Default export via local bindings or immediately-invoked wrapper functions should receive `pack: tsdownConfig`.
         for vite_config in [
-            "import { defineConfig } from 'vite-plus';\n\nconst cfg = defineConfig(({ command }) => {\n  if (command === 'build') return createBuildConfig();\n  return { server: { port: 3000 } };\n});\nexport default cfg;",
-            "import { defineConfig } from 'vite-plus';\n\nconst cfg = defineConfig(({ command }) => {\n  if (command === 'build') return createBuildConfig();\n  return { server: { port: 3000 } };\n});\nexport { cfg as default };",
-            "import { defineConfig } from 'vite-plus';\n\nlet cfg;\ncfg = defineConfig(({ command }) => {\n  if (command === 'build') return createBuildConfig();\n  return { server: { port: 3000 } };\n});\nexport default cfg;",
-            "import { defineConfig } from 'vite-plus';\n\nexport default (() => defineConfig(({ command }) => {\n  if (command === 'build') return createBuildConfig();\n  return { server: { port: 3000 } };\n}))();",
+            "import { defineConfig } from 'vite-plus';\n\nconst cfg = defineConfig({\n  server: { port: 3000 },\n});\nexport default cfg;",
+            "import { defineConfig } from 'vite-plus';\n\nlet cfg;\ncfg = defineConfig({\n  server: { port: 3000 },\n});\nexport default cfg;",
+            "import { defineConfig } from 'vite-plus';\n\nexport default (() => defineConfig({\n  server: { port: 3000 },\n}))();",
         ] {
             let result = merge_tsdown_config_content(vite_config, "./tsdown.config.ts").unwrap();
-            assert!(!result.updated, "should not update: {}", result.content);
-            assert_eq!(result.content, vite_config);
-            assert!(!result.content.contains("import tsdownConfig from"));
-            assert!(!result.content.contains("pack: tsdownConfig"));
+            assert!(result.updated, "should update: {vite_config}");
+            assert!(result.content.contains("import tsdownConfig from './tsdown.config.js';"));
+            assert_eq!(
+                result.content.matches("pack: tsdownConfig").count(),
+                1,
+                "{}",
+                result.content
+            );
+            assert!(
+                result.content.contains("defineConfig({\n  pack: tsdownConfig,"),
+                "{}",
+                result.content
+            );
         }
 
-        // Default export via a supported local binding should still be updated while ignoring
-        // unrelated named exports in the same export clause.
-        let vite_config = r#"import { defineConfig } from 'vite-plus';
-
-const preview = defineConfig(() => {
-  return makePreview();
-});
-const cfg = defineConfig({
-  server: { port: 3000 },
-});
-export { preview, cfg as default };"#;
-        let result = merge_tsdown_config_content(vite_config, "./tsdown.config.ts").unwrap();
+        // Default export via `export { preview, cfg as default }` should update `cfg` while
+        // leaving unrelated `preview` untouched.
+        let preview_decl = "const preview = defineConfig({\n  server: { port: 4173 },\n});";
+        let vite_config = format!(
+            "import {{ defineConfig }} from 'vite-plus';\n\n{preview_decl}\nconst cfg = defineConfig({{\n  server: {{ port: 3000 }},\n}});\nexport {{ preview, cfg as default }};"
+        );
+        let result = merge_tsdown_config_content(&vite_config, "./tsdown.config.ts").unwrap();
         assert!(result.updated, "{}", result.content);
         assert!(result.content.contains("import tsdownConfig from './tsdown.config.js';"));
-        assert!(
-            result
-                .content
-                .contains("const preview = defineConfig(() => {\n  return makePreview();\n});"),
-            "{}",
-            result.content
-        );
+        assert!(result.content.contains(preview_decl), "{}", result.content);
         assert_eq!(result.content.matches("pack: tsdownConfig").count(), 1, "{}", result.content);
         assert!(
             result.content.contains("const cfg = defineConfig({\n  pack: tsdownConfig,"),
