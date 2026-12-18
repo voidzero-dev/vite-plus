@@ -1,0 +1,24 @@
+__metadata:
+  version: 8
+
+"pnp-app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "pnp-app@workspace:."
+  dependencies:
+    vite-plus: "npm:1.10.0"
+  languageName: unknown
+  linkType: soft
+
+"vite-plus@npm:1.10.0":
+  version: 1.10.0
+  resolution: "vite-plus@npm:1.10.0"
+  dependencies:
+    vitest: "npm:5.1.2"
+  languageName: node
+  linkType: hard
+
+"vitest@npm:5.1.2":
+  version: 5.1.2
+  resolution: "vitest@npm:5.1.2"
+  languageName: node
+  linkType: hard

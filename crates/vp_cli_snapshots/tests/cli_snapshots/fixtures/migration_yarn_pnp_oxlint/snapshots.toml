@@ -1,0 +1,37 @@
+# Several Yarn installs share the runner's local registry in parallel.
+[[case]]
+name = "unused"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "After PnP conversion, the first migration removes the unused Oxlint provider from the manifest and lockfile."
+steps = [
+  { argv = ["vp", "install"], snapshot = false, timeout = 300000 },
+  ["vpt", "stat-file", ".pnp.cjs", "--assert", "file"],
+  { argv = ["vp", "migrate", "--no-interactive"], timeout = 300000 },
+  ["vpt", "print-file", "rules.ts"],
+  ["vpt", "print-file", "package.json"],
+  ["node", "verify.cjs", "first", "unused"],
+  ["vp", "migrate", "--no-interactive"],
+  ["node", "verify.cjs", "second", "unused"],
+]
+
+[[case]]
+name = "required_peer"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "A plugin that requires the Oxlint peer keeps its provider after PnP conversion."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.lint-plugin", "file:./plugin"], snapshot = false },
+  { argv = ["vp", "install"], snapshot = false, timeout = 300000 },
+  ["vpt", "stat-file", ".pnp.cjs", "--assert", "file"],
+  { argv = ["vp", "migrate", "--no-interactive"], timeout = 300000 },
+  ["vpt", "print-file", "rules.ts"],
+  ["vpt", "print-file", "package.json"],
+  ["node", "verify.cjs", "first", "required"],
+  ["vp", "migrate", "--no-interactive"],
+  ["node", "verify.cjs", "second", "required"],
+]

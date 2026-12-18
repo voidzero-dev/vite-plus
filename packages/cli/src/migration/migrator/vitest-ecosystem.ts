@@ -500,7 +500,7 @@ export function projectListsRequiredVitestPeer(
       metadataUnavailable = true;
     }
   }
-  // A clean checkout may not have node_modules/.pnp metadata yet. If the user
+  // Clean checkouts and PnP projects may lack node_modules. If the user
   // already carries a direct Vitest while any dependency's peer contract is
   // unknown, preserve it rather than risk removing the provider for an
   // arbitrary integration such as vite-plugin-gherkin. A later migration with

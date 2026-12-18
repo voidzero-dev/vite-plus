@@ -1,0 +1,30 @@
+# catalog_named
+
+Migrate using Yarn's named catalog and explicit PnP linker without loading .pnp.cjs.
+
+## `vp install`
+
+
+## `vpt stat-file .pnp.cjs --assert file`
+
+```
+.pnp.cjs: file
+```
+
+## `node migrate-catalog.cjs`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+▲ ⚠ Vite+ does not currently support Yarn Plug'n'Play (PnP).
+◆ ✔ Switched Yarn to node-modules mode
+● Formatting code...
+● Code formatted
+◇ Updated . to Vite+ <version>
+• Node <version>  yarn <version>
+• Dependencies:
+    vite   → <version>
+✓ Dependencies installed in <duration>
+• Package manager settings configured
+Preserved catalog:tools
+```
