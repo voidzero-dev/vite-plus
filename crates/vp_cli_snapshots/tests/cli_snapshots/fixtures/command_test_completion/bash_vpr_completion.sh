@@ -34,3 +34,8 @@ check 'vpr -C ./#web review-' 3 -C ./#web review-
 check 'vpr -C "team web" review-' 3 -C '"team web"' review-
 check 'vpr "-C=team web" review-' 2 '"-C=team web"' review-
 check 'vpr $"-C=web" review-' 2 '$"-C=web"' review-
+
+# Exercise the real task completer after checking the adapter's requests.
+unset -f vp
+check 'vpr -C web review-' 3 -C web review-
+check 'vpr -C=web review-' 4 -C = web review-

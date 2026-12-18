@@ -1,5 +1,7 @@
-//! Read-only Vitest completion. This grammar is never used to execute commands.
+//! Read-only task and Vitest completion. Never execute project code for suggestions.
 #![warn(clippy::print_stdout, clippy::print_stderr)]
+
+pub(crate) mod tasks;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

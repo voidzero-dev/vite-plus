@@ -77,14 +77,41 @@ name = "run_completion_lists_tasks_only_from_the_chdir_directory"
 vp = "global"
 env = { VP_COMPLETE = "bash", _CLAP_COMPLETE_INDEX = "4" }
 steps = [
-  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true}'], snapshot = false },
-  { argv = ["vpt", "write-file", "web/package.json", '{"name":"web","private":true}'], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"scripts":{"review-root":"vpt print root"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "web/package.json", '{"name":"web","private":true,"scripts":{"review-web":"vpt print web"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "node_modules/vite-plus/package.json", '{"name":"vite-plus","version":"1.2.0"}'], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/vite-plus/dist/bin.js", 'const { name } = JSON.parse(require("fs").readFileSync("package.json", "utf8")); console.log(`review-${name}: task`);'], snapshot = false },
-  { argv = ["vp", "--", "vp", "run", "review-"], envs = [["_CLAP_COMPLETE_INDEX", "2"]], comment = "Positive control: the local CLI lists the tasks of the current directory" },
+  { argv = ["vpt", "write-file", "node_modules/vite-plus/dist/bin.js", 'require("node:fs").writeFileSync(__dirname + "/invoked", ""); console.log("local CLI", ...process.argv.slice(2));'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "review-"], envs = [["_CLAP_COMPLETE_INDEX", "2"]], comment = "Lists the script from the current package without starting the local CLI" },
   { argv = ["vp", "--", "vp", "-C", "web", "run", "review-"], comment = "Lists the tasks of the -C directory" },
+  { argv = ["vp", "--", "vp", "-Cweb", "run", "review-"], envs = [["_CLAP_COMPLETE_INDEX", "3"]] },
+  { argv = ["vp", "--", "vp", "-C=web", "run", "review-"], envs = [["_CLAP_COMPLETE_INDEX", "3"]] },
   { argv = ["vp", "--", "vp", "-C", "dev", "run", "review-"], comment = "`dev` does not exist and names a subcommand: no tasks from the invocation directory" },
   { argv = ["vp", "--", "vp", "-C", "missing", "run", "review-"], comment = "`missing` does not exist: no tasks from the invocation directory" },
+  { argv = ["vpt", "write-file", "dev/package.json", '{"name":"dev","scripts":{"review-dev":"vpt print dev"}}'], snapshot = false },
+  { argv = ["vp", "--", "vp", "-C", "dev", "run", "review-"], comment = "An existing directory named after a subcommand selects its own scripts" },
+  { argv = ["vpt", "stat-file", "node_modules/vite-plus/dist/invoked", "--assert", "missing"], comment = "Completion never invoked the runnable local CLI" },
+  { argv = ["vp", "run", "review-root"], envs = [["VP_COMPLETE", "0"]], comment = "Explicit task execution still delegates to the local CLI" },
+  { argv = ["vpt", "stat-file", "node_modules/vite-plus/dist/invoked", "--assert", "file"] },
+]
+
+[[case]]
+name = "run_completion_without_runtime"
+vp = "global"
+seed-runtime = false
+env = { VP_COMPLETE = "bash", _CLAP_COMPLETE_INDEX = "2", VP_ENV_FORBIDDEN = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"app","scripts":{"check:types":"vpt print types"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default { run: { bail: process.env.CI === "true", tasks: { "check:docs": { command: "vpt print docs" } } } }'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "check:"], comment = "A dynamic run.bail still allows completion of literal tasks and package scripts without Node.js" },
+  { argv = ["vpt", "write-file", "vite.config.ts", 'const command = "vp test"; export default { run: { tasks: { "check:docs": "vp build", "check:unit": { command } } } }'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "check:"], comment = "A variable in check:unit leaves check:docs and check:types available" },
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default () => ({ run: { tasks: { "check:docs": { command: "vpt print docs" } } } })'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "check:"], comment = "A factory with a single literal return exposes its tasks without running the factory" },
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default () => ({ run: { tasks: process.env.CI ? { "check:dynamic": "vpt print dynamic" } : {} } })'], snapshot = false },
+  { argv = ["vp", "--", "vp", "run", "check:"], comment = "A task list that depends on the environment leaves only package.json scripts" },
+  { argv = ["vp", "--", "vp", "run", "check:d"], comment = "Unknown task names produce no output and a successful exit" },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node", "--assert", "missing"] },
+  { argv = ["vpt", "stat-file", "$VP_HOME/package_manager", "--assert", "missing"] },
 ]
 
 [[case]]
@@ -94,5 +121,19 @@ skip-platforms = ["windows"]
 requires = ["bash"]
 seed-runtime = false
 steps = [
-  { argv = ["bash", "--noprofile", "--norc", "bash_vpr_completion.sh"], comment = "Check the words and cursor that Bash sends to the task completer" },
+  { argv = ["vpt", "write-file", "web/package.json", '{"name":"web","scripts":{"review-web":"vpt print web"}}'], snapshot = false },
+  { argv = ["bash", "--noprofile", "--norc", "bash_vpr_completion.sh"], comment = "Check the Bash cursor and words, then complete vpr through the real vp binary" },
+]
+
+[[case]]
+name = "zsh_task_completion"
+vp = "global"
+skip-platforms = ["windows"]
+requires = ["zsh"]
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","scripts":{"review-root":"vpt print root"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "web/package.json", '{"name":"web","scripts":{"review-web":"vpt print web"}}'], snapshot = false },
+  { argv = ["zsh", "-f", "zsh_task_completion.zsh"], comment = "The installed Zsh functions complete vp run and vpr -C without Node.js" },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node", "--assert", "missing"] },
 ]
