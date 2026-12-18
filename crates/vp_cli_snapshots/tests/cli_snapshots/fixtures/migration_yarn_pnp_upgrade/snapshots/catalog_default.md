@@ -22,7 +22,8 @@ VITE+ - The Unified Toolchain for the Web
 ◇ Updated . to Vite+ <version>
 • Node <version>  yarn <version>
 • Dependencies:
-    vite   → <version>
+    vite-plus  1.10.0 → <version>
+    vite              → <version>
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
 Preserved catalog:
