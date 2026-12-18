@@ -99,6 +99,8 @@ Scripts can use `vpx` as their interpreter. Make the file executable and keep it
 // scripts/release.ts
 ```
 
+In projects without a global `vp` install, `#!/usr/bin/env vpx` resolves the local `node_modules/.bin/vpx` when invoked through `npm run` / `vp run` or with `PATH="$PWD/node_modules/.bin:$PATH" ./scripts/release.ts`. Keep `#!/usr/bin/env vpx` rather than switching to `node --import`.
+
 ### In `package.json` Scripts
 
 The `vpx` bin of the `vite-plus` package runs scripts on its own, so `"seed": "vpx ./scripts/seed.ts"` works in `package.json` scripts without the global CLI. It runs them on the Node.js that started it, which inside `vp run` and package manager scripts is the project's version.

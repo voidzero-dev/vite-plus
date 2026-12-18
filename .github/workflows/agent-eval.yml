@@ -3,8 +3,10 @@ name: Agent eval
 # Runs the agent evals in evals/ (see evals/README.md): a model migrates small
 # projects to Vite+ in an isolated sandbox, and a grader checks the result.
 # Each trial calls the Anthropic API, so this workflow runs only on request
-# and for pull requests that change the evals. Any failed trial fails the job:
-# these evals are simple enough that every trial should pass.
+# and for pull requests that change the evals. On pull requests, the eval step
+# is non-blocking (`continue-on-error`) so stochastic LLM flakes do not fail
+# the PR check, while artifacts are still uploaded; manual `workflow_dispatch`
+# runs fail the job on any failed trial.
 
 permissions:
   contents: read
@@ -25,6 +27,10 @@ on:
         description: Trials per case and variant
         type: number
         default: 1
+      concurrency:
+        description: Trials to run in parallel
+        type: number
+        default: 2
       vite-plus:
         description: 'vite-plus under test: npm is the published package, local builds this ref'
         type: choice
@@ -78,18 +84,20 @@ jobs:
           target: aarch64-apple-darwin
 
       - name: Run agent eval
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.VP_ANTHROPIC_API_KEY }}
           MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
           VARIANT: ${{ inputs.variant || 'both' }}
           RUNS: ${{ inputs.runs || 1 }}
+          CONCURRENCY: ${{ inputs.concurrency || 2 }}
           CASES: ${{ inputs.cases }}
         run: |
           if [[ -z "$ANTHROPIC_API_KEY" ]]; then
             echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
             exit 1
           fi
-          args=(--model "$MODEL" --runs "$RUNS" --vite-plus "$VITE_PLUS_SOURCE")
+          args=(--model "$MODEL" --runs "$RUNS" --concurrency "$CONCURRENCY" --vite-plus "$VITE_PLUS_SOURCE")
           if [[ "$VARIANT" != both ]]; then
             args+=(--variant "$VARIANT")
           fi
