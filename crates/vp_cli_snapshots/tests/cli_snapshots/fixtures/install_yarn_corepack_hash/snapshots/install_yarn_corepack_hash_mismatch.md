@@ -2,7 +2,7 @@
 
 Every environment entry point must preserve and verify the same Corepack integrity suffix without repeating the expensive cache setup in separate cases.
 
-## `vpt rm -rf $VP_HOME/package_manager/yarn/.cache-v1/4.17.1 $VP_HOME/package_manager/yarn/.verified-v1/4.17.1 $VP_HOME/package_manager/yarn/4.17.1.lock`
+## `vpt rm -rf $VP_HOME/package_manager/yarn/.cache-v1/4.17.1 $VP_HOME/package_manager/yarn/4.17.1.lock`
 
 Ensure the Corepack-pinned Yarn version is not cached
 
@@ -30,7 +30,7 @@ Change the pin to a hash that the cached CLI does not match
 
 ## `vp install`
 
-The error names the artifact that the hash covers. vp does not download the CLI again
+A different pin requires a fresh download and the error names the mismatched CLI
 
 **Exit code:** 1
 

@@ -45,7 +45,10 @@ let checksumRequests = 0;
 let indexRequests = 0;
 
 const cli = realpathSync(join(process.env.VP_HOME, 'current/node_modules/vite-plus'));
-const installer = readFileSync(resolve(cli, '../../crates/vp_setup/src/install.rs'), 'utf8');
+const installer = readFileSync(
+  resolve(cli, '../../crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pnpmVersion = /const PINNED_PNPM_VERSION: &str = "([^"]+)";/.exec(installer)[1];
 const pnpmManifest = JSON.stringify({
   name: 'pnpm',
@@ -73,8 +76,7 @@ const pnpmArchive = createArchive({
 // The bundled pnpm is pinned, so setup verifies its download against the bundled
 // integrity. A fake tarball cannot match that pin, so seed the stub at the pinned
 // install's content key instead; the bootstrap reuses it and skips the download.
-// Key = short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs
-// (the first 32 hex of its SHA-256).
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 const seededPnpm = join(home, 'package_manager/pnpm/.verified-v1', pnpmVersion, SETUP_PNPM_KEY, 'pnpm');

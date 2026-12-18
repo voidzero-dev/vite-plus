@@ -21,7 +21,7 @@ use vt_str::Str;
 use vt_workspace::{WorkspaceFile, WorkspaceRoot, find_workspace_root};
 
 use crate::{
-    config::{NpmConfig, is_default_registry},
+    config::{DEFAULT_NPM_REGISTRY, NpmConfig, is_default_registry},
     env_forbidden::ensure_managed_package_manager_allowed,
     pnpm_switch::{self, PnpmSwitchSettings},
     request::{HttpClient, TgzDownload, Unpack, download_and_extract_tgz, is_not_found},
@@ -29,7 +29,8 @@ use crate::{
 };
 
 mod bootstrap;
-pub use bootstrap::bootstrap_pnpm;
+mod legacy;
+pub use bootstrap::{PINNED_PNPM_INTEGRITY, PINNED_PNPM_VERSION, bootstrap_pnpm};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -124,8 +125,8 @@ impl PackageManagerType {
 
     /// Whether this version's executable comes from a platform package, so a
     /// `packageManager` hash covers the main npm tarball rather than the binary
-    /// that runs. The binary is authenticated against its registry's integrity,
-    /// so a cached copy is bound to that registry's origin as well as the pin.
+    /// that runs. The platform registry supplies the binary's integrity.
+    /// A pinned install therefore records both registries in its cache key.
     #[must_use]
     pub fn uses_platform_binary(self, version: &str) -> bool {
         match self {
@@ -151,8 +152,8 @@ fn short_fingerprint(input: &str) -> Str {
     hex::encode(&Sha256::digest(input.as_bytes())[..16]).into()
 }
 
-/// Pinned installs keep their existing layout.
-pub const VERIFIED_NAMESPACE: &str = ".verified-v1";
+/// Setup's pnpm cache and independently confirmed older pinned installs.
+pub const LEGACY_VERIFIED_NAMESPACE: &str = ".verified-v1";
 /// Registry-bound installs. The key prefix identifies the source of integrity.
 pub const CACHE_NAMESPACE: &str = ".cache-v1";
 
@@ -162,11 +163,20 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
 
 // Inventory scans all registries. Execution always selects an exact key.
 fn is_cache_key(name: &str) -> bool {
-    name.strip_prefix("r-").is_some_and(|hash| is_lower_hex(hash, 32))
+    name.strip_prefix("r-")
+        .or_else(|| name.strip_prefix("p-"))
+        .is_some_and(|hash| is_lower_hex(hash, 32))
 }
 
-fn verified_install_dir(kind: PackageManagerType, version: &str, pin: &str) -> AbsolutePathBuf {
-    keyed_install_dir(kind, VERIFIED_NAMESPACE, version, &short_fingerprint(pin))
+fn pinned_cache_key(pin: &str, registry: &str, platform_registry: Option<&str>) -> String {
+    // Bind a project-supplied pin to every source used for this release.
+    // Prefix each field with its length so their boundaries are unambiguous.
+    let mut digest = Sha256::new();
+    for field in [pin, registry].into_iter().chain(platform_registry) {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    format!("p-{}", hex::encode(&digest.finalize()[..16]))
 }
 
 fn keyed_install_dir(
@@ -199,23 +209,17 @@ fn resolve_install(
         kind.to_string().into()
     };
 
-    let dir = match expected_hash {
-        // Native pins cover the main tarball. Keep the existing key that also
-        // binds the install to the registry of the platform package.
+    let registry = config.registry_for_package(&package);
+    let key = match expected_hash {
+        // A native pin covers the main package. Its executable comes from
+        // a separate, potentially scoped platform registry.
         Some(pin) if native => {
-            let origin = origin_fingerprint(&config.registry_for_package(&package));
-            verified_install_dir(kind, version, &format!("{pin}\n{origin}"))
+            pinned_cache_key(pin, &config.registry_for_package(&kind.to_string()), Some(&registry))
         }
-        Some(pin) => verified_install_dir(kind, version, pin),
-        // The registry supplies the digest. Include its full base path, even
-        // for the default registry, and never store a raw URL in the cache.
-        None => {
-            let registry = config.registry_for_package(&package);
-            let key = format!("r-{}", short_fingerprint(&registry));
-            keyed_install_dir(kind, CACHE_NAMESPACE, version, &key)
-        }
+        Some(pin) => pinned_cache_key(pin, &registry, None),
+        None => format!("r-{}", short_fingerprint(&registry)),
     };
-    Ok((package, dir))
+    Ok((package, keyed_install_dir(kind, CACHE_NAMESPACE, version, &key)))
 }
 
 /// Inventory only. A caller that will run the manager must resolve its own key.
@@ -223,36 +227,27 @@ fn resolve_install(
 pub fn is_package_manager_version_installed(kind: PackageManagerType, version: &str) -> bool {
     let bin_name = kind.to_string();
     let family = package_manager_dir(kind);
-    for namespace in [CACHE_NAMESPACE, VERIFIED_NAMESPACE] {
+    for namespace in [CACHE_NAMESPACE, LEGACY_VERIFIED_NAMESPACE] {
         let Ok(entries) = fs::read_dir(family.join(namespace).join(version)) else { continue };
         for entry in entries.flatten() {
-            if namespace == CACHE_NAMESPACE && !entry.file_name().to_str().is_some_and(is_cache_key)
-            {
-                continue;
-            }
             let Some(key_dir) = AbsolutePathBuf::new(entry.path()) else { continue };
             let dir = key_dir.join(&bin_name);
-            if is_package_manager_install_complete(&dir, &bin_name).unwrap_or(false)
-                && kind
-                    .bin_names()
-                    .iter()
-                    .all(|name| package_manager_bin_path(&dir, name).as_path().is_file())
-            {
+            let installed = if namespace == LEGACY_VERIFIED_NAMESPACE {
+                legacy::listed(kind, version, &dir)
+            } else {
+                entry.file_name().to_str().is_some_and(is_cache_key)
+                    && is_package_manager_install_complete(&dir, &bin_name).unwrap_or(false)
+                    && kind
+                        .bin_names()
+                        .iter()
+                        .all(|name| package_manager_bin_path(&dir, name).as_path().is_file())
+            };
+            if installed {
                 return true;
             }
         }
     }
     false
-}
-
-/// An opaque, irreversible fingerprint of a registry origin, for the cache key.
-///
-/// The raw origin can embed credentials (`https://user:pass@host`), so the cache
-/// key folds in this hash rather than the URL. It is deterministic, so the same
-/// origin fingerprints the same way for a later reuse check, and it keeps scoped
-/// registries and paths distinct because the whole URL feeds the hash.
-fn origin_fingerprint(origin: &str) -> String {
-    format!("sha256.{}", hex::encode(Sha256::digest(origin.as_bytes())))
 }
 
 /// Return `None` for a cache hit. Otherwise hold the version lock through publication.
@@ -439,7 +434,7 @@ impl PackageManagerBuilder {
             return result;
         }
 
-        let npm_config = NpmConfig::load_for_cwd(&self.cwd);
+        let npm_config = NpmConfig::load_for_package_manager();
 
         // only download the package manager if it's not already downloaded
         let (install_dir, _package_name, version) = download_package_manager_with_config(
@@ -848,7 +843,7 @@ pub fn resolve_package_manager_from_package_json(
         && let Some(cached) = find_cached_package_manager_version(
             package_manager_type,
             &range,
-            &NpmConfig::load_for_cwd(cwd.as_ref()),
+            &NpmConfig::load_for_package_manager(),
         )?
     {
         cached
@@ -989,7 +984,7 @@ pub async fn resolve_environment_package_manager(
     let Some(mut resolution) = resolution else {
         return Ok(None);
     };
-    let npm_config = NpmConfig::load_for_cwd(cwd);
+    let npm_config = NpmConfig::load_for_package_manager();
     resolution.version = resolve_package_manager_version_with_config(
         Some(cwd),
         resolution.package_manager_type,
@@ -1000,16 +995,25 @@ pub async fn resolve_environment_package_manager(
     Ok(Some(resolution))
 }
 
-/// Resolve the directory the shim would use in this workspace, without downloading.
+/// Resolve the directory the shim would use for this release without downloading it.
 pub fn resolve_package_manager_install_dir(
-    cwd: &AbsolutePath,
     kind: PackageManagerType,
     version: &str,
     expected_hash: Option<&str>,
 ) -> Result<AbsolutePathBuf, Error> {
-    let config = NpmConfig::load_for_cwd(cwd);
-    let (_, dir) = resolve_install(kind, version, expected_hash, &config)?;
-    Ok(dir)
+    let config = NpmConfig::load_for_package_manager();
+    active_install_dir(kind, version, expected_hash, &config)
+}
+
+fn active_install_dir(
+    kind: PackageManagerType,
+    version: &str,
+    expected_hash: Option<&str>,
+    config: &NpmConfig,
+) -> Result<AbsolutePathBuf, Error> {
+    let (_, target) = resolve_install(kind, version, expected_hash, config)?;
+    Ok(legacy::recorded(kind, version, expected_hash, &target, DEFAULT_NPM_REGISTRY, config)
+        .unwrap_or(target))
 }
 
 /// Return the executable shim path for a package manager binary inside an install directory.
@@ -1026,7 +1030,7 @@ pub fn package_manager_bin_path(install_dir: &AbsolutePath, bin_name: &str) -> A
 
 /// Return a managed package-manager binary, downloading its release when needed.
 ///
-/// Use one workspace configuration for version resolution, lookup and download.
+/// Use one trusted registry configuration for version resolution, lookup and download.
 pub async fn ensure_package_manager_bin(
     cwd: &AbsolutePath,
     package_manager_type: PackageManagerType,
@@ -1035,7 +1039,7 @@ pub async fn ensure_package_manager_bin(
     bin_name: &str,
 ) -> Result<AbsolutePathBuf, Error> {
     ensure_managed_package_manager_allowed(package_manager_type)?;
-    let config = NpmConfig::load_for_cwd(cwd);
+    let config = NpmConfig::load_for_package_manager();
     let version = resolve_package_manager_version_with_config(
         Some(cwd),
         package_manager_type,
@@ -1043,7 +1047,7 @@ pub async fn ensure_package_manager_bin(
         &config,
     )
     .await?;
-    let (_, install_dir) = resolve_install(package_manager_type, &version, expected_hash, &config)?;
+    let install_dir = active_install_dir(package_manager_type, &version, expected_hash, &config)?;
     // Check only the launcher the caller runs: requiring every
     // sibling would drop the Windows `.cmd` fallback when the `.ps1` is missing.
     if package_manager_bin_path(&install_dir, bin_name).as_path().is_file() {
@@ -1470,16 +1474,11 @@ fn dist_tag_lookup_is_cacheable(urls: &[Str], npm_config: &NpmConfig) -> bool {
     urls.iter().all(|url| is_default_registry(url) || !npm_config.has_auth_for_origin(url))
 }
 
-/// The version a dist-tag resolved to when it was last fetched, using the npm
-/// configuration for `cwd`. Never contacts the registry.
+/// Return the last cached dist-tag for the configured registry without contacting it.
 #[must_use]
-pub fn cached_dist_tag_version(
-    cwd: &AbsolutePath,
-    package_manager_type: PackageManagerType,
-    tag: &str,
-) -> Option<Str> {
+pub fn cached_dist_tag_version(package_manager_type: PackageManagerType, tag: &str) -> Option<Str> {
     ensure_managed_package_manager_allowed(package_manager_type).ok()?;
-    let npm_config = NpmConfig::load_for_cwd(cwd);
+    let npm_config = NpmConfig::load_for_package_manager();
     let urls = dist_tag_urls(package_manager_type, tag, &npm_config);
     if !dist_tag_lookup_is_cacheable(&urls, &npm_config) {
         return None;
@@ -1528,12 +1527,12 @@ pub async fn resolve_package_manager_version(
         None,
         package_manager_type,
         version,
-        &NpmConfig::load(),
+        &NpmConfig::load_for_package_manager(),
     )
     .await
 }
 
-/// Resolve a version using npm configuration from the workspace containing `cwd`.
+/// Resolve a version using the project's Node.js selection for bundled npm.
 pub async fn resolve_package_manager_version_for_cwd(
     cwd: &AbsolutePath,
     package_manager_type: PackageManagerType,
@@ -1543,7 +1542,7 @@ pub async fn resolve_package_manager_version_for_cwd(
         Some(cwd),
         package_manager_type,
         version,
-        &NpmConfig::load_for_cwd(cwd),
+        &NpmConfig::load_for_package_manager(),
     )
     .await
 }
@@ -1617,16 +1616,11 @@ async fn fetch_registry_versions(
 pub async fn fetch_package_manager_versions(
     package_manager_type: PackageManagerType,
 ) -> Result<Vec<js_semver::Version>, Error> {
-    fetch_package_manager_versions_with_config(package_manager_type, &NpmConfig::load()).await
-}
-
-/// Fetch published versions using npm configuration from the workspace containing `cwd`.
-pub async fn fetch_package_manager_versions_for_cwd(
-    cwd: &AbsolutePath,
-    package_manager_type: PackageManagerType,
-) -> Result<Vec<js_semver::Version>, Error> {
-    fetch_package_manager_versions_with_config(package_manager_type, &NpmConfig::load_for_cwd(cwd))
-        .await
+    fetch_package_manager_versions_with_config(
+        package_manager_type,
+        &NpmConfig::load_for_package_manager(),
+    )
+    .await
 }
 
 async fn fetch_package_manager_versions_with_config(
@@ -1776,13 +1770,12 @@ pub async fn download_package_manager(
         package_manager_type,
         version_or_latest,
         expected_hash,
-        &NpmConfig::load(),
+        &NpmConfig::load_for_package_manager(),
     )
     .await
 }
 
-/// Download a package manager using npm configuration from the workspace that
-/// contains `cwd`, rather than from the process working directory.
+/// Download a package manager using the project's Node.js selection for bundled npm.
 pub async fn download_package_manager_for_cwd(
     cwd: impl AsRef<AbsolutePath>,
     package_manager_type: PackageManagerType,
@@ -1790,7 +1783,7 @@ pub async fn download_package_manager_for_cwd(
     expected_hash: Option<&str>,
 ) -> Result<(AbsolutePathBuf, Str, Str), Error> {
     let cwd = cwd.as_ref();
-    let npm_config = NpmConfig::load_for_cwd(cwd);
+    let npm_config = NpmConfig::load_for_package_manager();
     download_package_manager_with_config(
         Some(cwd),
         package_manager_type,
@@ -1815,7 +1808,7 @@ async fn download_package_manager_with_config(
         version_or_latest,
         expected_hash,
         npm_config,
-        None,
+        DownloadSource::Managed { official_registry: DEFAULT_NPM_REGISTRY },
     )
     .await?;
     #[cfg(windows)]
@@ -1868,13 +1861,24 @@ async fn ensure_native_windows_bins(
     Ok(())
 }
 
+enum DownloadSource<'a> {
+    /// The independent trust anchor for migration, never taken from npm settings.
+    Managed {
+        official_registry: &'a str,
+    },
+    Bootstrap {
+        url: &'a str,
+        install_dir: AbsolutePathBuf,
+    },
+}
+
 async fn download_package_manager_inner(
     cwd: Option<&AbsolutePath>,
     package_manager_type: PackageManagerType,
     version_or_latest: &str,
     expected_hash: Option<&str>,
     npm_config: &NpmConfig,
-    tarball_url: Option<&str>,
+    source: DownloadSource<'_>,
 ) -> Result<(AbsolutePathBuf, Str, Str), Error> {
     let version = resolve_package_manager_version_with_config(
         cwd,
@@ -1914,20 +1918,45 @@ async fn download_package_manager_inner(
         .await;
     }
 
-    let (package_name, install_dir) =
-        resolve_install(package_manager_type, &version, expected_hash, npm_config)?;
-    let tgz_url = tarball_url
-        .map(Str::from)
-        .unwrap_or_else(|| npm_config.package_tgz_url(&package_name, &version));
+    let (package_name, install_dir, tgz_url, official_registry) = match source {
+        DownloadSource::Bootstrap { url, install_dir } => {
+            (Str::from("pnpm"), install_dir, Str::from(url), None)
+        }
+        DownloadSource::Managed { official_registry } => {
+            let (package, dir) =
+                resolve_install(package_manager_type, &version, expected_hash, npm_config)?;
+            if let Some(cached) = legacy::recorded(
+                package_manager_type,
+                &version,
+                expected_hash,
+                &dir,
+                official_registry,
+                npm_config,
+            ) {
+                return Ok((cached, package, version));
+            }
+            let url = npm_config.package_tgz_url(&package, &version);
+            (package, dir, url, Some(official_registry))
+        }
+    };
     let manager_dir = package_manager_dir(package_manager_type);
     let Some(_lock) = lock_for_install(&manager_dir, &version, &install_dir, &bin_name).await?
     else {
         return Ok((install_dir, package_name, version));
     };
 
-    // A pin covers the executed files and takes precedence, so a pinned install
-    // never fetches package metadata. Without a pin, the registry's
-    // `dist.integrity` is the only check of the download, so vp requires it.
+    // Never download into an old directory. Only a complete, independently
+    // confirmed legacy install may substitute for this registry-specific key.
+    if let (Some(official), Some(pin)) = (official_registry, expected_hash) {
+        match legacy::reuse(package_manager_type, &version, pin, official, npm_config).await {
+            Ok(Some(dir)) => return Ok((dir, package_name, version)),
+            Ok(None) => {}
+            Err(err) => tracing::debug!("Cannot reuse the old {bin_name} install: {err}"),
+        }
+    }
+
+    // Fresh downloads use the declared pin if present. Otherwise the
+    // registry's `dist.integrity` is the only check, so vp requires it.
     let registry_integrity = match expected_hash {
         Some(_) => None,
         None => Some(
@@ -2372,49 +2401,37 @@ async fn create_shim_files(
     package_manager_type: PackageManagerType,
     bin_prefix: impl AsRef<AbsolutePath>,
 ) -> Result<(), Error> {
-    let mut bin_names: Vec<(&str, &str)> = Vec::new();
-
-    match package_manager_type {
-        PackageManagerType::Pnpm => {
-            bin_names.push(("pnpm", "pnpm"));
-            bin_names.push(("pnpx", "pnpx"));
-        }
-        PackageManagerType::Yarn => {
-            // yarn don't have the `npx` like cli, so we don't need to create shim files for it
-            bin_names.push(("yarn", "yarn"));
-            // but it has alias `yarnpkg`
-            bin_names.push(("yarnpkg", "yarn"));
-        }
-        PackageManagerType::Npm => {
-            // npm has two cli: bin/npm-cli.js and bin/npx-cli.js
-            bin_names.push(("npm", "npm-cli"));
-            bin_names.push(("npx", "npx-cli"));
-        }
-        PackageManagerType::Bun => {
-            // bun is a native binary, not a JS package.
-            // Create native binary shims instead of Node.js-based shims.
-            let bin_prefix = bin_prefix.as_ref();
-            return create_bun_shim_files(bin_prefix).await;
-        }
-    }
-
     let bin_prefix = bin_prefix.as_ref();
-    for (bin_name, js_bin_basename) in bin_names {
-        // try .cjs first
-        let mut js_bin_name = format!("{js_bin_basename}.cjs");
-        if !is_exists_file(bin_prefix.join(&js_bin_name))? {
-            // fallback to .js
-            js_bin_name = format!("{js_bin_basename}.js");
-            if !is_exists_file(bin_prefix.join(&js_bin_name))? {
-                continue;
-            }
+    if package_manager_type == PackageManagerType::Bun {
+        return create_bun_shim_files(bin_prefix).await;
+    }
+    for &name in package_manager_type.bin_names() {
+        if let Some(source) = js_launcher(package_manager_type, bin_prefix, name)? {
+            shim::write_shims(source, bin_prefix.join(name)).await?;
         }
-
-        let source_file = bin_prefix.join(js_bin_name);
-        let to_bin = bin_prefix.join(bin_name);
-        shim::write_shims(&source_file, &to_bin).await?;
     }
     Ok(())
+}
+
+/// Use the same entry points to check a legacy install and to write fresh shims.
+fn js_launcher(
+    kind: PackageManagerType,
+    bin_dir: &AbsolutePath,
+    name: &str,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    let basename = match kind {
+        PackageManagerType::Pnpm => name.to_string(),
+        PackageManagerType::Yarn => "yarn".to_string(), // yarnpkg is an alias
+        PackageManagerType::Npm => format!("{name}-cli"),
+        PackageManagerType::Bun => return Ok(None),
+    };
+    for extension in ["cjs", "js"] {
+        let path = bin_dir.join(format!("{basename}.{extension}"));
+        if is_exists_file(&path)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 /// Create shim files for bun's native binary.
@@ -2705,7 +2722,7 @@ mod tests {
         }
     }
 
-    fn create_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn create_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(encoder);
         for (path, content) in entries {
@@ -2964,34 +2981,38 @@ mod tests {
             let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
             create_package_json(&cwd, r#"{"name":"example"}"#);
             fs::write(cwd.join(lockfile), "").unwrap();
-            fs::write(cwd.join(".npmrc"), format!("registry={}\n", empty_registry.base_url()))
-                .unwrap();
+            let registry = empty_registry.base_url();
+            EnvConfig::with_vars_async(
+                [(env_vars::NPM_CONFIG_REGISTRY, registry.as_str())],
+                |_| async {
+                    let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
+                    assert_eq!(
+                        selected.as_ref().map(|selected| selected.source.as_str()),
+                        Some(PackageManagerSource::LockfileOrConfig.description()),
+                        "{lockfile}"
+                    );
+                    let resolution = resolve_environment_package_manager(
+                        &cwd,
+                        selected,
+                        Some((package_manager_type, version, None)),
+                        Some(package_manager_type),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
 
-            let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
-            assert_eq!(
-                selected.as_ref().map(|selected| selected.source.as_str()),
-                Some(PackageManagerSource::LockfileOrConfig.description()),
-                "{lockfile}"
-            );
-            let resolution = resolve_environment_package_manager(
-                &cwd,
-                selected,
-                Some((package_manager_type, version, None)),
-                Some(package_manager_type),
+                    assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
+                    assert_eq!(resolution.version, version, "{lockfile}");
+                    assert_eq!(resolution.source, "default", "{lockfile}");
+                    assert_eq!(resolution.project_root.as_ref(), Some(&cwd), "{lockfile}");
+                },
             )
-            .await
-            .unwrap()
-            .unwrap();
-
-            assert_eq!(resolution.package_manager_type, package_manager_type, "{lockfile}");
-            assert_eq!(resolution.version, version, "{lockfile}");
-            assert_eq!(resolution.source, "default", "{lockfile}");
-            assert_eq!(resolution.project_root.as_ref(), Some(&cwd), "{lockfile}");
+            .await;
         }
     }
 
     #[tokio::test]
-    async fn environment_resolution_uses_target_workspace_registry_and_auth() {
+    async fn resolution_and_download_use_user_registry_and_auth_despite_project_overrides() {
         use httpmock::prelude::*;
 
         let project = create_temp_dir();
@@ -3001,56 +3022,26 @@ mod tests {
         let server = MockServer::start();
         let registry = server.base_url();
         let authority = registry.strip_prefix("http:").unwrap();
+        let vp_home = create_temp_dir();
+        let user = vp_home.path().join("user.npmrc");
+        let global = vp_home.path().join("empty.npmrc");
+        fs::write(&user, format!("registry={registry}\n{authority}/:_authToken=SECRET\n")).unwrap();
+        let project_server = MockServer::start();
+        let project_requests = project_server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let project_registry = project_server.base_url();
         fs::write(
             cwd.join(".npmrc"),
-            format!("registry={registry}\n{authority}/:_authToken=SECRET\n"),
+            format!("registry={project_registry}\n@yarnpkg:registry={project_registry}\n{authority}/:_authToken=PROJECT\n"),
         )
         .unwrap();
-        let metadata = server.mock(|when, then| {
+        let latest = server.mock(|when, then| {
             when.method(GET).path("/pnpm/latest").header("authorization", "Bearer SECRET");
             then.status(200).json_body(serde_json::json!({ "version": "10.0.0" }));
         });
 
-        let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
-            let resolution = resolve_environment_package_manager(
-                &cwd,
-                Some(EnvironmentPackageManagerResolution {
-                    package_manager_type: PackageManagerType::Pnpm,
-                    version: "latest".into(),
-                    hash: None,
-                    source: "session".into(),
-                    source_path: None,
-                    project_root: None,
-                }),
-                None,
-                None,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(resolution.version, "10.0.0");
-            metadata.assert();
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn package_manager_download_uses_target_workspace_registry_and_auth() {
-        use httpmock::prelude::*;
-
-        let project = create_temp_dir();
-        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
-        create_package_json(&cwd, "{}");
-
-        let server = MockServer::start();
-        let registry = server.base_url();
-        let authority = registry.strip_prefix("http:").unwrap();
-        fs::write(
-            cwd.join(".npmrc"),
-            format!("registry={registry}\n{authority}/:_authToken=SECRET\n"),
-        )
-        .unwrap();
         let yarn_js = b"#!/usr/bin/env node\nconsole.log('mock yarn');\n";
         let tgz = create_yarn_package_tgz(yarn_js, None);
         let integrity = sri(&tgz);
@@ -3067,18 +3058,51 @@ mod tests {
             then.status(200).header("content-type", "application/octet-stream").body(tgz);
         });
 
-        let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
-            let (install_dir, package_name, version) =
-                download_package_manager_for_cwd(&cwd, PackageManagerType::Yarn, "4.17.1", None)
-                    .await
-                    .unwrap();
-            assert_eq!(package_name, "@yarnpkg/cli-dist");
-            assert_eq!(version, "4.17.1");
-            assert!(install_dir.join("bin/yarn").as_path().is_file());
-            metadata.assert_hits(1);
-            tarball.assert_hits(1);
-        })
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                ("npm_config_userconfig", Some(user.as_os_str())),
+                ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
+                ("npm_config_globalconfig", Some(global.as_os_str())),
+                ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
+            ],
+            |_| async {
+                let resolution = resolve_environment_package_manager(
+                    &cwd,
+                    Some(EnvironmentPackageManagerResolution {
+                        package_manager_type: PackageManagerType::Pnpm,
+                        version: "latest".into(),
+                        hash: None,
+                        source: "session".into(),
+                        source_path: None,
+                        project_root: None,
+                    }),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(resolution.version, "10.0.0");
+                let (install_dir, package_name, version) = download_package_manager_for_cwd(
+                    &cwd,
+                    PackageManagerType::Yarn,
+                    "4.17.1",
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(package_name, "@yarnpkg/cli-dist");
+                assert_eq!(version, "4.17.1");
+                assert!(install_dir.join("bin/yarn").as_path().is_file());
+                latest.assert_hits(1);
+                metadata.assert_hits(1);
+                tarball.assert_hits(1);
+                project_requests.assert_hits(0);
+            },
+        )
         .await;
     }
 
@@ -3234,8 +3258,11 @@ mod tests {
         let project = PnpmRangeProject::new("*", None, &["11.5.1", "12.9.0"]);
         let home = AbsolutePath::new(project.vp_home.path()).unwrap();
         let scoped = "https://registry.example.test/platform";
-        fs::write(project.cwd.join(".npmrc"), format!("@pnpm:registry={scoped}/\n")).unwrap();
-        EnvConfig::with_vars_async(project.env(None), |_| async {
+        let user = project.vp_home.path().join("user.npmrc");
+        fs::write(&user, format!("@pnpm:registry={scoped}/\n")).unwrap();
+        fs::write(project.cwd.join(".npmrc"), format!("@pnpm:registry={TEST_REGISTRY}\n")).unwrap();
+        let env = project.env(Some(("npm_config_userconfig", user.to_str().unwrap())));
+        EnvConfig::with_vars_async(env, |_| async {
             let resolve = || {
                 resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
             };
@@ -3250,6 +3277,42 @@ mod tests {
             assert_eq!(runtime().await.unwrap(), "12.1.0");
         })
         .await;
+    }
+
+    #[test]
+    fn install_keys_track_only_the_registries_used_by_each_release() {
+        use PackageManagerType::{Pnpm, Yarn};
+        let first = "https://registry.example/a";
+        let second = "https://registry.example/b";
+        let key = |kind, version, pin: Option<&str>, main: &str, scoped: &str| {
+            let config = NpmConfig {
+                values: HashMap::from([
+                    ("registry".into(), main.into()),
+                    ("@pnpm:registry".into(), scoped.into()),
+                    ("@yarnpkg:registry".into(), scoped.into()),
+                ]),
+            };
+            resolve_install(kind, version, pin, &config).unwrap().1
+        };
+        EnvConfig::scoped(|_| {
+            let pin = Some("sha512.abc");
+            let js = key(Pnpm, "10.0.0", pin, first, first);
+            assert_eq!(js, key(Pnpm, "10.0.0", pin, &format!("{first}/"), second));
+            assert_ne!(js, key(Pnpm, "10.0.0", pin, second, first));
+            assert_ne!(js, key(Pnpm, "10.0.0", Some("sha512.def"), first, first));
+
+            let yarn = key(Yarn, "4.0.0", pin, first, first);
+            assert_eq!(yarn, key(Yarn, "4.0.0", pin, second, first));
+            assert_ne!(yarn, key(Yarn, "4.0.0", pin, first, second));
+
+            let native = key(Pnpm, "12.0.0", pin, first, first);
+            assert_ne!(native, key(Pnpm, "12.0.0", pin, second, first));
+            assert_ne!(native, key(Pnpm, "12.0.0", pin, first, second));
+            assert_eq!(
+                key(Pnpm, "12.0.0", None, first, first),
+                key(Pnpm, "12.0.0", None, second, first)
+            );
+        });
     }
 
     #[test]
@@ -3359,7 +3422,7 @@ mod tests {
         // A cached exact release is still returned without VP_ENV_FORBIDDEN.
         let cached = EnvConfig::with_vars_async(vars(None, None), |_| async {
             let install_dir =
-                resolve_package_manager_install_dir(&cwd, PackageManagerType::Pnpm, "10.0.0", None)
+                resolve_package_manager_install_dir(PackageManagerType::Pnpm, "10.0.0", None)
                     .unwrap();
             let bin = package_manager_bin_path(&install_dir, "pnpm");
             fs::create_dir_all(bin.parent().unwrap()).unwrap();
@@ -3710,7 +3773,7 @@ mod tests {
     async fn yarn_dist_tag_cache_is_isolated_by_the_fallback_registry() {
         use httpmock::prelude::*;
 
-        // Both workspaces share `@yarnpkg:registry`, so only the classic
+        // Both configurations share `@yarnpkg:registry`, so only the classic
         // fallback registry tells their cache entries apart.
         let scoped_registry = MockServer::start();
         let first_registry = MockServer::start();
@@ -3886,12 +3949,12 @@ mod tests {
         let cwd = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
         crate::config::with_isolated_npm_config(|| {
             EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
-                assert_eq!(cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest"), None);
+                assert_eq!(cached_dist_tag_version(PackageManagerType::Pnpm, "latest"), None);
 
                 let urls = dist_tag_urls(
                     PackageManagerType::Pnpm,
                     "latest",
-                    &NpmConfig::load_for_cwd(&cwd),
+                    &NpmConfig::load_for_package_manager(),
                 );
                 write_dist_tag_cache(
                     &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
@@ -3899,32 +3962,38 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    cached_dist_tag_version(&cwd, PackageManagerType::Pnpm, "latest").as_deref(),
+                    cached_dist_tag_version(PackageManagerType::Pnpm, "latest").as_deref(),
                     Some("10.1.0")
                 );
 
                 // A response from an authenticated private registry is never read back.
-                let project = cwd.join("project");
-                fs::create_dir_all(&project).unwrap();
-                fs::write(project.join("package.json"), "{}").unwrap();
+                let user = cwd.join("user.npmrc");
                 fs::write(
-                    project.join(".npmrc"),
+                    &user,
                     "registry=https://registry.example/\n//registry.example/:_authToken=TOKEN\n",
                 )
                 .unwrap();
-                let urls = dist_tag_urls(
-                    PackageManagerType::Pnpm,
-                    "latest",
-                    &NpmConfig::load_for_cwd(&project),
-                );
-                write_dist_tag_cache(
-                    &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
-                    "10.2.0",
-                )
-                .unwrap();
-                assert_eq!(
-                    cached_dist_tag_version(&project, PackageManagerType::Pnpm, "latest"),
-                    None
+                EnvConfig::with_vars(
+                    [
+                        ("npm_config_userconfig", user.as_path()),
+                        ("NPM_CONFIG_USERCONFIG", user.as_path()),
+                    ],
+                    |_| {
+                        let urls = dist_tag_urls(
+                            PackageManagerType::Pnpm,
+                            "latest",
+                            &NpmConfig::load_for_package_manager(),
+                        );
+                        write_dist_tag_cache(
+                            &dist_tag_cache_path(PackageManagerType::Pnpm, &urls),
+                            "10.2.0",
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            cached_dist_tag_version(PackageManagerType::Pnpm, "latest"),
+                            None
+                        );
+                    },
                 );
             });
         });
@@ -5107,7 +5176,7 @@ mod tests {
         assert_eq!(mismatch.actual, actual.as_str());
         // Yarn Classic integrity pins cover the tarball, not the extracted CLI.
         assert_eq!(mismatch.basis, "the npm package tarball");
-        assert!(!vp_home.path().join("package_manager/yarn/.verified-v1/1.22.22").exists());
+        assert!(!vp_home.path().join("package_manager/yarn/.cache-v1/1.22.22").exists());
     }
 
     #[tokio::test]
@@ -5541,8 +5610,7 @@ mod tests {
 
     /// A Bun or pnpm 12+ pin covers only the main tarball, so the registry
     /// integrity is the only check of the platform executable. A pinned install
-    /// fails when neither registry document gives it, and adds nothing to the
-    /// verified namespace.
+    /// fails when neither registry document gives it, and leaves no cache entry.
     #[tokio::test]
     async fn pinned_native_download_requires_platform_integrity() {
         use sha2::Sha512;
@@ -5577,7 +5645,7 @@ mod tests {
                     ],
                     |_| async {
                         let result = download_package_manager(kind, version, Some(&pin)).await;
-                        let verified = package_manager_dir(kind).join(VERIFIED_NAMESPACE);
+                        let verified = package_manager_dir(kind).join(CACHE_NAMESPACE);
                         (result, fs::read_dir(verified.as_path()).map_or(0, Iterator::count))
                     },
                 )
@@ -5674,13 +5742,8 @@ mod tests {
                     (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                 ],
                 |_| async {
-                    let install_dir = resolve_package_manager_install_dir(
-                        &vt_path::current_dir().unwrap(),
-                        kind,
-                        version,
-                        None,
-                    )
-                    .unwrap();
+                    let install_dir =
+                        resolve_package_manager_install_dir(kind, version, None).unwrap();
                     let mut install = Box::pin(download_package_manager(kind, version, None));
                     let mut incomplete = Vec::new();
                     // Inspect at async suspension points, as a lock-free cache reader could.
@@ -6616,7 +6679,7 @@ mod tests {
         );
 
         let vp_home = create_temp_dir();
-        // A project on another registry seeds the cache under the real, public main pin.
+        // Cache the pinned version with the first registry selected.
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
@@ -6630,10 +6693,7 @@ mod tests {
         )
         .await;
 
-        // A trusted project declares the same main pin from its own registry. The
-        // origin in the cache key differs, so the other cache is not reused: the
-        // install re-downloads from the trusted registry and runs the genuine
-        // binary.
+        // Switching registries must fetch the new binary even with the same main pin.
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
@@ -6772,9 +6832,8 @@ mod tests {
                 [(PackageManagerType::Bun, "1.4.2"), (PackageManagerType::Pnpm, "12.8.1")]
             {
                 let cwd = vt_path::current_dir().unwrap();
-                let install =
-                    resolve_package_manager_install_dir(&cwd, kind, version, None).unwrap();
-                let registry = NpmConfig::load()
+                let install = resolve_package_manager_install_dir(kind, version, None).unwrap();
+                let registry = NpmConfig::load_for_package_manager()
                     .registry_for_package(&get_platform_package_name(kind).unwrap());
                 write_registry_install(
                     &vp_home,

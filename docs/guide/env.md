@@ -115,8 +115,10 @@ A project selection applies only to its matching shims. For example, pnpm contro
 
 Package-manager specs follow npm's order: an exact version, then a semver range, then a dist-tag. `default` is an alias of `latest`, except for npm, where it selects the npm on `PATH`.
 
+Vite+ uses your [npm registry settings](/guide/global-cli#npm-config-registry) to resolve and download managed package managers. It skips project and workspace `.npmrc` files for these requests. Your package manager still uses its usual configuration to install dependencies.
+
 ::: details Dist-tag caching
-When a package-manager dist-tag such as `latest` or `latest-10` is resolved, including a named shim falling back to the latest release, the resolved version is cached for one hour. An expired cache remains available when the registry cannot be reached. Registries other than `https://registry.npmjs.org` that have credentials in `.npmrc` are queried on every resolution, because their responses can differ between users.
+When a package-manager dist-tag such as `latest` or `latest-10` is resolved, including a named shim falling back to the latest release, the resolved version is cached for one hour. An expired cache remains available when the registry cannot be reached. Registries other than `https://registry.npmjs.org` that have configured credentials are queried on every resolution, because their responses can differ between users.
 :::
 
 `pn` runs the same managed binary as `pnpm`, and `pnx` runs the same managed binary as `pnpx` (`pnpm dlx`). These aliases also work with managed pnpm versions older than v11.
@@ -219,7 +221,9 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env use` activates the complete project environment. Explicit specs override selected components; `--unset` clears both unless scoped.
 - `vp env install` installs the complete resolved environment, a selected component, or explicit specs.
 
-  When a project specifies a package manager without an integrity hash, Vite+ caches it separately for each registry. After an upgrade, Vite+ downloads it again if the old cache has no registry information. Run `vp env install pnpm@10.18.0` in the project while online to prepare that version for offline use.
+  Vite+ caches package managers separately for each registry. With the default npm registry, Vite+ can reuse an older installation of npm, pnpm through version 11, or Yarn Classic if the project pins the version and SHA-512 hash. Vite+ checks the pin against the official archive digest and saves the result beside the installation. This check works offline for the pnpm version and hash built into Vite+. Other versions need registry metadata on first use.
+
+  If Vite+ cannot confirm the older installation, it downloads and verifies the package manager. To prepare for offline use, run `vp env install pm` in the project while online.
 
 - `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
 - `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
@@ -231,7 +235,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env current` shows the current resolved environment
 - `vp env doctor` runs environment diagnostics. Append `node` to focus on Node.js, `pm` for all package managers, or `npm`, `pnpm`, `yarn`, or `bun` for a specific package manager.
 - `vp env which` shows which tool path will be used
-- `vp env list` shows all locally managed versions, including Node.js and pnpm downloads from [global CLI setup](/guide/global-cli#install). Use a selector such as `vp env list node` to narrow the output.
+- `vp env list` shows managed Node.js versions and package managers installed for regular use. It excludes the copy of pnpm used only by [global CLI setup](/guide/global-cli#install). Use a selector such as `vp env list node` to narrow the output.
 - `vp env list-remote` fetches Node.js and all four PM registries concurrently; selectors narrow network work. `--lts` implicitly selects Node.js.
 
 ## Project Setup
@@ -271,7 +275,7 @@ vp env current                # Show current resolved environment
 vp env current --json         # JSON output for automation
 vp env which node             # Show which node binary will be used
 vp env which npx              # Show pinned package-manager alias when packageManager matches
-vp env list                   # Show every locally installed component
+vp env list                   # Show managed Node.js and package manager versions
 vp env list node              # Show only Node.js installations
 vp env list-remote --lts      # List only Node.js LTS versions
 
@@ -313,9 +317,9 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 }
 ```
 
-Here `r-` means the project did not specify an integrity hash. `<key>` represents the registry fingerprint.
+Here `r-` means the project did not specify an integrity hash. `<key>` represents the registry fingerprint. When the project supplies an integrity hash, new installs use `p-<key>` and the fingerprint also covers that hash.
 
-`list --json` and `list-remote --json` group versions by component and list each version once, even if several registries supplied it. This example shows `vp env list --json` after a fresh installation.
+`list --json` and `list-remote --json` group versions by component and list each version once, even if several registries supplied it. This example shows `vp env list --json` outside a project after a fresh installation.
 
 ```json
 {
@@ -323,11 +327,13 @@ Here `r-` means the project did not specify an integrity hash. `<key>` represent
   "package_managers": {
     "bun": [],
     "npm": [],
-    "pnpm": [{ "version": "10.34.10", "current": false, "default": false }],
+    "pnpm": [],
     "yarn": []
   }
 }
 ```
+
+An empty `pnpm` array is expected after setup. If you run `vp env install pnpm@10.34.10`, `vp env list` then shows `10.34.10` under `pnpm`.
 
 In `vp env list --json`, `current` marks the version Vite+ would select in managed mode. In [system-first mode](#environment-modes), run `vp env current --json` to see whether Vite+ uses a different version from `PATH`. The `default` flag marks the configured default. The list does not record how each version was installed.
 

@@ -139,6 +139,10 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 - **yarn ≥ 2.0.0**: Downloads from `@yarnpkg/cli-dist` instead of the `yarn` npm package, and extracts only `bin/yarn.js`. Every 2.x prerelease counts as Yarn 2 or later; see [the Yarn 2 boundary](#the-yarn-2-boundary).
 - **bun**: Downloads platform-specific native binary from `@oven/bun-{os}-{arch}` (including musl variants for Alpine Linux)
 
+### Registry selection
+
+For managed package-manager metadata and downloads, `NpmConfig::load_for_package_manager()` reads the explicitly selected global file, the user file (default `~/.npmrc`), and npm environment variables in increasing order of priority. It skips the project and workspace `.npmrc` entirely, including scoped registries, credentials, and `userconfig` or `globalconfig` selectors. Dependency requests retain their usual project configuration.
+
 ## Integrity Hashes
 
 A `packageManager` field can carry an integrity hash: `yarn@4.17.1+sha512.ccbf…`. `corepack use` writes that suffix. Vite+ hashes the same artifact as Corepack, so one pin works under both tools.
@@ -158,11 +162,19 @@ That pin covers one file inside an otherwise unauthenticated archive, so Vite+ w
 
 ### When Vite+ verifies a pin
 
-Vite+ hashes the artifact when it downloads it, then stores the verified install in a content-addressed directory under a hidden `.verified-v1` namespace, separate from the unpinned version directories: `<DATA>/package_manager/<name>/.verified-v1/<version>/<key>/`, where `<key>` is a fingerprint of the pin (and, for a platform-binary manager, the registry origin). A later command resolves that same directory only when its pin, and origin, match:
+Vite+ hashes the artifact when it downloads it and stores the verified install under `<DATA>/package_manager/<name>/.cache-v1/<version>/p-<key>/`. The `p-` prefix marks a project integrity pin. The key is a fingerprint of the pin and the full registry URL, including its path. For pnpm 12+ and Bun, it covers both the main and platform package registries. A hash mismatch stops the command with `Hash mismatch for <name>@<version>` and identifies the artifact the hash covers.
 
-- The pins match. The command finds the complete keyed directory and reuses it, without re-reading the install.
-- The pins differ. The request resolves to a different key directory, which does not exist, so Vite+ downloads and verifies again.
-- The hash disagrees with the pin. The command stops with `Hash mismatch for <name>@<version>`, and the message names the artifact the hash covers.
+On a cache miss at the default npm registry, Vite+ can reuse a complete `.verified-v1` install of npm, pnpm through version 11, or Yarn Classic. The old key is the first 32 hexadecimal digits of the SHA-256 of the full `sha512.<hex>` pin verified at installation. Vite+ checks the package name, version, launchers and key. It compares the full pin with the pnpm digest built into setup for that exact release, or with the official version's `dist.integrity` for other releases. A project pin alone cannot authorize reuse.
+
+Vite+ writes `verified.json` atomically alongside the package directory. The record identifies the registry that confirmed the digest. The original download could have come from a mirror. Subsequent uses check the record and installation locally. The original files stay in place. For example, after confirming setup's pnpm for regular use, the old key contains both entries below.
+
+```text
+package_manager/pnpm/.verified-v1/10.34.10/db62e5c0e86f69a77a0ba553ccc2f5ad/
+├── pnpm/
+└── verified.json
+```
+
+Only a confirmed legacy install appears in `vp env list`. Setup can still use its own pnpm before confirmation. If confirmation fails or the install is incomplete, Vite+ uses the normal download and pin checks. Custom registries, native platform packages and Yarn 2+ skip this compatibility check.
 
 A complete keyed directory is never replaced, so a verified install stays stable while a command runs it.
 

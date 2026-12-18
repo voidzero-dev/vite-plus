@@ -7,7 +7,7 @@ use std::{
 use console::style;
 use serde::Serialize;
 use vp_pm_cli::{
-    CACHE_NAMESPACE, PackageManagerType, VERIFIED_NAMESPACE, cached_dist_tag_version,
+    CACHE_NAMESPACE, LEGACY_VERIFIED_NAMESPACE, PackageManagerType, cached_dist_tag_version,
     is_package_manager_dist_tag, is_package_manager_version_installed,
 };
 use vt_path::AbsolutePathBuf;
@@ -99,7 +99,7 @@ pub async fn execute(
                 continue;
             };
             let version = if is_package_manager_dist_tag(&selector) {
-                cached_dist_tag_version(&cwd, kind, &selector).map(|version| version.to_string())
+                cached_dist_tag_version(kind, &selector).map(|version| version.to_string())
             } else {
                 Some(selector)
             };
@@ -186,10 +186,14 @@ pub(super) fn list_complete_package_manager_versions(
         .collect()
 }
 
-/// Include the legacy root so `clean` and `uninstall` can remove older downloads.
-/// Only the keyed namespaces qualify for `is_package_manager_version_installed`.
+/// Include both legacy layouts for `clean` and `uninstall`. Inventory uses
+/// `is_package_manager_version_installed` to exclude unconfirmed legacy copies.
 fn package_manager_roots(family_dir: &Path) -> [PathBuf; 3] {
-    [family_dir.to_owned(), family_dir.join(CACHE_NAMESPACE), family_dir.join(VERIFIED_NAMESPACE)]
+    [
+        family_dir.to_owned(),
+        family_dir.join(CACHE_NAMESPACE),
+        family_dir.join(LEGACY_VERIFIED_NAMESPACE),
+    ]
 }
 
 /// Count each version once even when several registries or pins have supplied it.
@@ -252,20 +256,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_merges_registries_and_pins_and_skips_legacy_installs() {
+    fn list_merges_registries_and_pins_and_skips_unconfirmed_legacy_installs() {
         vp_shared::EnvConfig::scoped(|config| {
             let home = &config.dirs.data;
             let family = home.join("package_manager/pnpm");
             let cache = family.join(CACHE_NAMESPACE);
-            let verified = family.join(VERIFIED_NAMESPACE);
             for dir in [
                 family.join("8.0.0"),
+                family
+                    .join(LEGACY_VERIFIED_NAMESPACE)
+                    .join("8.1.0/55555555555555555555555555555555"),
                 cache.join("8.2.0/x-00000000000000000000000000000000"),
                 cache.join("8.3.0/00000000000000000000000000000000"),
                 cache.join("9.0.0/r-00000000000000000000000000000000"),
                 cache.join("9.0.0/r-11111111111111111111111111111111"),
-                verified.join("9.0.0/22222222222222222222222222222222"),
-                verified.join("10.0.0/33333333333333333333333333333333"),
+                cache.join("9.0.0/p-22222222222222222222222222222222"),
+                cache.join("10.0.0/p-33333333333333333333333333333333"),
                 cache.join("11.0.0/r-44444444444444444444444444444444"),
             ] {
                 let bin = dir.join("pnpm/bin");

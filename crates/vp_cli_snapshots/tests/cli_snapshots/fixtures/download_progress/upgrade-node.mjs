@@ -36,11 +36,12 @@ const version = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8')).vers
 const pnpmVersion = /export const INSTALL_PNPM_VERSION = '([^']+)';/.exec(
   readFileSync(join(cli, 'generate-install-lockfile.ts'), 'utf8'),
 )[1];
-// Setup installs the pinned pnpm under a content key derived from its integrity:
-// short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs (the
-// first 32 hex of its SHA-256). Seed the stub there so the pinned bootstrap reuses
-// it instead of downloading.
-const installer = readFileSync(resolve(cli, '../../crates/vp_setup/src/install.rs'), 'utf8');
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
+// Seed the install there so setup can reuse it without a download.
+const installer = readFileSync(
+  resolve(cli, '../../crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 const home = resolve('upgrade-home');
