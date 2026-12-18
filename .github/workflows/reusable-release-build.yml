@@ -22,7 +22,7 @@ on:
 
 jobs:
   build-rust:
-    name: Build (${{ matrix.settings.target }})
+    name: Build ${{ matrix.settings.part || 'all' }} (${{ matrix.settings.target }})
     runs-on: ${{ matrix.settings.os }}
     permissions:
       contents: read
@@ -36,33 +36,50 @@ jobs:
       matrix:
         settings:
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: namespace-profile-mac-default
+            cache: true
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: namespace-profile-mac-default
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: namespace-profile-linux-x64-default
+            cache: true
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
+            os: namespace-profile-linux-x64-default
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: namespace-profile-linux-x64-default
           - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
+            os: namespace-profile-linux-x64-default
+          # These builds use different optimization settings. Run the addon
+          # alongside the Windows CLI, installer and shim on separate runners.
           - target: x86_64-pc-windows-msvc
             os: namespace-profile-windows-4c-8g
+            part: cli
           - target: aarch64-pc-windows-msvc
             os: namespace-profile-windows-4c-8g
+            part: cli
+          - target: x86_64-pc-windows-msvc
+            os: namespace-profile-windows-4c-8g
+            part: binding
+            cache: true
+          - target: aarch64-pc-windows-msvc
+            os: namespace-profile-windows-4c-8g
+            part: binding
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
       - uses: ./.github/actions/setup-rust
         with:
+          # Keep one dependency cache per host OS. Other targets cannot
+          # reuse its compiled crates and would race for the same cache key.
+          restore-cache: ${{ matrix.settings.cache == true }}
           save-cache: ${{ github.ref_name == 'main' }}
-          cache-key: ${{ inputs.cache-key }}
+          cache-key: ${{ inputs.cache-key }}-${{ matrix.settings.target }}
 
-      - name: Rustup Adds Target
+      - name: Add non-Linux Rust target
+        if: runner.os != 'Linux'
         run: rustup target add ${{ matrix.settings.target }}
 
-      - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+      - uses: ./.github/actions/setup-ci-node
 
       - name: Set build version
         shell: bash
@@ -120,12 +137,33 @@ jobs:
           done
           echo "Version stamp verified: ${VERSION}"
 
+      # This job runs outside build-upstream's native cache. Reuse the
+      # binding only for the same checkout and stamped release inputs.
+      - name: Cache Windows NAPI binding
+        if: matrix.settings.part == 'binding'
+        id: windows-binding
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/cli/binding/*.node
+          key: windows-binding-${{ matrix.settings.target }}-${{ github.sha }}-${{ inputs.version }}-${{ inputs.docs-origin }}
+
+      - name: Build Windows NAPI binding
+        if: matrix.settings.part == 'binding' && steps.windows-binding.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.settings.target }}
+        run: pnpm --filter=vite-plus build-native --profile release --target "$TARGET" --skip-format
+
       - name: Build
+        if: matrix.settings.part != 'binding'
         uses: ./.github/actions/build-upstream
         with:
           target: ${{ matrix.settings.target }}
+          use-cargo-portable: ${{ runner.os == 'Linux' }}
+          skip-binding: ${{ matrix.settings.part == 'cli' }}
 
       - name: Upload Vite+ native artifact
+        if: matrix.settings.part != 'cli'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vite-plus-native-${{ matrix.settings.target }}
@@ -134,6 +172,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Rust CLI binary artifact
+        if: matrix.settings.part != 'binding'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vp-global-cli-${{ matrix.settings.target }}
@@ -145,6 +184,7 @@ jobs:
           if-no-files-found: error
 
       - name: Package release archive
+        if: matrix.settings.part != 'binding'
         shell: bash
         working-directory: ./target/${{ matrix.settings.target }}/release
         run: |
@@ -199,6 +239,7 @@ jobs:
           ' "${archive_dir}/plan.json" "${VERSION}"
 
       - name: Upload release archive
+        if: matrix.settings.part != 'binding'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vp-release-archive-${{ matrix.settings.target }}
@@ -209,7 +250,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload installer binary artifact (Windows only)
-        if: contains(matrix.settings.target, 'windows')
+        if: matrix.settings.part == 'cli'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vp-setup-${{ matrix.settings.target }}

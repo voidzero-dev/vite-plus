@@ -34,6 +34,17 @@
       "versioningTemplate": "semver-coerced"
     },
     {
+      "description": "Update the cargo-portable release and archive checksums for both Linux runners.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/actions/build-upstream/action\\.yml$/"],
+      "matchStrings": [
+        "PORTABLE_(?:X64|ARM64): '(?<currentValue>v\\d+\\.\\d+\\.\\d+)@sha256:(?<currentDigest>[a-f0-9]{64})'"
+      ],
+      "depNameTemplate": "messense/cargo-portable",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver-coerced"
+    },
+    {
       "description": "Update the cargo-xwin version used for Windows builds.",
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/actions/setup-xwin/action\\.yml$/"],
@@ -66,6 +77,13 @@
       "matchDepTypes": ["uses-with"],
       "matchDepNames": ["cargo-zigbuild"],
       "groupName": "cargo-zigbuild",
+      "automerge": false
+    },
+    {
+      "description": "Require review for Linux build toolchain updates.",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["messense/cargo-portable"],
+      "groupName": "cargo-portable",
       "automerge": false
     },
     {
