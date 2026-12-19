@@ -73,6 +73,7 @@ export default defineConfig({
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: {
       "no-console": ["error", { allow: ["error"] }],
+      "react/jsx-no-target-blank": "off",
       "typescript/no-non-null-assertion": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
