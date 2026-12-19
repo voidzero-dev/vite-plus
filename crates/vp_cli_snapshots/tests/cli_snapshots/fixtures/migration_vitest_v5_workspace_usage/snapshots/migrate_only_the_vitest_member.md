@@ -44,6 +44,8 @@ note: You are running `vp test` as a Vite+ built-in command. If you meant to run
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to ../../node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 ```

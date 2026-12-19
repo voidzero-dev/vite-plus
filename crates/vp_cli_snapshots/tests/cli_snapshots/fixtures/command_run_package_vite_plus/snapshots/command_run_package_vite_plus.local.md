@@ -27,6 +27,8 @@ Server uses this package's Vite: true
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to ../../node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -45,6 +47,8 @@ Server uses this package's Vite: true
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to ../../node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 

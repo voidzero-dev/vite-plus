@@ -326,7 +326,7 @@ const commandHelpDocs = {
           {
             label: '--sinceLastRun',
             description:
-              'Run tests with dependencies modified since their last run, plus tests that failed (default: false)',
+              'Run only the tests whose recorded dependencies were modified since the last run of the test, and the tests that failed in their last run. Enables --changed, --experimental.recordDependencies and the mtime provider (default: false)',
           },
           {
             label: '--lastFailed',
@@ -336,6 +336,21 @@ const commandHelpDocs = {
             label: '--sequence <options>',
             description:
               "Options for how tests should be sorted. Use '--help --sequence' for more info.",
+          },
+          {
+            label: '--seed <seed>',
+            description:
+              'Seed for the order of shuffled files and tests, and for context.random. Accepts any string. random generates a new seed (default: a new random seed on every run)',
+          },
+          {
+            label: '--replaySeed <seed>',
+            description:
+              'Runs the selected tests once with this seed of context.random. Vitest prints the seed of a failed test. With a tape (<seed>:<tape>), the test runs the shrunk input of a failed test',
+          },
+          {
+            label: '--shrink [time]',
+            description:
+              'Shrinks the random values of a failed test to a simpler input that fails in the same way. The value is the time limit of shrinking for each failed test, in milliseconds, or 10000 without a value. Use --no-shrink to turn shrinking off also for tests that turn it on (default: false)',
           },
           {
             label: '--inspect [[host:]port]',
@@ -439,6 +454,11 @@ const commandHelpDocs = {
             label: '--attachmentsDir <dir>',
             description:
               'The directory where attachments from context.annotate are stored in (default: .vitest/attachments)',
+          },
+          {
+            label: '--openTelemetry',
+            description:
+              "Collect OpenTelemetry traces (default: false). Use '--help --openTelemetry' for more info.",
           },
           { label: '--run', description: 'Disable watch mode' },
           {
