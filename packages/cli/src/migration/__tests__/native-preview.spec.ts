@@ -10,7 +10,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import {
   migrateNativePreviewPack,
-  upgradeMigratedTypeScriptPins,
+  upgradeTypeScriptPrereleasePins,
 } from '../migrator/native-preview.ts';
 import { createMigrationReport } from '../report.ts';
 
@@ -1005,7 +1005,7 @@ describe('TypeScript pins from earlier migrations', () => {
 
   function upgrade(...members: Array<string>) {
     const report = createMigrationReport();
-    const changed = upgradeMigratedTypeScriptPins(
+    const changed = upgradeTypeScriptPrereleasePins(
       { rootDir: root, packages: members.map((name) => ({ name, path: `packages/${name}` })) },
       report,
     );

@@ -26,3 +26,33 @@ steps = [
   { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_typescript_prerelease_pin_npm_first"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+env = { npm_config_audit = "false", npm_config_fund = "false" }
+comment = "A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core rejects. A second migration then changes nothing."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-typescript-prerelease-pin-npm",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.1.1-rc",
+    "vite": "^8.0.0"
+  },
+  "packageManager": "npm@11.21.3"
+}
+'''], snapshot = false },
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vpt", "cp", "package.json", "package.json.before"], snapshot = false },
+  { argv = ["vpt", "cp", "package-lock.json", "package-lock.json.before"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  ["node", "compare-files.mjs", "package.json.before", "package.json", "package-lock.json.before", "package-lock.json"],
+  ["vpt", "print-file", "package.json"],
+]

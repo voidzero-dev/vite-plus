@@ -361,13 +361,14 @@ function classicCompilerReason(
 
 // `vp migrate` in Vite+ 1.10 and 1.11 pinned these TypeScript prereleases and
 // removed the preview dependency, so `migrateNativePreviewPack` skips the package.
-// Core no longer accepts them as peers: with a direct `vite` alias to core, npm
-// rejects every later install that runs without `--force`. The target version is
-// the stable release of the same TypeScript 7.1 line.
-const MIGRATED_TYPESCRIPT_PRERELEASES: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
+// A project that adopts Vite+ can also pin them. Core no longer accepts them as
+// peers: with a direct `vite` alias to core, npm rejects every later install that
+// runs without `--force`. The target version is the stable release of the same
+// TypeScript 7.1 line.
+const TYPESCRIPT_PRERELEASE_PINS: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
 
-/** Upgrade the exact TypeScript prereleases that earlier migrations installed. */
-export function upgradeMigratedTypeScriptPins(
+/** Upgrade the exact TypeScript prereleases that core no longer accepts as peers. */
+export function upgradeTypeScriptPrereleasePins(
   workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
   report: MigrationReport,
 ): boolean {
@@ -378,7 +379,7 @@ export function upgradeMigratedTypeScriptPins(
     const pinned = INSTALL_FIELDS.flatMap((field) => {
       const deps = pkg?.[field];
       const spec = deps?.typescript;
-      return deps && spec && MIGRATED_TYPESCRIPT_PRERELEASES.has(spec) ? [deps] : [];
+      return deps && spec && TYPESCRIPT_PRERELEASE_PINS.has(spec) ? [deps] : [];
     });
     if (!pkg || pinned.length === 0) {
       continue;

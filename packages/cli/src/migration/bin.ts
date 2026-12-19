@@ -119,7 +119,7 @@ import {
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
-  upgradeMigratedTypeScriptPins,
+  upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
@@ -633,8 +633,8 @@ function showMigrationSummary(options: {
   log(
     `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
   );
-  // Toolchain version-upgrade table (existing-Vite+ path only; the fresh path
-  // leaves `dependencyUpgrades` empty). One aligned row per changed dependency:
+  // Toolchain version-upgrade table (the fresh path lists only TypeScript
+  // upgrades). One aligned row per changed dependency:
   // name padded to the longest name, the old `from` padded to the longest from
   // and rendered muted, the new `to` rendered green.
   if (report.dependencyUpgrades.length > 0) {
@@ -1083,6 +1083,7 @@ async function executeMigrationPlan(
   // 7. Rewrite configs
   updateMigrationProgress('Rewriting configs');
   report.warnings.push(...migrateNativePreviewPack(workspaceInfo, report).warnings);
+  upgradeTypeScriptPrereleasePins(workspaceInfo, report);
   if (workspaceInfo.isMonorepo) {
     rewriteMonorepo(workspaceInfo, skipStagedMigration, true, report, importRuleConfig);
   } else {
@@ -1395,7 +1396,7 @@ async function main() {
       deferUnchecked: true,
       convertYarnPnp,
     });
-    const typeScriptPins = upgradeMigratedTypeScriptPins(workspaceInfoOptional, report);
+    const typeScriptPins = upgradeTypeScriptPrereleasePins(workspaceInfoOptional, report);
     const coreMigrationResult = finalizeCoreMigrationForExistingVitePlus(
       workspaceInfoOptional,
       true,
