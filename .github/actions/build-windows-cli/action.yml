@@ -73,10 +73,16 @@ runs:
     # --skip-format: formatting the generated index.cjs/index.d.cts needs the
     # repo vite config, which imports the not-yet-built vite-plus dist; this
     # action skips the TS builds on purpose.
-    - name: Build NAPI binding
+    - name: Build NAPI binding and include the CLI and installer for tests
       if: steps.binaries-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -x --skip-format
+      run: |
+        # A separate installer build would recompile dependencies with different features.
+        args=(--profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -x --skip-format)
+        if [[ "$INPUTS_PROFILE" == ci ]]; then
+          args+=(-- -p vite-plus-cli -p vp_global_cli -p vp_installer)
+        fi
+        pnpm --filter=vite-plus build-native "${args[@]}"
       env:
         INPUTS_PROFILE: ${{ inputs.profile }}
         DEBUG: 'napi:*'
@@ -86,7 +92,7 @@ runs:
         CXXFLAGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
     - name: Build Rust CLI binary
-      if: steps.binaries-cache.outputs.cache-hit != 'true'
+      if: steps.binaries-cache.outputs.cache-hit != 'true' && inputs.profile != 'ci'
       shell: bash
       run: cargo xwin build --profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -p vp_global_cli
       env:
@@ -96,7 +102,7 @@ runs:
         CXXFLAGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
     - name: Build installer binary
-      if: steps.binaries-cache.outputs.cache-hit != 'true'
+      if: steps.binaries-cache.outputs.cache-hit != 'true' && inputs.profile != 'ci'
       shell: bash
       run: cargo xwin build --profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -p vp_installer
       env:
