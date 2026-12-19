@@ -314,6 +314,25 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
   appendGitignoreLines(gitignorePath, content, lines);
 }
 
+/**
+ * Ignore a folder at the project root unless `.gitignore` already lists it.
+ */
+export function ensureGitignoreFolder(projectDir: string, name: string): void {
+  const gitignorePath = path.join(projectDir, '.gitignore');
+  let content = '';
+  try {
+    content = fs.readFileSync(gitignorePath, 'utf8');
+  } catch {
+    // No existing .gitignore — we'll write a fresh one below.
+  }
+  const listed = content
+    .split(/\r?\n/)
+    .some((entry) => entry.trim().replaceAll(/^\/|\/$/g, '') === name);
+  if (!listed) {
+    appendGitignoreLines(gitignorePath, content, [`/${name}/`]);
+  }
+}
+
 function hasNodeModulesGitignoreLine(content: string): boolean {
   return /^\s*node_modules\/?\s*$/m.test(content);
 }
