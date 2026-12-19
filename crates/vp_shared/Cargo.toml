@@ -51,6 +51,11 @@ rustls = { workspace = true }
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 webpki-root-certs = { workspace = true }
 
+# Loads the system store on Android, where rustls-platform-verifier needs an
+# app's JVM. See src/http.rs.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-native-certs = { workspace = true }
+
 [dev-dependencies]
 dunce = { workspace = true }
 indicatif = { workspace = true, features = ["in_memory"] }

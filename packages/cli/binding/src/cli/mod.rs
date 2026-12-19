@@ -403,8 +403,12 @@ fn remote_cache_tls() -> vt::remote_cache::TlsConfig {
         vp_shared::output::warn(&format!("remote cache: {err}"));
     }
     let tls = vp_shared::shared_tls_settings();
+    let roots = match tls.roots {
+        vp_shared::TlsRoots::System { extra } => vt::remote_cache::TlsRoots::System { extra },
+        vp_shared::TlsRoots::Only(roots) => vt::remote_cache::TlsRoots::Only(roots),
+    };
     vt::remote_cache::TlsConfig {
-        roots: vt::remote_cache::TlsRoots::System { extra: tls.extra_roots },
+        roots,
         danger_accept_invalid_certs: tls.danger_accept_invalid_certs,
     }
 }
