@@ -78,7 +78,7 @@ jobs:
           GITHUB_OUTPUT: ${{ env.GITHUB_OUTPUT }}
         # shellcheck disable=SC2016
         run: |
-          node --input-type=module -e ' # shellcheck disable=SC2016
+          node --input-type=module -e '
             import { appendFileSync, readdirSync } from "node:fs";
             const requested = process.env.CASES?.trim().split(/\s+/).filter(Boolean) ?? [];
             const known = readdirSync("evals/cases", { withFileTypes: true })
@@ -113,6 +113,8 @@ jobs:
         with:
           name: agent-eval-vite-plus-packages
           path: evals/.tarballs/
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 1
 
   eval:
