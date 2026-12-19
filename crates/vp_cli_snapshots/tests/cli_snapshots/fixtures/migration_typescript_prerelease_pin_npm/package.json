@@ -8,6 +8,7 @@
     "vite-plus": "latest"
   },
   "overrides": {
+    "typescript": "7.1.0-beta",
     "vite": "npm:@voidzero-dev/vite-plus-core@latest"
   },
   "packageManager": "npm@11.21.3"

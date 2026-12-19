@@ -1,6 +1,6 @@
-# migration_typescript_prerelease_pin_npm_beta
+# migration_typescript_prerelease_pin_npm_upgrade
 
-Vite+ 1.10 migration pinned typescript@7.1.0-beta, which core no longer accepts as a peer. With the direct vite alias, npm checks that peer again on the install after migration, which runs without --force.
+Vite+ 1.10 migration pinned typescript@7.1.0-beta, which core no longer accepts as a peer. The root also pins it in overrides, which npm requires to match the direct dependency. Migration upgrades both, so the next install without --force succeeds.
 
 ## `npm install --ignore-scripts --force`
 
@@ -37,6 +37,7 @@ VITE+ - The Unified Toolchain for the Web
     "vite-plus": "<version>"
   },
   "overrides": {
+    "typescript": "7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "packageManager": "npm@11.21.3"

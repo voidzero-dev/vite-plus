@@ -2,19 +2,6 @@
 
 A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core rejects. A second migration then changes nothing.
 
-## `vpt write-file package.json '{
-  "name": "migration-typescript-prerelease-pin-npm",
-  "private": true,
-  "type": "module",
-  "devDependencies": {
-    "typescript": "7.1.1-rc",
-    "vite": "^8.0.0"
-  },
-  "packageManager": "npm@11.21.3"
-}
-'`
-
-
 ## `npm install --ignore-scripts`
 
 
@@ -50,11 +37,11 @@ VITE+ - The Unified Toolchain for the Web
 This project is already using Vite+! Happy coding!
 ```
 
-## `node compare-files.mjs package.json.before package.json package-lock.json.before package-lock.json`
+## `node -e 'const fs = require("node:fs"); const { deepEqual } = require("node:assert/strict"); for (const file of ["package.json", "package-lock.json"]) deepEqual(fs.readFileSync(file), fs.readFileSync(file + ".before"));'`
+
+The second migration leaves the manifest and the lockfile byte-for-byte unchanged.
 
 ```
-package.json: unchanged
-package-lock.json: unchanged
 ```
 
 ## `vpt print-file package.json`

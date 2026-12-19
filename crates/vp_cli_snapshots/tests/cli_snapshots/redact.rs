@@ -204,12 +204,8 @@ static VP_INSTALL_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // bundled tsrs and the TypeScript that migration installs bump with dependency
 // upgrades, so mask the version in this line only. The compiler name stays,
 // and a case that needs the exact compiler version prints it in its own step.
-static DTS_EMIT_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(Emit types with (?:@[\w.-]+/)?[\w.-]+@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
-    )
-    .unwrap()
-});
+static DTS_EMIT_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(Emit types with \S+@)\d[\w.+-]*").unwrap());
 // `vp create`/`vp migrate` pin the exact resolved runtime and package-manager
 // version into a scaffolded manifest's `devEngines` block (`{ "name": "yarn",
 // "version": "4.17.0", ... }`, likewise pnpm/bun/node). Those track whatever

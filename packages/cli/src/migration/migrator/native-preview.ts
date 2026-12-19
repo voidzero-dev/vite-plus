@@ -32,6 +32,29 @@ const PREVIEW = '@typescript/native-preview';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
 
+function readProjects(
+  workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
+): Array<Project> {
+  return getWorkspaceProjectPaths(workspace).flatMap((dir) => {
+    const file = path.join(dir, 'package.json');
+    const pkg = readPackageJsonIfExists(file);
+    return pkg ? [{ dir, file, pkg }] : [];
+  });
+}
+
+function reportTypeScriptUpgrade(
+  report: MigrationReport,
+  dir: string,
+  rootDir: string,
+  from: string | undefined,
+): void {
+  report.dependencyUpgrades.push({
+    name: dir === rootDir ? 'typescript' : `typescript (${displayRelative(dir, rootDir)})`,
+    from,
+    to: TYPESCRIPT,
+  });
+}
+
 function installField(
   pkg: DependencyBag,
   name: string,
@@ -373,25 +396,16 @@ export function upgradeTypeScriptPrereleasePins(
   report: MigrationReport,
 ): boolean {
   let changed = false;
-  for (const dir of getWorkspaceProjectPaths(workspace)) {
-    const file = path.join(dir, 'package.json');
-    const pkg = readPackageJsonIfExists(file);
+  for (const { dir, file, pkg } of readProjects(workspace)) {
     const pinned = INSTALL_FIELDS.flatMap((field) => {
-      const deps = pkg?.[field];
+      const deps = pkg[field];
       const spec = deps?.typescript;
       return deps && spec && TYPESCRIPT_PRERELEASE_PINS.has(spec) ? [deps] : [];
     });
-    if (!pkg || pinned.length === 0) {
+    if (pinned.length === 0) {
       continue;
     }
-    report.dependencyUpgrades.push({
-      name:
-        dir === workspace.rootDir
-          ? 'typescript'
-          : `typescript (${displayRelative(dir, workspace.rootDir)})`,
-      from: pinned[0].typescript,
-      to: TYPESCRIPT,
-    });
+    reportTypeScriptUpgrade(report, dir, workspace.rootDir, pinned[0].typescript);
     for (const deps of pinned) {
       deps.typescript = TYPESCRIPT;
     }
@@ -428,11 +442,7 @@ export function migrateNativePreviewPack(
   const warnings: Array<string> = [];
   let changed = false;
   let resolveCatalog: CatalogDependencyResolver | undefined;
-  const projects = getWorkspaceProjectPaths(workspace).flatMap((dir) => {
-    const file = path.join(dir, 'package.json');
-    const pkg = readPackageJsonIfExists(file);
-    return pkg ? [{ dir, file, pkg }] : [];
-  });
+  const projects = readProjects(workspace);
   const root = projects.find(({ dir }) => dir === workspace.rootDir);
   if (!root || !projects.some(declaresPreview)) {
     return { changed, warnings };
@@ -666,14 +676,7 @@ export function migrateNativePreviewPack(
     }
     if (tsField) {
       const deps = (pkg[tsField] ??= {});
-      report.dependencyUpgrades.push({
-        name:
-          project === root
-            ? 'typescript'
-            : `typescript (${displayRelative(dir, workspace.rootDir)})`,
-        from: deps.typescript,
-        to: TYPESCRIPT,
-      });
+      reportTypeScriptUpgrade(report, dir, workspace.rootDir, deps.typescript);
       deps.typescript = TYPESCRIPT;
     }
     if (remove) {

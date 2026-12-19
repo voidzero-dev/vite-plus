@@ -984,26 +984,8 @@ describe('native-preview declaration migration', () => {
       expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
     },
   );
-});
 
-describe('TypeScript pins from earlier migrations', () => {
-  let root: string;
-
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-typescript-pin-migration-'));
-  });
-  afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  function write(file: string, content: JsonObject) {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, JSON.stringify(content));
-    return target;
-  }
-
-  function upgrade(...members: Array<string>) {
+  function upgradePins(...members: Array<string>) {
     const report = createMigrationReport();
     const changed = upgradeTypeScriptPrereleasePins(
       { rootDir: root, packages: members.map((name) => ({ name, path: `packages/${name}` })) },
@@ -1012,88 +994,85 @@ describe('TypeScript pins from earlier migrations', () => {
     return { changed, upgrades: report.dependencyUpgrades };
   }
 
-  it('upgrades the prerelease pins that vp migrate wrote in Vite+ 1.10 and 1.11', () => {
-    // Migration already removed @typescript/native-preview from these packages.
-    const rootManifest = write('package.json', { devDependencies: { typescript: '7.1.0-beta' } });
-    const member = write('packages/lib/package.json', { dependencies: { typescript: '7.1.1-rc' } });
+  describe('TypeScript pins from earlier migrations', () => {
+    it('upgrades the prerelease pins that vp migrate wrote in Vite+ 1.10 and 1.11', () => {
+      // Migration already removed @typescript/native-preview from these packages.
+      const rootManifest = write('package.json', { devDependencies: { typescript: '7.1.0-beta' } });
+      const member = write('packages/lib/package.json', {
+        dependencies: { typescript: '7.1.1-rc' },
+      });
 
-    expect(upgrade('lib')).toEqual({
-      changed: true,
-      upgrades: [
-        { name: 'typescript', from: '7.1.0-beta', to: upgraded },
-        { name: 'typescript (packages/lib)', from: '7.1.1-rc', to: upgraded },
-      ],
+      expect(upgradePins('lib')).toEqual({
+        changed: true,
+        upgrades: [
+          { name: 'typescript', from: '7.1.0-beta', to: upgraded },
+          { name: 'typescript (packages/lib)', from: '7.1.1-rc', to: upgraded },
+        ],
+      });
+      expect(readJsonFile(rootManifest)).toEqual({ devDependencies: { typescript: upgraded } });
+      expect(readJsonFile(member)).toEqual({ dependencies: { typescript: upgraded } });
     });
-    expect(readJsonFile(rootManifest)).toEqual({ devDependencies: { typescript: upgraded } });
-    expect(readJsonFile(member)).toEqual({ dependencies: { typescript: upgraded } });
-  });
 
-  it.each(['^7.1.0-beta', '7.1.0-rc', '7.2.0-beta', '~5.9.3', 'catalog:', upgraded])(
-    'keeps typescript@%s',
-    (typescript) => {
-      const pkg = { devDependencies: { typescript } };
+    it.each<[string, JsonObject]>([
+      ...['^7.1.0-beta', '7.1.0-rc', '7.2.0-beta', '~5.9.3', 'catalog:', upgraded].map(
+        (typescript): [string, JsonObject] => [
+          `typescript@${typescript}`,
+          { devDependencies: { typescript } },
+        ],
+      ),
+      [
+        'an override without a pinned direct dependency',
+        { devDependencies: { typescript: '~5.9.3' }, overrides: { typescript: '7.1.0-beta' } },
+      ],
+      ['a TypeScript peer range', { peerDependencies: { typescript: '7.1.0-beta' } }],
+    ])('keeps %s', (_, pkg) => {
       const manifest = write('package.json', pkg);
 
-      expect(upgrade()).toEqual({ changed: false, upgrades: [] });
+      expect(upgradePins()).toEqual({ changed: false, upgrades: [] });
       expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
-    },
-  );
-
-  it('upgrades a root override that pins the same prerelease', () => {
-    // npm rejects a root override that differs from the direct dependency.
-    const rootManifest = write('package.json', {
-      devDependencies: { typescript: '7.1.0-beta' },
-      overrides: { typescript: '7.1.0-beta', example: '1.0.0', tool: { typescript: '7.1.0-beta' } },
-    });
-    const member = write('packages/lib/package.json', {
-      devDependencies: { typescript: '7.1.1-rc' },
-      overrides: { typescript: '7.1.1-rc' },
     });
 
-    expect(upgrade('lib').changed).toBe(true);
-    expect(readJsonFile(rootManifest)).toEqual({
-      devDependencies: { typescript: upgraded },
-      overrides: { typescript: upgraded, example: '1.0.0', tool: { typescript: '7.1.0-beta' } },
+    it('upgrades a root override that pins the same prerelease', () => {
+      // npm rejects a root override that differs from the direct dependency.
+      const rootManifest = write('package.json', {
+        devDependencies: { typescript: '7.1.0-beta' },
+        overrides: {
+          typescript: '7.1.0-beta',
+          example: '1.0.0',
+          tool: { typescript: '7.1.0-beta' },
+        },
+      });
+      const member = write('packages/lib/package.json', {
+        devDependencies: { typescript: '7.1.1-rc' },
+        overrides: { typescript: '7.1.1-rc' },
+      });
+
+      expect(upgradePins('lib').changed).toBe(true);
+      expect(readJsonFile(rootManifest)).toEqual({
+        devDependencies: { typescript: upgraded },
+        overrides: { typescript: upgraded, example: '1.0.0', tool: { typescript: '7.1.0-beta' } },
+      });
+      // npm reads overrides only from the root manifest.
+      expect(readJsonFile(member)).toEqual({
+        devDependencies: { typescript: upgraded },
+        overrides: { typescript: '7.1.1-rc' },
+      });
     });
-    // npm reads overrides only from the root manifest.
-    expect(readJsonFile(member)).toEqual({
-      devDependencies: { typescript: upgraded },
-      overrides: { typescript: '7.1.1-rc' },
+
+    it.each([
+      ['a reference to the direct dependency', '$typescript'],
+      ['another version', '5.9.3'],
+    ])('keeps %s in the root override', (_, override) => {
+      const manifest = write('package.json', {
+        devDependencies: { typescript: '7.1.0-beta' },
+        overrides: { typescript: override },
+      });
+
+      expect(upgradePins().changed).toBe(true);
+      expect(readJsonFile(manifest)).toEqual({
+        devDependencies: { typescript: upgraded },
+        overrides: { typescript: override },
+      });
     });
-  });
-
-  it.each([
-    ['a reference to the direct dependency', '$typescript'],
-    ['another version', '5.9.3'],
-  ])('keeps %s in the root override', (_, override) => {
-    const manifest = write('package.json', {
-      devDependencies: { typescript: '7.1.0-beta' },
-      overrides: { typescript: override },
-    });
-
-    expect(upgrade().changed).toBe(true);
-    expect(readJsonFile(manifest)).toEqual({
-      devDependencies: { typescript: upgraded },
-      overrides: { typescript: override },
-    });
-  });
-
-  it('keeps an override without a pinned direct dependency', () => {
-    const pkg = {
-      devDependencies: { typescript: '~5.9.3' },
-      overrides: { typescript: '7.1.0-beta' },
-    };
-    const manifest = write('package.json', pkg);
-
-    expect(upgrade()).toEqual({ changed: false, upgrades: [] });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
-  });
-
-  it('keeps a TypeScript peer range', () => {
-    const pkg = { peerDependencies: { typescript: '7.1.0-beta' } };
-    const manifest = write('package.json', pkg);
-
-    expect(upgrade()).toEqual({ changed: false, upgrades: [] });
-    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
   });
 });
