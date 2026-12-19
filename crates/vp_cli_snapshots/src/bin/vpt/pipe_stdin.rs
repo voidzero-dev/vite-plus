@@ -1,7 +1,8 @@
 /// pipe-stdin `<data | --keep-open>` -- `<command>` \[`<args>`...\]
 ///
 /// Pipes data to the command and closes stdin. `--keep-open` leaves an empty
-/// pipe open until the child exits.
+/// pipe open until the child exits. Exits with the child's exit code, also
+/// when the child exits without reading the data.
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let usage = "Usage: vpt pipe-stdin <data | --keep-open> -- <command> [args...]";
     let sep = args.iter().position(|a| a == "--").ok_or(usage)?;
@@ -21,8 +22,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if !keep_open {
         let data = args[..sep].join(" ");
         if !data.is_empty() {
-            stdin.write_all(data.as_bytes())?;
-            stdin.write_all(b"\n")?;
+            // A child that ignores stdin can exit before this write. Like a
+            // shell pipeline, ignore the broken pipe and report the child's
+            // exit code.
+            let written = stdin.write_all(data.as_bytes()).and_then(|()| stdin.write_all(b"\n"));
+            if let Err(err) = written
+                && err.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                return Err(err.into());
+            }
         }
         drop(stdin);
     }
