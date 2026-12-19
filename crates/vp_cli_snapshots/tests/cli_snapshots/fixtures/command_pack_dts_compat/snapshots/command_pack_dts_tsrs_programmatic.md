@@ -22,7 +22,7 @@ await build({
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 warn: tsrs support is experimental. Some options will be unavailable.
-ℹ Emit types with tsrs@7.1.0
+ℹ Emit types with tsrs@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

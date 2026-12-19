@@ -199,6 +199,17 @@ static VP_INSTALL_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+// `vp pack` names the declaration compiler with its package version
+// (`ℹ Emit types with tsrs@7.1.0`, `ℹ Emit types with typescript@7.1.2`). The
+// bundled tsrs and the TypeScript that migration installs bump with dependency
+// upgrades, so mask the version in this line only. The compiler name stays,
+// and a case that needs the exact compiler version prints it in its own step.
+static DTS_EMIT_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(Emit types with (?:@[\w.-]+/)?[\w.-]+@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+    )
+    .unwrap()
+});
 // `vp create`/`vp migrate` pin the exact resolved runtime and package-manager
 // version into a scaffolded manifest's `devEngines` block (`{ "name": "yarn",
 // "version": "4.17.0", ... }`, likewise pnpm/bun/node). Those track whatever
@@ -658,6 +669,10 @@ pub fn redact_output(
 
     // Redact the release version in standalone installation progress output.
     output = VP_INSTALL_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
+
+    // Redact the declaration compiler version that `vp pack` prints
+    // (see DTS_EMIT_VERSION_RE), which bumps with tsrs and TypeScript upgrades.
+    output = DTS_EMIT_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
 
     // Redact scaffolded devEngines runtime/package-manager pins by name
     // context (see DEV_ENGINES_VERSION_RE), which track upstream releases.

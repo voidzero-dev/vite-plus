@@ -17,7 +17,7 @@ VITE+ - The Unified Toolchain for the Web
 ℹ tsconfig: tsconfig.json
 ℹ Generating declarations with bundled tsrs <version> (experimental) because `typescript` is not installed
 ℹ Build start
-ℹ Emit types with tsrs@7.1.0
+ℹ Emit types with tsrs@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

@@ -21,7 +21,7 @@ VITE+ - The Unified Toolchain for the Web
 ℹ entry: src/index.ts
 ℹ tsconfig: tsconfig.json
 ℹ Build start
-ℹ Emit types with typescript@7.1.0-beta
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
