@@ -7,15 +7,16 @@
  * the ones the loader uses under an `oxcNode` namespace.
  *
  * This script aligns `oxc` and `oxc_sourcemap` with the workspace so that the source maps
- * from Oxc's code generator have the type oxc-node expects. It also adapts an AST predicate.
- * It is idempotent. Keep it free of package imports: CI runs it right after checkout,
- * before dependencies are installed.
+ * from Oxc's code generator have the type oxc-node expects, and `globstar`, which oxc-node
+ * pins to one version, so that the binding links the copy Rolldown uses. It also adapts an
+ * AST predicate. It is idempotent. Keep it free of package imports: CI runs it right after
+ * checkout, before dependencies are installed.
  */
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { parseCargoOxcVersions, replaceCargoCrateVersion } from './cargo-toml.ts';
+import { getCargoCrateVersion, replaceCargoCrateVersion } from './cargo-toml.ts';
 
 export const OXC_NODE_DIR = 'oxc-node';
 
@@ -23,12 +24,10 @@ function log(message: string) {
   console.log(`[patch-oxc-node] ${message}`);
 }
 
-export function syncOxcVersions(cargoToml: string, workspaceToml: string): string {
-  const workspaceVersions = parseCargoOxcVersions(workspaceToml);
-  const vendoredVersions = parseCargoOxcVersions(cargoToml);
-  for (const crate of ['oxc', 'oxc_sourcemap']) {
-    const version = workspaceVersions.get(crate);
-    if (!version || !vendoredVersions.has(crate)) {
+export function syncCrateVersions(cargoToml: string, workspaceToml: string): string {
+  for (const crate of ['oxc', 'oxc_sourcemap', 'globstar']) {
+    const version = getCargoCrateVersion(workspaceToml, crate);
+    if (!version || !getCargoCrateVersion(cargoToml, crate)) {
       const file = version ? 'oxc-node/Cargo.toml' : 'Cargo.toml';
       throw new Error(`[patch-oxc-node] Could not find the \`${crate}\` dependency in ${file}`);
     }
@@ -41,10 +40,10 @@ export function patchOxcNode(rootDir: string = process.cwd()): void {
   const workspaceToml = readFileSync(join(rootDir, 'Cargo.toml'), 'utf8');
   const cargoTomlPath = join(rootDir, OXC_NODE_DIR, 'Cargo.toml');
   const cargoToml = readFileSync(cargoTomlPath, 'utf8');
-  const patched = syncOxcVersions(cargoToml, workspaceToml);
+  const patched = syncCrateVersions(cargoToml, workspaceToml);
   if (patched !== cargoToml) {
     writeFileSync(cargoTomlPath, patched, 'utf8');
-    log('✓ Cargo.toml: synchronized oxc and oxc_sourcemap');
+    log('✓ Cargo.toml: synchronized oxc, oxc_sourcemap, and globstar');
   }
   const libPath = join(rootDir, OXC_NODE_DIR, 'src/lib.rs');
   const source = readFileSync(libPath, 'utf8');

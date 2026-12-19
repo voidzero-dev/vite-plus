@@ -1,6 +1,6 @@
 # vpx_script_watch
 
-vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the script loader. It reruns the script when an imported file or a tsconfig changes, when the file a failed import looked for is created, and when the tsconfig given by --tsconfig changes.
+vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the script loader. It reruns the script when an imported file or a tsconfig changes, when the file a failed import looked for is created, when the tsconfig given by --tsconfig changes, and when a file that matches an import.meta.glob call is added, removed, or renamed.
 
 ## `node verify-watch.mjs dependency --watch`
 
@@ -34,4 +34,30 @@ vpx --tsconfig tsconfig.b.json --watch restarted after an edit to the tsconfig i
 
 ```
 vpx --watch --experimental-config-file custom.json --tsconfig tsconfig.b.json --env-file=.env.tsconfig restarted after an edit to the tsconfig it was given
+```
+
+## `node verify-watch.mjs glob-added --watch`
+
+```
+vpx --watch restarted after a file that matches a glob was added
+```
+
+## `node verify-watch.mjs glob-removed --watch`
+
+```
+vpx --watch restarted after a file that matches a glob was removed
+```
+
+## `node verify-watch.mjs glob-renamed --watch`
+
+```
+vpx --watch restarted once after a file that matches a glob was renamed
+```
+
+## `node verify-watch.mjs glob-unrelated --watch`
+
+A new file that does not match and an edit of a matched file that the script did not load
+
+```
+vpx --watch restarted only for the file that matches the glob
 ```

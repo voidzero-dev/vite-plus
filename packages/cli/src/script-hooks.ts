@@ -5,7 +5,7 @@
 import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 
-import type { WatchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
+import type { WatchGlob, WatchGlobSink } from '../../../oxc-node/packages/core/watch-report.mjs';
 import { watchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
@@ -39,6 +39,18 @@ export function loadOxcNode(): OxcNodeBinding {
   return binding.oxcNode;
 }
 
+/**
+ * The test `vpx --watch` runs for one `import.meta.glob` call of the script: the code that
+ * listed the call's files, so the watcher and the script cannot disagree about a file.
+ * The watcher gets here with the script's first glob, so it loads the binding only then.
+ */
+export function createGlobMatcher(
+  glob: Pick<WatchGlob, 'include' | 'exclude' | 'dot' | 'nocase'>,
+): InstanceType<OxcNodeBinding['GlobMatcher']> {
+  const { GlobMatcher } = loadOxcNode();
+  return new GlobMatcher(glob.include, glob.exclude, glob.dot, glob.nocase);
+}
+
 const WATCH_SINK = Symbol.for('vite-plus:script-watch-sink');
 const SCRIPT_CONFIG = Symbol.for('vite-plus:script-config');
 
@@ -69,8 +81,8 @@ export function threadScriptConfig(): FrozenTsconfig {
  * watching (see oxc-node's `watchSink()`). It opens a channel, so it runs once per thread:
  * the preload and the `--import` entry are separate bundles and share it here.
  */
-export function threadWatchSink(): WatchSink | null {
-  const holder: typeof globalThis & { [WATCH_SINK]?: WatchSink | null } = globalThis;
+export function threadWatchSink(): WatchGlobSink | null {
+  const holder: typeof globalThis & { [WATCH_SINK]?: WatchGlobSink | null } = globalThis;
   if (holder[WATCH_SINK] === undefined) {
     holder[WATCH_SINK] = watchSink();
   }

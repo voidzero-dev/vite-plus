@@ -2,10 +2,12 @@
 //! links with `default-features = false`, so it registers no NAPI exports of its own.
 //! Only what the `vpx <script>` loader in `packages/cli/src/script-*.ts` uses is exported.
 //! `enableWatchReport` and `takeWatchDependencies` feed watch mode the tsconfig files
-//! oxc-node read and the paths a failed resolve looked for.
+//! oxc-node read and the paths a failed resolve looked for. `takeWatchGlobs` feeds it the
+//! `import.meta.glob` calls oxc-node expanded, which `GlobMatcher` tests files against.
 
 use ::oxc_node::{
     FrozenTsconfig, LoadContext, LoadFnOutput, OxcResolveOptions, ResolveContext, ResolveFnOutput,
+    WatchGlob,
 };
 use napi::{
     Either, Env, Result,
@@ -53,6 +55,13 @@ pub fn transforms_dep(path: String) -> bool {
     ::oxc_node::transforms_dep(path)
 }
 
+/// Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+/// is off.
+#[napi(namespace = "oxcNode")]
+pub fn set_import_glob(enabled: bool) {
+    ::oxc_node::set_import_glob(enabled);
+}
+
 #[napi(namespace = "oxcNode")]
 pub fn enable_watch_report() {
     ::oxc_node::enable_watch_report();
@@ -61,6 +70,44 @@ pub fn enable_watch_report() {
 #[napi(namespace = "oxcNode")]
 pub fn take_watch_dependencies() -> Vec<String> {
     ::oxc_node::take_watch_dependencies()
+}
+
+/// The `import.meta.glob` calls expanded since the last call, while the report is on.
+#[napi(namespace = "oxcNode")]
+pub fn take_watch_globs() -> Vec<WatchGlob> {
+    ::oxc_node::take_watch_globs()
+}
+
+/// Tests files and folders by the rules the transform listed the files of a `WatchGlob`
+/// with. Paths are absolute, with `/` on every platform.
+#[napi(namespace = "oxcNode")]
+pub struct GlobMatcher {
+    inner: ::oxc_node::GlobMatcher,
+}
+
+#[napi(namespace = "oxcNode")]
+impl GlobMatcher {
+    #[napi(constructor)]
+    pub fn new(
+        include: Vec<String>,
+        exclude: Option<Vec<String>>,
+        dot: Option<bool>,
+        nocase: Option<bool>,
+    ) -> Self {
+        Self { inner: ::oxc_node::GlobMatcher::new(include, exclude, dot, nocase) }
+    }
+
+    /// Whether `file` counts for the glob.
+    #[napi]
+    pub fn matches(&self, file: String) -> bool {
+        self.inner.matches(file)
+    }
+
+    /// Whether a file below the folder `dir` may count for the glob.
+    #[napi]
+    pub fn may_enter(&self, dir: String) -> bool {
+        self.inner.may_enter(dir)
+    }
 }
 
 #[napi(namespace = "oxcNode")]

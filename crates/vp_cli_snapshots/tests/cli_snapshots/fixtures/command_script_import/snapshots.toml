@@ -269,6 +269,15 @@ comment = "Node also accepts an absolute POSIX path for the public preload."
 steps = [["node", "resolved-import.mjs", "path"]]
 
 [[case]]
+name = "script_import_glob"
+vp = "global"
+comment = "The public preload expands import.meta.glob as vpx does, whatever oxc-node's own switch says."
+steps = [
+  { argv = ["node","--import=vite-plus/register","./src/glob.ts"] },
+  { argv = ["node","--import=vite-plus/register","./src/glob.ts"], envs = [["OXC_IMPORT_GLOB","0"]] },
+]
+
+[[case]]
 name = "script_import_native_watch"
 vp = "global"
 comment = "A public preload preserves Node.js native watch mode."

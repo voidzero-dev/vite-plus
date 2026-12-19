@@ -79,9 +79,45 @@ A missing path, or a missing name with a TypeScript extension, is an error: `vpx
 - tsconfig `paths` for `import`, `.js` imports that point at `.ts` files, and extensionless imports
 - ESM and CommonJS, including `require()` of `.ts` files; a `.cts` file is CommonJS, so it uses `import x = require('...')` and `export =`, and `import`/`export` declarations there fail with an error that suggests renaming the file to `.mts`
 - TypeScript published in `node_modules`
+- `import.meta.glob` with relative patterns; see [Glob Imports](#glob-imports)
 - tsconfig `jsx`, `jsxImportSource`, `jsxFactory`, `jsxFragmentFactory`, `useDefineForClassFields`, and `verbatimModuleSyntax`; see [JSX](#jsx) and [tsconfig](#tsconfig) for the defaults
 
 `vpx` does not type-check. Run [`vp check`](/guide/check) for that.
+
+### Glob Imports
+
+A script can find modules by pattern with Vite's [`import.meta.glob`](https://vite.dev/guide/features.html#glob-import). `vpx` needs no Vite config for it:
+
+```ts
+// src/server.ts, next to src/routes/health.ts
+const routes = import.meta.glob('./routes/*.ts');
+console.log(Object.keys(routes)); // [ './routes/health.ts' ]
+
+for (const load of Object.values(routes)) {
+  const route = await load();
+}
+```
+
+`vpx` supports these forms:
+
+- A relative pattern (`./` or `../`), or an array of them. A pattern that starts with `!` removes matches, such as `'!**/*.test.ts'`, or a folder with all its files, such as `'!**/__tests__'`.
+- `eager: true`, which imports the modules before the script runs, so the object holds the modules.
+- `import: '<name>'`, which takes one export of each module.
+- `base: './<folder>'`, which starts the patterns and the keys from another folder.
+- `exhaustive: true`, which also matches names that start with `.` and files in `node_modules`, and `caseSensitive: false`.
+
+The patterns and the options must be literals. Other forms fail before the script runs, with the position in the source:
+
+- Patterns that start with `/` or `**`, and aliases such as `@/routes/*.ts`. Vite resolves them with its project root and its config, which a script does not have.
+- `query` and `as`. Node.js loads a matched file as a module, not as text or a URL.
+
+Each entry loads the file that its key names: `./routes/hello.js` loads `hello.js`, also when `hello.ts` is next to it.
+
+A file that uses `import.meta.glob` is an ES module, as any file that uses `import.meta`. Glob calls in JavaScript dependencies are not expanded.
+
+For the type of `import.meta.glob`, add `"types": ["vite-plus/client"]` to the tsconfig.
+
+[`vpx --watch`](#watch-mode) runs the script again when a matching file is added, removed, or renamed.
 
 ### Options
 
@@ -115,7 +151,7 @@ node --import vite-plus/register --test ./test/example.test.ts
 NODE_OPTIONS='--import=vite-plus/register' node ./scripts/seed.ts
 ```
 
-Install `vite-plus` in the project first. Node.js resolves `vite-plus/register` from the project. The loader provides the same TypeScript transforms, tsconfig resolution, and source maps as `vpx`, and requires the same Node.js versions as Vite+.
+Install `vite-plus` in the project first. Node.js resolves `vite-plus/register` from the project. The loader provides the same TypeScript transforms, [glob imports](#glob-imports), tsconfig resolution, and source maps as `vpx`, and requires the same Node.js versions as Vite+.
 
 If a tool starts Node.js itself, add `--import vite-plus/register` to its Node.js arguments or `NODE_OPTIONS`. Replace an existing `--import tsx` argument with `--import vite-plus/register`. For example, an AVA configuration can use:
 
@@ -133,7 +169,7 @@ Keep the tool's existing TypeScript file patterns and other settings. A JavaScri
 
 To select a tsconfig, set `VP_SCRIPT_TSCONFIG=tsconfig.scripts.json`. The existing `TSX_TSCONFIG_PATH` variable also works, with `VP_SCRIPT_TSCONFIG` taking precedence. Otherwise the [usual tsconfig discovery](#tsconfig) applies. Each worker selects its config from its own environment, so workers can use different configs without changing their parent.
 
-Node.js owns its flags, test discovery, and native watch mode. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
+Node.js owns its flags, test discovery, and native watch mode. `node --watch` does not run the script again when a file that matches an `import.meta.glob` pattern is added or removed; [`vpx --watch`](#watch-mode) does. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
 
 The [compiler differences from tsx](#coming-from-tsx) also apply when you use `vite-plus/register`.
 
@@ -151,7 +187,7 @@ vpx --watch --include "./config/*.json" --exclude "src/**/*.test.ts" ./src/serve
 vpx --watch --inspect --clear-screen=false ./src/index.ts
 ```
 
-It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. `node_modules` is not watched unless `--include` names it. Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
+It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. It also reruns the script when a file that matches an [`import.meta.glob`](#glob-imports) pattern is added, removed, or renamed. `node_modules` is not watched unless `--include` names it. Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
 
 - `--include <glob>` also watches matching files, and `--exclude <glob>` never watches them
 - `--clear-screen=false` (or `--no-clear-screen`) keeps the output of earlier runs; the screen is cleared only on a terminal

@@ -115,6 +115,26 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_glob_imports"
+vp = ["local", "global"]
+cwd = "glob/src"
+env = { VP_NODE_VERSION = "22.18.0" }
+comment = "import.meta.glob finds modules by pattern, as in Vite. Node.js 22.18.0 runs the ESM hooks off-thread, and the later releases run them in-thread."
+steps = [
+  { argv = ["vpx", "./server.ts"], comment = "The keys are sorted and relative to the importer, and no route runs" },
+  { argv = ["vpx", "./forms.ts"], comment = "Negative patterns, eager, import, base, exhaustive, and caseSensitive; eager modules run before the importer" },
+  { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "In-thread hooks on Node.js 22" },
+  { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "In-thread hooks on Node.js 24" },
+  { argv = ["vpx", "./forms.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "In-thread hooks on Node.js 26" },
+  { argv = ["vpx", "./exact.ts"], comment = "Each entry loads the file its key names, also with a TypeScript file of the same name next to it, and a negative pattern can name a folder" },
+  { argv = ["vpx", "./exact.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "In-thread hooks on Node.js 26" },
+  { argv = ["vpx", "./position.ts"], comment = "An error after a glob call on the same line keeps its source position" },
+  { argv = ["vpx", "./unsupported.ts"], comment = "A pattern that needs Vite's project root fails before the script runs", continue-on-failure = true },
+  { argv = ["vpx", "./main.ts"], cwd = "glob/commonjs", comment = "A file with a glob call is an ES module, also in a package without \"type\"" },
+  { argv = ["vpx", "./require.cts"], cwd = "glob/commonjs", comment = "require() loads it as an ES module too" },
+]
+
+[[case]]
 name = "vpx_script_jsx_custom"
 vp = ["local", "global"]
 comment = "JSX customizations with a runtime installed as a package: classic and automatic runtimes, the development runtime, pragma comments, .jsx with allowJs, and JSX in a CommonJS package."
@@ -214,13 +234,17 @@ vp = ["local", "global"]
 skip-platforms = ["windows"]
 cwd = "watch"
 env = { VP_NODE_VERSION = "22.18.0" }
-comment = "vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the script loader. It reruns the script when an imported file or a tsconfig changes, when the file a failed import looked for is created, and when the tsconfig given by --tsconfig changes."
+comment = "vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the script loader. It reruns the script when an imported file or a tsconfig changes, when the file a failed import looked for is created, when the tsconfig given by --tsconfig changes, and when a file that matches an import.meta.glob call is added, removed, or renamed."
 steps = [
   ["node", "verify-watch.mjs", "dependency", "--watch"],
   ["node", "verify-watch.mjs", "tsconfig", "--watch"],
   ["node", "verify-watch.mjs", "created", "--watch"],
   { argv = ["node", "verify-watch.mjs", "pinned", "--tsconfig", "tsconfig.b.json", "--watch"], comment = "--tsconfig as a vpx option" },
   { argv = ["node", "verify-watch.mjs", "pinned-config", "--watch"], comment = "--watch before a separate config file path, and --tsconfig among the Node.js options after it, which wins over a TS_NODE_PROJECT from an env file" },
+  ["node", "verify-watch.mjs", "glob-added", "--watch"],
+  ["node", "verify-watch.mjs", "glob-removed", "--watch"],
+  ["node", "verify-watch.mjs", "glob-renamed", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "glob-unrelated", "--watch"], comment = "A new file that does not match and an edit of a matched file that the script did not load" },
 ]
 
 [[case]]
@@ -229,8 +253,11 @@ vp = ["local", "global"]
 skip-platforms = ["windows"]
 cwd = "watch"
 env = { VP_NODE_VERSION = "24.22.1" }
-comment = "On the in-thread module.registerHooks() path, the hooks report the tsconfig files they read too."
-steps = [["node", "verify-watch.mjs", "tsconfig", "--watch"]]
+comment = "On the in-thread module.registerHooks() path, the hooks report the tsconfig files they read and the globs they expanded too."
+steps = [
+  ["node", "verify-watch.mjs", "tsconfig", "--watch"],
+  ["node", "verify-watch.mjs", "glob-renamed", "--watch"],
+]
 
 [[case]]
 name = "vpx_script_watch_help"
