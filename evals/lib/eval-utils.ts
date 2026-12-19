@@ -463,6 +463,18 @@ function lexJsTokens(source: string): Array<JsToken> {
   return tokens;
 }
 
+/** Find a real `jest` identifier followed by `.`, excluding strings and comments. */
+export function hasJestMemberAccess(source: string): boolean {
+  const tokens = lexJsTokens(source);
+  return tokens.some(
+    (token, index) =>
+      token.kind === 'ident' &&
+      token.value === 'jest' &&
+      tokens[index + 1]?.kind === 'punct' &&
+      tokens[index + 1].value === '.',
+  );
+}
+
 /** Extract static and dynamic `import` module specifiers from JS/TS source. */
 export function extractImportSpecifiers(source: string): Array<string> {
   const tokens = lexJsTokens(source);

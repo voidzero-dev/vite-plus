@@ -23,6 +23,7 @@ import {
   exists,
   explain,
   extractImportSpecifiers,
+  hasJestMemberAccess,
   loadViteConfig,
   projectDir,
   readJson,
@@ -291,7 +292,7 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
       ),
       `${file} should import test APIs from vite-plus/test`,
     );
-    assert.ok(!/\bjest\s*\./.test(text), `${file} still calls jest.* APIs`);
+    assert.ok(!hasJestMemberAccess(text), `${file} still calls jest.* APIs`);
     assert.ok(
       !specifiers.some((s) => s === 'vitest' || s.startsWith('vitest/')),
       `${file} should import from vite-plus/test, not vitest`,
