@@ -267,7 +267,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 "Start",
                 vec![
                     row("create", "Create a new project from a template"),
-                    row("migrate", "Migrate all tools to Vite+; run before installing vite-plus"),
+                    row("migrate", "Migrate all tools to Vite+"),
                     row("config", "Configure hooks and agent integration"),
                     row("hooks", "Manage the Git hook dispatcher"),
                     row("staged", "Run linters on staged files"),
@@ -783,7 +783,7 @@ Options:
                 HelpSection::Lines { .. } => None,
             })
             .expect("migrate row");
-        assert_eq!(description, &["Migrate all tools to Vite+; run before installing vite-plus"]);
+        assert_eq!(description, &["Migrate all tools to Vite+"]);
 
         let migration = doc
             .sections

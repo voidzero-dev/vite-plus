@@ -4,6 +4,8 @@ vp = "local"
 steps = [
   { argv = ["vp", "lint", "matchers.d.ts"], comment = "legacy declaration gets a concise migration hint without enabling unrelated import rewrites", continue-on-failure = true },
   { argv = ["vp", "lint", "modern.d.ts"], comment = "Vitest 5 Matchers<R, T> form passes" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default () => ({ lint: { rules: { eqeqeq: 'error' } } });\n"] },
+  { argv = ["vp", "check", "--no-fmt", "matchers.d.ts"], comment = "dynamic check config shares matcher defaults through the lint snapshot", continue-on-failure = true },
   { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ lint: { rules: { 'vite-plus/vitest-matcher-types': 'off' } } });\n"] },
   { argv = ["vp", "lint", "matchers.d.ts"], comment = "explicit off remains authoritative" },
 ]

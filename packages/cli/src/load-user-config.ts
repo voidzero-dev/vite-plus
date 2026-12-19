@@ -67,20 +67,32 @@ function withVitePlusLintDefaults(
   fields: LoadUserConfigOptions['fields'],
 ): LoadUserConfigResult {
   if (
-    !fields?.includes('lint') ||
-    !/^vite\.config\.[cm]?[jt]s$/.test(path.basename(configFile)) ||
-    !result.config.lint
+    (fields !== undefined && !fields.includes('lint')) ||
+    !/^vite\.config\.[cm]?[jt]s$/.test(path.basename(configFile))
   ) {
+    return result;
+  }
+  const lintDescriptor = Object.getOwnPropertyDescriptor(result.config, 'lint');
+  if (!lintDescriptor || !('value' in lintDescriptor)) {
+    return result;
+  }
+  const lint: unknown = lintDescriptor.value;
+  if (!lint || typeof lint !== 'object' || Array.isArray(lint)) {
+    return result;
+  }
+  const defaulted = ensureVitePlusLintRuleDefaults(
+    lint,
+    path.join(pkgRoot, 'dist', 'oxlint-plugin.js'),
+  );
+  if (fields === undefined) {
+    Object.defineProperty(result.config, 'lint', { ...lintDescriptor, value: defaulted });
     return result;
   }
   return {
     ...result,
     config: {
       ...result.config,
-      lint: ensureVitePlusLintRuleDefaults(
-        result.config.lint,
-        path.join(pkgRoot, 'dist', 'oxlint-plugin.js'),
-      ),
+      lint: defaulted,
     },
   };
 }
@@ -117,7 +129,7 @@ export async function loadUserConfig(
       const { readCheckSnapshot } = await import('./config-snapshot.ts');
       const snapshot = readCheckSnapshot(snapshotFile, file, cwd, fields[0]);
       if (snapshot) {
-        return snapshot;
+        return withVitePlusLintDefaults(snapshot, file, fields);
       }
     }
     // defineConfig injects internal plugins. Read the actual export if a caller

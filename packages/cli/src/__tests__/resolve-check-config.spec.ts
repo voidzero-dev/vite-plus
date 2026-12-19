@@ -7,6 +7,7 @@ import { getEnv } from '@voidzero-dev/vite-task-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { readLiteralConfig } from '../../binding/index.js';
+import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 import { resolveConfigFields } from '../resolve-vite-config.ts';
 
 vi.mock('@voidzero-dev/vite-task-client', { spy: true });
@@ -48,7 +49,16 @@ it.each([
     expect(await resolveConfigFields('check', dir)).toStrictEqual({
       path: file,
       dependencies: [file],
-      config: { check: { lint: true }, fmt: { semi: true }, lint: { rules: {} } },
+      config: {
+        check: { lint: true },
+        fmt: { semi: true },
+        lint: {
+          rules: { [VITEST_MATCHER_TYPES_RULE]: 'error' },
+          jsPlugins: [
+            { name: 'vite-plus', specifier: expect.stringMatching(/oxlint-plugin\.js$/) },
+          ],
+        },
+      },
     });
   },
 );

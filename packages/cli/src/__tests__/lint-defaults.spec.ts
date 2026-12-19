@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { writeCheckSnapshot } from '../config-snapshot.ts';
 import { loadUserConfig } from '../load-user-config.ts';
 import {
   ensureVitePlusImportRuleDefaults,
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -74,6 +76,28 @@ describe('Vite+ lint defaults', () => {
       [VITEST_MATCHER_TYPES_RULE]: 'error',
     });
     expect(result?.config.lint?.options).toBeUndefined();
+  });
+
+  it('preserves the matcher default when lint consumes a dynamic check snapshot', async () => {
+    mkdirSync(path.join(dir, 'node_modules'));
+    writeFileSync(file, `export default () => ({ lint: { rules: { eqeqeq: 'error' } } });`);
+    const dynamicConfig = await loadUserConfig({
+      configFile: file,
+      fields: ['check', 'lint', 'fmt'],
+      skipStaticExtraction: true,
+    });
+    writeFileSync(file, `export default () => ({ lint: { rules: { eqeqeq: 'error' } } });`);
+    vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', writeCheckSnapshot(dynamicConfig!, dir));
+    const result = await loadUserConfig({
+      configFile: file,
+      fields: ['lint'],
+      skipStaticExtraction: true,
+    });
+    expect(result?.config.lint?.rules).toEqual({
+      eqeqeq: 'error',
+      [VITEST_MATCHER_TYPES_RULE]: 'error',
+    });
+    expect(result?.config.lint?.jsPlugins).toHaveLength(1);
   });
 
   it('does not invoke rule getters or add rules to an unrelated standalone config', async () => {

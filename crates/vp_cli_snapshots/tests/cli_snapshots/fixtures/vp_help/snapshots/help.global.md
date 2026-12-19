@@ -11,7 +11,7 @@ Usage: vp [COMMAND]
 
 Start:
   create      Create a new project from a template
-  migrate     Migrate all tools to Vite+; run before installing vite-plus
+  migrate     Migrate all tools to Vite+
   config      Configure hooks and agent integration
   hooks       Manage the Git hook dispatcher
   staged      Run linters on staged files
