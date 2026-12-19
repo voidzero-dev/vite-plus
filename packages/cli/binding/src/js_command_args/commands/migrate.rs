@@ -80,7 +80,7 @@ struct MigrateCliArgs {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Also run full setup (ESLint, Prettier, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
+        help = "Also run full setup (ESLint, Prettier, tsup, tsx, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
     )]
     full: bool,
 }
@@ -139,11 +139,17 @@ pub fn parse_migrate_args(argv: Vec<String>) -> ParseMigrateArgsOutcome {
             doc.sections.push(HelpSection::Lines {
                 title: "Examples".into(),
                 lines: vec![
-                    "  vp migrate                    # Migrate package (before adding vite-plus)"
+                    "  vp migrate                                                     # Migrate package (before adding vite-plus)"
                         .into(),
-                    "  vp migrate my-app             # Migrate a directory".into(),
-                    "  vp migrate --no-interactive   # Use defaults without prompts".into(),
-                    "  vp migrate --full             # Full setup if vite-plus is in package.json"
+                    "  vp migrate my-app                                              # Migrate a directory"
+                        .into(),
+                    "  vp migrate --no-interactive                                    # Use defaults without prompts"
+                        .into(),
+                    "  vp migrate --no-interactive --no-hooks --no-agent --no-editor  # Migrate tools only without adding hooks/agent/editor files"
+                        .into(),
+                    "  vp migrate --full                                              # Full setup if vite-plus is in package.json"
+                        .into(),
+                    "  npx --package=vite-plus vp migrate --no-interactive            # Run without global vp before adding vite-plus to package.json"
                         .into(),
                 ],
             });

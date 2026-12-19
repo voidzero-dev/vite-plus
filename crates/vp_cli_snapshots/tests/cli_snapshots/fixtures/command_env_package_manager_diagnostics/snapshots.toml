@@ -7,6 +7,7 @@ steps = [
   { argv = ["vp", "env", "current", "pm"], comment = "current lists every binary exposed by the selected package-manager family" },
   { argv = ["vp", "env", "which", "npm"], comment = "which reports the npm packageManager pin" },
   { argv = ["vp", "env", "which", "npx"], comment = "the npx alias reports the same npm packageManager pin" },
+  { argv = ["vp", "env", "which", "npx"], envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]], comment = "the same npx alias is unavailable after switching registries" },
 ]
 
 [[case]]
@@ -15,8 +16,8 @@ vp = "global"
 skip-platforms = ["windows"]
 steps = [
   { argv = ["vp", "env", "use", "npm@10.9.4", "--no-install"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/npm/10.9.4/npm/bin/npm", "#!/bin/sh\n"], snapshot = false },
-  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/npm/10.9.4/npm/bin/npm"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/npm/.cache-v1/10.9.4/$VPT_REGISTRY_KEY/npm/bin/npm", "#!/bin/sh\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/npm/.cache-v1/10.9.4/$VPT_REGISTRY_KEY/npm/bin/npm"], snapshot = false },
   { argv = ["vp", "env", "current", "npm", "--json"], comment = "current reports the package-manager session file path" },
   { argv = ["vp", "env", "which", "npm"], comment = "which reports the package-manager session file as its source" },
 ]

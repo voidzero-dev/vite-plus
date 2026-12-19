@@ -33,12 +33,13 @@ const originalEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !/^(VP_|XDG_|npm_|NPM_|PNPM_)/.test(key)),
 );
 const token = 'synthetic-homebrew-token';
-const installer = fs.readFileSync(path.join(checkout, 'crates/vp_setup/src/install.rs'), 'utf8');
+const installer = fs.readFileSync(
+  path.join(checkout, 'crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pin = /const PINNED_PNPM_VERSION: &str = "([^"]+)";/.exec(installer)[1];
-// short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs (the
-// first 32 hex of its SHA-256). The bundled pnpm is pinned, so setup verifies its
-// download against that integrity; a fake tarball cannot match it, so tests seed
-// the stub at the pinned install's content key instead.
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
+// Seed the stub under this key because a fake tarball cannot match the pin.
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 const lockfile = "lockfileVersion: '9.0'\n";
@@ -198,16 +199,11 @@ function keg(version) {
   return prefix;
 }
 
-// Write a runnable stub pnpm install under `dataDir`, at both the pinned install's
-// content key and the version-directory root (for the unpinned `pn`/`pnx` shim),
-// so neither the setup bootstrap nor the shim downloads it.
+// Setup uses a pinned pnpm. The pn/pnx shims use the user's registry instead.
 function seedStubPnpm(dataDir) {
-  for (const key of [SETUP_PNPM_KEY, null]) {
-    // A pinned install lives under the hidden verified namespace; the unpinned
-    // install stays at the version-directory root.
-    const install = key
-      ? path.join(dataDir, 'package_manager/pnpm/.verified-v1', pin, key, 'pnpm')
-      : path.join(dataDir, 'package_manager/pnpm', pin, 'pnpm');
+  const registryKey = 'r-' + createHash('sha256').update(`${url}/registry`).digest('hex').slice(0, 32);
+  for (const [namespace, key] of [['.verified-v1', SETUP_PNPM_KEY], ['.cache-v1', registryKey]]) {
+    const install = path.join(dataDir, 'package_manager/pnpm', namespace, pin, key, 'pnpm');
     const bin = path.join(install, 'bin');
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(

@@ -1,6 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 
-import { checkNpmPackageExists, hasPackageManagerDeclaration } from '../package.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  checkNpmPackageExists,
+  detectPackageMetadata,
+  hasPackageManagerDeclaration,
+} from '../package.ts';
 
 // Pin the registry: getNpmRegistry reads the developer's real `.npmrc`, so
 // the URL assertions below would fail for anyone using a mirror registry.
@@ -10,6 +19,66 @@ vi.mock(import('../npm-config.ts'), async (importOriginal) => {
     ...actual,
     getNpmRegistry: () => 'https://registry.npmjs.org',
   };
+});
+
+describe('detectPackageMetadata', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-metadata-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(['.', 'packages/app'])('does not load a PnP file when resolving from %s', (dir) => {
+    const project = path.join(root, dir);
+    fs.mkdirSync(project, { recursive: true });
+    const pnpFile = path.join(root, '.pnp.cjs');
+    fs.writeFileSync(
+      pnpFile,
+      'module.exports = { findPackageLocator: () => null, resolveToUnqualified() {} };',
+    );
+
+    expect(detectPackageMetadata(project, 'missing-vp-dependency')).toBeUndefined();
+    // A loader that rejects this project would also return no metadata.
+    expect(createRequire(import.meta.url).cache[pnpFile]).toBeUndefined();
+  });
+
+  it('reads a hoisted workspace manifest even when exports hide it and dist is missing', () => {
+    const project = path.join(root, 'packages/app');
+    const workspace = path.join(root, 'packages/lib');
+    const installed = path.join(root, 'node_modules/lib');
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(workspace);
+    fs.mkdirSync(path.dirname(installed));
+    fs.symlinkSync(workspace, installed, 'junction');
+    fs.writeFileSync(
+      path.join(workspace, 'package.json'),
+      JSON.stringify({ name: 'lib', version: '1.2.3', exports: { import: './dist/index.js' } }),
+    );
+
+    expect(detectPackageMetadata(project, 'lib')).toEqual({
+      name: 'lib',
+      version: '1.2.3',
+      path: installed,
+    });
+  });
+
+  it('distinguishes a missing version from an unreadable manifest', () => {
+    const installed = path.join(root, 'node_modules/lib');
+    fs.mkdirSync(installed, { recursive: true });
+    const manifest = path.join(installed, 'package.json');
+    fs.writeFileSync(manifest, '{"name":"lib"}');
+    expect(detectPackageMetadata(root, 'lib')).toEqual({
+      name: 'lib',
+      version: undefined,
+      path: installed,
+    });
+    fs.writeFileSync(manifest, '{');
+    expect(detectPackageMetadata(root, 'lib')).toBeUndefined();
+  });
 });
 
 describe('checkNpmPackageExists', () => {

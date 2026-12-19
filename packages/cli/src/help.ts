@@ -906,7 +906,10 @@ const commandHelpDocs = {
   },
   pack: {
     usage: 'vp pack [...files] [OPTIONS]',
-    summary: ['Build a library.', 'Options are forwarded to Vite+ Pack.'],
+    summary: [
+      'Build a library. Configure under `pack` in `vite.config.ts`.',
+      'Options are forwarded to Vite+ Pack.',
+    ],
     sections: [
       {
         title: 'Arguments',
@@ -924,6 +927,15 @@ const commandHelpDocs = {
           {
             label: '--deps.never-bundle <module>',
             description: 'Mark dependencies as external',
+          },
+          {
+            label: '--deps.always-bundle <module>',
+            description: 'Force dependencies to be bundled, can be repeated',
+          },
+          {
+            label: '--deps.only-bundle <module>',
+            description:
+              'Allow only listed dependencies to be bundled, can be repeated (--no-deps.only-bundle to disable)',
           },
           { label: '--minify', description: 'Minify output' },
           { label: '--devtools', description: 'Enable devtools integration' },
@@ -943,6 +955,10 @@ const commandHelpDocs = {
               'Disable writing files to disk, incompatible with watch mode (default: true)',
           },
           { label: '-d, --out-dir <dir>', description: 'Output directory (default: dist)' },
+          {
+            label: '--no-fixed-extension',
+            description: 'Use extensions based on package.json "type" instead of fixed .mjs/.cjs',
+          },
           { label: '--treeshake', description: 'Tree-shake bundle (default: true)' },
           { label: '--sourcemap', description: 'Generate source map (default: false)' },
           { label: '--shims', description: 'Enable cjs and esm shims (default: false)' },

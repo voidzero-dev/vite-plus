@@ -18,6 +18,6 @@ Execute the pinned Yarn binary
 
 ```
 $ node check-env.js ⊘ cache disabled
-npm_execpath=<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn.js
+npm_execpath=<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn.js
 npm_config_user_agent=vp/<version> yarn/<version> npm/? node/<version> <platform> <arch>
 ```

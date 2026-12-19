@@ -9,8 +9,10 @@ Workspace test imports must use the active Vitest runner, even when pnpm install
 
 ```
 Root and child have distinct Vite+ and Vitest peer instances
+[vite-plus] Direct "vitest" import in packages/child/identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
 single: collection, hooks, assertions, and mocks passed
 shared: collection, hooks, assertions, and mocks passed
+[vite-plus] Direct "vitest" import in identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
 separate: collection, hooks, assertions, and mocks passed
 ```
 
@@ -21,6 +23,7 @@ VITE+ - The Unified Toolchain for the Web
 
  RUN  <version> <workspace>
 
+[vite-plus] Direct "vitest" import in packages/child/identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
  ✓ packages/child/identity.test.js (1 test) <duration>
    ✓ workspace test API (1)
      ✓ shares collection, assertions, and mocks with the active runner <duration>
@@ -55,6 +58,7 @@ VITE+ - The Unified Toolchain for the Web
 
  RUN  <version> <workspace>
 
+[vite-plus] Direct "vitest" import in identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
  ✓  child  identity.test.js (1 test) <duration>
    ✓ workspace test API (1)
      ✓ shares collection, assertions, and mocks with the active runner <duration>
@@ -72,6 +76,7 @@ VITE+ - The Unified Toolchain for the Web
 
  RUN  <version> <workspace>/packages/child
 
+[vite-plus] Direct "vitest" import in identity.test.js, but "vitest" is not in package.json. Import from "vite-plus/test" instead so TypeScript and strict package managers resolve it reliably.
  ✓  child  identity.test.js (1 test) <duration>
    ✓ workspace test API (1)
      ✓ shares collection, assertions, and mocks with the active runner <duration>

@@ -32,7 +32,7 @@ launcher=ps1
 arguments, environment, cwd, and Node selection preserved
 ```
 
-## `vpt rm $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm.ps1`
+## `vpt rm $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm.ps1`
 
 
 ## `pnpm --flag 'value with spaces' path\file`

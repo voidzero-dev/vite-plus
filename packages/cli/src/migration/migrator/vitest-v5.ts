@@ -40,6 +40,7 @@ import type { LockfileReader } from '../vitest-v5/lockfile.ts';
 import {
   createLockfileReader,
   lockedVitestVersion,
+  lockedYarnWorkspaceVitestVersion,
   parsePnpmLockfile,
 } from '../vitest-v5/lockfile.ts';
 import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
@@ -71,6 +72,8 @@ const VITEST_COMMAND = /\b(?:vp\s+test|vitest)(?:\s|$)/;
 const BROWSER_SIGNAL =
   /@vitest\/browser|(?:vitest|vite-plus\/test)\/browser|vitest-browser-|browser\s*:\s*\{|--browser(?:[.=\s'"]|$)/;
 const LEGACY_RUNNER = '@voidzero-dev/vite-plus-test';
+const OWN_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+const DEPENDENCY_FIELDS = [...OWN_DEPENDENCY_FIELDS, 'peerDependencies'];
 
 interface ProjectPlan {
   directory: string;
@@ -120,13 +123,8 @@ function parseJson(source: string) {
 function record(value: unknown) {
   return isYamlMapping(value) ? value : undefined;
 }
-function dependency(pkg: JsonObject, name: string): string | undefined {
-  for (const field of [
-    'dependencies',
-    'devDependencies',
-    'optionalDependencies',
-    'peerDependencies',
-  ]) {
+function dependency(pkg: JsonObject, name: string, fields = DEPENDENCY_FIELDS): string | undefined {
+  for (const field of fields) {
     const spec = record(pkg[field])?.[name];
     if (typeof spec === 'string') {
       return spec;
@@ -214,9 +212,9 @@ function lockedSourceVersion(
     if (!spec) {
       return undefined;
     }
-    const entry = ['dependencies', 'devDependencies', 'optionalDependencies']
-      .map((field) => record(importer[field])?.[name])
-      .find((value) => value !== undefined);
+    const entry = OWN_DEPENDENCY_FIELDS.map((field) => record(importer[field])?.[name]).find(
+      (value) => value !== undefined,
+    );
     const metadata = record(entry);
     if (typeof metadata?.specifier === 'string' && metadata.specifier !== spec) {
       return undefined;
@@ -340,37 +338,40 @@ function sourceVersion(
   const vitePlusRange = vitePlus?.startsWith('catalog:')
     ? catalog?.(vitePlus, 'vite-plus')
     : vitePlus;
-  let spec = dependency(pkg, 'vitest');
-  if (spec?.startsWith('catalog:')) {
-    spec = catalog?.(spec, 'vitest');
-  }
-  const legacyAlias = spec?.startsWith(`npm:${LEGACY_RUNNER}@`);
-  if (spec?.startsWith('npm:vitest@')) {
-    spec = spec.slice('npm:vitest@'.length);
-  }
-  const hasOwnVitest = ['dependencies', 'devDependencies', 'optionalDependencies'].some(
-    (field) => typeof record(pkg[field])?.vitest === 'string',
-  );
+  const vitest = dependency(pkg, 'vitest');
+  const vitestRange = vitest?.startsWith('catalog:') ? catalog?.(vitest, 'vitest') : vitest;
+  const legacyAlias = vitestRange?.startsWith(`npm:${LEGACY_RUNNER}@`);
+  const spec = vitestRange?.replace(/^npm:vitest@/, '');
   // A retained peer range describes the library's consumers, not the runner
   // used by its installed Vite+ toolchain. Prefer that runner on stateless
   // reruns; an explicit runtime/dev Vitest dependency still takes precedence.
+  const hasOwnVitest = dependency(pkg, 'vitest', OWN_DEPENDENCY_FIELDS) !== undefined;
   if (!hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
     }
+    if (manager === PackageManager.yarn && vitePlusRange) {
+      const locked = lockedYarnWorkspaceVitestVersion(
+        root,
+        directory,
+        'vite-plus',
+        vitePlus,
+        vitePlusRange,
+        readLockfile,
+      );
+      if (locked) {
+        return locked;
+      }
+    }
   }
   // A stale install or catalog lock entry can still resolve upstream Vitest
   // under this name. Its version is not evidence for the declared wrapper.
   const expectedRunnerPackage = legacyAlias ? LEGACY_RUNNER : undefined;
-  const locked = lockedSourceVersion(
-    directory,
-    root,
-    pkg,
-    readLockfile,
-    manager,
-    expectedRunnerPackage,
-  );
+  const locked =
+    manager === PackageManager.yarn && vitest?.startsWith('catalog:') && spec && !legacyAlias
+      ? lockedYarnWorkspaceVitestVersion(root, directory, 'vitest', vitest, spec, readLockfile)
+      : lockedSourceVersion(directory, root, pkg, readLockfile, manager, expectedRunnerPackage);
   if (
     locked &&
     (!spec ||
@@ -395,7 +396,7 @@ function sourceVersion(
   if (spec && normalizeRange(spec)) {
     return unambiguousRunnerVersion(spec);
   }
-  if (vitePlus) {
+  if (hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
@@ -403,6 +404,13 @@ function sourceVersion(
   }
   // A workspace member commonly uses the root's test command and dependencies.
   if (directory !== root) {
+    // The root's Yarn lock entry cannot identify a member's own missing bundle.
+    if (
+      manager === PackageManager.yarn &&
+      dependency(pkg, 'vite-plus', OWN_DEPENDENCY_FIELDS) !== undefined
+    ) {
+      return undefined;
+    }
     return sourceVersion(
       root,
       root,

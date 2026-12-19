@@ -289,7 +289,7 @@ fi
     /selected Node and original PATH precedence preserved/,
   );
 } else {
-  const managed = join(process.env.VP_HOME, 'package_manager/pnpm/10.18.0/pnpm/bin');
+  const managed = join(process.env.VP_HOME, 'package_manager/pnpm/.cache-v1/10.18.0', process.env.VPT_REGISTRY_KEY, 'pnpm/bin');
   mkdirSync(managed, { recursive: true });
   for (const tool of ['pnpm', 'pnpx']) {
     executable(join(managed, tool), manager);

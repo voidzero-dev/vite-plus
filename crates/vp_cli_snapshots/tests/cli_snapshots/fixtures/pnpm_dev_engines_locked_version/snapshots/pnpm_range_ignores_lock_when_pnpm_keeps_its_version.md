@@ -2,10 +2,13 @@
 
 When pnpm does not switch to the locked version, the lock must not narrow the range.
 
-## `vpt mkdir -p $VP_HOME/package_manager`
+## `vpt mkdir -p $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0`
 
 
-## `vpt cp -r pnpm-installs $VP_HOME/package_manager/pnpm`
+## `vpt cp -r pnpm-installs/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY`
+
+
+## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY`
 
 
 ## `PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false pnpm install`

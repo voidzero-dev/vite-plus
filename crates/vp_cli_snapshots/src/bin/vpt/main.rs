@@ -40,12 +40,8 @@ mod stat_file;
 mod touch_file;
 mod write_file;
 
-/// Expands a leading `$NAME` environment reference in an argument
-/// (`$VP_HOME/bin/x` becomes `<case home>/.vite-plus/bin/x`). The runner has
-/// no shell, so fixtures reference per-case directories this way; only the
-/// leading position expands, and an unset variable leaves the argument
-/// unchanged so ordinary `$`-strings (a printed price) survive verbatim.
-fn expand_env_arg(arg: &str) -> String {
+/// Expand a leading `$NAME` in a path component. Leave unset names verbatim.
+fn expand_env_component(arg: &str) -> String {
     let Some(rest) = arg.strip_prefix('$') else {
         return arg.to_owned();
     };
@@ -72,7 +68,10 @@ fn main() {
         std::process::exit(1);
     }
     for arg in &mut args[2..] {
-        *arg = expand_env_arg(arg);
+        // A fixture path can include both $VP_HOME and $VPT_REGISTRY_KEY.
+        if arg.starts_with('$') {
+            *arg = arg.split('/').map(expand_env_component).collect::<Vec<_>>().join("/");
+        }
     }
 
     let result: Result<(), Box<dyn std::error::Error>> = match args[1].as_str() {

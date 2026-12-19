@@ -72,7 +72,7 @@ Install or refresh the hook dispatcher (sets core.hooksPath)
 Options:
   --hooks-dir <path>  Custom hooks directory (default: .vite-hooks, or last used)
   -h, --help          Show this help message
-  --replace-husky     Replace a local Husky hooks path after migrating custom checks (old files are preserved but no longer run)
+  --replace-husky     Replace a local Husky hooks path after removing husky from package.json and creating migrated hooks under .vite-hooks (old files are preserved but no longer run)
 
 Documentation: https://viteplus.dev/guide/commit-hooks
 ```

@@ -1,0 +1,10 @@
+{
+  "name": "migration-pack-native-preview-npm",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "devDependencies": {
+    "compiler-tool": "file:compiler-tool-1.0.0.tgz",
+    "vite-plus": "latest"
+  },
+  "packageManager": "npm@11.21.3"
+}

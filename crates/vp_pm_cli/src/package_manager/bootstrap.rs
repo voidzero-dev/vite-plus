@@ -5,12 +5,25 @@ use vp_error::Error;
 use vt_path::AbsolutePathBuf;
 
 use super::{
-    PackageManagerType, download_package_manager_inner, install_cache_key,
-    is_package_manager_install_complete, package_manager_install_dir,
+    DownloadSource, PackageManagerType, download_package_manager_inner,
+    is_package_manager_install_complete, legacy, resolve_install,
 };
 use crate::{
     config::NpmConfig, env_forbidden::ensure_managed_package_manager_allowed, request::HttpClient,
 };
+
+/// The pnpm version pinned in the wrapper package.json for global installs.
+/// This ensures consistent install behavior regardless of the user's global pnpm version.
+pub const PINNED_PNPM_VERSION: &str = "10.34.10";
+
+/// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
+/// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this
+/// value, which the binary carries.
+///
+/// Setup checks the official tarball digest independently of the registry
+/// selected by the user. Mirrors that serve identical bytes work with the
+/// same pin. Update this value together with `PINNED_PNPM_VERSION`.
+pub const PINNED_PNPM_INTEGRITY: &str = "sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a";
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -29,9 +42,7 @@ struct Distribution {
 ///
 /// `expected_integrity` is the `packageManager`-format hash (`sha512.<hex>`)
 /// that the caller pins in the binary. The download is verified against it, not
-/// against any value the registry reports. A project `.npmrc` may point the
-/// registry at any host, so the registry's own integrity cannot be trusted. A
-/// genuine registry or mirror serves identical bytes and still matches the pin.
+/// against any value the registry reports.
 pub async fn bootstrap_pnpm(
     version: &str,
     expected_integrity: &str,
@@ -46,21 +57,22 @@ pub async fn bootstrap_pnpm(
     }
     // Checked before the cache lookup: VP_ENV_FORBIDDEN also forbids cached installs.
     ensure_managed_package_manager_allowed(PackageManagerType::Pnpm)?;
-    // A JavaScript pnpm release is a tarball manager, so its pinned install is
-    // key-addressed by the pin alone (no platform origin). A complete keyed
-    // install holds content verified against this pin; reuse it. An install a
-    // different pin produced lives under a different key and is not reused, so it
-    // triggers a fresh, verified download.
-    let cache_key = install_cache_key(Some(expected_integrity), None);
-    let install =
-        package_manager_install_dir(PackageManagerType::Pnpm, version, cache_key.as_deref());
+    // Only the pin built into setup is trusted independently of the registry.
+    // Keep its cache available offline across registry and layout changes.
+    let install = legacy::install_dir(PackageManagerType::Pnpm, version, expected_integrity);
     if is_package_manager_install_complete(&install, "pnpm")? {
         return Ok(install);
     }
 
-    let mut config = NpmConfig::load();
+    let mut config = NpmConfig::load_for_package_manager();
     if let Some(registry) = registry {
         config.set_registry(registry);
+    }
+    // A regular install verified against this same pin is also safe to reuse.
+    let (_, managed) =
+        resolve_install(PackageManagerType::Pnpm, version, Some(expected_integrity), &config)?;
+    if is_package_manager_install_complete(&managed, "pnpm")? {
+        return Ok(managed);
     }
     let metadata: Metadata = HttpClient::with_npm_config(3, 500, config.clone())
         .get_json(&config.package_version_url("pnpm", version))
@@ -74,7 +86,7 @@ pub async fn bootstrap_pnpm(
         version,
         Some(expected_integrity),
         &config,
-        Some(&metadata.dist.tarball),
+        DownloadSource::Bootstrap { url: &metadata.dist.tarball, install_dir: install },
     )
     .await?;
     Ok(install)
@@ -111,12 +123,7 @@ mod tests {
         // A complete cached install under the pin's key, as
         // `is_package_manager_install_complete` checks it on every platform.
         let cached = EnvConfig::with_vars_async(vars(None), |_| async {
-            let cache_key = install_cache_key(Some(&integrity), None);
-            let install = package_manager_install_dir(
-                PackageManagerType::Pnpm,
-                "10.0.0",
-                cache_key.as_deref(),
-            );
+            let install = legacy::install_dir(PackageManagerType::Pnpm, "10.0.0", &integrity);
             let bin = install.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             for name in ["pnpm", "pnpm.cmd", "pnpm.ps1", "pnpm.cjs"] {

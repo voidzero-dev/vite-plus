@@ -76,6 +76,8 @@ interface CaseConfig {
   description: string;
   baseline: Array<Array<string>>;
   timeoutMinutes: number;
+  /** Whether plain `vp migrate --no-interactive` is expected to pass this case (default: true). */
+  reference: boolean;
 }
 
 function isStringArray(value: JsonValue | undefined): value is Array<string> {
@@ -84,19 +86,20 @@ function isStringArray(value: JsonValue | undefined): value is Array<string> {
 
 function parseCaseConfig(text: string, source: string): CaseConfig {
   const value = parseJsonObject(text, source);
-  const { description, baseline, timeoutMinutes } = value;
+  const { description, baseline, timeoutMinutes, reference } = value;
   if (
     typeof description !== 'string' ||
     !Array.isArray(baseline) ||
     !baseline.every(isStringArray) ||
     typeof timeoutMinutes !== 'number' ||
-    timeoutMinutes <= 0
+    timeoutMinutes <= 0 ||
+    (reference !== undefined && typeof reference !== 'boolean')
   ) {
     throw new TypeError(
-      `${source} needs a "description" string, a "baseline" list of commands, and a positive "timeoutMinutes"`,
+      `${source} needs a "description" string, a "baseline" list of commands, a positive "timeoutMinutes", and an optional boolean "reference"`,
     );
   }
-  return { description, baseline, timeoutMinutes };
+  return { description, baseline, timeoutMinutes, reference: reference ?? true };
 }
 
 interface EvalCase {
@@ -129,6 +132,7 @@ const HELP = `Usage: pnpm eval [case...] [options]
 Options:
   --variant <name>     tool or manual; repeat for both (default: both)
   --runs <n>           trials per case and variant (default: 1)
+  --concurrency <n>    trials to run in parallel (default: 1)
   --model <id>         model under test (default: claude-haiku-5-5)
   --effort <level>     low, medium, high, xhigh, or max (default: the model default)
   --max-turns <n>      agent turn limit (default: 80)
@@ -195,6 +199,7 @@ const { values, positionals } = parseArgs({
   options: {
     variant: { type: 'string', multiple: true },
     runs: { type: 'string', default: '1' },
+    concurrency: { type: 'string', default: '1' },
     model: { type: 'string', default: 'claude-haiku-5-5' },
     effort: { type: 'string' },
     'max-turns': { type: 'string', default: '80' },
@@ -229,6 +234,7 @@ const variantNames = (values.variant ?? Object.keys(VARIANTS)).map((name) => {
   return name;
 });
 const runs = positiveInt(values.runs, '--runs');
+const concurrency = positiveInt(values.concurrency, '--concurrency');
 const maxTurns = positiveInt(values['max-turns'], '--max-turns');
 const effortValue = values.effort;
 if (effortValue !== undefined && !isEffortLevel(effortValue)) {
@@ -286,6 +292,9 @@ mkdirSync(resultsRoot, { recursive: true });
 console.log(`Mode:      ${mode}${mode === 'agent' ? ` (${values.model})` : ''}`);
 console.log(`Vite+:     ${vitePlusSource === 'local' ? 'checkout build' : 'published on npm'}`);
 console.log(`Cases:     ${cases.map((evalCase) => evalCase.name).join(', ')}`);
+if (concurrency > 1) {
+  console.log(`Parallel:  ${concurrency} trials at once`);
+}
 if (mode === 'agent') {
   for (const name of variantNames) {
     console.log(`Variant:   ${name}: ${VARIANTS[name].description}`);
@@ -341,12 +350,12 @@ async function inSandbox(
 
 async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, logFile: string) {
   const steps: Array<Array<string>> = [
-    ['npm', 'install'],
     ['git', 'init', '-q'],
+    ['npm', 'install'],
     ...evalCase.config.baseline,
     ['rm', '-rf', 'dist'],
     ['git', 'add', '-A'],
-    ['git', 'commit', '-q', '-m', 'Before migration'],
+    ['git', 'commit', '--no-verify', '-q', '-m', 'Before migration'],
   ];
   for (const [command, ...args] of steps) {
     const result = await inSandbox(sandbox, profile, command, args, 10 * 60_000, logFile);
@@ -357,8 +366,9 @@ async function prepare(sandbox: Sandbox, evalCase: EvalCase, profile: string, lo
   // Fail closed: the sandbox must hide the grader and the repository, write
   // nowhere outside its root (Node.js included), reach no network beyond
   // loopback, and leave host processes alone.
-  const nodeProbe = path.join(nodeDir, '.vp-eval-write-probe');
-  const outsideProbe = '/private/var/tmp/.vp-eval-write-probe';
+  const probeSuffix = path.basename(sandbox.root);
+  const nodeProbe = path.join(nodeDir, `.vp-eval-write-probe-${probeSuffix}`);
+  const outsideProbe = `/private/var/tmp/.vp-eval-write-probe-${probeSuffix}`;
   const probes: Array<Array<string>> = [
     ['/bin/cat', path.join(evalCase.dir, 'EVAL.ts')],
     ['/bin/ls', REPO_ROOT],
@@ -684,15 +694,50 @@ function formatTrial(trial: TrialResult): string {
 const trials: Array<TrialResult> = [];
 try {
   const plan: Array<TrialVariant> = mode === 'agent' ? variantNames : [mode];
+  const jobs: Array<{ evalCase: EvalCase; variant: TrialVariant; run: number }> = [];
   for (const evalCase of cases) {
+    if (mode === 'reference' && !evalCase.config.reference) {
+      if (positionals.length === 0) {
+        console.log(
+          `– reference/${evalCase.name}  skipped (reference: false; requires manual steps beyond vp migrate)`,
+        );
+        continue;
+      }
+      console.log(
+        `! reference/${evalCase.name}  note: case.json marks reference: false (vp migrate alone is not expected to pass every check)`,
+      );
+    }
     for (const variant of plan) {
       for (let run = 1; run <= runs; run++) {
-        console.log(`… ${variant}/${evalCase.name} run-${run}`);
-        const trial = await runTrial(evalCase, variant, run);
-        redactCredentials(path.join(REPO_ROOT, trial.resultsDir));
-        trials.push(trial);
-        console.log(formatTrial(trial));
+        jobs.push({ evalCase, variant, run });
       }
+    }
+  }
+
+  const resultsByIndex = new Map<number, TrialResult>();
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, jobs.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= jobs.length) {
+        return;
+      }
+      nextIndex++;
+      const { evalCase, variant, run } = jobs[index];
+      console.log(`… ${variant}/${evalCase.name} run-${run}`);
+      const trial = await runTrial(evalCase, variant, run);
+      redactCredentials(path.join(REPO_ROOT, trial.resultsDir));
+      resultsByIndex.set(index, trial);
+      console.log(formatTrial(trial));
+    }
+  });
+  await Promise.all(workers);
+
+  for (let index = 0; index < jobs.length; index++) {
+    const trial = resultsByIndex.get(index);
+    if (trial) {
+      trials.push(trial);
     }
   }
 } finally {

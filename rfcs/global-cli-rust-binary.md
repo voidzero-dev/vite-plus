@@ -177,13 +177,18 @@ These commands delegate to the local `vite-plus` package through the JS entry po
 
 #### Category D: Pure Rust Commands (No Node.js Required)
 
-Only these commands can run without any Node.js:
-
-| Command | Description | Implementation   |
-| ------- | ----------- | ---------------- |
-| `help`  | Show help   | Pure Rust (clap) |
+| Operation       | Description                          | Implementation  |
+| --------------- | ------------------------------------ | --------------- |
+| `help`          | Show help                            | `clap`          |
+| Task completion | Suggest tasks for `vp run` and `vpr` | `clap_complete` |
 
 **Note:** Even `help` might trigger Node.js download if the user runs `vite help new` and needs to display JS-specific help.
+
+#### Shell completion
+
+The global CLI handles [Tab completion](../docs/guide/env.md#shell-completion) for `vp run` and `vpr` without starting Node.js or executing project code. It reads script names from `package.json` and uses the [static config extractor](../crates/vp_static_config/README.md) to read each `run.tasks` command independently.
+
+A dynamic command only excludes that task. A later spread or computed key can also hide an earlier task if it could override the command. Running `vp run` without a task name loads the configuration and shows the full list.
 
 ### Architecture
 
@@ -872,7 +877,6 @@ Rewriting these in Rust would be significant effort with limited benefit. Instea
 - [ ] Support Bun/Deno as alternative JS runtimes
 - [ ] Self-update command (`vp upgrade`)
 - [ ] Plugin system for custom commands
-- [ ] Shell completions generation
 - [ ] Offline mode with cached templates
 
 ## Success Criteria

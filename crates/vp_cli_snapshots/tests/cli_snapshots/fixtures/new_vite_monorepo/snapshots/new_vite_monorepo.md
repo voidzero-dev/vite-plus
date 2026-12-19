@@ -68,7 +68,7 @@ export default defineConfig({
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: cloudflare.ignorePatterns,
+    ignorePatterns: [...cloudflare.ignorePatterns, "**/worker-configuration.d.ts"],
     options: { typeCheck: true },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: {
@@ -77,6 +77,10 @@ export default defineConfig({
       "typescript/no-non-null-assertion": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
+    overrides: [
+      { files: ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"], env: { svelte: true } },
+      { files: ["**/*.vue"], env: { vue: true } },
+    ],
   },
   run: {
     cache: true,
@@ -97,6 +101,43 @@ the Cloudflare preset rejects loose equality with null
 VITE+ - The Unified Toolchain for the Web
 
 equality.js:1:43: Expected === and instead saw == [Error/eslint(eqeqeq)]
+
+1 problem
+```
+
+## `vpt write-file vite-plus-monorepo/apps/website/src/Counter.svelte '<script>let count = $state(0);</script><button onclick={() => count++}>{count}</button>'`
+
+
+## `vpt write-file vite-plus-monorepo/apps/website/src/counter.svelte.js 'export const counter = $state({ count: 0 });'`
+
+
+## `vpt write-file vite-plus-monorepo/apps/website/src/Title.vue '<script setup>defineProps(["title"]);</script>'`
+
+
+## `cd vite-plus-monorepo && vp lint apps/website/src/Counter.svelte apps/website/src/counter.svelte.js apps/website/src/Title.vue`
+
+the root config recognizes Svelte runes and Vue compiler macros
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Found 0 warnings and 0 errors.
+Finished in <duration> on 3 files with <n> rules using <n> threads.
+```
+
+## `vpt replace-file-content vite-plus-monorepo/apps/website/src/Title.vue defineProps definePropps`
+
+
+## `cd vite-plus-monorepo && vp lint --format unix apps/website/src/Title.vue`
+
+no-undef still reports a misspelled Vue macro
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+apps/website/src/Title.vue:1:15: 'definePropps' is not defined. [Error/eslint(no-undef)]
 
 1 problem
 ```

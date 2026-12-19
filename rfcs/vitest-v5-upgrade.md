@@ -165,6 +165,8 @@ Add a versioned Vitest v5 migration pass. Run its preflight before package chang
 
 Determine the source runner version before updating dependencies, including catalog and installed Vite+ dependencies. Keep that version in memory through the current invocation. Do not read or write a migration state file. On later runs, resolve the runner version again and retain v5 choices without applying v4 defaults, including in configless projects.
 
+For Yarn workspaces, check the direct `vitest` dependency or follow `vite-plus` to its bundled `vitest` in the original `yarn.lock`. Match `catalog:` and named references such as `catalog:tools` against the workspace declaration before looking up the npm entry by the range from `.yarnrc.yml`. Accept dependency ranges with or without Yarn's `npm:` prefix at either step. Ignore stale or conflicting entries.
+
 Require installed or lockfile evidence when a dependency range spans both v4 and v5. Accept manifest ranges that identify one supported source major without requiring an installed runner. Retain deferred source-review findings through the current run's final report without reapplying its v4 edits. Later runs report issues detectable from current files; users must resolve or save v4-specific reviews before discarding the original dependency evidence. Ignore state files from earlier previews and leave their removal to the user.
 
 Apply the Node policy above before installers run. Restrict migration edits and diagnostics to execution compatibility. Leave title formatting, regular reporter options, generated output paths, and dependency deprecation unchanged and unreported. Removed benchmark APIs and flags still need migration so commands can run.

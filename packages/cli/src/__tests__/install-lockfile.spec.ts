@@ -70,7 +70,7 @@ describe('release installation lockfile', () => {
     expect(result).toBe(lockfile);
     await expect(access(temporary)).rejects.toMatchObject({ code: 'ENOENT' });
     const rust = await readFile(
-      new URL('../../../../crates/vp_setup/src/install.rs', import.meta.url),
+      new URL('../../../../crates/vp_pm_cli/src/package_manager/bootstrap.rs', import.meta.url),
       'utf8',
     );
     expect(rust).toContain(
