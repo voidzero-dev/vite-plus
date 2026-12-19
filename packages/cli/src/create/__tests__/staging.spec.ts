@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import {
   mergeIntoTarget,
   relativeStagingDir,
 } from '../staging.ts';
+import { ensureDefaultGitignoreEntries, ensureGitignoreVsCodeEditorConfigs } from '../utils.ts';
 
 let rootDir: string;
 
@@ -189,8 +191,90 @@ describe('mergeIntoTarget', () => {
     expect(result.written).toEqual(['.vscode/extensions.json']);
     expect(result.skipped).toEqual(['.vscode/settings.json']);
     expect(result.gitignorePatterns).toEqual([
-      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json', '!.env.example'] },
+      { path: '.gitignore', patterns: ['.vscode/*', '!.vscode/extensions.json', '!/.env.example'] },
     ]);
+  });
+
+  it.each(['local', 'parent'])('preserves %s ignore rules for existing files', (scope) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(scope === 'local' ? targetDir : rootDir, '.gitignore', '.env.*\n.vscode/\n');
+    write(targetDir, 'api/.env.example', 'mine');
+    write(targetDir, 'api/.vscode/settings.json', 'mine');
+    write(targetDir, '.vscode/settings.json', 'mine');
+    write(sourceDir, '.env.example', 'template');
+    write(sourceDir, 'web/.env.example', 'template');
+    write(sourceDir, '.vscode/extensions.json', '{}');
+    write(sourceDir, '.gitignore', '.vscode/*\n!.vscode/settings.json\n!.vscode/extensions.json\n');
+    ensureDefaultGitignoreEntries(sourceDir);
+
+    const visible = () =>
+      execFileSync(
+        'git',
+        ['ls-files', '--others', '--exclude-standard', '--', '*.example', '*.json'],
+        {
+          cwd: targetDir,
+          encoding: 'utf8',
+        },
+      );
+    expect(visible()).toBe('');
+    const { written } = mergeIntoTarget(sourceDir, targetDir);
+    ensureGitignoreVsCodeEditorConfigs(targetDir, written);
+    expect(visible()).toBe('.env.example\n.vscode/extensions.json\nweb/.env.example\n');
+  });
+
+  it('keeps generated examples visible after adding the default exclusion', () => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(targetDir, '.gitignore', '.env*\n!/.env.example\n!/\\[a]/.env.example\n');
+    write(targetDir, 'a/.env.example', 'mine');
+    write(sourceDir, '.env.example', 'template');
+    write(sourceDir, '[a]/.env.example', 'template');
+    ensureDefaultGitignoreEntries(sourceDir);
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(
+      execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.example'], {
+        cwd: targetDir,
+        encoding: 'utf8',
+      }),
+    ).toBe('.env.example\n[a]/.env.example\n');
+  });
+
+  it('skips VS Code exceptions when .vscode is a file', () => {
+    write(targetDir, '.vscode', 'mine');
+    write(sourceDir, '.gitignore', 'dist\n!.vscode/settings.json\n');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, '.gitignore')).toBe('dist\n');
+    expect(read(targetDir, '.vscode')).toBe('mine');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a linked .vscode directory for exceptions',
+    () => {
+      fs.mkdirSync(targetDir);
+      fs.symlinkSync(rootDir, path.join(targetDir, '.vscode'));
+      write(targetDir, '.gitignore', '.vscode/\n');
+      write(sourceDir, '.gitignore', '!/.vscode/extensions.json\n');
+
+      expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([]);
+    },
+  );
+
+  it('keeps an existing root example ignored when copying a new .gitignore', () => {
+    write(targetDir, '.env.example', 'mine');
+    write(
+      sourceDir,
+      '.gitignore',
+      '# template\r\n.env.*\r\n!.env.example\r\n*.local\r\n!*.example.local\r\n',
+    );
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, '.gitignore')).toBe(
+      '# template\r\n.env.*\r\n*.local\r\n!*.example.local\r\n',
+    );
   });
 
   it('checks negations against the directory of a nested .gitignore', () => {
