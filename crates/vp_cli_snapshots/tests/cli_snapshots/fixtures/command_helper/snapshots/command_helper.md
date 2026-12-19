@@ -11,7 +11,7 @@ Usage: vp <COMMAND>
 
 Core Commands:
   create         Create a new project from a template
-  migrate        Migrate all tools to Vite+; run before installing vite-plus
+  migrate        Migrate all tools to Vite+
   dev            Run the development server
   build          Build for production
   test           Run tests

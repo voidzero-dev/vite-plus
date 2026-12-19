@@ -171,7 +171,7 @@ fn print_invalid_subcommand_error(error: &clap::Error) -> bool {
     true
 }
 
-const MIGRATION_ROW: &str = "Migrate all tools to Vite+; run before installing vite-plus";
+const MIGRATION_ROW: &str = "Migrate all tools to Vite+";
 
 fn find_local_docs_path() -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
@@ -455,8 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn top_level_migrate_row_starts_with_full_toolchain_migration() {
-        assert!(MIGRATION_ROW.contains("Migrate all tools to Vite+"));
-        assert!(MIGRATION_ROW.contains("before installing vite-plus"));
+    fn top_level_migrate_row_names_the_full_toolchain() {
+        assert_eq!(MIGRATION_ROW, "Migrate all tools to Vite+");
     }
 }

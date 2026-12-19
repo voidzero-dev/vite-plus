@@ -16,8 +16,8 @@ export const VITE_PLUS_LINT_RULES = [
 type JsPluginEntry = NonNullable<OxlintConfig['jsPlugins']>[number];
 type LintConfig = Pick<OxlintConfig, 'jsPlugins' | 'rules' | 'extends' | 'overrides'>;
 
-function hasVitePlusPlugin(plugins: unknown): boolean {
-  if (plugins === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER) {
+function hasVitePlusPlugin(plugins: unknown, pluginSpecifier: string): boolean {
+  if (plugins === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER || plugins === pluginSpecifier) {
     return true;
   }
   return (
@@ -25,10 +25,12 @@ function hasVitePlusPlugin(plugins: unknown): boolean {
     plugins.some(
       (entry: unknown) =>
         entry === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER ||
+        entry === pluginSpecifier ||
         (typeof entry === 'object' &&
           entry !== null &&
           'specifier' in entry &&
-          entry.specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER),
+          (entry.specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER ||
+            entry.specifier === pluginSpecifier)),
     )
   );
 }
@@ -78,7 +80,7 @@ function ensureVitePlusRules<T extends LintConfig>(
   const jsPlugins: Array<JsPluginEntry> = isJsPluginArray(declaredPlugins)
     ? [...declaredPlugins]
     : [];
-  if (!hasVitePlusPlugin(declaredPlugins)) {
+  if (!hasVitePlusPlugin(declaredPlugins, pluginSpecifier)) {
     jsPlugins.push({
       name: VITE_PLUS_OXLINT_PLUGIN_NAME,
       specifier: pluginSpecifier,
