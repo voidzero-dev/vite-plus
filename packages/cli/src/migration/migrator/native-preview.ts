@@ -14,7 +14,7 @@ import {
   NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT,
   VITE_PLUS_CORE_NAME,
 } from '../../utils/constants.ts';
-import type { JsonObject } from '../../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -31,6 +31,30 @@ import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 const PREVIEW = '@typescript/native-preview';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
+
+// A pnpm workspace can list the root itself as a member (`packages: ['.']`).
+function readProjects(
+  workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
+): Array<Project> {
+  return [...new Set(getWorkspaceProjectPaths(workspace))].flatMap((dir) => {
+    const file = path.join(dir, 'package.json');
+    const pkg = readPackageJsonIfExists(file);
+    return pkg ? [{ dir, file, pkg }] : [];
+  });
+}
+
+function reportTypeScriptUpgrade(
+  report: MigrationReport,
+  dir: string,
+  rootDir: string,
+  from: string | undefined,
+): void {
+  report.dependencyUpgrades.push({
+    name: dir === rootDir ? 'typescript' : `typescript (${displayRelative(dir, rootDir)})`,
+    from,
+    to: TYPESCRIPT,
+  });
+}
 
 function installField(
   pkg: DependencyBag,
@@ -359,6 +383,53 @@ function classicCompilerReason(
   return { unchecked };
 }
 
+// `vp migrate` in Vite+ 1.10 and 1.11 pinned these TypeScript prereleases and
+// removed the preview dependency, so `migrateNativePreviewPack` skips the package.
+// A project that adopts Vite+ can also pin them. Core no longer accepts them as
+// peers: with a direct `vite` alias to core, npm rejects every later install that
+// runs without `--force`. The target version is the stable release of the same
+// TypeScript 7.1 line.
+const TYPESCRIPT_PRERELEASE_PINS: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
+
+/**
+ * Upgrade the exact TypeScript prereleases that core no longer accepts as peers.
+ * Returns the directories of the changed packages.
+ */
+export function upgradeTypeScriptPrereleasePins(
+  workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
+  report: MigrationReport,
+): Array<string> {
+  const changed: Array<string> = [];
+  for (const { dir, file, pkg } of readProjects(workspace)) {
+    const pinned = INSTALL_FIELDS.flatMap((field) => {
+      const deps = pkg[field];
+      const spec = deps?.typescript;
+      return deps && spec && TYPESCRIPT_PRERELEASE_PINS.has(spec) ? [deps] : [];
+    });
+    if (pinned.length === 0) {
+      continue;
+    }
+    reportTypeScriptUpgrade(report, dir, workspace.rootDir, pinned[0].typescript);
+    for (const deps of pinned) {
+      deps.typescript = TYPESCRIPT;
+    }
+    // npm reads overrides from the root manifest and rejects one that differs from
+    // the direct dependency. A `$typescript` reference already follows it.
+    const { overrides } = pkg as DependencyBag & { overrides?: JsonValue };
+    if (
+      dir === workspace.rootDir &&
+      isObjectValue(overrides) &&
+      typeof overrides.typescript === 'string' &&
+      TYPESCRIPT_PRERELEASE_PINS.has(overrides.typescript)
+    ) {
+      overrides.typescript = TYPESCRIPT;
+    }
+    writeJsonFile(file, pkg);
+    changed.push(dir);
+  }
+  return changed;
+}
+
 /**
  * Migrate only packages that selected the preview compiler for declaration emit.
  * With `deferUnchecked`, an upgrade that depends on uninstalled dependencies
@@ -375,11 +446,7 @@ export function migrateNativePreviewPack(
   const warnings: Array<string> = [];
   let changed = false;
   let resolveCatalog: CatalogDependencyResolver | undefined;
-  const projects = getWorkspaceProjectPaths(workspace).flatMap((dir) => {
-    const file = path.join(dir, 'package.json');
-    const pkg = readPackageJsonIfExists(file);
-    return pkg ? [{ dir, file, pkg }] : [];
-  });
+  const projects = readProjects(workspace);
   const root = projects.find(({ dir }) => dir === workspace.rootDir);
   if (!root || !projects.some(declaresPreview)) {
     return { changed, warnings };
@@ -613,14 +680,7 @@ export function migrateNativePreviewPack(
     }
     if (tsField) {
       const deps = (pkg[tsField] ??= {});
-      report.dependencyUpgrades.push({
-        name:
-          project === root
-            ? 'typescript'
-            : `typescript (${displayRelative(dir, workspace.rootDir)})`,
-        from: deps.typescript,
-        to: TYPESCRIPT,
-      });
+      reportTypeScriptUpgrade(report, dir, workspace.rootDir, deps.typescript);
       deps.typescript = TYPESCRIPT;
     }
     if (remove) {
