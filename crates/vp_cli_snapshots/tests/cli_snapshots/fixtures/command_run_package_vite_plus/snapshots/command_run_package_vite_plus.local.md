@@ -149,7 +149,7 @@ vp run: cache hit, <duration> saved.
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-ℹ Emit types with TypeScript Go
+ℹ Emit types with typescript@7.1.0-beta
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
@@ -164,7 +164,7 @@ vp run: cache hit, <duration> saved.
 ℹ tsconfig: tsconfig.json
 ℹ Build start
 ℹ Cleaning <n> files
-ℹ Emit types with TypeScript Go
+ℹ Emit types with typescript@7.1.0-beta
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
