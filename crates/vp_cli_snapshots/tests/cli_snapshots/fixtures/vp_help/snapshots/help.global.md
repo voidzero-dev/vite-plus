@@ -24,6 +24,7 @@ Develop:
   lint         Lint code
   fmt, format  Format code
   test         Run tests
+  dotenv       Validate and inspect project environment variables using .env.schema
 
 Execute:
   run    Run tasks (also available as standalone `vpr`)

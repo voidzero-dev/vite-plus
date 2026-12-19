@@ -169,7 +169,8 @@ describe('ensureDefaultGitignoreEntries', () => {
     return fs.readFileSync(path.join(projectDir, '.gitignore'), 'utf8');
   }
 
-  const dotenvBlock = '# dotenv environment variable files\n.env\n.env.*\n!.env.example\n';
+  const dotenvBlock =
+    '# dotenv environment variable files\n.env\n.env.*\n!.env.example\n!.env.schema\n';
 
   it('creates a fresh `.gitignore` with default entries when none exists', () => {
     ensureDefaultGitignoreEntries(projectDir);
@@ -228,7 +229,15 @@ describe('ensureDefaultGitignoreEntries', () => {
     );
     ensureDefaultGitignoreEntries(projectDir);
     expect(gitignore()).toBe(
-      '# dotenv environment variable files\n.env\nnode_modules\n.env.*\n!.env.example\n',
+      '# dotenv environment variable files\n.env\nnode_modules\n.env.*\n!.env.example\n!.env.schema\n',
+    );
+  });
+
+  it('keeps `.env.schema` tracked when `.env.*` is already ignored', () => {
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), 'node_modules\n.env\n.env.*\n');
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(
+      'node_modules\n.env\n.env.*\n\n# dotenv environment variable files\n!.env.example\n!.env.schema\n',
     );
   });
 });

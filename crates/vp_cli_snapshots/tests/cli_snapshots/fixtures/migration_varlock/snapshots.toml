@@ -1,0 +1,126 @@
+[[case]]
+name = "migration_varlock"
+vp = "local"
+comment = "varlock and its Vite integration come from local stub packages so the install stays offline"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the varlock Vite setup should migrate automatically", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Vite+ adds the varlock integration, so varlockVitePlugin() is gone", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "the schema stays as it is", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "nothing else uses the integration, so it is gone; the project keeps varlock", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_ssr_inject_mode"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "ssrInjectMode moves to dotenv, and the plugin call is gone", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_kept"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin({ ssrEntryModuleIds: ['src/server.ts'] })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a plugin call with options that dotenv does not take stays, and so does the integration dependency, with a warning for each", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "both dependencies stay", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_already_vite_plus"
+vp = "local"
+comment = "On a project already using Vite+, the varlock migration belongs to `vp migrate --full`."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a plain upgrade leaves the varlock setup to --full", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "--full migrates the varlock setup", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "varlockVitePlugin() is gone", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_conditional"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig(({ mode }) => ({\n  plugins:\n    mode === 'production'\n      ? [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })]\n      : [varlockVitePlugin()],\n}));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "moving resolved-env to dotenv would apply it to every mode, so both calls stay, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the calls stay under their condition", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_plain_export"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\n\nexport default {\n  plugins: [varlockVitePlugin()],\n};\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Vite+ adds its integration only through defineConfig, so the call stays, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_auto_load"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { ENV } from 'varlock/env';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n  server: { port: ENV.PORT },\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config reads ENV, so varlock/auto-load takes the place of the integration import", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_env_read"
+vp = "local"
+comment = "A config that reads a variable of the schema from process.env gets varlock/auto-load, also through a local module."
+steps = [
+  { argv = ["vpt", "write-file", "api.ts", "export const api = process.env.VITE_API_URL;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nimport { api } from './api.ts';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n  server: { proxy: { '/api': api }, open: !process.env.CI },\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "api.ts reads VITE_API_URL, so varlock/auto-load takes the place of the integration import", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_env_read_unknown"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig, loadEnv } from 'vite';\n\nexport default defineConfig(({ mode }) => ({\n  plugins: [varlockVitePlugin()],\n  server: { proxy: { '/api': loadEnv(mode, process.cwd()).VITE_API_URL } },\n}));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the migration cannot tell what loadEnv returns to the config, so it adds varlock/auto-load, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_no_schema"
+vp = "local"
+comment = "Without a schema in the root of the config, Vite+ adds no integration, so the plugin call stays."
+steps = [
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the call and the dependency stay, with a warning for each", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_own_integration"
+vp = "local"
+comment = "A config that sets dotenv.schema to false keeps its own varlockVitePlugin(), and the migration does not ask about it."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  dotenv: { schema: false },\n  plugins: [varlockVitePlugin({ ssrEntryModuleIds: ['src/server.ts'] })],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "no varlock migration and no warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the config stays as it is", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_varlock_workspace"
+vp = "local"
+comment = "The workspace root declares the integration, and only the config of a package uses it: one run removes the call and the dependency."
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - apps/*\n"], snapshot = false },
+  { argv = ["vpt", "rm", "vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/package.json", "{\n  \"name\": \"web\",\n  \"private\": true,\n  \"type\": \"module\"\n}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/.env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/vite.config.mjs", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [varlockVitePlugin()],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "no warning that the package still uses the dependency of the root", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "apps/web/vite.config.mjs"], comment = "the plugin call is gone", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], comment = "the root does not list the integration", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a second run finds no varlock setup to migrate", continue-on-failure = true },
+]

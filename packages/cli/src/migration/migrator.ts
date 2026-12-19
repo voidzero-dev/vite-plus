@@ -8,6 +8,7 @@ export * from './migrator/script-runner.ts';
 export * from './migrator/oxnode.ts';
 export * from './migrator/ts-node.ts';
 export * from './migrator/ts-node-config.ts';
+export * from './migrator/varlock.ts';
 export * from './migrator/tsconfig.ts';
 export * from './migrator/framework-shim.ts';
 export * from './migrator/vitest-ecosystem.ts';

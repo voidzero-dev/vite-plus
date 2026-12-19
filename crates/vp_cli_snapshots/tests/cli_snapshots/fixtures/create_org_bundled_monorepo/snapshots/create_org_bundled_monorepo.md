@@ -67,4 +67,5 @@ node_modules
 .env
 .env.*
 !.env.example
+!.env.schema
 ```

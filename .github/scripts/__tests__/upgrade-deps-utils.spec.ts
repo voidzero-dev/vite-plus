@@ -2,7 +2,11 @@
 
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
-import { findLatestStableVersionForMajor, getLatestNodeVersion } from '../upgrade-deps-utils.ts';
+import {
+  findLatestStableVersionForMajor,
+  findLatestStableVersionInRange,
+  getLatestNodeVersion,
+} from '../upgrade-deps-utils.ts';
 
 test('selects the highest stable version from the supported major', () => {
   expect(
@@ -11,6 +15,12 @@ test('selects the highest stable version from the supported major', () => {
       4,
     ),
   ).toBe('4.10.0');
+});
+
+test('selects the highest stable version in a range', () => {
+  const versions = ['1.25.0', '1.26.0', '1.26.3', '1.27.0-beta.1', '2.0.0'];
+  expect(findLatestStableVersionInRange(versions, '^1.26.0')).toBe('1.26.3');
+  expect(findLatestStableVersionInRange(versions, '^1.27.0')).toBeUndefined();
 });
 
 test('returns undefined when the supported major has no stable release', () => {

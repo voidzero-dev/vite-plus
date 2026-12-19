@@ -33,6 +33,7 @@ node_modules
 .env
 .env.*
 !.env.example
+!.env.schema
 ```
 
 ## `vpt write-file repo/.env 'SECRET=1
