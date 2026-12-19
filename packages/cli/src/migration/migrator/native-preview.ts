@@ -14,7 +14,7 @@ import {
   NATIVE_DTS_TYPESCRIPT_VERSION as TYPESCRIPT,
   VITE_PLUS_CORE_NAME,
 } from '../../utils/constants.ts';
-import type { JsonObject } from '../../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -394,6 +394,17 @@ export function upgradeTypeScriptPrereleasePins(
     });
     for (const deps of pinned) {
       deps.typescript = TYPESCRIPT;
+    }
+    // npm reads overrides from the root manifest and rejects one that differs from
+    // the direct dependency. A `$typescript` reference already follows it.
+    const { overrides } = pkg as DependencyBag & { overrides?: JsonValue };
+    if (
+      dir === workspace.rootDir &&
+      isObjectValue(overrides) &&
+      typeof overrides.typescript === 'string' &&
+      TYPESCRIPT_PRERELEASE_PINS.has(overrides.typescript)
+    ) {
+      overrides.typescript = TYPESCRIPT;
     }
     writeJsonFile(file, pkg);
     changed = true;

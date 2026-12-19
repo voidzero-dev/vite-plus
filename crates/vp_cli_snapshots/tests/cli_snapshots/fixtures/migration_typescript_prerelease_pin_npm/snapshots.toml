@@ -56,3 +56,36 @@ steps = [
   ["node", "compare-files.mjs", "package.json.before", "package.json", "package-lock.json.before", "package-lock.json"],
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_typescript_prerelease_pin_npm_override"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+env = { npm_config_audit = "false", npm_config_fund = "false" }
+comment = "The root also pins typescript@7.1.0-beta in overrides. npm rejects an override that differs from the direct dependency, so migration upgrades both in one write and an unforced install succeeds."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-typescript-prerelease-pin-npm",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "vite": "8.4.1"
+  },
+  "overrides": {
+    "typescript": "7.1.0-beta"
+  },
+  "packageManager": "npm@11.21.3"
+}
+'''], snapshot = false },
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vpt", "cp", "package.json", "package.json.before"], snapshot = false },
+  { argv = ["vpt", "cp", "package-lock.json", "package-lock.json.before"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  ["node", "compare-files.mjs", "package.json.before", "package.json", "package-lock.json.before", "package-lock.json"],
+  ["vpt", "print-file", "package.json"],
+]

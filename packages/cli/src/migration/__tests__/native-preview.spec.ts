@@ -1039,6 +1039,56 @@ describe('TypeScript pins from earlier migrations', () => {
     },
   );
 
+  it('upgrades a root override that pins the same prerelease', () => {
+    // npm rejects a root override that differs from the direct dependency.
+    const rootManifest = write('package.json', {
+      devDependencies: { typescript: '7.1.0-beta' },
+      overrides: { typescript: '7.1.0-beta', example: '1.0.0', tool: { typescript: '7.1.0-beta' } },
+    });
+    const member = write('packages/lib/package.json', {
+      devDependencies: { typescript: '7.1.1-rc' },
+      overrides: { typescript: '7.1.1-rc' },
+    });
+
+    expect(upgrade('lib').changed).toBe(true);
+    expect(readJsonFile(rootManifest)).toEqual({
+      devDependencies: { typescript: upgraded },
+      overrides: { typescript: upgraded, example: '1.0.0', tool: { typescript: '7.1.0-beta' } },
+    });
+    // npm reads overrides only from the root manifest.
+    expect(readJsonFile(member)).toEqual({
+      devDependencies: { typescript: upgraded },
+      overrides: { typescript: '7.1.1-rc' },
+    });
+  });
+
+  it.each([
+    ['a reference to the direct dependency', '$typescript'],
+    ['another version', '5.9.3'],
+  ])('keeps %s in the root override', (_, override) => {
+    const manifest = write('package.json', {
+      devDependencies: { typescript: '7.1.0-beta' },
+      overrides: { typescript: override },
+    });
+
+    expect(upgrade().changed).toBe(true);
+    expect(readJsonFile(manifest)).toEqual({
+      devDependencies: { typescript: upgraded },
+      overrides: { typescript: override },
+    });
+  });
+
+  it('keeps an override without a pinned direct dependency', () => {
+    const pkg = {
+      devDependencies: { typescript: '~5.9.3' },
+      overrides: { typescript: '7.1.0-beta' },
+    };
+    const manifest = write('package.json', pkg);
+
+    expect(upgrade()).toEqual({ changed: false, upgrades: [] });
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(JSON.stringify(pkg));
+  });
+
   it('keeps a TypeScript peer range', () => {
     const pkg = { peerDependencies: { typescript: '7.1.0-beta' } };
     const manifest = write('package.json', pkg);
