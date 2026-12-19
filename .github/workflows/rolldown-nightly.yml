@@ -344,7 +344,11 @@ jobs:
     name: Update nightly pull request
     needs: [resolve, build]
     # A pull request or a dispatch from another branch builds and tests, but does not publish.
-    if: github.ref == 'refs/heads/main'
+    # TEMPORARY, for one trial run before the merge: a dispatch from the branch of this pull
+    # request publishes too. Revert before the merge.
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/claude/rolldown-nightly-integration-tests-9d7e31')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -395,7 +399,8 @@ jobs:
         id: pull-request
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
-          base: main
+          # TEMPORARY: `main`, except in the trial run.
+          base: ${{ github.ref_name }}
           branch: ${{ env.NIGHTLY_BRANCH }}
           title: "chore(deps): ${{ env.NIGHTLY_BRANCH == 'nightly/rolldown' && 'Rolldown nightly' || 'manual Rolldown build' }} (do not merge)"
           # The ecosystem tests run on each nightly. A manual build runs them on request.
@@ -451,7 +456,9 @@ jobs:
     name: Report result
     needs: [resolve, build, publish]
     if: >-
-      always() && github.ref == 'refs/heads/main' && needs.resolve.result != 'skipped' &&
+      always() && needs.resolve.result != 'skipped' &&
+      (github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/claude/rolldown-nightly-integration-tests-9d7e31')) &&
       !(inputs.rolldown-commit || inputs.vite-commit || inputs.vite-canary || inputs.from-nightly)
     runs-on: ubuntu-latest
     timeout-minutes: 5
