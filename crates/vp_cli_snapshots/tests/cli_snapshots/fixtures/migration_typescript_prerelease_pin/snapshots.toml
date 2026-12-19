@@ -18,7 +18,7 @@ vp = "global"
 local-registry = true
 unset-env = ["CI", "VP_SKIP_INSTALL"]
 env = { npm_config_audit = "false", npm_config_fund = "false" }
-comment = "A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core rejects. A second migration then changes nothing."
+comment = "A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core rejects. The workspace member has its own typescript@7.1.0-beta install, which a clean install must replace with the upgraded compiler. A second migration then changes nothing."
 steps = [
   { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks"],
@@ -27,6 +27,9 @@ steps = [
   { argv = ["vpt", "cp", "package-lock.json", "package-lock.json.before"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks"],
   { argv = ["node", "-e", 'const fs = require("node:fs"); const { deepEqual } = require("node:assert/strict"); for (const file of ["package.json", "package-lock.json"]) deepEqual(fs.readFileSync(file), fs.readFileSync(file + ".before"));'], comment = "The second migration leaves the manifest and the lockfile byte-for-byte unchanged." },
+  { argv = ["npm", "ci", "--ignore-scripts"], snapshot = false },
+  { argv = ["npm", "run", "compiler", "--workspace=lib", "--silent"], comment = "After a clean install from the lockfile, the member runs the upgraded compiler." },
+  ["npm", "ls", "typescript"],
   ["vpt", "print-file", "package.json"],
 ]
 

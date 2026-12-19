@@ -391,12 +391,15 @@ function classicCompilerReason(
 // TypeScript 7.1 line.
 const TYPESCRIPT_PRERELEASE_PINS: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
 
-/** Upgrade the exact TypeScript prereleases that core no longer accepts as peers. */
+/**
+ * Upgrade the exact TypeScript prereleases that core no longer accepts as peers.
+ * Returns the directories of the changed packages.
+ */
 export function upgradeTypeScriptPrereleasePins(
   workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
   report: MigrationReport,
-): boolean {
-  let changed = false;
+): Array<string> {
+  const changed: Array<string> = [];
   for (const { dir, file, pkg } of readProjects(workspace)) {
     const pinned = INSTALL_FIELDS.flatMap((field) => {
       const deps = pkg[field];
@@ -422,7 +425,7 @@ export function upgradeTypeScriptPrereleasePins(
       overrides.typescript = TYPESCRIPT;
     }
     writeJsonFile(file, pkg);
-    changed = true;
+    changed.push(dir);
   }
   return changed;
 }

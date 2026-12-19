@@ -987,11 +987,11 @@ describe('native-preview declaration migration', () => {
 
   function upgradePins(...members: Array<string>) {
     const report = createMigrationReport();
-    const changed = upgradeTypeScriptPrereleasePins(
+    const dirs = upgradeTypeScriptPrereleasePins(
       { rootDir: root, packages: members.map((name) => ({ name, path: `packages/${name}` })) },
       report,
     );
-    return { changed, upgrades: report.dependencyUpgrades };
+    return { changed: dirs.length > 0, upgrades: report.dependencyUpgrades };
   }
 
   describe('TypeScript pins from earlier migrations', () => {
@@ -1064,7 +1064,7 @@ describe('native-preview declaration migration', () => {
       write('packages/lib/package.json', { devDependencies: { typescript: '7.1.0-beta' } });
       const report = createMigrationReport();
 
-      upgradeTypeScriptPrereleasePins(
+      const dirs = upgradeTypeScriptPrereleasePins(
         {
           rootDir: root,
           packages: [
@@ -1074,6 +1074,7 @@ describe('native-preview declaration migration', () => {
         },
         report,
       );
+      expect(dirs).toEqual([root, path.join(root, 'packages/lib')]);
       expect(report.dependencyUpgrades).toEqual([
         { name: 'typescript', from: '7.1.1-rc', to: upgraded },
         { name: 'typescript (packages/lib)', from: '7.1.0-beta', to: upgraded },
