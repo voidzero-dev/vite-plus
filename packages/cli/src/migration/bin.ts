@@ -119,12 +119,13 @@ import {
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
+  upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
   wouldPreMigrationInstallPruneRunningCli,
 } from './migrator.ts';
-import { prepareNpmViteAliasReinstall } from './npm-reinstall.ts';
+import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
 import { addVitePlusRenovatePreset, findRenovateConfigToUpdate } from './renovate.ts';
 import type { MigrationReport } from './report.ts';
@@ -632,8 +633,8 @@ function showMigrationSummary(options: {
   log(
     `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
   );
-  // Toolchain version-upgrade table (existing-Vite+ path only; the fresh path
-  // leaves `dependencyUpgrades` empty). One aligned row per changed dependency:
+  // Toolchain version-upgrade table (the fresh path lists only TypeScript
+  // upgrades). One aligned row per changed dependency:
   // name padded to the longest name, the old `from` padded to the longest from
   // and rendered muted, the new `to` rendered green.
   if (report.dependencyUpgrades.length > 0) {
@@ -1082,6 +1083,7 @@ async function executeMigrationPlan(
   // 7. Rewrite configs
   updateMigrationProgress('Rewriting configs');
   report.warnings.push(...migrateNativePreviewPack(workspaceInfo, report).warnings);
+  const typeScriptPinDirs = upgradeTypeScriptPrereleasePins(workspaceInfo, report);
   if (workspaceInfo.isMonorepo) {
     rewriteMonorepo(workspaceInfo, skipStagedMigration, true, report, importRuleConfig);
   } else {
@@ -1147,7 +1149,11 @@ async function executeMigrationPlan(
   // 12. Reinstall after migration
   const npmReinstallPreparation =
     plan.packageManager === PackageManager.npm
-      ? prepareNpmViteAliasReinstall(workspaceInfo.rootDir, getWorkspaceProjectPaths(workspaceInfo))
+      ? prepareNpmReinstall(
+          workspaceInfo.rootDir,
+          getWorkspaceProjectPaths(workspaceInfo),
+          typeScriptPinDirs,
+        )
       : undefined;
   updateMigrationProgress('Installing dependencies');
   const finalInstallSummary = await runMigrationInstall(
@@ -1394,6 +1400,7 @@ async function main() {
       deferUnchecked: true,
       convertYarnPnp,
     });
+    const typeScriptPinDirs = upgradeTypeScriptPrereleasePins(workspaceInfoOptional, report);
     const coreMigrationResult = finalizeCoreMigrationForExistingVitePlus(
       workspaceInfoOptional,
       true,
@@ -1404,6 +1411,7 @@ async function main() {
     if (
       nativePreview.changed ||
       nativePreview.deferred ||
+      typeScriptPinDirs.length > 0 ||
       coreMigrationResult.dependencies ||
       coreMigrationResult.scripts ||
       coreMigrationResult.tsconfigTypes ||
@@ -1518,6 +1526,7 @@ async function main() {
     let needsInstall =
       nativePreview.changed ||
       !!nativePreview.deferred ||
+      typeScriptPinDirs.length > 0 ||
       coreMigrationResult.dependencies ||
       nodeUpgrades > 0;
     async function reconcileBootstrap(dependencies: RetainedImportDependencies): Promise<boolean> {
@@ -1806,9 +1815,10 @@ async function main() {
       updateMigrationProgress('Installing dependencies');
       const npmReinstallPreparation =
         packageManager === PackageManager.npm
-          ? prepareNpmViteAliasReinstall(
+          ? prepareNpmReinstall(
               workspaceInfoOptional.rootDir,
               getWorkspaceProjectPaths(workspaceInfoOptional),
+              typeScriptPinDirs,
             )
           : undefined;
       const installSummary = await runMigrationInstall(
