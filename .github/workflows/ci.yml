@@ -33,6 +33,10 @@ env:
 
 jobs:
   detect-changes:
+    # rolldown-nightly.yml builds and tests these two branches, and nobody merges them.
+    if: >-
+      !contains(fromJSON('["nightly/rolldown", "nightly/rolldown-manual"]'), github.head_ref) ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -49,6 +53,15 @@ jobs:
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      # Only the two nightly branches pin unreleased upstream commits
+      # (rfcs/rolldown-nightly-builds.md). This job does not run for them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::Only the nightly/rolldown branches can pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
       - name: Read Node.js version
         id: node-version
         run: |
