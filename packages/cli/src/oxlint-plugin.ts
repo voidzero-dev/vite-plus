@@ -8,6 +8,7 @@ import cliPackage from '../package.json' with { type: 'json' };
 import {
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_NAME,
+  VITEST_MATCHER_TYPES_RULE_NAME,
 } from './oxlint-plugin-config.ts';
 import type { JsonObject } from './utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
@@ -551,12 +552,146 @@ export const preferVitePlusImportsRule = defineRule({
   },
 });
 
+const VITEST_MATCHER_MODULES = new Set(['vitest', 'vite-plus/test']);
+const VITEST_MATCHER_INTERFACES = new Set(['Assertion', 'Matchers']);
+const JEST_MATCHER_INTERFACES = new Set(['Matchers', 'CustomMatchers', 'AsymmetricMatchers']);
+
+function enclosingModule(
+  node: ESTree.TSInterfaceDeclaration,
+): ESTree.TSModuleDeclaration | ESTree.TSGlobalDeclaration | undefined {
+  let current: ESTree.Node | null = node.parent;
+  while (current) {
+    if (current.type === 'TSModuleDeclaration') {
+      return current;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function bareTypeReference(type: ESTree.TSType, name: string): boolean {
+  return (
+    type.type === 'TSTypeReference' &&
+    type.typeName.type === 'Identifier' &&
+    type.typeName.name === name &&
+    type.typeArguments === null
+  );
+}
+
+function matcherReturnType(
+  signature: ESTree.TSInterfaceDeclaration['body']['body'][number],
+): ESTree.TSType | undefined {
+  if (signature.type === 'TSMethodSignature' && signature.kind === 'method') {
+    return signature.returnType?.typeAnnotation;
+  }
+  if (signature.type === 'TSPropertySignature') {
+    const annotation = signature.typeAnnotation?.typeAnnotation;
+    if (annotation?.type === 'TSFunctionType') {
+      return annotation.returnType.typeAnnotation;
+    }
+  }
+  return undefined;
+}
+
+function checkVitestMatcherInterface(context: Context, node: ESTree.TSInterfaceDeclaration): void {
+  const parameters = node.typeParameters?.params ?? [];
+  const [result, received] = parameters;
+  if (parameters.length !== 2 || !result || !received) {
+    context.report({ node: node.id, messageId: 'legacyVitestMatcher' });
+  }
+  const resultName = result?.name.name;
+  const receivedName = received?.name.name;
+  const legacyParameterName = parameters.length === 1 ? result?.name.name : undefined;
+  for (const heritage of node.extends) {
+    const argument = heritage.typeArguments?.params[0];
+    if (
+      heritage.expression.type === 'Identifier' &&
+      heritage.expression.name === 'CustomMatchers' &&
+      heritage.typeArguments?.params.length === 1 &&
+      argument &&
+      ((receivedName && bareTypeReference(argument, receivedName)) ||
+        (legacyParameterName && bareTypeReference(argument, legacyParameterName)))
+    ) {
+      context.report({ node: heritage, messageId: 'customMatchersBinding' });
+    }
+  }
+  if (resultName && receivedName) {
+    for (const signature of node.body.body) {
+      const returnType = matcherReturnType(signature);
+      if (returnType && !bareTypeReference(returnType, resultName)) {
+        context.report({ node: returnType, messageId: 'matcherReturn' });
+      }
+    }
+  } else if (received ?? result) {
+    const parameterName = (received ?? result).name.name;
+    for (const signature of node.body.body) {
+      const returnType = matcherReturnType(signature);
+      if (returnType && bareTypeReference(returnType, parameterName)) {
+        context.report({ node: returnType, messageId: 'matcherReturn' });
+      }
+    }
+  }
+}
+
+export const vitestMatcherTypesRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Keep custom matcher declarations on Vitest 5 matcher result types.',
+      recommended: true,
+      url: 'https://viteplus.dev/guide/migrate-jest#custom-matchers-and-testing-library-jest-dom',
+    },
+    messages: {
+      jestMatcher:
+        "Jest matcher types do not augment Vitest. Declare this matcher on Matchers<R, T> in declare module 'vite-plus/test' and return R. See docs/guide/migrate-jest.md.",
+      legacyVitestMatcher:
+        'Vitest 5 matcher declarations take two type parameters: the matcher result R first and received type T second. Use Matchers<R, T> and return R. See docs/guide/migrate-jest.md.',
+      customMatchersBinding:
+        'CustomMatchers<T> binds the received type as the matcher result. Declare matchers directly on Matchers<R, T> and return R. See docs/guide/migrate-jest.md.',
+      matcherReturn:
+        'Return the first type parameter (the matcher result, void for synchronous assertions). The second parameter is the received type. See docs/guide/migrate-jest.md.',
+    },
+  },
+  createOnce(context: Context) {
+    let ownsCompatibilityTypes = false;
+    return {
+      Program() {
+        ownsCompatibilityTypes =
+          path.relative(context.cwd, context.filename).split(path.sep)[0] === 'node_modules' ||
+          nearestPackageKeepsVitest(context.filename);
+      },
+      TSInterfaceDeclaration(node) {
+        if (ownsCompatibilityTypes) {
+          return;
+        }
+        const module = enclosingModule(node);
+        const id = module?.id;
+        if (id?.type === 'Identifier' && id.name === 'jest') {
+          if (JEST_MATCHER_INTERFACES.has(node.id.name)) {
+            context.report({ node: node.id, messageId: 'jestMatcher' });
+          }
+          return;
+        }
+        if (
+          id?.type === 'Literal' &&
+          typeof id.value === 'string' &&
+          VITEST_MATCHER_MODULES.has(id.value) &&
+          VITEST_MATCHER_INTERFACES.has(node.id.name)
+        ) {
+          checkVitestMatcherInterface(context, node);
+        }
+      },
+    };
+  },
+});
+
 const plugin = definePlugin({
   meta: {
     name: VITE_PLUS_OXLINT_PLUGIN_NAME,
   },
   rules: {
     [PREFER_VITE_PLUS_IMPORTS_RULE_NAME]: preferVitePlusImportsRule,
+    [VITEST_MATCHER_TYPES_RULE_NAME]: vitestMatcherTypesRule,
   },
 });
 

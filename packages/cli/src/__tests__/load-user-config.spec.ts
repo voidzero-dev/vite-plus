@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { loadUserConfig } from '../load-user-config.ts';
+import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 
 let dir: string;
 let file: string;
@@ -53,7 +54,10 @@ it('reads lint rules from the default export of a CommonJS config marked __esMod
     };`,
   );
   const loaded = await loadUserConfig({ cwd: dir, fields: ['lint'] });
-  expect(loaded?.config.lint?.rules).toEqual({ 'no-debugger': 'error' });
+  expect(loaded?.config.lint?.rules).toEqual({
+    'no-debugger': 'error',
+    [VITEST_MATCHER_TYPES_RULE]: 'error',
+  });
 });
 
 it('skips evaluation for an empty selection but evaluates plugin and test settings', async () => {
@@ -105,7 +109,12 @@ it('reads a mixed request from one evaluation and propagates evaluation errors',
   );
   const options = { configFile: file, fields: ['fmt', 'lint'] } as const;
   const loaded = await loadUserConfig(options);
-  expect(loaded?.config).toStrictEqual({ fmt: { semi: false }, lint: { rules: {} } });
+  expect(loaded?.config).toStrictEqual({
+    fmt: { semi: false },
+    lint: expect.objectContaining({
+      rules: { [VITEST_MATCHER_TYPES_RULE]: 'error' },
+    }),
+  });
   expect(loaded?.dependencies).toContain(settings);
   await expect(loadUserConfig(options)).rejects.toMatchObject({ code: 'ERR_VP_CONFIG' });
 });

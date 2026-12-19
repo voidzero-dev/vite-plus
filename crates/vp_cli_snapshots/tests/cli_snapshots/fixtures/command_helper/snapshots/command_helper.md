@@ -11,7 +11,7 @@ Usage: vp <COMMAND>
 
 Core Commands:
   create         Create a new project from a template
-  migrate        Migrate an existing project to Vite+
+  migrate        Migrate all tools to Vite+
   dev            Run the development server
   build          Build for production
   test           Run tests
@@ -27,6 +27,12 @@ Core Commands:
   hooks          Manage the Git hook dispatcher
   staged         Run linters on staged files
   toolchain      Show Vite+ tool versions and relationships
+
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  If vite-plus is already installed, use `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Manual migration guide: https://viteplus.dev/guide/migrate
 
 Package Manager Commands:
   install    Install all dependencies, or add packages if package names are provided

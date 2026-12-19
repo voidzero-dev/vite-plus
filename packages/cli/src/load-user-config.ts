@@ -4,9 +4,11 @@ import { types } from 'node:util';
 
 import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
+import { ensureVitePlusLintRuleDefaults } from './oxlint-plugin-config.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
 import { configLoadError } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
+import { pkgRoot } from './utils/path.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 const staticFields = new Set<keyof UserConfig>(['check', 'lint', 'fmt', 'run', 'pack', 'staged']);
@@ -59,6 +61,42 @@ function selectFields(config: UserConfig, fields: LoadUserConfigOptions['fields'
   return Object.fromEntries(entries);
 }
 
+function withVitePlusLintDefaults(
+  result: LoadUserConfigResult,
+  configFile: string,
+  fields: LoadUserConfigOptions['fields'],
+): LoadUserConfigResult {
+  if (
+    (fields !== undefined && !fields.includes('lint')) ||
+    !/^vite\.config\.[cm]?[jt]s$/.test(path.basename(configFile))
+  ) {
+    return result;
+  }
+  const lintDescriptor = Object.getOwnPropertyDescriptor(result.config, 'lint');
+  if (!lintDescriptor || !('value' in lintDescriptor)) {
+    return result;
+  }
+  const lint: unknown = lintDescriptor.value;
+  if (!lint || typeof lint !== 'object' || Array.isArray(lint)) {
+    return result;
+  }
+  const defaulted = ensureVitePlusLintRuleDefaults(
+    lint,
+    path.join(pkgRoot, 'dist', 'oxlint-plugin.js'),
+  );
+  if (fields === undefined) {
+    Object.defineProperty(result.config, 'lint', { ...lintDescriptor, value: defaulted });
+    return result;
+  }
+  return {
+    ...result,
+    config: {
+      ...result.config,
+      lint: defaulted,
+    },
+  };
+}
+
 /**
  * Read the config as declared, without Vite plugin hooks or path normalization.
  * Selected tool fields may skip imports, top-level code and the config function.
@@ -91,7 +129,7 @@ export async function loadUserConfig(
       const { readCheckSnapshot } = await import('./config-snapshot.ts');
       const snapshot = readCheckSnapshot(snapshotFile, file, cwd, fields[0]);
       if (snapshot) {
-        return snapshot;
+        return withVitePlusLintDefaults(snapshot, file, fields);
       }
     }
     // defineConfig injects internal plugins. Read the actual export if a caller
@@ -103,7 +141,11 @@ export async function loadUserConfig(
     ) {
       const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
-        return { path: file, dependencies: [file], config: parseJsonObject(json) };
+        return withVitePlusLintDefaults(
+          { path: file, dependencies: [file], config: parseJsonObject(json) },
+          file,
+          fields,
+        );
       }
     }
 
@@ -131,7 +173,11 @@ export async function loadUserConfig(
     }
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    return { path: file, dependencies: [...dependencies], config: selectFields(config, fields) };
+    return withVitePlusLintDefaults(
+      { path: file, dependencies: [...dependencies], config: selectFields(config, fields) },
+      file,
+      fields,
+    );
   } catch (error) {
     throw configLoadError(file, error);
   }

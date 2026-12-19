@@ -176,7 +176,7 @@ Copy a custom `browser.screenshotDirectory` to `browser.expect.toMatchScreenshot
 
 ## Resolve migration findings
 
-Each Vitest v5 `BLOCK` or `REVIEW` item includes a `Docs` link. Follow the link for the relevant API change or migration rule. A blocker stops dependency updates; a review item requires you to check the result but does not stop safe edits.
+Each Vitest v5 `BLOCK` or `REVIEW` item includes a `Docs` link. Follow the link for the relevant API change or migration rule. When network access to `vitest.dev` or `viteplus.dev` is unavailable (for example in an offline or sandboxed coding agent), read the bundled local guide at `node_modules/vite-plus/docs/guide/vitest-v5.md` instead — when that local file is present, `vp migrate` also prints a `Local guide (works offline):` line at the end of the findings report. A blocker stops dependency updates; a review item requires you to check the result but does not stop safe edits. Migration exiting `0` means edits were applied, **not** that review items were fixed.
 
 For dynamic configs or shared files, determine the effective Vitest project settings before editing. Resolve config functions, spreads, and external inheritance, or make the compatibility changes by hand. Confirm which runner owns unimported globals in a mixed-runner project.
 
@@ -188,27 +188,60 @@ Use the file locations in the migration report to review these changes. Run brow
 
 For jest-dom matcher types, load `@testing-library/jest-dom/vitest` in `compilerOptions.types` or import it from a TypeScript setup file that your `tsconfig.json` includes. The root `@testing-library/jest-dom` type entry augments Jest. A JavaScript setup file excluded by `allowJs: false` does not load the Vitest augmentation for type checking. Review shared Jest/Vitest configs before changing their type entries.
 
-With `vitest@5.0.1`, loading browser declarations first can also make TypeScript reject valid Node jest-dom assertions: `toHaveTextContent(/pattern/)` and CSS custom properties in `toHaveStyle()`. We reproduced this conflict with upstream imports and with Vite+ imports. Both `@testing-library/jest-dom@6.9.1` and `7.0.1` reproduce it. Check the declarations loaded by each test `tsconfig.json`; adding the jest-dom type entry alone might not resolve the conflict. Keep the affected project on the v4-based release until its Node and browser matcher types pass separate checks.
+TypeScript also reports `TS2428` ("All declarations of `Assertion` must have identical type parameters") and `TS2320` when `@testing-library/jest-dom` `< 8.0.0` is loaded against Vitest `5.1.x` with `skipLibCheck: false`: jest-dom `6.x` and `7.x` declare `interface Assertion<T = any>` while Vitest 5 declares `interface Assertion<R extends void | Promise<void> = void, T = unknown>`. This happens in Node-only projects (through `@testing-library/jest-dom/vitest` in `compilerOptions.types` or a `.ts` setup file) and inside `node_modules/vitest` and `node_modules/@vitest/browser` `.d.ts` files, so import ordering alone does not fix it.
 
-| Area                  | Required review                                                                                                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Test selection        | Full names use `>` separators. Check name filters that span suite boundaries; plain single-segment filters do not need review.                                                             |
-| Hoisted mocks         | Move nested `vi.mock`, `vi.unmock`, and `vi.hoisted` calls to the top level after checking captured variables.                                                                             |
-| Browser automocks     | Factory-free mocks retain mock defaults. Choose `{ spy: true }` if you need real implementations.                                                                                          |
-| Constructor mocks     | Check prototypes, methods, and `instanceof` for `vi.fn`, `vi.spyOn`, and `mockImplementation`.                                                                                             |
-| Benchmarks            | Review benchmark calls that the migration could not convert, comparison groups, and removed reporting options. Keep supported options such as `benchmark.enabled` and `benchmark.include`. |
-| Async assertions      | Await or return `resolves`, `rejects`, file snapshots, polls, and browser assertions. Review `expect.poll` timeouts without increasing them to hide failures.                              |
-| Matcher types         | Update old `Assertion<T>`, `Matchers<T>`, and `jest.Matchers` declarations for return and received type parameters.                                                                        |
-| Browser commands      | Accept `SerializedLocator` objects instead of selector strings.                                                                                                                            |
-| Browser UI            | Use Vitest's printed URLs, including UI tokens and orchestrator `sessionId`. Check headed/headless screenshots at fixed viewports.                                                         |
-| Project configuration | Check dynamic projects, root-config merges, nested projects, and hooks that assume one server or config execution per project.                                                             |
-| Test collection       | Review dynamic command wrappers and programmatic `collect()` calls whose static-parse options need manual edits.                                                                           |
-| Coverage              | Compare v4/v5 resolved file sets for configured `coverage.include` and `coverage.exclude`. Relative-path matching can change the measured set.                                             |
-| Worker IDs            | Review arithmetic and indexing based on `VITEST_POOL_ID` or `VITEST_WORKER_ID`; IDs start at 1.                                                                                            |
-| Custom environments   | Restore `populateGlobal().originals` entries with `Object.defineProperty`; the map contains descriptors.                                                                                   |
-| DOM globals           | Check assignments in jsdom/happy-dom tests; global assignments also update the window.                                                                                                     |
-| Temporal              | Review scopes that use Temporal and `vi.setSystemTime()`. `toNotFake` does not preserve behavior without fake timers.                                                                      |
-| Removed APIs          | Replace unsupported runner and internal imports before updating packages. Type-only references still require review and type checks.                                                       |
+Remedies, in order:
+
+1. **Upgrade `@testing-library/jest-dom` to `8.0.0` or later** (`peerDependencies.vitest: ">=5 <6"`, so upgrade Vitest first or let `vp migrate` upgrade Vitest before installing jest-dom 8 — installing jest-dom 8 into a Vitest 4 project fails npm peer resolution with `ERESOLVE`). Keep the `@testing-library/jest-dom/vitest` entry in `compilerOptions.types` or an included `.ts` setup file.
+2. **If `tsc --noEmit` still reports `TS2428`/`TS2320` from `.d.ts` files** (for example a custom `interface Assertion<...>` augmentation whose type-parameter defaults differ from another merged `Assertion` declaration, or remaining jest-dom `8.0.0` default-parameter mismatches), set `compilerOptions.skipLibCheck: true` and verify matcher types through `.ts` source or test files (TypeScript never skips `.ts` files under `skipLibCheck`, only `.d.ts`). Use positive calls plus `// @ts-expect-error` on wrong argument types and a `typeof result extends void ? true : false` check to confirm matchers are not typed as `any`.
+
+For `vitest@5.0.1` specifically, loading browser declarations before Node declarations also rejected `toHaveTextContent(/pattern/)` and CSS custom properties in `toHaveStyle()`; on current Vitest `5.1.2` the remaining jest-dom failures come from the generic-parameter declarations above.
+
+**Custom matcher generics (`assertion-types`).** Vitest 5 interfaces are `Assertion<R extends void | Promise<void> = void, T = unknown>` and `Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>`: **return type `R` first, received type `T` second**. Methods return `R` (for example `toBeWithinRange(floor: number, ceiling: number): R`), never `T` or `any`. Declaring on `Matchers<R, T>` is the cleanest form because `Assertion` extends `Matchers` and jest-dom also augments `Matchers`/`Assertion`:
+
+```ts
+// Before (Vitest 4)
+import 'vitest';
+declare module 'vitest' {
+  interface Assertion<T = any> {
+    toBeWithinRange(floor: number, ceiling: number): T;
+  }
+}
+
+// After (Vitest 5) — either augmentation target works
+import 'vite-plus/test';
+declare module 'vite-plus/test' {
+  interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
+    toBeWithinRange(floor: number, ceiling: number): R;
+  }
+}
+```
+
+Both `declare module 'vitest'` and `declare module 'vite-plus/test'` merge into Vitest's `Matchers`/`Assertion` interfaces used by `import { expect } from 'vite-plus/test'`. Prefer `declare module 'vitest'` when you already keep a direct `vitest` dependency at the bundled version, or `declare module 'vite-plus/test'` (with `import 'vite-plus/test'`) when you want to remove `vitest` from `package.json` entirely.
+
+When a `vite.config.*` has a `lint` block, `vite-plus/vitest-matcher-types` checks these declarations by default and reports legacy Jest namespaces, wrong generic shapes, and matcher methods that return the received type instead of the result type. This supplements ordinary `tsc --noEmit`, which can accept a discarded `unknown` matcher result. See [the lint guide](/guide/lint#vitest-custom-matcher-types) for the opt-out and compatibility-package behavior.
+
+**Globals types.** When tests use globals (`test.globals: true`), replace `'vitest/globals'` in `tsconfig.json` `compilerOptions.types` with `'vite-plus/test/globals'` (exported by `vite-plus` as `dist/test/globals.d.ts`). Keeping `'vitest/globals'` requires a direct `vitest` dependency at the bundled version.
+
+| Area                  | Required review                                                                                                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test selection        | Full names use `>` separators. Check name filters that span suite boundaries; plain single-segment filters do not need review.                                                                     |
+| Hoisted mocks         | Move nested `vi.mock`, `vi.unmock`, and `vi.hoisted` calls to the top level after checking captured variables.                                                                                     |
+| Browser automocks     | Factory-free mocks retain mock defaults. Choose `{ spy: true }` if you need real implementations.                                                                                                  |
+| Constructor mocks     | Check prototypes, methods, and `instanceof` for `vi.fn`, `vi.spyOn`, and `mockImplementation`.                                                                                                     |
+| Benchmarks            | Review benchmark calls that the migration could not convert, comparison groups, and removed reporting options. Keep supported options such as `benchmark.enabled` and `benchmark.include`.         |
+| Async assertions      | Await or return `resolves`, `rejects`, file snapshots, polls, and browser assertions. Review `expect.poll` timeouts without increasing them to hide failures.                                      |
+| Matcher types         | Update old `Assertion<T>`, `Matchers<T>`, and `jest.Matchers` declarations to `<R, T>` (return `R` first, received `T` second; prefer `Matchers<R, T>` to avoid default-type `TS2428` mismatches). |
+| Browser commands      | Accept `SerializedLocator` objects instead of selector strings.                                                                                                                                    |
+| Browser UI            | Use Vitest's printed URLs, including UI tokens and orchestrator `sessionId`. Check headed/headless screenshots at fixed viewports.                                                                 |
+| Project configuration | Check dynamic projects, root-config merges, nested projects, and hooks that assume one server or config execution per project.                                                                     |
+| Test collection       | Review dynamic command wrappers and programmatic `collect()` calls whose static-parse options need manual edits.                                                                                   |
+| Coverage              | Compare v4/v5 resolved file sets for configured `coverage.include` and `coverage.exclude`. Relative-path matching can change the measured set.                                                     |
+| Worker IDs            | Review arithmetic and indexing based on `VITEST_POOL_ID` or `VITEST_WORKER_ID`; IDs start at 1.                                                                                                    |
+| Custom environments   | Restore `populateGlobal().originals` entries with `Object.defineProperty`; the map contains descriptors.                                                                                           |
+| DOM globals           | Check assignments in jsdom/happy-dom tests; global assignments also update the window.                                                                                                             |
+| Temporal              | Review scopes that use Temporal and `vi.setSystemTime()`. `toNotFake` does not preserve behavior without fake timers.                                                                              |
+| Removed APIs          | Replace unsupported runner and internal imports before updating packages. Type-only references still require review and type checks.                                                               |
 
 ## Run below a config directory
 

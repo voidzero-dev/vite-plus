@@ -6,6 +6,61 @@ use vp_cli_help::{HelpSection, help_doc_from_command, print_help_doc};
 use super::common::{agent_option, boolean_option, editor_option};
 use crate::js_command_args::parser::{CliParseError, ParseResult, help_arg, parse_args};
 
+const JEST_GUIDE_URL: &str = "https://viteplus.dev/guide/migrate-jest";
+
+fn find_local_guide_path_from(start_dir: &std::path::Path, guide: &str) -> Option<String> {
+    for (depth, dir) in start_dir.ancestors().enumerate() {
+        if !dir.join("package.json").is_file() {
+            continue;
+        }
+
+        let guide_path =
+            dir.join("node_modules").join("vite-plus").join("docs").join("guide").join(guide);
+        if !guide_path.is_file() {
+            continue;
+        }
+
+        let prefix = "../".repeat(depth);
+        return Some(format!("{prefix}node_modules/vite-plus/docs/guide/{guide}"));
+    }
+
+    None
+}
+
+fn find_local_guide_path(guide: &str) -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    find_local_guide_path_from(&cwd, guide)
+}
+
+fn format_local_guide_lines(guides: Vec<String>) -> Vec<String> {
+    if guides.is_empty() {
+        vec![format!(
+            "  Manual migration guide: {}",
+            vp_shared::documentation_url("/guide/migrate")
+        )]
+    } else {
+        guides
+    }
+}
+
+fn local_guide_lines_from(start_dir: &std::path::Path, guides: &[(&str, &str)]) -> Vec<String> {
+    format_local_guide_lines(
+        guides
+            .iter()
+            .filter_map(|(label, guide)| {
+                find_local_guide_path_from(start_dir, guide)
+                    .map(|path| format!("  {label}: {path}"))
+            })
+            .collect(),
+    )
+}
+
+fn local_guide_lines(guides: &[(&str, &str)]) -> Vec<String> {
+    std::env::current_dir()
+        .map(|cwd| local_guide_lines_from(&cwd, guides))
+        .unwrap_or_else(|_| format_local_guide_lines(Vec::new()))
+}
+
 #[derive(Debug, Args)]
 struct MigrateCliArgs {
     #[arg(value_name = "PATH", help = "Target directory to migrate (default: current directory)")]
@@ -127,52 +182,92 @@ pub enum ParseMigrateArgsOutcome {
     Error { error: CliParseError },
 }
 
+fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
+    let mut doc =
+        help_doc_from_command(command, Some(vp_shared::documentation_url("/guide/migrate").into()));
+    let local_guide = find_local_guide_path("migrate-jest.md")
+        .map(|path| format!("\n  Local guide: {path}"))
+        .unwrap_or_default();
+    doc.sections.push(HelpSection::Lines {
+        title: "Before You Start".into(),
+        lines: vec![
+            "  Run migration before adding vite-plus to package.json.".into(),
+            "  If vite-plus is already installed, use `vp migrate --full --no-interactive`.".into(),
+            "  Without global vp, run `npx --package=vite-plus vp migrate --no-interactive`."
+                .into(),
+        ],
+    });
+    let mut complete_migration_lines = vec![
+        "  Replace standalone Vite, Vitest, Oxlint, and Oxfmt dependencies with vite-plus.".into(),
+        "  Move .oxlintrc* and .oxfmtrc* into vite.config.ts, then delete them.".into(),
+        "  Route dev, build, test, lint, and fmt scripts through vp.".into(),
+        "  Read the local migration checklist and Vitest 5 guide before editing.".into(),
+    ];
+    complete_migration_lines.extend(
+        local_guide_lines(&[
+            ("Manual migration checklist", "migrate.md"),
+            ("Vitest 5 guide", "vitest-v5.md"),
+        ])
+        .into_iter()
+        .map(Into::into),
+    );
+    complete_migration_lines.push("  Resolve Vitest 5 REVIEW items before finishing.".into());
+    doc.sections.push(HelpSection::Lines {
+        title: "Complete Migration".into(),
+        lines: complete_migration_lines,
+    });
+    doc.sections.push(HelpSection::Lines {
+        title: "Jest".into(),
+        lines: vec![
+            "  vp migrate does not convert Jest tests, config, or dependencies.".into(),
+            format!("  Guide: {JEST_GUIDE_URL}{local_guide}").into(),
+            "  Custom matchers: use Matchers<R, T> returning R rather than Assertion<T>/CustomMatchers<T>."
+                .into(),
+        ],
+    });
+    doc.sections.push(HelpSection::Lines {
+        title: "Examples".into(),
+        lines: vec![
+            "  vp migrate                                                     # Migrate package (before adding vite-plus)"
+                .into(),
+            "  vp migrate my-app                                              # Migrate a directory"
+                .into(),
+            "  vp migrate --no-interactive                                    # Use defaults without prompts"
+                .into(),
+            "  vp migrate --no-interactive --no-hooks --no-agent --no-editor  # Migrate tools only without adding hooks/agent/editor files"
+                .into(),
+            "  vp migrate --full                                              # Full setup if vite-plus is in package.json"
+                .into(),
+            "  npx --package=vite-plus vp migrate --no-interactive            # Run without global vp before adding vite-plus to package.json"
+                .into(),
+        ],
+    });
+    doc.sections.push(HelpSection::Lines {
+        title: "Migration Prompt".into(),
+        lines: vec![
+            "  Give this to a coding agent when you want it to drive the migration:".into(),
+            "".into(),
+            "  Migrate this project to Vite+.".into(),
+            "  Vite+ replaces the split tools for runtime management, package management,".into(),
+            "  development, builds, tests, linting, formatting, and packaging.".into(),
+            "  Run `vp help` and `vp help migrate` before you make changes.".into(),
+            "  Run `vp migrate --no-interactive` in the workspace root.".into(),
+            "  Make sure that the project uses Vite 7+ and Vitest 4+.".into(),
+            "".into(),
+            "  After the migration, check imports, configuration, and package aliases.".into(),
+            "  Then run `vp install`, `vp check`, `vp test`, and `vp build`.".into(),
+            "  Report all required manual work in the migration summary.".into(),
+        ],
+    });
+    doc
+}
+
 #[napi]
 pub fn parse_migrate_args(argv: Vec<String>) -> ParseMigrateArgsOutcome {
     match parse_args::<MigrateCliArgs>(migrate_command(), argv) {
         ParseResult::Ok(value) => ParseMigrateArgsOutcome::Ok { value: value.into() },
         ParseResult::Help(command) => {
-            let mut doc = help_doc_from_command(
-                *command,
-                Some(vp_shared::documentation_url("/guide/migrate").into()),
-            );
-            doc.sections.push(HelpSection::Lines {
-                title: "Examples".into(),
-                lines: vec![
-                    "  vp migrate                                                     # Migrate package (before adding vite-plus)"
-                        .into(),
-                    "  vp migrate my-app                                              # Migrate a directory"
-                        .into(),
-                    "  vp migrate --no-interactive                                    # Use defaults without prompts"
-                        .into(),
-                    "  vp migrate --no-interactive --no-hooks --no-agent --no-editor  # Migrate tools only without adding hooks/agent/editor files"
-                        .into(),
-                    "  vp migrate --full                                              # Full setup if vite-plus is in package.json"
-                        .into(),
-                    "  npx --package=vite-plus vp migrate --no-interactive            # Run without global vp before adding vite-plus to package.json"
-                        .into(),
-                ],
-            });
-            doc.sections.push(HelpSection::Lines {
-                title: "Migration Prompt".into(),
-                lines: vec![
-                    "  Give this to a coding agent when you want it to drive the migration:".into(),
-                    "".into(),
-                    "  Migrate this project to Vite+.".into(),
-                    "  Vite+ replaces the split tools for runtime management, package management,"
-                        .into(),
-                    "  development, builds, tests, linting, formatting, and packaging.".into(),
-                    "  Run `vp help` and `vp help migrate` before you make changes.".into(),
-                    "  Run `vp migrate --no-interactive` in the workspace root.".into(),
-                    "  Make sure that the project uses Vite 7+ and Vitest 4+.".into(),
-                    "".into(),
-                    "  After the migration, check imports, configuration, and package aliases."
-                        .into(),
-                    "  Then run `vp install`, `vp check`, `vp test`, and `vp build`.".into(),
-                    "  Report all required manual work in the migration summary.".into(),
-                ],
-            });
-            print_help_doc(&doc);
+            print_help_doc(&migrate_help_doc(*command));
             ParseMigrateArgsOutcome::Exit { code: 0 }
         }
         ParseResult::Error(error) => ParseMigrateArgsOutcome::Error { error },
@@ -253,5 +348,135 @@ mod tests {
     #[test]
     fn help_has_priority() {
         assert!(matches!(parse(&["--help", "--unknown"]), ParseResult::Help(_)));
+    }
+
+    #[test]
+    fn local_guide_paths_require_regular_files_and_package_json() {
+        let project_root = tempfile::tempdir().unwrap();
+        let guide_dir =
+            project_root.path().join("node_modules").join("vite-plus").join("docs").join("guide");
+        let nested_dir = project_root.path().join("packages").join("app");
+        std::fs::create_dir_all(&guide_dir).unwrap();
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        let guide_path = guide_dir.join("migrate-jest.md");
+
+        std::fs::write(&guide_path, "# Jest migration").unwrap();
+        assert_eq!(find_local_guide_path_from(&nested_dir, "migrate-jest.md"), None);
+
+        std::fs::write(project_root.path().join("package.json"), "{}").unwrap();
+        assert_eq!(
+            find_local_guide_path_from(project_root.path(), "migrate-jest.md").as_deref(),
+            Some("node_modules/vite-plus/docs/guide/migrate-jest.md")
+        );
+        assert_eq!(
+            find_local_guide_path_from(&nested_dir, "migrate-jest.md").as_deref(),
+            Some("../../node_modules/vite-plus/docs/guide/migrate-jest.md")
+        );
+        assert_eq!(find_local_guide_path_from(&nested_dir, "migrate.md"), None);
+
+        for guide in ["migrate.md", "vitest-v5.md"] {
+            std::fs::write(guide_dir.join(guide), "# Migration guide").unwrap();
+            assert_eq!(
+                find_local_guide_path_from(&nested_dir, guide).as_deref(),
+                Some(format!("../../node_modules/vite-plus/docs/guide/{guide}").as_str())
+            );
+        }
+
+        std::fs::remove_file(&guide_path).unwrap();
+        assert_eq!(find_local_guide_path_from(&nested_dir, "migrate-jest.md"), None);
+
+        std::fs::create_dir(&guide_path).unwrap();
+        assert_eq!(find_local_guide_path_from(&nested_dir, "migrate-jest.md"), None);
+    }
+
+    #[test]
+    fn complete_migration_help_has_local_guides_and_an_online_fallback() {
+        let project_root = tempfile::tempdir().unwrap();
+        let guide_dir =
+            project_root.path().join("node_modules").join("vite-plus").join("docs").join("guide");
+        let nested_dir = project_root.path().join("packages").join("app");
+        std::fs::create_dir_all(&guide_dir).unwrap();
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        std::fs::write(project_root.path().join("package.json"), "{}").unwrap();
+        std::fs::write(guide_dir.join("migrate.md"), "# Migration").unwrap();
+        std::fs::write(guide_dir.join("vitest-v5.md"), "# Vitest 5").unwrap();
+
+        let guides = local_guide_lines_from(
+            &nested_dir,
+            &[("Manual migration checklist", "migrate.md"), ("Vitest 5 guide", "vitest-v5.md")],
+        );
+        assert_eq!(
+            guides,
+            [
+                "  Manual migration checklist: ../../node_modules/vite-plus/docs/guide/migrate.md",
+                "  Vitest 5 guide: ../../node_modules/vite-plus/docs/guide/vitest-v5.md",
+            ]
+        );
+        let fallback_root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            local_guide_lines_from(
+                fallback_root.path(),
+                &[("Manual migration checklist", "migrate.md")]
+            ),
+            [format!(
+                "  Manual migration guide: {}",
+                vp_shared::documentation_url("/guide/migrate")
+            )]
+        );
+    }
+
+    #[test]
+    fn help_places_jest_guidance_before_examples() {
+        let ParseResult::Help(command) = parse(&["--help"]) else {
+            panic!("expected help");
+        };
+        let doc = migrate_help_doc(*command);
+        let titles = doc
+            .sections
+            .iter()
+            .map(|section| match section {
+                HelpSection::Rows { title, .. } | HelpSection::Lines { title, .. } => {
+                    title.as_ref()
+                }
+            })
+            .collect::<Vec<_>>();
+        let jest_index = titles.iter().position(|title| *title == "Jest").unwrap();
+        let complete_migration_index =
+            titles.iter().position(|title| *title == "Complete Migration").unwrap();
+        assert!(complete_migration_index < jest_index);
+        let HelpSection::Lines { lines, .. } = &doc.sections[complete_migration_index] else {
+            panic!("expected complete migration lines");
+        };
+        let complete_migration = lines.join("\n");
+        assert!(complete_migration.contains("Oxlint, and Oxfmt dependencies"));
+        assert!(complete_migration.contains("Move .oxlintrc* and .oxfmtrc*"));
+        assert!(complete_migration.contains("lint, and fmt scripts through vp"));
+        assert!(complete_migration.contains("Resolve Vitest 5 REVIEW items"));
+
+        let examples_index = titles.iter().position(|title| *title == "Examples").unwrap();
+        assert_eq!(jest_index + 1, examples_index);
+
+        let HelpSection::Lines { lines, .. } = &doc.sections[jest_index] else {
+            panic!("expected Jest lines");
+        };
+        let text = lines.join("\n");
+        assert!(text.contains("vp migrate does not convert Jest tests, config, or dependencies."));
+        assert!(text.contains("Guide: https://viteplus.dev/guide/migrate-jest"));
+        assert!(
+            text.contains(
+                "use Matchers<R, T> returning R rather than Assertion<T>/CustomMatchers<T>"
+            )
+        );
+        assert_eq!(
+            doc.documentation_url.as_deref(),
+            Some(vp_shared::documentation_url("/guide/migrate").as_str())
+        );
+
+        let rendered = vp_cli_help::render_help_doc(&doc);
+        assert!(rendered.contains("Before You Start:"));
+        assert!(rendered.contains("vp migrate --full --no-interactive"));
+        assert!(rendered.contains("Complete Migration:"));
+        assert!(rendered.contains("Jest:"));
+        assert!(rendered.contains("Matchers<R, T>"));
     }
 }

@@ -976,6 +976,58 @@ async function copyBundledDocs() {
     },
   });
 
+  // Render <CopyPrompt> tags into plain Markdown blocks: bundled docs ship only
+  // `.md` files, so agents reading them offline cannot open the Vue dialog or
+  // `.vitepress/theme/data/migration-prompts.ts`.
+  Object.assign(globalThis, {
+    __DOCS_ORIGIN__: 'https://viteplus.dev',
+    __DOCS_INSTALL_SH_URL__: 'https://vite.plus',
+    __DOCS_INSTALL_PS1_URL__: 'https://vite.plus/ps1',
+  });
+  const { migrationPrompt, upgradePrompt, setupPrompt } =
+    await import('../../docs/.vitepress/theme/data/migration-prompts.ts');
+  const renderedPrompts = new Map<string, string>([
+    ['migrationPrompt', migrationPrompt],
+    ['upgradePrompt', upgradePrompt],
+    ['setupPrompt', setupPrompt],
+  ]);
+  const pagePromptVars = new Map<string, string>([
+    ['guide/migrate.md', 'migrationPrompt'],
+    ['guide/index.md', 'setupPrompt'],
+  ]);
+
+  for (const [relativeDoc, varName] of pagePromptVars) {
+    const filePath = join(docsTargetDir, relativeDoc);
+    // Keep bundled docs self-contained: links to /guide/... on viteplus.dev stay
+    // usable online, and `./...` relative links still resolve in node_modules.
+    if (!existsSync(filePath)) {
+      continue;
+    }
+    const text = await readFile(filePath, 'utf8');
+    const rendered = text.replaceAll(
+      /<CopyPrompt(?:\s+:prompt="(\w+)")?(?:\s+label="[^"]*")?\s*\/>/g,
+      (full, promptVar: string | undefined) => {
+        const prompt = renderedPrompts.get(promptVar ?? varName);
+        return prompt
+          ? `When offline, read the bundled local copies under \`node_modules/vite-plus/docs/\` (\`docs/guide/migrate.md\`, \`docs/guide/migrate-rules.md\`, \`docs/guide/vitest-v5.md\`) instead of fetching web URLs.\n\n\`\`\`text\n${prompt}\n\`\`\``
+          : full;
+      },
+    );
+    await writeFile(filePath, rendered);
+  }
+  // Remove Vue SFC script imports that only reference omitted `.ts` data files.
+  for (const relativeDoc of ['guide/migrate.md']) {
+    const filePath = join(docsTargetDir, relativeDoc);
+    if (!existsSync(filePath)) {
+      continue;
+    }
+    const text = await readFile(filePath, 'utf8');
+    const cleaned = text.replace(/<script setup lang="ts">[\s\S]*?<\/script>\n\n/, (block) =>
+      block.includes('.vitepress/') ? '' : block,
+    );
+    await writeFile(filePath, cleaned);
+  }
+
   console.log('  Copied Markdown docs to docs/');
 }
 

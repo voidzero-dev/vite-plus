@@ -89,7 +89,7 @@ const MIGRATION_WARNING_DETECTIONS = [
     ],
     packageJsonField: 'jest',
     warning:
-      'Jest configuration detected. Vitest is highly compatible with Jest, and so we recommend migrating. See the Vitest Jest migration guide: https://vitest.dev/guide/migration/jest, then re-run vp migrate.',
+      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
   },
   {
     packageName: 'turbo',
@@ -100,11 +100,129 @@ const MIGRATION_WARNING_DETECTIONS = [
   },
 ] as const;
 
+const JEST_SOURCE_EXTENSIONS = new Set([
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+]);
+const JEST_SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.nuxt',
+  '.output',
+  '.turbo',
+]);
+const JEST_NAMESPACE_TYPES = /(?:^|\n)\s*declare\s+namespace\s+jest\b/;
+const JEST_NAMESPACE_MATCHERS = /interface\s+(?:Matchers|CustomMatchers)\b/;
+const JEST_MATCHER_REGISTRATION = /\bexpect\s*\.\s*extend\s*\(/;
+const JEST_MATCHER_TYPES_GUIDE =
+  'Local guide: node_modules/vite-plus/docs/guide/migrate-jest.md#custom-matchers-and-testing-library-jest-dom';
+const JEST_MATCHER_TYPES_REVIEW =
+  "Jest custom matcher types do not augment Vitest 5. Declare each matcher directly on interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> in declare module 'vite-plus/test' (or 'vitest') and return R (void for synchronous assertions). Do not keep Assertion<T> extends CustomMatchers<T> or return T/unknown/any: expect(5).myMatcher() must return void, and tsc may not report a discarded unknown return value in tests.";
+
 function hasDependency(packageJson: JsonObject, packageName: string): boolean {
   return ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => {
     const dependencies = packageJson[field];
     return typeof dependencies === 'object' && dependencies !== null && packageName in dependencies;
   });
+}
+
+function findJestMatcherTypes(projectPath: string, stop: () => boolean): Array<string> {
+  const findings: Array<string> = [];
+  function scan(directory: string): void {
+    if (stop()) {
+      return;
+    }
+    let entries: Array<fs.Dirent>;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (stop()) {
+        return;
+      }
+      if (entry.isDirectory()) {
+        if (!JEST_SCAN_SKIP_DIRS.has(entry.name)) {
+          scan(path.join(directory, entry.name));
+        }
+        continue;
+      }
+      if (!entry.isFile() || !JEST_SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
+        continue;
+      }
+      const file = path.join(directory, entry.name);
+      let source: string;
+      try {
+        source = fs.readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const kinds: Array<string> = [];
+      if (JEST_NAMESPACE_TYPES.test(source) && JEST_NAMESPACE_MATCHERS.test(source)) {
+        kinds.push('declare namespace jest');
+      }
+      if (JEST_MATCHER_REGISTRATION.test(source)) {
+        kinds.push('expect.extend');
+      }
+      if (kinds.length > 0) {
+        findings.push(
+          `  ${path.relative(projectPath, file).split(path.sep).join('/')} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
+        );
+      }
+    }
+  }
+  scan(projectPath);
+  return findings;
+}
+
+/**
+ * Jest projects need explicit guidance for custom matchers: Vitest 5's runtime
+ * accepts Jest's `expect.extend`, while `tsc` does not reject a discarded
+ * `unknown` return value from an incorrect `Assertion<T>` augmentation.
+ */
+export function formatJestMatcherTypesWarning(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage> = [],
+): string | undefined {
+  // These are advisory scans only. Bound work in unusually large workspaces.
+  const deadline = Date.now() + 1000;
+  const stop = () => Date.now() >= deadline;
+  const findings: Array<string> = [];
+  for (const directory of [
+    projectPath,
+    ...packages.map((workspacePackage) => path.join(projectPath, workspacePackage.path)),
+  ]) {
+    if (stop()) {
+      break;
+    }
+    let packageJson: JsonObject;
+    try {
+      packageJson = readJsonFile(path.join(directory, 'package.json'));
+    } catch {
+      continue;
+    }
+    if (hasDependency(packageJson, 'jest')) {
+      findings.push(...findJestMatcherTypes(directory, stop));
+    }
+  }
+  if (findings.length === 0) {
+    return undefined;
+  }
+  const unique = [...new Set(findings)].toSorted();
+  return `Jest custom matcher migration needs review:\n${unique.join('\n')}`;
 }
 
 /**
@@ -158,9 +276,13 @@ export function detectMigrationWarnings(
     }
   }
 
-  return MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
-    detected.has(warning) ? [warning] : [],
-  );
+  const matcherTypesWarning = formatJestMatcherTypesWarning(projectPath, packages);
+  return [
+    ...MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
+      detected.has(warning) ? [warning] : [],
+    ),
+    ...(matcherTypesWarning ? [matcherTypesWarning] : []),
+  ];
 }
 
 // https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
