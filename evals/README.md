@@ -86,9 +86,9 @@ Add `--keep` to keep each sandbox project for inspection. A trial is invalid whe
 - for pull requests that change `evals/`: every case, both variants, one run, the published `vite-plus`
 - on request: **Actions → Agent eval → Run workflow**, with the model, variant, runs, `vite-plus` source, and cases as inputs
 
-One prepare job validates the selected cases and, for local builds, packs Vite+ once. A job per case downloads that artifact and runs two trials at once, so Vitest 5 and Jest trials proceed in parallel without rebuilding or repacking the checkout. `node evals/run.ts --pack-only` provides the same packing path for local use; consumers use `--skip-pack`.
+One prepare job splits every selected case into two balanced groups and, for local builds, packs Vite+ once. Each group job downloads that artifact and runs two trials at once, so both halves of the eval suite proceed in parallel without rebuilding or repacking the checkout. `node evals/run.ts --pack-only` provides the same packing path for local use; consumers use `--skip-pack`.
 
-Each job reads the API key from the `VP_ANTHROPIC_API_KEY` repository secret. Pull requests from forks get no secrets, so the jobs skip them. Each job summary shows its result table. The `agent-eval-results-<case>` artifacts hold transcripts and diffs; the runner replaces the key with `[REDACTED]` before the upload.
+Each job reads the API key from the `VP_ANTHROPIC_API_KEY` repository secret. Pull requests from forks get no secrets, so the jobs skip them. Each job summary shows its result table. The `agent-eval-results-group-<n>` artifacts hold transcripts and diffs; the runner replaces the key with `[REDACTED]` before the upload.
 
 ## Writing a case
 

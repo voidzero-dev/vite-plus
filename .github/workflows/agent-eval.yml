@@ -61,6 +61,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: namespace-profile-mac-default
     timeout-minutes: 30
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
     env:
       VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
       CASES: ${{ inputs.cases }}
@@ -69,22 +71,26 @@ jobs:
       - uses: ./.github/actions/clone
       - uses: ./.github/actions/setup-ci-node
 
-      - name: Check selected cases
+      - name: Split selected cases into two groups
+        id: groups
         shell: bash
+        env:
+          GITHUB_OUTPUT: ${{ env.GITHUB_OUTPUT }}
+        # shellcheck disable=SC2016
         run: |
-          read -ra cases <<< "$CASES"
-          if [[ ${#cases[@]} -eq 0 ]]; then
-            cases=(migrate-vitest-v5 migrate-jest)
-          fi
-          for case in "${cases[@]}"; do
-            if [[ "$case" != migrate-vitest-v5 && "$case" != migrate-jest ]]; then
-              echo "::error::Agent eval supports migrate-vitest-v5 and migrate-jest; got $case."
-              exit 1
-            fi
-          done
-          if [[ ${#cases[@]} -eq 1 ]]; then
-            echo "::notice::Selected only ${cases[0]}; its trials run in one job with concurrency 2."
-          fi
+          node --input-type=module -e ' # shellcheck disable=SC2016
+            import { appendFileSync, readdirSync } from "node:fs";
+            const requested = process.env.CASES?.trim().split(/\s+/).filter(Boolean) ?? [];
+            const known = readdirSync("evals/cases", { withFileTypes: true })
+              .filter((entry) => entry.isDirectory()).map((entry) => entry.name).toSorted();
+            const unknown = requested.filter((name) => !known.includes(name));
+            if (unknown.length > 0) throw Error(`Unknown eval cases: ${unknown.join(", ")}`);
+            const selected = requested.length > 0 ? requested : known;
+            const groups = [[], []];
+            selected.forEach((name, index) => groups[index % 2].push(name));
+            appendFileSync(process.env.GITHUB_OUTPUT, `groups=${JSON.stringify(groups)}\n`);
+            console.log(groups.map((cases, index) => `Group ${index + 1}: ${cases.join(", ") || "empty"}`).join("\n"));
+          '
 
       - uses: ./.github/actions/setup-rust
         if: env.VITE_PLUS_SOURCE == 'local'
@@ -110,20 +116,18 @@ jobs:
           retention-days: 1
 
   eval:
-    name: Agent eval (${{ matrix.case }})
+    name: Agent eval (group ${{ matrix.group }})
     needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        case:
-          - ${{ (inputs.cases == '' || contains(inputs.cases, 'migrate-vitest-v5')) && 'migrate-vitest-v5' || '' }}
-          - ${{ (inputs.cases == '' || contains(inputs.cases, 'migrate-jest')) && 'migrate-jest' || '' }}
-        exclude:
-          - case: ''
+        group: [1, 2]
     runs-on: macos-latest
     timeout-minutes: 60
     env:
       VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
+      GROUP: ${{ matrix.group }}
+      GROUPS: ${{ needs.prepare.outputs.groups }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -143,11 +147,15 @@ jobs:
           MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
           VARIANT: ${{ inputs.variant || 'both' }}
           RUNS: ${{ inputs.runs || 1 }}
-          CASE: ${{ matrix.case }}
         run: |
           if [[ -z "$ANTHROPIC_API_KEY" ]]; then
             echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
             exit 1
+          fi
+          read -ra cases <<< "$(node -e 'const groups = JSON.parse(process.env.GROUPS); console.log((groups[Number(process.env.GROUP) - 1] ?? []).join(" "))')"
+          if [[ ${#cases[@]} -eq 0 ]]; then
+            echo "Group $GROUP has no selected cases; skipping its trials."
+            exit 0
           fi
           args=(--model "$MODEL" --runs "$RUNS" --concurrency 2 --vite-plus "$VITE_PLUS_SOURCE")
           if [[ "$VARIANT" != both ]]; then
@@ -156,7 +164,7 @@ jobs:
           if [[ "$VITE_PLUS_SOURCE" == local ]]; then
             args+=(--skip-pack)
           fi
-          node evals/run.ts "$CASE" "${args[@]}"
+          node evals/run.ts "${cases[@]}" "${args[@]}"
 
       # The runner redacts the key after each trial. A cancelled or timed-out
       # trial skips that, so remove any file that still holds the key before
@@ -177,7 +185,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: agent-eval-results-${{ matrix.case }}
+          name: agent-eval-results-group-${{ matrix.group }}
           path: evals/results/
           if-no-files-found: ignore
           retention-days: 14
