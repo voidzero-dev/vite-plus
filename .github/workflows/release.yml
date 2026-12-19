@@ -42,6 +42,16 @@ jobs:
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
+      # A nightly branch pins unreleased upstream commits (rfcs/rolldown-nightly-builds.md).
+      # A release must not contain them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::A release cannot pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
+
       - name: Check version changes
         uses: EndBug/version-check@095362f3cd50f690c8fa0e6afeea81834bd8d320 # v3.0.0
         id: version
