@@ -75,8 +75,7 @@ jobs:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: ${{ inputs.cache-key }}-${{ matrix.settings.target }}
 
-      - name: Add non-Linux Rust target
-        if: runner.os != 'Linux'
+      - name: Add Rust target
         run: rustup target add ${{ matrix.settings.target }}
 
       - uses: ./.github/actions/setup-ci-node
@@ -159,8 +158,14 @@ jobs:
         uses: ./.github/actions/build-upstream
         with:
           target: ${{ matrix.settings.target }}
-          use-cargo-portable: ${{ runner.os == 'Linux' }}
           skip-binding: ${{ matrix.settings.part == 'cli' }}
+
+      - name: Check Linux binary compatibility
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.settings.target }}
+        run: bash .github/scripts/check-linux-binaries.sh "$TARGET" "target/$TARGET/release/vp" packages/cli/binding/*.node
 
       - name: Upload Vite+ native artifact
         if: matrix.settings.part != 'cli'
