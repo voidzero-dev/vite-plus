@@ -1059,6 +1059,28 @@ describe('native-preview declaration migration', () => {
       });
     });
 
+    it('upgrades the root once when the workspace lists it as a member', () => {
+      const rootManifest = write('package.json', { devDependencies: { typescript: '7.1.1-rc' } });
+      write('packages/lib/package.json', { devDependencies: { typescript: '7.1.0-beta' } });
+      const report = createMigrationReport();
+
+      upgradeTypeScriptPrereleasePins(
+        {
+          rootDir: root,
+          packages: [
+            { name: 'root', path: '.' },
+            { name: 'lib', path: 'packages/lib' },
+          ],
+        },
+        report,
+      );
+      expect(report.dependencyUpgrades).toEqual([
+        { name: 'typescript', from: '7.1.1-rc', to: upgraded },
+        { name: 'typescript (packages/lib)', from: '7.1.0-beta', to: upgraded },
+      ]);
+      expect(readJsonFile(rootManifest)).toEqual({ devDependencies: { typescript: upgraded } });
+    });
+
     it.each([
       ['a reference to the direct dependency', '$typescript'],
       ['another version', '5.9.3'],

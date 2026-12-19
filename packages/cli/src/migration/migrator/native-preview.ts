@@ -32,10 +32,11 @@ const PREVIEW = '@typescript/native-preview';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
 
+// A pnpm workspace can list the root itself as a member (`packages: ['.']`).
 function readProjects(
   workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
 ): Array<Project> {
-  return getWorkspaceProjectPaths(workspace).flatMap((dir) => {
+  return [...new Set(getWorkspaceProjectPaths(workspace))].flatMap((dir) => {
     const file = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(file);
     return pkg ? [{ dir, file, pkg }] : [];

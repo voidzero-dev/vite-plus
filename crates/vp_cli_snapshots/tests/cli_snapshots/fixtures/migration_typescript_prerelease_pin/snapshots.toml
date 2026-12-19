@@ -29,3 +29,14 @@ steps = [
   { argv = ["node", "-e", 'const fs = require("node:fs"); const { deepEqual } = require("node:assert/strict"); for (const file of ["package.json", "package-lock.json"]) deepEqual(fs.readFileSync(file), fs.readFileSync(file + ".before"));'], comment = "The second migration leaves the manifest and the lockfile byte-for-byte unchanged." },
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_typescript_prerelease_pin_pnpm_root_member"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+comment = "The pnpm workspace lists the root as a member. Migration reports the root upgrade once and the member upgrade in its own row."
+steps = [
+  { argv = ["pnpm", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+]
