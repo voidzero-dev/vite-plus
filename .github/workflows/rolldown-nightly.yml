@@ -463,8 +463,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read # names of the failed steps
-      checks: read # checks of the previous nightly
+      actions: read # failed steps of this run, and the workflow runs of the previous nightly
       issues: write
     steps:
       - name: Update the tracking issue
@@ -540,19 +539,42 @@ jobs:
                     `See the "Publish preview build" runs of the \`${process.env.NIGHTLY_BRANCH}\` branch.`,
                 );
               }
-              const checks = await github.paginate(github.rest.checks.listForRef, {
+              // Only these workflows test the nightly. Other checks of the pull request, such as
+              // the security analysis, can fail for a reason that the nightly does not change.
+              const workflows = ['.github/workflows/e2e-test.yml', '.github/workflows/publish-preview.yml'];
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner,
                 repo,
-                ref: previousHead,
+                head_sha: previousHead,
                 per_page: 100,
               });
-              // A new label cancels the runs in progress, so a cancelled check is no result.
-              const failedChecks = checks.filter((check) => ['failure', 'timed_out'].includes(check.conclusion));
-              if (failedChecks.length > 0) {
-                problems.push(
-                  `Checks of the previous nightly ${previousHead} did not pass:\n` +
-                    failedChecks.map((check) => `- [${check.name}](${check.html_url})`).join('\n'),
-                );
+              // A new label cancels the runs in progress, and a label that a workflow does not
+              // handle skips it. The newest of the other runs has the result.
+              const results = new Map();
+              for (const run of runs) {
+                const done = run.status === 'completed' && !['cancelled', 'skipped'].includes(run.conclusion);
+                if (done && workflows.includes(run.path) && !(results.get(run.path)?.run_number > run.run_number)) {
+                  results.set(run.path, run);
+                }
+              }
+              const failedRuns = [];
+              for (const run of results.values()) {
+                if (!['failure', 'timed_out'].includes(run.conclusion)) {
+                  continue;
+                }
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  owner,
+                  repo,
+                  run_id: run.id,
+                  per_page: 100,
+                });
+                const names = jobs
+                  .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
+                  .map((job) => `[${job.name}](${job.html_url})`);
+                failedRuns.push(`- [${run.name}](${run.html_url})${names.length > 0 ? `: ${names.join(', ')}` : ''}`);
+              }
+              if (failedRuns.length > 0) {
+                problems.push(`The previous nightly ${previousHead} did not pass:\n${failedRuns.join('\n')}`);
               }
             }
 
