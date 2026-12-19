@@ -120,7 +120,7 @@ jobs:
           - ${{ (inputs.cases == '' || contains(inputs.cases, 'migrate-jest')) && 'migrate-jest' || '' }}
         exclude:
           - case: ''
-    runs-on: namespace-profile-mac-default
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}

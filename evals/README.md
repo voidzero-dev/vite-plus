@@ -81,7 +81,7 @@ Add `--keep` to keep each sandbox project for inspection. A trial is invalid whe
 
 ## Running in GitHub Actions
 
-[`agent-eval.yml`](../.github/workflows/agent-eval.yml) runs the evals on macOS runners:
+[`agent-eval.yml`](../.github/workflows/agent-eval.yml) runs the evals on GitHub-hosted `macos-latest` runners:
 
 - for pull requests that change `evals/`: every case, both variants, one run, the published `vite-plus`
 - on request: **Actions → Agent eval → Run workflow**, with the model, variant, runs, `vite-plus` source, and cases as inputs
