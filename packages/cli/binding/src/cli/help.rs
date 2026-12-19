@@ -171,6 +171,8 @@ fn print_invalid_subcommand_error(error: &clap::Error) -> bool {
     true
 }
 
+const MIGRATION_ROW: &str = "Migrate all tools to Vite+; run before installing vite-plus";
+
 fn find_local_docs_path() -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     find_local_docs_path_from(&cwd)
@@ -201,12 +203,25 @@ pub(super) fn print_help() {
     let bold = "\x1b[1m";
     let bold_underline = "\x1b[1;4m";
     let reset = "\x1b[0m";
+    let local_migration_guide = find_local_docs_path()
+        .map(|local_docs| {
+            format!(
+                "\n  For manual migration, read {local_docs}/guide/migrate.md and /guide/vitest-v5.md."
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "\n  Manual migration guide: {}",
+                vp_shared::documentation_url("/guide/migrate")
+            )
+        });
+    let migration_row = MIGRATION_ROW;
     println!(
         "{header}{bold_underline}Usage:{reset} {bold}vp{reset} <COMMAND>
 
 {bold_underline}Core Commands:{reset}
   {bold}create{reset}         Create a new project from a template
-  {bold}migrate{reset}        Migrate an existing project to Vite+
+  {bold}migrate{reset}        {migration_row}
   {bold}dev{reset}            Run the development server
   {bold}build{reset}          Build for production
   {bold}test{reset}           Run tests
@@ -222,6 +237,11 @@ pub(super) fn print_help() {
   {bold}hooks{reset}          Manage the Git hook dispatcher
   {bold}staged{reset}         Run linters on staged files
   {bold}toolchain{reset}      Show Vite+ tool versions and relationships
+
+{bold_underline}Migration:{reset}
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  If vite-plus is already installed, use `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.{local_migration_guide}
 
 {bold_underline}Package Manager Commands:{reset}
   {bold}install{reset}    Install all dependencies, or add packages if package names are provided
@@ -432,5 +452,11 @@ mod tests {
             find_local_docs_path_from(&nested_dir).as_deref(),
             Some("../../node_modules/vite-plus/docs")
         );
+    }
+
+    #[test]
+    fn top_level_migrate_row_starts_with_full_toolchain_migration() {
+        assert!(MIGRATION_ROW.contains("Migrate all tools to Vite+"));
+        assert!(MIGRATION_ROW.contains("before installing vite-plus"));
     }
 }

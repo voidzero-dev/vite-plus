@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { loadUserConfig } from '../load-user-config.ts';
+import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 
 const { viteImported } = vi.hoisted(() => ({ viteImported: vi.fn<() => void>() }));
 vi.mock('vite', () => {
@@ -91,9 +92,9 @@ it('skips unrelated imports, plugin factories and dynamic siblings for selected 
 it('uses runtime evaluation when static reads are disabled', async () => {
   writeFileSync(path.join(dir, 'vite.config.ts'), 'export default { lint: {} }');
   const loaded = await loadUserConfig({ cwd: dir, fields: ['lint'], skipStaticExtraction: true });
-  expect(loaded?.config).toEqual({ lint: { rules: {} } });
+  expect(loaded?.config.lint?.rules).toEqual({ [VITEST_MATCHER_TYPES_RULE]: 'error' });
   vi.stubEnv('VP_SKIP_STATIC_CONFIG', '1');
-  expect((await loadUserConfig({ cwd: dir, fields: ['lint'] }))?.config).toEqual({
-    lint: { rules: {} },
+  expect((await loadUserConfig({ cwd: dir, fields: ['lint'] }))?.config.lint?.rules).toEqual({
+    [VITEST_MATCHER_TYPES_RULE]: 'error',
   });
 });

@@ -278,7 +278,7 @@ Plugin packages (an unscoped name starting with `vite-plugin-` or `unplugin-`, o
 
 ### `vitest` and Browser Imports
 
-- Ordinary `vitest` and `vitest/*` imports are rewritten to `vite-plus/test*`.
+- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
 - Legacy Playwright and WebdriverIO provider imports are detected before this rewrite so their optional provider dependencies are not lost.
 - Scoped `@vitest/browser*` imports are rewritten to the corresponding `vite-plus/test/browser*` exports, provisioning opt-in providers when needed.
 - Existing `vite-plus/test*` imports are left unchanged.
@@ -320,7 +320,7 @@ After the switch, migration resolves each config as `vp build` does, in producti
 
 ### What Is Never Rewritten
 
-- `declare module 'vitest'` and `declare module '@vitest/browser*'`: module augmentation must retain the upstream module identity.
+- `declare module 'vitest'` and `declare module '@vitest/browser*'` string literals in `declare module` statements: `vp migrate` leaves the `declare module` block header unchanged so it merges with upstream `vitest` types re-exported by `vite-plus/test`. Side-effect imports in the same file (such as `import 'vitest'`) are still rewritten to `'vite-plus/test'`; when `vitest` is only a `devDependency` for those augmentations, `prefer-vite-plus-imports` does not exempt `import 'vitest'`, so leave bare side-effect imports on `'vite-plus/test'`. Keeping `declare module 'vitest'` with a top-level `import 'vitest'` does **not** work with `tsc` if `vitest` is removed from `package.json`, so either keep `vitest` pinned at the bundled version or change the side-effect `import` to `'vite-plus/test'`.
 - References that stay behind, such as `compilerOptions.types`, `require.resolve`, `import.meta.resolve`, and `vitest/package.json`, require package-local Vitest (see [When Vitest Is Directly Required](#when-vitest-is-directly-required)).
 - In a package that declares `@nuxt/test-utils`, every `vitest` and `vitest/*` module specifier is preserved package-wide: the Nuxt transform requires the upstream identity and can otherwise inject a duplicate `vi` import. This exception does not apply to sibling packages or to scoped `@vitest/browser*` imports.
 

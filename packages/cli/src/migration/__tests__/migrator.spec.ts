@@ -10257,6 +10257,7 @@ export default defineConfig({
       expect(viteConfig.match(/^\s*(fmt|lint)\s*:/gm)).toHaveLength(2);
       expect(viteConfig).toContain('"eqeqeq": "error"');
       expect(viteConfig).toContain('"vite-plus/prefer-vite-plus-imports": "error"');
+      expect(viteConfig).toMatch(/"vite-plus\/vitest-matcher-types"\s*:\s*"error"/);
       expect(viteConfig).toContain('"semi":false');
       expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(false);
       expect(fs.existsSync(path.join(tmpDir, '.oxfmtrc.json'))).toBe(false);
