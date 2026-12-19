@@ -107,7 +107,7 @@
     "lightningcss": "catalog:",
     "postcss": "^8.5.35",
     "tsrs": "catalog:",
-    "yuku": "0.30.1"
+    "yuku": "0.30.2"
   },
   "devDependencies": {
     "@ast-grep/napi": "^0.51.0",
@@ -153,7 +153,7 @@
     "sugarss": "^5.0.0",
     "terser": "^5.16.0",
     "tsx": "^4.8.1",
-    "typescript": "^5.0.0 || ^6.0.0 || ^7.0.0 || ~7.1.0-0 || ~7.1.1-0",
+    "typescript": "^5.0.0 || ^6.0.0 || ^7.0.0",
     "unplugin-unused": ">=0.5.0",
     "unrun": "*",
     "vue-tsc": "^3.2.0",
@@ -231,7 +231,7 @@
   "bundledVersions": {
     "vite": "8.4.4",
     "rolldown": "1.5.1",
-    "tsdown": "0.23.10"
+    "tsdown": "0.23.11"
   },
   "vitePlusVersion": "1.11.1"
 }
