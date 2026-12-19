@@ -29,7 +29,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-console": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,

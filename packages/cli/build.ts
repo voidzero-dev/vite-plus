@@ -979,18 +979,31 @@ async function copyBundledDocs() {
   // Render <CopyPrompt> tags into plain Markdown blocks: bundled docs ship only
   // `.md` files, so agents reading them offline cannot open the Vue dialog or
   // `.vitepress/theme/data/migration-prompts.ts`.
-  Object.assign(globalThis, {
+  const promptsSource = await readFile(
+    join(docsSourceDir, '.vitepress', 'theme', 'data', 'migration-prompts.ts'),
+    'utf8',
+  );
+  const docsValues = {
     __DOCS_ORIGIN__: 'https://viteplus.dev',
     __DOCS_INSTALL_SH_URL__: 'https://vite.plus',
     __DOCS_INSTALL_PS1_URL__: 'https://vite.plus/ps1',
-  });
-  const { migrationPrompt, upgradePrompt, setupPrompt } =
-    await import('../../docs/.vitepress/theme/data/migration-prompts.ts');
-  const renderedPrompts = new Map<string, string>([
-    ['migrationPrompt', migrationPrompt],
-    ['upgradePrompt', upgradePrompt],
-    ['setupPrompt', setupPrompt],
-  ]);
+  } as const;
+  const renderedPrompts = new Map<string, string>();
+  for (const [name, body] of promptsSource.matchAll(
+    /export const (migrationPrompt|upgradePrompt|setupPrompt) = `([\s\S]*?)`;\n/g,
+  )) {
+    if (!name || body === undefined) {
+      continue;
+    }
+    const prompt = body.replaceAll(
+      /\$\{(__DOCS_(?:ORIGIN|INSTALL_SH_URL|INSTALL_PS1_URL))__\}/g,
+      (_placeholder, key: keyof typeof docsValues) => docsValues[key],
+    );
+    renderedPrompts.set(name, prompt);
+  }
+  if (renderedPrompts.size !== 3) {
+    throw new Error('Expected migration, upgrade, and setup prompts in the docs data module');
+  }
   const pagePromptVars = new Map<string, string>([
     ['guide/migrate.md', 'migrationPrompt'],
     ['guide/index.md', 'setupPrompt'],
