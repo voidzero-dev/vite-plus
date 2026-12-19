@@ -18,15 +18,28 @@ on:
         description: 'Full Vite commit SHA (default: latest commit of main)'
         required: false
         default: ''
-  # Builds and tests a change to this workflow. Only a run on main publishes or reports.
+      vite-canary:
+        description: "Vite changes from rolldown-canary: '<base>..<head>' with full SHAs, or 'none' (default: the branch as it is now)"
+        required: false
+        default: ''
+      from-nightly:
+        description: 'Commit of an earlier nightly. Its upstream versions replace the defaults.'
+        required: false
+        default: ''
+  # Builds and tests a change to the nightly. Only a run on main publishes or reports.
   pull_request:
     paths:
       - '.github/workflows/rolldown-nightly.yml'
+      - '.github/nightly-patches/**'
+      - '.github/scripts/upgrade-deps.ts'
+      - '.github/actions/clone/**'
+      - '.github/actions/download-rolldown-binaries/**'
+      - 'packages/tools/src/merge-vite-canary.ts'
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.rolldown-commit || inputs.vite-commit) && 'manual' || 'nightly' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.rolldown-commit || inputs.vite-commit || inputs.vite-canary || inputs.from-nightly) && 'manual' || 'nightly' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -34,117 +47,213 @@ defaults:
     shell: bash
 
 env:
-  # External suites read the head of nightly/rolldown, so a build of a chosen commit must not
-  # move it. ci.yml and vp-binary-size.yml skip pull requests from both branches.
-  NIGHTLY_BRANCH: ${{ (inputs.rolldown-commit || inputs.vite-commit) && 'nightly/rolldown-manual' || 'nightly/rolldown' }}
+  # External suites install the preview of the nightly/rolldown pull request, so a build of
+  # chosen versions must not move it. ci.yml and vp-binary-size.yml skip both branches.
+  NIGHTLY_BRANCH: ${{ (inputs.rolldown-commit || inputs.vite-commit || inputs.vite-canary || inputs.from-nightly) && 'nightly/rolldown-manual' || 'nightly/rolldown' }}
+  # Changes that Vite+ needs for unreleased upstream code. See the README in that directory.
+  PATCHES: .github/nightly-patches
 
 jobs:
+  # Selects each version that the build moves. The result is one JSON object, so that the
+  # build, the comparison with the previous nightly, and the report use the same values.
   resolve:
-    name: Resolve upstream commits
-    if: github.repository == 'voidzero-dev/vite-plus'
+    name: Resolve upstream versions
+    # A pull request from a nightly branch contains the pins already.
+    if: >-
+      github.repository == 'voidzero-dev/vite-plus' &&
+      !contains(fromJSON('["nightly/rolldown", "nightly/rolldown-manual"]'), github.head_ref)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     outputs:
-      commit: ${{ steps.resolve.outputs.commit }}
-      vite-commit: ${{ steps.vite.outputs.commit }}
-      # Range of rolldown-canary commits to add to vite-commit. Empty if there are none.
-      vite-canary: ${{ steps.vite.outputs.canary }}
+      pins: ${{ steps.pins.outputs.pins }}
       # State of NIGHTLY_BRANCH before this run. Empty before the first run.
       previous-head: ${{ steps.previous.outputs.head }}
-      previous-commit: ${{ steps.previous.outputs.commit }}
-      previous-vite-commit: ${{ steps.previous.outputs.vite-commit }}
+      previous-pins: ${{ steps.previous.outputs.pins }}
       previous-published: ${{ steps.previous.outputs.published }}
       build: ${{ steps.decide.outputs.build }}
     steps:
-      - name: Find the latest Rolldown build
-        id: resolve
-        env:
-          REQUESTED_COMMIT: ${{ inputs.rolldown-commit }}
-        run: |
-          if [[ -n "$REQUESTED_COMMIT" && ! "$REQUESTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            echo '::error::rolldown-commit must be a full commit SHA'
-            exit 1
-          fi
-          # The build needs Rolldown's native binding for the same commit. Ask pkg.pr.new
-          # instead of GitHub, because the newest commit can still wait for its binding.
-          commit=$(curl -fsSIL --retry 3 "https://pkg.pr.new/rolldown@${REQUESTED_COMMIT:-main}" |
-            tr -d '\r' | awk -F: 'tolower($1) == "x-commit-key" { commit = $NF } END { print commit }')
-          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::pkg.pr.new returned no commit for rolldown@${REQUESTED_COMMIT:-main}"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Rolldown commit: https://github.com/rolldown/rolldown/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Find the Vite commit
-        id: vite
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REQUESTED_COMMIT: ${{ inputs.vite-commit }}
-        run: |
-          vite=https://github.com/vitejs/vite
-          refs=$(git ls-remote "$vite" refs/heads/main refs/heads/rolldown-canary)
-          commit="${REQUESTED_COMMIT:-$(awk '$2 == "refs/heads/main" { print $1 }' <<< "$refs")}"
-          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::'$commit' is not a full Vite commit SHA"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Vite commit: $vite/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
-
-          # rolldown-canary holds the changes that Vite needs for an unreleased Rolldown.
-          # They reach main with the release, so main alone can fail until then. The branch
-          # can be weeks behind main, so add its changes to main instead of building it.
-          head=$(awk '$2 == "refs/heads/rolldown-canary" { print $1 }' <<< "$refs")
-          if [[ -z "$head" ]]; then
-            exit 0
-          fi
-          base=$(gh api "repos/vitejs/vite/compare/$commit...$head" | jq -r '
-            if any(.files[].filename; startswith("packages/vite/") and (contains("/__tests") | not))
-            then .merge_base_commit.sha else empty end')
-          if [[ -n "$base" ]]; then
-            echo "canary=$base..$head" >> "$GITHUB_OUTPUT"
-            echo "Vite changes from rolldown-canary: $vite/compare/$base...$head" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Read the previous nightly
+      - name: Read the earlier nightlies
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
+          FROM_NIGHTLY: ${{ inputs.from-nightly }}
         run: |
+          raw() {
+            gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$2"
+          }
+          # Print the versions that a nightly commit pins. The key order must match the
+          # "Collect the versions" step, because the "decide" step compares the two as text.
+          read_pins() {
+            local versions tsdown
+            # A command substitution does not inherit `set -e`.
+            versions=$(raw packages/tools/.upstream-versions.json "$1") || return 1
+            tsdown=$(raw pnpm-workspace.yaml "$1" | sed -n 's/^  tsdown: =//p') || return 1
+            jq -c --arg tsdown "$tsdown" --arg main "$2" '{
+              rolldown: .rolldown.hash,
+              vite: .vite.hash,
+              "vite-canary": (.vite.canary // "none"),
+              "oxc-node": ."oxc-node".hash,
+              tsdown: $tsdown,
+              "vite-plus": $main
+            }' <<< "$versions"
+          }
+
+          if [[ -n "$FROM_NIGHTLY" ]]; then
+            if [[ ! "$FROM_NIGHTLY" =~ ^[0-9a-f]{40}$ ]]; then
+              echo '::error::from-nightly must be a full commit SHA'
+              exit 1
+            fi
+            defaults=$(read_pins "$FROM_NIGHTLY" '')
+            echo "defaults=$defaults" >> "$GITHUB_OUTPUT"
+          fi
+
           head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/heads/$NIGHTLY_BRANCH" | cut -f1)
           if [[ -z "$head" ]]; then
             echo "No $NIGHTLY_BRANCH branch yet"
             exit 0
           fi
-          versions=$(gh api -H 'Accept: application/vnd.github.raw' \
-            "repos/$GITHUB_REPOSITORY/contents/packages/tools/.upstream-versions.json?ref=$head")
-          status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' \
-            "https://registry-bridge.viteplus.dev/vite-plus/0.0.0-commit.$head")
-          case "$status" in
-            200) published=true ;;
-            404) published=false ;;
-            *) echo "::error::The registry bridge returned HTTP $status"; exit 1 ;;
-          esac
+          # A nightly is one commit on top of main.
+          parent=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq '.parents[0].sha')
+          pins=$(read_pins "$head" "$parent")
+
+          # The bridge moves the pr-<n> tag after it has each package of a preview, so the
+          # tag shows that the previous nightly is complete.
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$NIGHTLY_BRANCH" \
+            --jq '.[0].number // empty')
+          if [[ -z "$pr" ]]; then
+            published=false
+          elif tag=$(curl -fsS --retry 3 -H 'Accept: application/vnd.npm.install-v1+json' \
+            https://registry-bridge.viteplus.dev/vite-plus | jq -r --arg tag "pr-$pr" '."dist-tags"[$tag] // ""'); then
+            if [[ "$tag" == "0.0.0-commit.$head" ]]; then published=true; else published=false; fi
+          else
+            # Build without the answer. An error of the bridge must not stop the night.
+            published=unknown
+            echo '::warning::The registry bridge did not answer.'
+          fi
           {
             echo "head=$head"
-            jq -r '"commit=\(.rolldown.hash)", "vite-commit=\(.vite.hash)", "vite-canary=\(.vite.canary // "")"' <<< "$versions"
+            echo "pins=$pins"
             echo "published=$published"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Find the Rolldown commit
+        id: rolldown
+        env:
+          REQUESTED: ${{ inputs.rolldown-commit || fromJSON(steps.previous.outputs.defaults || '{}').rolldown }}
+        run: |
+          if [[ -n "$REQUESTED" && ! "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::rolldown-commit must be a full commit SHA'
+            exit 1
+          fi
+          # The build needs Rolldown's native binding for the same commit. pkg.pr.new builds
+          # batches of pushes and not each commit, so ask it for the newest build of main.
+          # A 404 response also has the header, so read the status with it.
+          commit=$(curl -sSIL --retry 3 -w 'http-status: %{http_code}\n' "https://pkg.pr.new/rolldown@${REQUESTED:-main}" |
+            tr -d '\r' | awk -F: '
+              tolower($1) == "x-commit-key" { commit = $NF }
+              $1 == "http-status" { status = $NF + 0 }
+              END { if (status == 200) print commit }' || true)
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::pkg.pr.new has no build of rolldown@${REQUESTED:-main}. It does not build each commit of main."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Find the Vite commit
+        id: vite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.vite-commit || fromJSON(steps.previous.outputs.defaults || '{}').vite }}
+          REQUESTED_CANARY: ${{ inputs.vite-canary || fromJSON(steps.previous.outputs.defaults || '{}').vite-canary }}
+        run: |
+          vite=https://github.com/vitejs/vite
+          refs=$(git ls-remote "$vite" refs/heads/main refs/heads/rolldown-canary)
+          main=$(awk '$2 == "refs/heads/main" { print $1 }' <<< "$refs")
+          commit="${REQUESTED:-$main}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::'$commit' is not a full Vite commit SHA"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+          # rolldown-canary holds the changes that Vite needs for an unreleased Rolldown.
+          # They reach main with the release, so main alone can fail until then. The branch
+          # can be weeks behind main, so add its changes to the commit instead of building it.
+          canary="$REQUESTED_CANARY"
+          head=$(awk '$2 == "refs/heads/rolldown-canary" { print $1 }' <<< "$refs")
+          if [[ -z "$canary" && -n "$head" ]]; then
+            # Compare with the head of main, and not with the commit of this run. An older
+            # commit is an ancestor of the branch, so its range also has later changes of main.
+            compare=$(gh api "repos/vitejs/vite/compare/$main...$head")
+            canary=$(jq -r --arg head "$head" '
+              if any(.files[].filename; startswith("packages/vite/") and (contains("/__tests") | not))
+              then "\(.merge_base_commit.sha)..\($head)" else "none" end' <<< "$compare")
+            jq -r '
+              ([.files[].filename | select(startswith("packages/vite/") and (contains("/__tests") | not))] | length) as $used |
+              "rolldown-canary changes \(.files | length) files. The build uses the \($used) source files in packages/vite."
+            ' <<< "$compare" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          canary="${canary:-none}"
+          if [[ ! "$canary" =~ ^(none|[0-9a-f]{40}\.\.[0-9a-f]{40})$ ]]; then
+            echo "::error::vite-canary must be '<base>..<head>' with full SHAs, or 'none'"
+            exit 1
+          fi
+          echo "canary=$canary" >> "$GITHUB_OUTPUT"
+
+      - name: Collect the versions
+        id: pins
+        env:
+          DEFAULTS: ${{ steps.previous.outputs.defaults || '{}' }}
+          PREVIOUS: ${{ steps.previous.outputs.pins || 'null' }}
+          ROLLDOWN: ${{ steps.rolldown.outputs.commit }}
+          VITE: ${{ steps.vite.outputs.commit }}
+          VITE_CANARY: ${{ steps.vite.outputs.canary }}
+        run: |
+          # oxc-node compiles against the Oxc version of Rolldown, and tsdown bundles a
+          # plugin that uses the API of Rolldown. Their newest versions follow Rolldown main.
+          oxc_node=$(jq -r '."oxc-node" // ""' <<< "$DEFAULTS")
+          if [[ -z "$oxc_node" ]]; then
+            oxc_node=$(git ls-remote https://github.com/oxc-project/oxc-node refs/heads/main | cut -f1)
+          fi
+          tsdown=$(jq -r '.tsdown // ""' <<< "$DEFAULTS")
+          if [[ -z "$tsdown" ]]; then
+            tsdown=$(curl -fsS --retry 3 https://registry.npmjs.org/tsdown/latest | jq -r .version)
+          fi
+          if [[ ! "$oxc_node" =~ ^[0-9a-f]{40}$ || ! "$tsdown" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid oxc-node commit '$oxc_node' or tsdown version '$tsdown'"
+            exit 1
+          fi
+
+          pins=$(jq -cn --arg rolldown "$ROLLDOWN" --arg vite "$VITE" --arg canary "$VITE_CANARY" \
+            --arg oxc_node "$oxc_node" --arg tsdown "$tsdown" --arg main "$GITHUB_SHA" '{
+              rolldown: $rolldown,
+              vite: $vite,
+              "vite-canary": $canary,
+              "oxc-node": $oxc_node,
+              tsdown: $tsdown,
+              "vite-plus": $main
+            }')
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+          jq -rn --argjson now "$pins" --argjson before "$PREVIOUS" '
+            "| Input | Previous nightly | This run |",
+            "| --- | --- | --- |",
+            ($now | to_entries[] | "| \(.key) | \($before[.key]? // "-") | \(.value) |")
+          ' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Decide whether to build
         id: decide
         env:
-          COMMITS: ${{ steps.resolve.outputs.commit }} ${{ steps.vite.outputs.commit }} ${{ steps.vite.outputs.canary }}
-          PREVIOUS_COMMITS: ${{ steps.previous.outputs.commit }} ${{ steps.previous.outputs.vite-commit }} ${{ steps.previous.outputs.vite-canary }}
+          PINS: ${{ steps.pins.outputs.pins }}
+          PREVIOUS_PINS: ${{ steps.previous.outputs.pins }}
           PREVIOUS_PUBLISHED: ${{ steps.previous.outputs.published }}
         run: |
           build=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$COMMITS" == "$PREVIOUS_COMMITS" && "$PREVIOUS_PUBLISHED" == true ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$PINS" == "$PREVIOUS_PINS" && "$PREVIOUS_PUBLISHED" == true ]]; then
             build=false
-            echo 'The nightly already contains these commits.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'The nightly already contains these versions.' >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
@@ -159,6 +268,22 @@ jobs:
       contents: read
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      # The publish job applies the same files from its own checkout of main.
+      - name: Apply the Vite+ patches
+        run: |
+          mkdir -p "$RUNNER_TEMP/nightly"
+          echo "UPGRADE_DEPS_META_DIR=$RUNNER_TEMP/nightly" >> "$GITHUB_ENV"
+          shopt -s nullglob
+          for patch in "$PATCHES"/*.patch; do
+            if ! git apply --3way "$patch"; then
+              echo "::error file=$patch::This patch does not apply to main. Update it, or delete it if main has the change."
+              exit 1
+            fi
+          done
+          # The recorded changes start here, so they contain no patch from this repository.
+          echo "NIGHTLY_BASE_TREE=$(git write-tree)" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/clone
 
       - uses: ./.github/actions/setup-rust
@@ -168,17 +293,21 @@ jobs:
 
       - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
 
-      - name: Pin the upstream commits and sync
+      - name: Pin the upstream versions and sync
         env:
-          COMMIT: ${{ needs.resolve.outputs.commit }}
-          VITE_COMMIT: ${{ needs.resolve.outputs.vite-commit }}
-          VITE_CANARY: ${{ needs.resolve.outputs.vite-canary }}
+          ROLLDOWN_COMMIT: ${{ fromJSON(needs.resolve.outputs.pins).rolldown }}
+          VITE_COMMIT: ${{ fromJSON(needs.resolve.outputs.pins).vite }}
+          VITE_CANARY: ${{ fromJSON(needs.resolve.outputs.pins).vite-canary }}
+          OXC_NODE_COMMIT: ${{ fromJSON(needs.resolve.outputs.pins).oxc-node }}
+          TSDOWN_VERSION: ${{ fromJSON(needs.resolve.outputs.pins).tsdown }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          echo "UPGRADE_DEPS_META_DIR=$RUNNER_TEMP/nightly" >> "$GITHUB_ENV"
-          export UPGRADE_DEPS_META_DIR="$RUNNER_TEMP/nightly"
-          node .github/scripts/upgrade-deps.ts --rolldown-commit "$COMMIT" \
-            --vite-commit "$VITE_COMMIT" ${VITE_CANARY:+--vite-canary "$VITE_CANARY"}
+          node .github/scripts/upgrade-deps.ts \
+            --rolldown-commit "$ROLLDOWN_COMMIT" \
+            --vite-commit "$VITE_COMMIT" \
+            --vite-canary "$VITE_CANARY" \
+            --oxc-node-commit "$OXC_NODE_COMMIT" \
+            --tsdown-version "$TSDOWN_VERSION"
           # build-upstream skips cargo when it restores cached bindings, so it cannot be
           # the step that updates Cargo.lock.
           cargo update --workspace
@@ -188,8 +317,10 @@ jobs:
           profile: ci
           target: x86_64-unknown-linux-gnu
 
+      # A failed build keeps its changes, so that somebody can reproduce it.
       - name: Record the changes
-        run: git diff --binary > "$UPGRADE_DEPS_META_DIR/nightly.patch"
+        if: ${{ !cancelled() && env.NIGHTLY_BASE_TREE != '' }}
+        run: git diff --binary "$NIGHTLY_BASE_TREE" > "$UPGRADE_DEPS_META_DIR/nightly.patch"
 
       - name: Run unit tests
         run: |
@@ -198,12 +329,13 @@ jobs:
           pnpm test:unit
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: rolldown-nightly
           path: |
             ${{ env.UPGRADE_DEPS_META_DIR }}/nightly.patch
             ${{ env.UPGRADE_DEPS_META_DIR }}/pr-body.md
-          if-no-files-found: error
+          if-no-files-found: warn
           overwrite: true # for a rerun of this job
           retention-days: 7
 
@@ -228,12 +360,19 @@ jobs:
 
       - name: Apply the changes
         run: |
+          # The patches come from this checkout of main, where they passed a review.
+          shopt -s nullglob
+          for patch in "$PATCHES"/*.patch; do
+            git apply --3way "$patch"
+          done
+          base=$(git write-tree)
           git apply --index "$RUNNER_TEMP/nightly/nightly.patch"
-          # Upstream code ran in the job that wrote the patch. Accept pins and generated
-          # files only, so the patch cannot change a workflow or a script.
-          unexpected=$(git diff --cached --name-status | grep -vxF "$(printf 'M\t%s\n' \
+          # Upstream code ran in the job that wrote nightly.patch. Accept pins and generated
+          # files only, so that it cannot change a workflow or a script.
+          unexpected=$(git diff-index --cached --name-status "$base" | grep -vxF "$(printf 'M\t%s\n' \
             Cargo.lock \
             Cargo.toml \
+            packages/cli/binding/index.cjs \
             packages/cli/binding/index.d.cts \
             packages/core/package.json \
             packages/tools/.upstream-versions.json \
@@ -258,7 +397,9 @@ jobs:
         with:
           base: main
           branch: ${{ env.NIGHTLY_BRANCH }}
-          title: "chore(deps): ${{ (inputs.rolldown-commit || inputs.vite-commit) && 'manual Rolldown build' || 'Rolldown nightly' }} (do not merge)"
+          title: "chore(deps): ${{ env.NIGHTLY_BRANCH == 'nightly/rolldown' && 'Rolldown nightly' || 'manual Rolldown build' }} (do not merge)"
+          # The ecosystem tests run on each nightly. A manual build runs them on request.
+          labels: "${{ env.NIGHTLY_BRANCH == 'nightly/rolldown' && 'test: e2e' || '' }}"
           draft: always-true
           sign-commits: true
           token: ${{ steps.app-token.outputs.token }}
@@ -266,8 +407,8 @@ jobs:
           commit-message: |
             chore(deps): build against Rolldown and Vite main
 
-            rolldown/rolldown@${{ needs.resolve.outputs.commit }}
-            vitejs/vite@${{ needs.resolve.outputs.vite-commit }}
+            rolldown/rolldown@${{ fromJSON(needs.resolve.outputs.pins).rolldown }}
+            vitejs/vite@${{ fromJSON(needs.resolve.outputs.pins).vite }}
 
       # Other pull requests free their caches when they close. This one stays open, and
       # each preview saves one native build per platform.
@@ -304,15 +445,19 @@ jobs:
             gh api --method DELETE "$api/issues/$PR_NUMBER/labels/preview-build" --silent
           fi
           gh api --method POST "$api/issues/$PR_NUMBER/labels" -f 'labels[]=preview-build' --silent
-          echo "Requested vite-plus@0.0.0-commit.$HEAD_SHA in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+          echo "Requested vite-plus@pr-$PR_NUMBER (0.0.0-commit.$HEAD_SHA) in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
 
   report:
     name: Report result
     needs: [resolve, build, publish]
-    if: always() && github.ref == 'refs/heads/main' && !(inputs.rolldown-commit || inputs.vite-commit) && needs.resolve.result != 'skipped'
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.resolve.result != 'skipped' &&
+      !(inputs.rolldown-commit || inputs.vite-commit || inputs.vite-canary || inputs.from-nightly)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read # names of the failed steps
+      checks: read # checks of the previous nightly
       issues: write
     steps:
       - name: Update the tracking issue
@@ -323,44 +468,94 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const needs = JSON.parse(process.env.NEEDS);
-            const {
-              commit,
-              'vite-commit': viteCommit,
-              'vite-canary': viteCanary,
-              ...previous
-            } = needs.resolve.outputs;
+            const outputs = needs.resolve.outputs;
+            const pins = outputs.pins ? JSON.parse(outputs.pins) : undefined;
+            const previous = outputs['previous-pins'] ? JSON.parse(outputs['previous-pins']) : undefined;
+            const previousHead = outputs['previous-head'];
+            const previewMissing = Boolean(previousHead) && outputs['previous-published'] === 'false';
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-            const rolldown = 'https://github.com/rolldown/rolldown';
-            const vite = 'https://github.com/vitejs/vite';
+            const sources = {
+              rolldown: 'https://github.com/rolldown/rolldown',
+              vite: 'https://github.com/vitejs/vite',
+              'oxc-node': 'https://github.com/oxc-project/oxc-node',
+              tsdown: 'https://github.com/rolldown/tsdown',
+              'vite-plus': `${context.serverUrl}/${owner}/${repo}`,
+            };
+            // tsdown is a released version, and its tags have a `v` prefix.
+            const ref = (name, value) => (name === 'tsdown' ? `v${value}` : value);
+
+            // A failure can come from each input that moved, not only from Rolldown and Vite.
+            const short = (value) => (value ? value.replace(/[0-9a-f]{40}/g, (sha) => sha.slice(0, 7)) : '-');
+            const versionTable = () =>
+              [
+                '| Input | Last good nightly | This run | Changes |',
+                '| --- | --- | --- | --- |',
+                ...Object.entries(pins).map(([name, now]) => {
+                  const before = previous?.[name];
+                  let changes = '';
+                  if (before === now) {
+                    changes = 'none';
+                  } else if (name === 'vite-canary') {
+                    changes = now === 'none' ? '' : `[range](${sources.vite}/compare/${now.replace('..', '...')})`;
+                  } else if (sources[name] && before) {
+                    changes = `[compare](${sources[name]}/compare/${ref(name, before)}...${ref(name, now)})`;
+                  }
+                  return `| ${name} | \`${short(before)}\` | \`${short(now)}\` | ${changes} |`;
+                }),
+              ].join('\n');
 
             const problems = [];
             const failed = Object.keys(needs).filter((job) => ['failure', 'cancelled'].includes(needs[job].result));
             if (failed.length > 0) {
-              problems.push(`The \`${failed.join('`, `')}\` job of [this run](${runUrl}) did not pass.`);
-              if (commit && viteCommit && previous['previous-commit']) {
-                problems.push(
-                  'Changes since the last good nightly:',
-                  `- Rolldown: ${rolldown}/compare/${previous['previous-commit']}...${commit}\n` +
-                    `- Vite: ${vite}/compare/${previous['previous-vite-commit']}...${viteCommit}` +
-                    (viteCanary ? `\n- Vite \`rolldown-canary\`: ${vite}/compare/${viteCanary.replace('..', '...')}` : ''),
-                );
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner,
+                repo,
+                run_id: context.runId,
+                per_page: 100,
+              });
+              const steps = jobs.flatMap((job) =>
+                (job.steps ?? [])
+                  .filter((step) => step.conclusion === 'failure')
+                  .map((step) => `[${job.name} / ${step.name}](${job.html_url})`),
+              );
+              const where = steps.length > 0 ? steps.join(', ') : `the \`${failed.join('`, `')}\` job`;
+              problems.push(`[This run](${runUrl}) did not pass: ${where}.`);
+              if (pins) {
+                problems.push(versionTable());
               }
             }
-            // The preview builds in publish-preview.yml after this workflow ends, so the next
-            // scheduled run checks its result.
-            if (context.eventName === 'schedule' && previous['previous-published'] === 'false') {
-              problems.push(
-                `The registry bridge has no preview of the previous nightly ${previous['previous-head']}. ` +
-                  `See the "Publish preview build" runs of the \`${process.env.NIGHTLY_BRANCH}\` branch.`,
-              );
+            // The preview and the ecosystem tests of a nightly finish after its workflow
+            // run ends, so the next run reports their results.
+            if (previousHead) {
+              if (previewMissing && context.eventName === 'schedule') {
+                problems.push(
+                  `The registry bridge has no complete preview of the previous nightly ${previousHead}. ` +
+                    `See the "Publish preview build" runs of the \`${process.env.NIGHTLY_BRANCH}\` branch.`,
+                );
+              }
+              const checks = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref: previousHead,
+                per_page: 100,
+              });
+              // A new label cancels the runs in progress, so a cancelled check is no result.
+              const failedChecks = checks.filter((check) => ['failure', 'timed_out'].includes(check.conclusion));
+              if (failedChecks.length > 0) {
+                problems.push(
+                  `Checks of the previous nightly ${previousHead} did not pass:\n` +
+                    failedChecks.map((check) => `- [${check.name}](${check.html_url})`).join('\n'),
+                );
+              }
             }
 
             const label = 'rolldown-nightly';
             const { data: issues } = await github.rest.issues.listForRepo({ owner, repo, labels: label, state: 'open' });
             const issue = issues.find((item) => !item.pull_request);
             if (problems.length === 0) {
-              if (issue && needs.publish.result === 'success') {
-                const body = `[This run](${runUrl}) built ${rolldown}/commit/${commit} with ${vite}/commit/${viteCommit}.`;
+              // A manual start can come before the preview of the previous nightly is complete.
+              if (issue && needs.publish.result === 'success' && !previewMissing) {
+                const body = `[This run](${runUrl}) built ${sources.rolldown}/commit/${pins.rolldown} with ${sources.vite}/commit/${pins.vite}.`;
                 await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body });
                 await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed' });
               }
