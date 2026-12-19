@@ -2,42 +2,49 @@
 set -euo pipefail
 export LC_ALL=C
 
+max_glibc=2.17
 target=$1
+cli=$2
 shift
-cli=$1
+
+fail() {
+  echo "::error::$1"
+  exit 1
+}
+
+# Host headers can introduce libc imports without a GLIBC version record.
+# Match only known incompatible imports because Node.js provides N-API symbols.
+reject_addon_imports() {
+  local file=$1 pattern=$2 imports
+  [[ "$file" == *.node ]] || return 0
+
+  imports=$(readelf -W --dyn-syms "$file" |
+    awk -v pattern="$pattern" '$7 == "UND" && $8 ~ pattern { print $8 }' |
+    paste -sd, -)
+  if [[ -n "$imports" ]]; then
+    fail "$file imports unsupported symbols for $target: $imports"
+  fi
+}
+
 for file in "$@"; do
   elf=$(readelf -W -l -d -V "$file")
   glibc=$(sed -nE 's/.*Name: (GLIBC_[^ ]+).*/\1/p' <<< "$elf" | sort -V | tail -n 1)
   echo "$file requires ${glibc:-no glibc symbols}"
 
   if [[ "$target" == *-gnu ]]; then
-    unsupported_import='^fcntl64$'
-    if [[ -z "$glibc" ]] || ! printf '%s\n' "$glibc" GLIBC_2.17 | sort -V -C; then
-      echo "::error::$file must target glibc 2.17 or earlier."
-      exit 1
+    if [[ -z "$glibc" ]] || ! printf '%s\n' "$glibc" "GLIBC_$max_glibc" | sort -V -C; then
+      fail "$file must target glibc $max_glibc or earlier."
     fi
-  else
-    unsupported_import='^__isoc23_'
-    if [[ -n "$glibc" || "$elf" == *'[libc.so.6]'* ]]; then
-      echo "::error::$file must not depend on glibc."
-      exit 1
-    fi
-    # Node loads the addon dynamically. Only the standalone CLI must be static.
-    if [[ "$file" == "$cli" && ( "$elf" == *INTERP* || "$elf" == *'(NEEDED)'* ) ]]; then
-      echo "::error::$file must be statically linked."
-      exit 1
-    fi
+    reject_addon_imports "$file" '^fcntl64$'
+    continue
   fi
 
-  # Host headers can introduce libc imports with no GLIBC version record.
-  # Other undefined symbols, such as N-API functions, can come from Node.js.
-  if [[ "$file" == *.node ]]; then
-    imports=$(readelf -W --dyn-syms "$file" |
-      awk -v pattern="$unsupported_import" '$7 == "UND" && $8 ~ pattern { print $8 }' |
-      paste -sd, -)
-    if [[ -n "$imports" ]]; then
-      echo "::error::$file imports unsupported symbols for $target: $imports"
-      exit 1
-    fi
+  if [[ -n "$glibc" || "$elf" == *'[libc.so.6]'* ]]; then
+    fail "$file must not depend on glibc."
   fi
+  # Node loads the addon dynamically. Only the standalone musl CLI must be static.
+  if [[ "$file" == "$cli" && ( "$elf" == *INTERP* || "$elf" == *'(NEEDED)'* ) ]]; then
+    fail "$file must be statically linked."
+  fi
+  reject_addon_imports "$file" '^__isoc23_'
 done

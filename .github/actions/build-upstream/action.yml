@@ -13,7 +13,8 @@ inputs:
     required: false
     default: 'false'
   skip-binding:
-    description: 'Build only the CLI and TypeScript when a separate Windows job builds the NAPI binding.'
+    description: 'Skip the NAPI binding when a separate Windows job builds it.'
+    required: false
     default: 'false'
   skip-native:
     description: >-
@@ -140,73 +141,45 @@ runs:
       with:
         tool: cargo-zigbuild@0.24.1
 
-    # Let the process that unpacks the GNU toolchain exit before the
-    # binding's memory-intensive release build starts on the 8 GB runner.
-    - name: Build Rust CLI binary (Linux gnu)
+    # Build the CLI first so the process that unpacks the GNU toolchain
+    # releases its memory before the binding build starts on the 8 GB runner.
+    - name: Build Rust CLI and NAPI binding (Linux GNU)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'linux') && !contains(inputs.target, 'musl')
       shell: bash
       run: |
-        pnpm exec napi build --use-napi-cross --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          pnpm exec napi build --use-napi-cross --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" --use-napi-cross
       env:
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}
         TARGET_CC: clang
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
 
-    # NAPI builds - only run on cache miss (slow, especially on Windows)
-    # Must run before vite-plus TypeScript builds which depend on the bindings
-    - name: Build NAPI bindings (Linux gnu)
-      shell: bash
-      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'linux') && !contains(inputs.target, 'musl')
-      run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} --use-napi-cross
-      env:
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
-        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
-        DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
-
-    - name: Build NAPI bindings (Linux musl)
-      shell: bash
+    - name: Build NAPI binding and Rust CLI (Linux musl)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
+      shell: bash
       run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} -x
-      # No TARGET_CC: aws-lc-sys copies it over the CC_<target> that cargo-zigbuild
-      # points at zig cc. Host clang then compiles against glibc headers and leaves
-      # glibc-only symbols such as __isoc23_sscanf that musl lacks.
+        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" -x
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          pnpm exec napi build -x --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+      # Leave TARGET_CC unset so aws-lc-sys uses Zig's musl headers.
+      # Host clang can introduce glibc-only imports such as __isoc23_sscanf.
       env:
+        INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
 
     - name: Build NAPI bindings (non-Linux targets)
-      shell: bash
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') && inputs.skip-binding != 'true'
-      run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET}
-      env:
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
-
-    - name: Build Rust CLI binary (Linux musl)
-      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
       shell: bash
-      run: |
-        pnpm exec napi build -x --target ${INPUTS_TARGET} --profile "$INPUTS_PROFILE" -p vp_global_cli
-      # No TARGET_CC: aws-lc-sys copies it over the CC_<target> that cargo-zigbuild
-      # points at zig cc. Host clang then compiles against glibc headers and leaves
-      # glibc-only symbols such as __isoc23_sscanf that musl lacks.
+      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET"
       env:
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: z
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
-        DEBUG: napi:*
         INPUTS_TARGET: ${{ inputs.target }}
+        INPUTS_PROFILE: ${{ inputs.profile }}
+        DEBUG: napi:*
 
     - name: Build Rust CLI binary (non-Linux targets)
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux')
