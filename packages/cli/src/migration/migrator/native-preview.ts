@@ -359,6 +359,47 @@ function classicCompilerReason(
   return { unchecked };
 }
 
+// `vp migrate` in Vite+ 1.10 and 1.11 pinned these TypeScript prereleases and
+// removed the preview dependency, so `migrateNativePreviewPack` skips the package.
+// Core no longer accepts them as peers: with a direct `vite` alias to core, npm
+// rejects every later install that runs without `--force`. The target version is
+// the stable release of the same TypeScript 7.1 line.
+const MIGRATED_TYPESCRIPT_PRERELEASES: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
+
+/** Upgrade the exact TypeScript prereleases that earlier migrations installed. */
+export function upgradeMigratedTypeScriptPins(
+  workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
+  report: MigrationReport,
+): boolean {
+  let changed = false;
+  for (const dir of getWorkspaceProjectPaths(workspace)) {
+    const file = path.join(dir, 'package.json');
+    const pkg = readPackageJsonIfExists(file);
+    const pinned = INSTALL_FIELDS.flatMap((field) => {
+      const deps = pkg?.[field];
+      const spec = deps?.typescript;
+      return deps && spec && MIGRATED_TYPESCRIPT_PRERELEASES.has(spec) ? [deps] : [];
+    });
+    if (!pkg || pinned.length === 0) {
+      continue;
+    }
+    report.dependencyUpgrades.push({
+      name:
+        dir === workspace.rootDir
+          ? 'typescript'
+          : `typescript (${displayRelative(dir, workspace.rootDir)})`,
+      from: pinned[0].typescript,
+      to: TYPESCRIPT,
+    });
+    for (const deps of pinned) {
+      deps.typescript = TYPESCRIPT;
+    }
+    writeJsonFile(file, pkg);
+    changed = true;
+  }
+  return changed;
+}
+
 /**
  * Migrate only packages that selected the preview compiler for declaration emit.
  * With `deferUnchecked`, an upgrade that depends on uninstalled dependencies

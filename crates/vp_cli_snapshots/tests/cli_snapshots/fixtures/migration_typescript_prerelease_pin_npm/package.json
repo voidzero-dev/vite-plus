@@ -1,0 +1,14 @@
+{
+  "name": "migration-typescript-prerelease-pin-npm",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "vite": "npm:@voidzero-dev/vite-plus-core@latest",
+    "vite-plus": "latest"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@latest"
+  },
+  "packageManager": "npm@11.21.3"
+}

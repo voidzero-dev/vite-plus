@@ -119,6 +119,7 @@ import {
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
+  upgradeMigratedTypeScriptPins,
   warnPackageLevelPrettier,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
@@ -1394,6 +1395,7 @@ async function main() {
       deferUnchecked: true,
       convertYarnPnp,
     });
+    const typeScriptPins = upgradeMigratedTypeScriptPins(workspaceInfoOptional, report);
     const coreMigrationResult = finalizeCoreMigrationForExistingVitePlus(
       workspaceInfoOptional,
       true,
@@ -1404,6 +1406,7 @@ async function main() {
     if (
       nativePreview.changed ||
       nativePreview.deferred ||
+      typeScriptPins ||
       coreMigrationResult.dependencies ||
       coreMigrationResult.scripts ||
       coreMigrationResult.tsconfigTypes ||
@@ -1518,6 +1521,7 @@ async function main() {
     let needsInstall =
       nativePreview.changed ||
       !!nativePreview.deferred ||
+      typeScriptPins ||
       coreMigrationResult.dependencies ||
       nodeUpgrades > 0;
     async function reconcileBootstrap(dependencies: RetainedImportDependencies): Promise<boolean> {

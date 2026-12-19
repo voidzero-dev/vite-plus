@@ -1,0 +1,28 @@
+[[case]]
+name = "migration_typescript_prerelease_pin_npm_beta"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+env = { npm_config_audit = "false", npm_config_fund = "false" }
+comment = "Vite+ 1.10 migration pinned typescript@7.1.0-beta, which core no longer accepts as a peer. With the direct vite alias, npm checks that peer again on the install after migration, which runs without --force."
+steps = [
+  { argv = ["npm", "install", "--ignore-scripts", "--force"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_typescript_prerelease_pin_npm_rc"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+env = { npm_config_audit = "false", npm_config_fund = "false" }
+comment = "The same check for the typescript@7.1.1-rc pin from Vite+ 1.11 migration."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.typescript", "7.1.1-rc"], snapshot = false },
+  { argv = ["npm", "install", "--ignore-scripts", "--force"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks"],
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
