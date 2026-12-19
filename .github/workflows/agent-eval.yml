@@ -28,7 +28,7 @@ on:
         type: number
         default: 1
       concurrency:
-        description: Trials to run in parallel
+        description: Each trial job runs two trials at once. Kept as a compatibility input; this value is ignored.
         type: number
         default: 2
       vite-plus:
@@ -54,27 +54,42 @@ defaults:
     shell: bash
 
 jobs:
-  eval:
-    name: Agent eval
-    # Pull requests from forks get no secrets.
+  prepare:
+    name: Build eval packages
+    # Local evals pack once; the two trial jobs reuse these packages. Published
+    # npm evals have no build step and only need to validate the case selection.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The sandbox uses macOS Seatbelt (sandbox-exec).
     runs-on: namespace-profile-mac-default
-    timeout-minutes: 120
+    timeout-minutes: 30
     env:
-      # Pull requests evaluate this ref's vite-plus build, so changes to the
-      # migrator, lint rules, or bundled docs are measured before a release.
       VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
+      CASES: ${{ inputs.cases }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
+      - uses: ./.github/actions/setup-ci-node
+
+      - name: Check selected cases
+        shell: bash
+        run: |
+          read -ra cases <<< "$CASES"
+          if [[ ${#cases[@]} -eq 0 ]]; then
+            cases=(migrate-vitest-v5 migrate-jest)
+          fi
+          for case in "${cases[@]}"; do
+            if [[ "$case" != migrate-vitest-v5 && "$case" != migrate-jest ]]; then
+              echo "::error::Agent eval supports migrate-vitest-v5 and migrate-jest; got $case."
+              exit 1
+            fi
+          done
+          if [[ ${#cases[@]} -eq 1 ]]; then
+            echo "::notice::Selected only ${cases[0]}; its trials run in one job with concurrency 2."
+          fi
 
       - uses: ./.github/actions/setup-rust
         if: env.VITE_PLUS_SOURCE == 'local'
         with:
           cache-key: cli-snapshot-test-aarch64-apple-darwin-ci
-
-      - uses: ./.github/actions/setup-ci-node
 
       - name: Build with upstream
         if: env.VITE_PLUS_SOURCE == 'local'
@@ -83,6 +98,44 @@ jobs:
           profile: ci
           target: aarch64-apple-darwin
 
+      - name: Pack local Vite+ packages
+        if: env.VITE_PLUS_SOURCE == 'local'
+        run: node evals/run.ts --pack-only --vite-plus local
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.VITE_PLUS_SOURCE == 'local'
+        with:
+          name: agent-eval-vite-plus-packages
+          path: evals/.tarballs/
+          retention-days: 1
+
+  eval:
+    name: Agent eval (${{ matrix.case }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - ${{ (inputs.cases == '' || contains(inputs.cases, 'migrate-vitest-v5')) && 'migrate-vitest-v5' || '' }}
+          - ${{ (inputs.cases == '' || contains(inputs.cases, 'migrate-jest')) && 'migrate-jest' || '' }}
+        exclude:
+          - case: ''
+    runs-on: namespace-profile-mac-default
+    timeout-minutes: 60
+    env:
+      VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+      - uses: ./.github/actions/setup-ci-node
+
+      - name: Download local Vite+ packages
+        if: env.VITE_PLUS_SOURCE == 'local'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-eval-vite-plus-packages
+          path: evals/.tarballs
+
       - name: Run agent eval
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
@@ -90,19 +143,20 @@ jobs:
           MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
           VARIANT: ${{ inputs.variant || 'both' }}
           RUNS: ${{ inputs.runs || 1 }}
-          CONCURRENCY: ${{ inputs.concurrency || 2 }}
-          CASES: ${{ inputs.cases }}
+          CASE: ${{ matrix.case }}
         run: |
           if [[ -z "$ANTHROPIC_API_KEY" ]]; then
             echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
             exit 1
           fi
-          args=(--model "$MODEL" --runs "$RUNS" --concurrency "$CONCURRENCY" --vite-plus "$VITE_PLUS_SOURCE")
+          args=(--model "$MODEL" --runs "$RUNS" --concurrency 2 --vite-plus "$VITE_PLUS_SOURCE")
           if [[ "$VARIANT" != both ]]; then
             args+=(--variant "$VARIANT")
           fi
-          read -ra cases <<< "$CASES"
-          node evals/run.ts "${cases[@]}" "${args[@]}"
+          if [[ "$VITE_PLUS_SOURCE" == local ]]; then
+            args+=(--skip-pack)
+          fi
+          node evals/run.ts "$CASE" "${args[@]}"
 
       # The runner redacts the key after each trial. A cancelled or timed-out
       # trial skips that, so remove any file that still holds the key before
@@ -123,7 +177,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: agent-eval-results
+          name: agent-eval-results-${{ matrix.case }}
           path: evals/results/
           if-no-files-found: ignore
           retention-days: 14

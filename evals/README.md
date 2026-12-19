@@ -81,12 +81,14 @@ Add `--keep` to keep each sandbox project for inspection. A trial is invalid whe
 
 ## Running in GitHub Actions
 
-[`agent-eval.yml`](../.github/workflows/agent-eval.yml) runs the evals on a macOS runner:
+[`agent-eval.yml`](../.github/workflows/agent-eval.yml) runs the evals on macOS runners:
 
 - for pull requests that change `evals/`: every case, both variants, one run, the published `vite-plus`
 - on request: **Actions → Agent eval → Run workflow**, with the model, variant, runs, `vite-plus` source, and cases as inputs
 
-The job reads the API key from the `VP_ANTHROPIC_API_KEY` repository secret. Pull requests from forks get no secrets, so the job skips them. The job summary shows the result table. The `agent-eval-results` artifact holds the transcripts and diffs; the runner replaces the key with `[REDACTED]` before the upload.
+One prepare job validates the selected cases and, for local builds, packs Vite+ once. A job per case downloads that artifact and runs two trials at once, so Vitest 5 and Jest trials proceed in parallel without rebuilding or repacking the checkout. `node evals/run.ts --pack-only` provides the same packing path for local use; consumers use `--skip-pack`.
+
+Each job reads the API key from the `VP_ANTHROPIC_API_KEY` repository secret. Pull requests from forks get no secrets, so the jobs skip them. Each job summary shows its result table. The `agent-eval-results-<case>` artifacts hold transcripts and diffs; the runner replaces the key with `[REDACTED]` before the upload.
 
 ## Writing a case
 
