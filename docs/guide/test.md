@@ -40,6 +40,19 @@ Unlike Vitest on its own, `vp test` does not stay in watch mode by default. Use 
 
 Put test configuration directly in the `test` block in `vite.config.ts` so all your configuration stays in one place. We do not recommend using `vitest.config.ts` with Vite+.
 
+::: warning
+`vitest.config.*` takes precedence over `vite.config.ts`
+Vitest searches `vitest.config.*` before `vite.config.*` and ignores the `test` block in `vite.config.ts` whenever a `vitest.config.ts`, `vitest.config.mts`, or `vitest.config.js` file exists. `vp migrate` does not merge or remove `vitest.config.ts`. When you consolidate into `vite.config.ts`, delete `vitest.config.*` too.
+:::
+
+### Matcher augmentations and globals types
+
+- Custom matchers and `expect.extend` methods work when declared on `Matchers<R, T>` (or `Assertion<R, T>`) inside `declare module 'vite-plus/test'` (with `import 'vite-plus/test'`) or `declare module 'vitest'`. Import APIs in tests from `vite-plus/test`.
+- Load `@testing-library/jest-dom` matchers with `import '@testing-library/jest-dom/vitest'` in a TypeScript setup file (listed in `test.setupFiles`) or in `tsconfig.json` `compilerOptions.types` — never the root `'@testing-library/jest-dom'` entry, which targets Jest. Upgrading to `@testing-library/jest-dom` 8 aligns its `vitest` peer with Vitest 5.
+- If tests use global `test`, `expect`, or `vi` with `test.globals: true` and `vitest` is not a direct dependency, add `"vite-plus/test/globals"` to `tsconfig.json` `compilerOptions.types` instead of `"vitest/globals"`.
+
+Migrating from Jest? See [Migrate from Jest to `vp test`](./migrate-jest.md).
+
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
 

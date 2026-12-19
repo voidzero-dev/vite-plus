@@ -46,6 +46,12 @@ By default, Oxlint's `correctness` category reports **warnings** (`'warn'`, exit
 
 Oxlint aliases `typescript/no-unused-vars`, `typescript/no-array-constructor`, and `typescript/no-unused-expressions` to the corresponding core rules. Do not disable the core rule in a TypeScript override, because turning off the core rule disables both.
 
+### Vitest custom matcher types
+
+When a `vite.config.*` has a `lint` block, Vite+ enables `vite-plus/vitest-matcher-types` by default. It reports Jest custom matcher declarations and incompatible Vitest 5 `Assertion`/`Matchers` augmentations, including the legacy `Assertion<T> extends CustomMatchers<T>` shape. Declare matchers on `Matchers<R, T>` in `declare module 'vite-plus/test'` or `'vitest'` and return the first type parameter. See [Migrating from Jest](/guide/migrate-jest#custom-matchers-and-testing-library-jest-dom) and [Vitest 5 matcher types](/guide/vitest-v5).
+
+The rule checks declarations syntactically, so it also catches a wrong matcher result type when an ordinary `tsc --noEmit` passes because callers discard the result. It does not enable type-aware linting or unrelated import rewrites. Reusable packages that support multiple Vitest versions keep their compatibility declarations. Set `'vite-plus/vitest-matcher-types': 'off'` to opt out explicitly. An `extends` entry controls the inherited config; an `overrides` entry controls its matching files.
+
 ## Type-Aware Linting
 
 We recommend enabling both `options.typeAware` and `options.typeCheck` in the `lint` block:

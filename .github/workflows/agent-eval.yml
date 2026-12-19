@@ -83,6 +83,9 @@ jobs:
           profile: ci
           target: aarch64-apple-darwin
 
+      - name: Check harness helper tests
+        run: node --test evals/lib/agent.test.ts
+
       - name: Run agent eval
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:

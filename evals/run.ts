@@ -456,6 +456,10 @@ async function runTrial(
         result.error = `vp migrate exited with ${migrate.code}`;
       }
       await killStrayProcesses(sandbox, result);
+      if (migrate.code !== 0) {
+        result.passed = false;
+        return result;
+      }
     } else {
       if (!isVariantName(variant) || credential === undefined) {
         throw new Error(`No agent configuration for the ${variant} variant`);

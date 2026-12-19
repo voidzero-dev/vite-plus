@@ -11,8 +11,14 @@ import {
   PREFER_VITE_PLUS_IMPORTS_RULE,
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
+  VITEST_MATCHER_TYPES_RULE,
+  VITEST_MATCHER_TYPES_RULE_NAME,
 } from '../oxlint-plugin-config.ts';
-import { preferVitePlusImportsRule, rewriteVitePlusImportSpecifier } from '../oxlint-plugin.ts';
+import {
+  preferVitePlusImportsRule,
+  rewriteVitePlusImportSpecifier,
+  vitestMatcherTypesRule,
+} from '../oxlint-plugin.ts';
 
 const nuxtTestFilename = path.join(
   import.meta.dirname,
@@ -86,6 +92,7 @@ describe('oxlint plugin config defaults', () => {
       },
       rules: {
         [PREFER_VITE_PLUS_IMPORTS_RULE]: 'error',
+        [VITEST_MATCHER_TYPES_RULE]: 'error',
       },
     });
   });
@@ -103,9 +110,19 @@ describe('oxlint plugin config defaults', () => {
       jsPlugins: [VITE_PLUS_OXLINT_PLUGIN_SPECIFIER],
       rules: {
         [PREFER_VITE_PLUS_IMPORTS_RULE]: 'off',
+        [VITEST_MATCHER_TYPES_RULE]: 'error',
         eqeqeq: 'warn',
       },
     });
+  });
+
+  it('preserves matcher rules configured by shared configs and overrides', () => {
+    const config = ensureVitePlusImportRuleDefaults({
+      extends: [{ rules: { [VITEST_MATCHER_TYPES_RULE]: 'off' } }],
+      overrides: [{ files: ['*.ts'], rules: { [PREFER_VITE_PLUS_IMPORTS_RULE]: 'off' } }],
+    });
+    expect(config.rules).toEqual({ [PREFER_VITE_PLUS_IMPORTS_RULE]: 'error' });
+    expect(config.jsPlugins).toHaveLength(1);
   });
 });
 
@@ -643,3 +660,104 @@ new RuleTester({
     },
   ],
 });
+
+new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
+  VITEST_MATCHER_TYPES_RULE_NAME,
+  vitestMatcherTypesRule,
+  {
+    valid: [
+      {
+        code: `import 'vite-plus/test';
+       declare module 'vite-plus/test' {
+         interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
+           toBePositive(expected?: T): R;
+           property: (expected: T) => R;
+         }
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare module 'vitest' {
+         interface Assertion<Result, Received> {
+           toBeWithinRange(floor: number, ceiling: number): Result;
+         }
+         interface AsymmetricMatchersContaining {
+           toBePositive(): any;
+         }
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `interface CustomMatchers<R = unknown> { toBePositive(): R }
+       declare module 'vite-plus/test' {
+         interface Assertion<R, T> extends CustomMatchers<R> {}
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `interface Assertion<T> { local(): T }
+       interface Matchers<T> { local(): T }
+       declare namespace other { interface Matchers<R, T> { custom(): R } }
+       declare namespace jest { interface Mock<T> { value: T } }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest { interface Matchers<R, T> { custom(): R } }`,
+        filename: path.join('node_modules', 'dependency', 'index.d.ts'),
+      },
+      {
+        code: `declare module 'vitest' { interface Assertion<T = any> { custom(): T } }`,
+        filename: vitestPeerPackageSource,
+      },
+    ],
+    invalid: [
+      {
+        name: 'legacy CustomMatchers binding',
+        code: `import 'vite-plus/test';
+          interface CustomMatchers<R = unknown> { toBePositive(): R }
+          declare module 'vite-plus/test' {
+            interface Assertion<T = any> extends CustomMatchers<T> {}
+            interface AsymmetricMatchersContaining extends CustomMatchers {}
+          }`,
+        errors: [{ messageId: 'legacyVitestMatcher' }, { messageId: 'customMatchersBinding' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'legacy assertion and wrong modern returns',
+        code: `declare module 'vitest' {
+          interface Assertion<T = any> { toBeWithinRange(): T }
+          interface Matchers<R, T> { toBePositive(): T; other(): unknown; property: () => any }
+        }`,
+        errors: [
+          { messageId: 'legacyVitestMatcher' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+        ],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare module 'vite-plus/test' {
+          interface Matchers<Result, Received> { custom(): Received }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest {
+          interface Matchers<R, T> { toBePositive(): R }
+          interface CustomMatchers<R> { custom(): R }
+          interface Mock<T> { value: T }
+        }`,
+        errors: [{ messageId: 'jestMatcher' }, { messageId: 'jestMatcher' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest { interface AsymmetricMatchers { custom(): unknown } }`,
+        errors: [{ messageId: 'jestMatcher' }],
+        filename: 'matchers.d.ts',
+      },
+    ],
+  },
+);

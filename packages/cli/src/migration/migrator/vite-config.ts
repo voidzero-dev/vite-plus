@@ -36,6 +36,8 @@ import {
   createDefaultVitePlusLintConfig,
   ensureVitePlusImportRuleDefaults,
   PREFER_VITE_PLUS_IMPORTS_RULE,
+  VITE_PLUS_LINT_RULES,
+  VITEST_MATCHER_TYPES_RULE,
 } from '../../oxlint-plugin-config.ts';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import {
@@ -6071,13 +6073,13 @@ function mergeOxlintConfigFile(
   for (const layer of layers) {
     ensureSvelteRuneGlobals(layer);
   }
-  const hasInheritedImportRule = layers.some(
-    (layer) => layer.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] !== undefined,
-  );
   const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  if (hasInheritedImportRule && oxlintJson.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] === undefined) {
-    // Keep the shared rule live: copying its value into the root would mask later edits.
-    delete normalizedOxlintConfig.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE];
+  for (const rule of VITE_PLUS_LINT_RULES) {
+    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+      // Keep the shared rule live: copying its value into the root would mask later edits.
+      delete normalizedOxlintConfig.rules?.[rule];
+    }
   }
   try {
     const plan: OxlintModulePlan =
@@ -6490,10 +6492,21 @@ export function readInjectedDefaults(
       configKey === 'lint' && !onlyIgnores
         ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
         : {};
-    const expected = parseConfigObject(
-      `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
-    );
-    return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
+    const config = patterns ? { ...defaults, ignorePatterns } : defaults;
+    const expected = parseConfigObject(`(${JSON.stringify(config)})`);
+    if (expected && sameStaticValue(existing, expected)) {
+      return { ignorePatterns };
+    }
+    if (configKey === 'lint' && defaults.rules) {
+      // A default added after a project was generated must not make its old
+      // config look user-owned on the next migration.
+      delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
+      const legacy = parseConfigObject(`(${JSON.stringify(config)})`);
+      if (legacy && sameStaticValue(existing, legacy)) {
+        return { ignorePatterns };
+      }
+    }
+    return undefined;
   } catch {
     return undefined;
   }

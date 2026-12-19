@@ -1,0 +1,16 @@
+[[case]]
+name = "lint_vitest_matcher_types"
+vp = "local"
+steps = [
+  { argv = ["vp", "lint", "matchers.d.ts"], comment = "legacy declaration gets a concise migration hint without enabling unrelated import rewrites", continue-on-failure = true },
+  { argv = ["vp", "lint", "modern.d.ts"], comment = "Vitest 5 Matchers<R, T> form passes" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ lint: { rules: { 'vite-plus/vitest-matcher-types': 'off' } } });\n"] },
+  { argv = ["vp", "lint", "matchers.d.ts"], comment = "explicit off remains authoritative" },
+]
+
+[[case]]
+name = "migration_check_local"
+vp = "local"
+steps = [
+  { argv = ["vp", "migrate", "--help"], comment = "migrate help links to the bundled Jest guide and matcher contract", continue-on-failure = true },
+]
