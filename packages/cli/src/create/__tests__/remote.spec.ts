@@ -429,6 +429,22 @@ describe('generateTanStackRoutes', () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ignores .netlify/ after a Netlify build', true, 'dist\n', 'dist\n/.netlify/\n'],
+    ['keeps an existing .netlify entry', true, 'dist\n.netlify\n', 'dist\n.netlify\n'],
+    ['leaves .gitignore alone without .netlify/', false, 'dist\n', 'dist\n'],
+  ] as const)('%s', async (_, netlify, before, after) => {
+    fs.writeFileSync(path.join(app, '.gitignore'), before);
+    if (netlify) {
+      run.mockImplementationOnce(async () => {
+        fs.mkdirSync(path.join(app, '.netlify/v1/functions'), { recursive: true });
+        return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      });
+    }
+    await generate('pnpm', react, build);
+    expect(fs.readFileSync(path.join(app, '.gitignore'), 'utf8')).toBe(after);
+  });
+
   it.each(['nonzero exit', 'spawn error'])('warns once on %s', async (failure) => {
     if (failure === 'spawn error') {
       run.mockRejectedValueOnce(new Error('ENOENT'));

@@ -19,6 +19,7 @@ import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
+import { ensureGitignoreFolder } from '../utils.ts';
 import type { TemplateInfo } from './types.ts';
 import { TemplateType } from './types.ts';
 
@@ -338,6 +339,10 @@ export async function generateTanStackRoutes(
       envs: process.env,
     });
     if (exitCode === 0) {
+      // With the Netlify host, the build writes `.netlify/`, which the template's `.gitignore` doesn't list.
+      if (fs.existsSync(path.join(cwd, '.netlify'))) {
+        ensureGitignoreFolder(cwd, '.netlify');
+      }
       return;
     }
     log.info(stdout.toString());
