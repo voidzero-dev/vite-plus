@@ -3,6 +3,14 @@
 ## `cd repo && git init --quiet`
 
 
+## `vpt write-file repo/.git/info/exclude '.env.*
+'`
+
+
+## `vpt write-file repo/api/.env.example 'EXISTING=
+'`
+
+
 ## `cd repo && git add -A`
 
 
@@ -32,7 +40,7 @@ node_modules
 # dotenv environment variable files
 .env
 .env.*
-!.env.example
+!/.env.example
 ```
 
 ## `vpt write-file repo/.env 'SECRET=1
@@ -47,9 +55,9 @@ node_modules
 '`
 
 
-## `cd repo && git status --porcelain --untracked-files=all -- .env .env.example node_modules/demo`
+## `cd repo && git status --porcelain --untracked-files=all -- .env .env.example api/.env.example node_modules/demo`
 
-Git ignores .env and node_modules but not .env.example
+Git can stage the new root example but still ignores the existing nested example
 
 ```
 ?? .env.example

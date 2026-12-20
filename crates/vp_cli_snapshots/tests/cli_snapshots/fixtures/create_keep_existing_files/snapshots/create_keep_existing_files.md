@@ -128,6 +128,10 @@ The --keep-existing option cannot scaffold into an existing project
 '`
 
 
+## `vpt write-file editor-app/api/.vscode/settings.json '{}
+'`
+
+
 ## `cd editor-app && git init --quiet`
 
 
@@ -159,12 +163,13 @@ the existing VS Code settings are unchanged
 { "editor.fontSize": 18 }
 ```
 
-## `cd editor-app && git check-ignore .vscode/settings.json`
+## `cd editor-app && git check-ignore .vscode/settings.json api/.vscode/settings.json`
 
 the existing VS Code settings stay ignored
 
 ```
 .vscode/settings.json
+api/.vscode/settings.json
 ```
 
 ## `vpt stat-file editor-app/.vscode/extensions.json --assert file`
