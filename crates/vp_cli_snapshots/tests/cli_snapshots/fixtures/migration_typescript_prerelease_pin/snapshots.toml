@@ -12,6 +12,18 @@ steps = [
 ]
 
 [[case]]
+name = "migration_typescript_prerelease_pin_npm_skip_install"
+vp = "local"
+env = { VP_VERSION = "0.0.0-commit.abc123", VP_SKIP_INSTALL = "1" }
+comment = "A preview upgrade still configures the registry bridge when installation is skipped, without removing the installed compiler."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/typescript/package.json", '{"name":"typescript","version":"7.1.0-beta"}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], snapshot = false },
+  ["vpt", "grep-file", ".npmrc", "registry=https://registry-bridge.viteplus.dev/"],
+  ["vpt", "print-file", "node_modules/typescript/package.json"],
+]
+
+[[case]]
 name = "migration_typescript_prerelease_pin_npm_upgrade"
 vp = "global"
 local-registry = true
