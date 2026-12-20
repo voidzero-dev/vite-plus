@@ -63,8 +63,8 @@ pub struct InstallArgs {
     #[arg(long, conflicts_with = "global", not_supported(npm, bun, yarn < "4"))]
     pub(crate) fix_lockfile: bool,
 
-    /// Create flat `node_modules` (pnpm only)
-    #[arg(long, conflicts_with = "global", not_supported(npm, bun, yarn))]
+    /// Hoist dependencies (pnpm, Bun 1.4.4+)
+    #[arg(long, conflicts_with = "global", not_supported(npm, bun < "1.4.4", yarn))]
     pub(crate) shamefully_hoist: bool,
 
     /// Re-run resolution for peer dependency analysis (pnpm only)
@@ -375,7 +375,9 @@ impl Resolve<InstallArgs> for Bun {
         } else {
             cmd.arg_if("--frozen-lockfile", args.frozen_lockfile);
         }
-        cmd.arg_if("--force", args.force).arg_if("--silent", args.silent);
+        cmd.arg_if("--force", args.force)
+            .arg_if("--shamefully-hoist", args.shamefully_hoist)
+            .arg_if("--silent", args.silent);
         if args.no_optional {
             cmd.arg("--omit").arg("optional");
         }
@@ -1250,6 +1252,31 @@ mod tests {
         let resolution = resolve(&bun("1.4.0"), options);
         assert!(resolution.diagnostics.is_empty());
         assert_eq!(expect_run(resolution.outcome).args, vec!["install", "--dev"]);
+    }
+
+    #[test]
+    fn bun_install_supports_shamefully_hoist_from_1_4_4() {
+        let args = parse_args::<InstallArgs>(["--shamefully-hoist"]).unwrap();
+        expect_unsupported(
+            resolve(&bun("1.4.3"), args.clone()),
+            &["bun < 1.4.4 does not support --shamefully-hoist."],
+        );
+        assert_eq!(
+            expect_run(resolve(&bun("1.4.4"), args).outcome).args,
+            ["install", "--shamefully-hoist"]
+        );
+    }
+
+    #[test]
+    fn bun_install_with_packages_forwards_save_prod_and_shamefully_hoist() {
+        let manager = crate::PackageManager::from_bin_prefix(
+            crate::PackageManagerType::Bun,
+            "1.5.0",
+            vt_path::current_dir().unwrap().join(".test-package-manager/bin"),
+        );
+        let args = parse_args::<InstallArgs>(["-P", "--shamefully-hoist", "react"]).unwrap();
+        let command = expect_run(args.resolve_for_manager(&manager).unwrap().outcome);
+        assert_eq!(command.args, ["add", "--save-prod", "--shamefully-hoist", "react"]);
     }
 
     #[test]

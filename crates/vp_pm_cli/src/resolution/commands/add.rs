@@ -73,8 +73,8 @@ pub struct AddArgs {
     #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun))]
     pub(crate) no_lockfile: bool,
 
-    /// Create flat node_modules (pnpm only)
-    #[arg(long, conflicts_with = "global", not_supported(npm, yarn, bun))]
+    /// Hoist dependencies (pnpm, Bun 1.4.4+)
+    #[arg(long, conflicts_with = "global", not_supported(npm, yarn, bun < "1.4.4"))]
     pub(crate) shamefully_hoist: bool,
 
     /// Suppress Vite+ output and enable native silent mode where supported
@@ -330,7 +330,10 @@ impl Resolve<AddArgs> for Bun {
             Some(SaveDependencyTarget::Optional) => {
                 cmd.arg("--optional");
             }
-            Some(SaveDependencyTarget::Production) | None => {}
+            Some(SaveDependencyTarget::Production) => {
+                cmd.arg_if("--save-prod", self.supports_v1_4_4_commands());
+            }
+            None => {}
         }
         if let Some(name) = &args.save_catalog_name {
             if name.is_empty() {
@@ -346,6 +349,7 @@ impl Resolve<AddArgs> for Bun {
             .arg_if("--prefer-offline", args.prefer_offline)
             .arg_if("--offline", args.offline)
             .arg_if("--force", args.force)
+            .arg_if("--shamefully-hoist", args.shamefully_hoist)
             .arg_if("--silent", args.silent);
         if args.no_optional {
             cmd.arg("--omit").arg("optional");
@@ -776,6 +780,33 @@ mod tests {
                 "bun does not support --workspace-root.",
                 "bun does not support --workspace.",
             ],
+        );
+    }
+
+    #[test]
+    fn bun_forwards_only_explicit_save_prod_from_1_4_4() {
+        let args = parse_args::<AddArgs>(["-P", "react"]).unwrap();
+        assert_eq!(expect_run(resolve(&bun("1.4.3"), args.clone()).outcome).args, ["add", "react"]);
+        assert_eq!(
+            expect_run(resolve(&bun("1.4.4"), args).outcome).args,
+            ["add", "--save-prod", "react"]
+        );
+        assert_eq!(
+            expect_run(resolve(&bun("1.5.0"), add_args(&["react"])).outcome).args,
+            ["add", "react"]
+        );
+    }
+
+    #[test]
+    fn bun_add_supports_shamefully_hoist_from_1_4_4() {
+        let args = parse_args::<AddArgs>(["--shamefully-hoist", "react"]).unwrap();
+        expect_unsupported(
+            resolve(&bun("1.4.3"), args.clone()),
+            &["bun < 1.4.4 does not support --shamefully-hoist."],
+        );
+        assert_eq!(
+            expect_run(resolve(&bun("1.4.4"), args).outcome).args,
+            ["add", "--shamefully-hoist", "react"]
         );
     }
 
