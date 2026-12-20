@@ -298,7 +298,7 @@ describe('package-specific lint exceptions', () => {
     },
   );
 
-  it('allows Jest matchers only in configured projects selected by the workspace script', () => {
+  it('respects --projects with or without a local Jest config', () => {
     const manifest = path.join(projectPath, 'package.json');
     const selected = path.join(projectPath, 'packages/app');
     const sibling = path.join(projectPath, 'packages/app-next');
@@ -327,7 +327,39 @@ describe('package-specific lint exceptions', () => {
     expect(() => checkJestDeclarations([selected, direct], [sibling])).not.toThrow();
 
     fs.unlinkSync(path.join(selected, 'jest.config.cjs'));
-    expect(() => checkJestDeclarations([], [selected])).not.toThrow();
+    expect(() => checkJestDeclarations([selected], [sibling])).not.toThrow();
+  });
+
+  it('allows a Jest project defined entirely by the workspace root', () => {
+    const app = path.join(projectPath, 'packages/app');
+    const sibling = path.join(projectPath, 'packages/sibling');
+    fs.mkdirSync(app, { recursive: true });
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(
+      path.join(app, 'package.json'),
+      JSON.stringify({ name: 'app', private: true }),
+    );
+    fs.writeFileSync(
+      path.join(sibling, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp test' } }),
+    );
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: 'jest --ci --runInBand' },
+        jest: {
+          projects: [
+            {
+              displayName: 'app',
+              rootDir: '<rootDir>/packages/app',
+              testMatch: ['<rootDir>/test/**/*.test.js'],
+            },
+          ],
+        },
+      }),
+    );
+    expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
   });
 
   it.each([
@@ -384,6 +416,8 @@ describe('package-specific lint exceptions', () => {
        module.exports = { projects: getProjects() };`,
     );
     expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
+    fs.unlinkSync(path.join(app, 'jest.config.cjs'));
+    expect(() => checkJestDeclarations([], [app, sibling])).not.toThrow();
     expect(fs.existsSync(marker)).toBe(false);
   });
 

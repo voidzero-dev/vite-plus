@@ -331,7 +331,7 @@ const JEST_CONFIG_FILES = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'json'].map(
 
 interface JestMember {
   dir: string;
-  config: string;
+  config: string | undefined;
   usesVitest: boolean;
 }
 
@@ -340,7 +340,7 @@ function jestConfigFile(dir: string): string | undefined {
 }
 
 // A dependency can be hoisted or left over. Check the package's scripts and
-// only inherit a root Jest command that selects this configured project.
+// workspace selections. The root can define a project without a member config.
 function packageRunsJest(filename: string): boolean {
   if (!path.isAbsolute(filename)) {
     return false;
@@ -365,9 +365,6 @@ function packageRunsJest(filename: string): boolean {
           return true;
         }
         const config = isObjectValue(pkg.jest) ? manifest : jestConfigFile(dir);
-        if (!config) {
-          return false;
-        }
         const usesVitest =
           isObjectValue(pkg.scripts) &&
           Object.values(pkg.scripts).some(
@@ -426,7 +423,10 @@ function matchesJestProject(member: JestMember, root: string, project: string): 
     root,
     project.replace(/^<rootDir>(?=[/\\]|$)/, () => root),
   );
-  return path.matchesGlob(member.dir, target) || path.matchesGlob(member.config, target);
+  return (
+    path.matchesGlob(member.dir, target) ||
+    (member.config !== undefined && path.matchesGlob(member.config, target))
+  );
 }
 
 function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMember): boolean {
@@ -461,17 +461,15 @@ function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMe
     return false;
   }
   const config = readJestConfig(pkg, dir);
-  // A dynamic selector may still run a configured member. Only diagnose its
-  // leftover Jest types when the member has a Vitest script of its own.
+  // Only require local evidence when the root selection is unclear.
+  const fallback = member.config !== undefined && !member.usesVitest;
   if (!Array.isArray(config?.projects)) {
-    return !member.usesVitest;
+    return fallback;
   }
   const root = typeof config.rootDir === 'string' ? path.resolve(dir, config.rootDir) : dir;
   return config.projects.some((project) => {
     const target = isObjectValue(project) ? project.rootDir : project;
-    return typeof target === 'string'
-      ? matchesJestProject(member, root, target)
-      : !member.usesVitest;
+    return typeof target === 'string' ? matchesJestProject(member, root, target) : fallback;
   });
 }
 
