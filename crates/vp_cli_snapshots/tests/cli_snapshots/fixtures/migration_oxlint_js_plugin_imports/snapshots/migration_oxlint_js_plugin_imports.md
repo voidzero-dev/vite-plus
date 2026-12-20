@@ -102,7 +102,7 @@ export default defineConfig({ overrides: [testOverride] });
 
 ## `vpt print-file vite.config.ts`
 
-The config merge loads local plugins to read their namespaces before import rewriting. The plugin path stays in the config. The sanitizer strips `local/no-foo` here because `lint/plugin.js` fails to load before its `@oxlint/plugins` and legacy `oxlint` `defineRule` imports are installed or rewritten.
+the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. The merge keeps `local/no-foo`: the migrator reads the namespace from the literal `meta.name` in `lint/plugin.js` without loading the plugin.
 
 ```
 import { defineConfig } from 'vite-plus';
@@ -121,6 +121,7 @@ export default defineConfig({
       }
     ],
     "rules": {
+      "local/no-foo": "error",
       "vite-plus/prefer-vite-plus-imports": "error"
     },
     "options": {
