@@ -26,7 +26,7 @@ Options:
       --ignore-scripts             Do not run lifecycle scripts
       --no-lockfile                Don't read or generate lockfile
       --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@4+ only)
-      --shamefully-hoist           Create flat `node_modules` (pnpm only)
+      --shamefully-hoist           Hoist dependencies (pnpm, Bun <version>+)
       --resolution-only            Re-run resolution for peer dependency analysis (pnpm only)
       --silent                     Suppress output (silent mode)
       --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
