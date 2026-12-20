@@ -22,7 +22,7 @@ vp dedupe --offline --ignore-scripts
 
 ## Compatibility
 
-- **npm:** `npm dedupe`. `--lockfile-only` maps to `--package-lock-only`.
+- **npm:** `npm dedupe`. `--lockfile-only` maps to `--package-lock-only`. Vite+ rejects `--check` with `--lockfile-only` because npm skips the dependency tree comparison. It also rejects `--check` with `--silent` because npm reports changes only in its output, not in its exit code.
 - **pnpm:** `pnpm dedupe`.
 - **Yarn Classic:** Fallback: `yarn install`.
 - **Yarn Modern:** `yarn dedupe`. `--ignore-scripts` maps to `--mode skip-build`. `--lockfile-only` maps to `--mode update-lockfile` and takes precedence when both options are set.

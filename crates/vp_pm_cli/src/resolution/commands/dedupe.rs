@@ -59,6 +59,12 @@ impl Resolve<DedupeArgs> for Pnpm {
 
 impl Resolve<DedupeArgs> for Npm {
     fn resolve(&self, args: &DedupeArgs, _diag: &mut Diagnostics) -> CommandResolution {
+        if args.check && (args.lockfile_only || args.silent) {
+            return CommandResolution::InvalidArgument(
+                "npm dedupe cannot combine --check with --lockfile-only or --silent.".into(),
+            );
+        }
+
         let mut cmd = CommandBuilder::new("npm");
         cmd.arg("dedupe")
             .arg_if("--dry-run", args.check)
@@ -153,9 +159,27 @@ mod tests {
     #[test]
     fn dedupe_lockfile_only_preserves_check_and_pass_through_args() {
         let args =
-            parse_args::<DedupeArgs>(["--check", "--lockfile-only", "--", "--json"]).unwrap();
+            parse_args::<DedupeArgs>(["--check", "--lockfile-only", "--", "--no-color"]).unwrap();
+        let command = expect_run(resolve(&pnpm("10.0.0"), args).outcome);
+        assert_eq!(command.args, ["dedupe", "--check", "--lockfile-only", "--no-color"]);
+    }
+
+    #[test]
+    fn npm_dedupe_rejects_options_that_hide_check_results() {
+        for option in ["--lockfile-only", "--silent"] {
+            let args = parse_args::<DedupeArgs>(["--check", option]).unwrap();
+            expect_unsupported(
+                resolve(&npm("11.0.0"), args),
+                &["npm dedupe cannot combine --check with --lockfile-only or --silent."],
+            );
+        }
+    }
+
+    #[test]
+    fn npm_dedupe_allows_silent_lockfile_updates() {
+        let args = parse_args::<DedupeArgs>(["--lockfile-only", "--silent"]).unwrap();
         let command = expect_run(resolve(&npm("11.0.0"), args).outcome);
-        assert_eq!(command.args, ["dedupe", "--dry-run", "--package-lock-only", "--json"]);
+        assert_eq!(command.args, ["dedupe", "--package-lock-only", "--loglevel", "silent"]);
     }
 
     #[test]
