@@ -79,6 +79,8 @@ The commands below describe project operations. Global mode is described under [
 | `--node <version>`           | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 | `--concurrency <number>`     | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 
+When you pass both `--offline` and `--prefer-offline` to Vite+, it forwards only `--offline` to Yarn Classic. If `.yarnrc` enables `prefer-offline`, Yarn may still fetch missing packages from the registry.
+
 With Bun 1.4.4 or later, `--save-prod` moves an existing development or optional dependency to `dependencies`. For a peer dependency, Bun adds it to `dependencies` and keeps the peer entry.
 
 ## Native Options
