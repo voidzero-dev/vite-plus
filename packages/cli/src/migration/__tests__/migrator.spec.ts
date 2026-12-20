@@ -1489,7 +1489,7 @@ describe('collectInstalledPackageCounts', () => {
     expect(counts.get('vite')).toBe(1);
 
     const config = { jsPlugins: ['eslint-plugin-only-peer'] };
-    sanitizeMigratedOxlintConfig(config, counts);
+    sanitizeMigratedOxlintConfig(config, counts, tmpDir);
     expect(config.jsPlugins).toEqual([]);
   });
 });
@@ -1554,7 +1554,7 @@ describe('sanitizeMigratedOxlintConfig', () => {
     };
     const report = createMigrationReport();
 
-    sanitizeMigratedOxlintConfig(config, new Set(), report);
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
 
     expect(config.rules).toEqual({ 'no-console': 'error' });
     expect(report.warnings).toEqual([
@@ -1585,9 +1585,90 @@ describe('sanitizeMigratedOxlintConfig', () => {
       rules: { ...rules },
     };
 
-    sanitizeMigratedOxlintConfig(config, new Set());
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir());
 
     expect(config.rules).toEqual(rules);
+  });
+
+  it('keeps rules for loadable local jsPlugins and drops rules when loading fails', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'custom.mjs'),
+        "export default { meta: { name: 'custom-ns' }, rules: { 'no-foo': {} } };\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'broken.mjs'),
+        "throw new Error('plugin failed to load');\n",
+      );
+
+      const config: OxlintConfig = {
+        jsPlugins: ['./lint/custom.mjs', './lint/broken.mjs'],
+        rules: {
+          'custom-ns/no-foo': 'error',
+          'broken-ns/no-bar': 'error',
+          'orphan/no-rule': 'error',
+          'no-debugger': 'error',
+        },
+      };
+
+      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir);
+
+      expect(config.jsPlugins).toEqual(['./lint/custom.mjs', './lint/broken.mjs']);
+      expect(config.rules).toEqual({
+        'custom-ns/no-foo': 'error',
+        'no-debugger': 'error',
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps local jsPlugin rules in overrides while stripping unknown plugins entries', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-plugins-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'custom.mjs'),
+        "export default { meta: { name: 'custom-ns' }, rules: { 'no-foo': {} } };\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'override.mjs'),
+        "export default { meta: { name: 'override-ns' }, rules: { 'no-bar': {} } };\n",
+      );
+
+      const config: OxlintConfig = JSON.parse(`{
+        "jsPlugins": ["./lint/custom.mjs"],
+        "plugins": ["eslint", "custom-ns"],
+        "rules": { "custom-ns/no-foo": "error" },
+        "overrides": [
+          {
+            "files": ["**/*.ts"],
+            "jsPlugins": ["./lint/override.mjs"],
+            "plugins": ["eslint", "custom-ns", "override-ns"],
+            "rules": { "custom-ns/no-foo": "off", "override-ns/no-bar": "error" }
+          }
+        ]
+      }`);
+      const report = createMigrationReport();
+
+      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir, report);
+
+      expect(config.plugins).toEqual(['eslint']);
+      expect(config.overrides?.[0]?.plugins).toEqual(['eslint']);
+      expect(config.overrides?.[0]?.rules).toEqual({
+        'custom-ns/no-foo': 'off',
+        'override-ns/no-bar': 'error',
+      });
+      expect(report.warnings).toEqual([
+        expect.stringContaining('Stripped unknown plugin reference(s)'),
+      ]);
+      expect(report.warnings[0]).toContain('custom-ns');
+      expect(report.warnings[0]).toContain('override-ns');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

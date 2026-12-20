@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 import type { OxlintConfig } from 'oxlint';
 import { describe, expect, it } from 'vitest';
 
@@ -30,7 +32,7 @@ describe('Oxlint rule aliases during migration', () => {
       ],
     } as OxlintConfig;
 
-    sanitizeMigratedOxlintConfig(config, new Set());
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir());
 
     expect(config.rules).toEqual({
       '@typescript-eslint/no-explicit-any': 'error',
@@ -59,7 +61,7 @@ describe('Oxlint rule aliases during migration', () => {
       },
     } as OxlintConfig;
 
-    sanitizeMigratedOxlintConfig(config, new Set([plugin]));
+    sanitizeMigratedOxlintConfig(config, new Set([plugin]), os.tmpdir());
 
     expect(config.rules).toEqual({ '@stylistic/eslint-plugin-ts/indent': 'error' });
   });

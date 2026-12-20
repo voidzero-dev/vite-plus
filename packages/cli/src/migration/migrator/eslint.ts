@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
@@ -648,6 +649,25 @@ function filterRulesAgainstNamespaces(
   return out;
 }
 
+function isLocalJsPluginPath(entry: string): boolean {
+  return entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/');
+}
+
+function readLocalJsPluginNamespace(configDir: string, specifier: string): string | undefined {
+  try {
+    const loaded: unknown = createRequire(path.join(configDir, '.oxlintrc.json'))(specifier);
+    const plugin =
+      loaded && typeof loaded === 'object' && 'default' in loaded
+        ? (loaded.default ?? loaded)
+        : loaded;
+    const meta = plugin && typeof plugin === 'object' && 'meta' in plugin ? plugin.meta : undefined;
+    const name = meta && typeof meta === 'object' && 'name' in meta ? meta.name : undefined;
+    return typeof name === 'string' && name ? deriveJsPluginNamespace(name) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Sort a jsPlugins array into installed entries (kept) and string
  * entries for packages that aren't present in the workspace. Object-form
@@ -669,7 +689,7 @@ function partitionJsPlugins(
     // Local-path specifiers don't go through `package.json`; preserve
     // them so users with hand-authored local plugin imports survive
     // a `vp migrate` re-run.
-    if (entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/')) {
+    if (isLocalJsPluginPath(entry)) {
       kept.push(entry);
       continue;
     }
@@ -683,11 +703,21 @@ function partitionJsPlugins(
 }
 
 /** Build the set of rule-key namespaces backed by a given jsPlugins set. */
-function jsPluginsToNamespaces(entries: NonNullable<OxlintConfig['jsPlugins']>): Set<string> {
+function jsPluginsToNamespaces(
+  entries: NonNullable<OxlintConfig['jsPlugins']>,
+  configDir?: string,
+): Set<string> {
   const ns = new Set<string>();
   for (const entry of entries) {
     if (typeof entry === 'string') {
-      ns.add(deriveJsPluginNamespace(entry));
+      if (configDir && isLocalJsPluginPath(entry)) {
+        const name = readLocalJsPluginNamespace(configDir, entry);
+        if (name) {
+          ns.add(name);
+        }
+      } else {
+        ns.add(deriveJsPluginNamespace(entry));
+      }
     } else if (entry && typeof entry === 'object' && 'name' in entry && entry.name) {
       ns.add(entry.name);
     }
@@ -796,6 +826,7 @@ export function sanitizeInheritedJsPlugins(
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
   availablePackages: ReadonlySetLike<string>,
+  configDir: string,
   report?: MigrationReport,
 ): void {
   // Track everything we strip so we can warn the user.
@@ -818,6 +849,7 @@ export function sanitizeMigratedOxlintConfig(
   for (const ns of jsPluginNamespaces) {
     baseNamespaces.add(ns);
   }
+  const baseRuleNamespaces = jsPluginsToNamespaces(baseSplit.kept, configDir);
 
   // 3. Sanitize base-level plugins[] against base namespaces.
   if (config.plugins) {
@@ -841,7 +873,7 @@ export function sanitizeMigratedOxlintConfig(
   if (config.rules) {
     const filtered = filterRulesAgainstNamespaces(
       config.rules,
-      jsPluginNamespaces,
+      baseRuleNamespaces,
       allDroppedRules,
     );
     if (Object.keys(filtered).length !== Object.keys(config.rules).length) {
@@ -897,9 +929,13 @@ export function sanitizeMigratedOxlintConfig(
 
       // Override rules.
       if (override.rules) {
+        const overrideRuleNamespaces = new Set<string>([
+          ...baseRuleNamespaces,
+          ...jsPluginsToNamespaces(overrideSurvivors, configDir),
+        ]);
         const filtered = filterRulesAgainstNamespaces(
           override.rules,
-          overrideJsPluginNamespaces,
+          overrideRuleNamespaces,
           allDroppedRules,
         );
         if (Object.keys(filtered).length !== Object.keys(override.rules).length) {
