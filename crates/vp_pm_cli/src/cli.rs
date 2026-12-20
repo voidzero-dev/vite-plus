@@ -905,6 +905,26 @@ mod tests {
     }
 
     #[test]
+    fn yarn_classic_install_and_add_prioritize_offline() {
+        let manager = package_manager(PackageManagerType::Yarn, "1.22.22");
+        for (input, expected) in [
+            (vec!["install", "--prefer-offline", "--offline"], vec!["install", "--offline"]),
+            (
+                vec!["add", "react", "--offline", "--prefer-offline"],
+                vec!["add", "--offline", "react"],
+            ),
+            (
+                vec!["install", "react", "--prefer-offline", "--offline"],
+                vec!["add", "--offline", "react"],
+            ),
+            (vec!["add", "react", "--prefer-offline"], vec!["add", "--prefer-offline", "react"]),
+        ] {
+            let resolution = parse(&input).unwrap().resolve_for_manager(&manager).unwrap();
+            assert_eq!(expect_run(resolution.outcome).args, expected, "{input:?}");
+        }
+    }
+
+    #[test]
     fn install_and_add_preserve_ignore_scripts() {
         for (client, version, add_command, flags) in [
             (PackageManagerType::Npm, "11.0.0", "install", vec!["--ignore-scripts"]),
