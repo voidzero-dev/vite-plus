@@ -854,10 +854,9 @@ async fn resolve_version_for_project(
     }
 
     // Check if it's an exact version
-    if NodeProvider::is_exact_version(version_req) {
-        let normalized = version_req.strip_prefix('v').unwrap_or(version_req);
-        tracing::debug!("Using exact version: {normalized}");
-        return Ok(normalized.into());
+    if let Some(exact) = NodeProvider::exact_version(version_req) {
+        tracing::debug!("Using exact version: {exact}");
+        return Ok(exact.into());
     }
 
     // Check local cache first

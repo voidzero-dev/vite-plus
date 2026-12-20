@@ -101,7 +101,17 @@ impl NodeProvider {
     /// Returns `false` for ranges like "^20.18.0", "~20.18.0", ">=20 <22", "20.x".
     #[must_use]
     pub fn is_exact_version(version_str: &str) -> bool {
-        Version::parse(version_str).is_ok()
+        Self::exact_version(version_str).is_some()
+    }
+
+    /// Return an exact version without its leading `v`, or `None` for a range or alias.
+    ///
+    /// Download URLs and install directories add their own `v`, so use the
+    /// returned string instead of the input.
+    #[must_use]
+    pub fn exact_version(version_str: &str) -> Option<&str> {
+        Version::parse(version_str).ok()?;
+        Some(version_str.strip_prefix('v').unwrap_or(version_str))
     }
 
     /// Find a locally cached version that satisfies the version requirement.
@@ -1335,6 +1345,16 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         // Invalid versions should return false
         assert!(!NodeProvider::is_exact_version("invalid"));
         assert!(!NodeProvider::is_exact_version(""));
+    }
+
+    #[test]
+    fn test_exact_version_strips_v_prefix() {
+        assert_eq!(NodeProvider::exact_version("20.18.0"), Some("20.18.0"));
+        assert_eq!(NodeProvider::exact_version("v20.18.0"), Some("20.18.0"));
+
+        assert_eq!(NodeProvider::exact_version("^20.18.0"), None);
+        assert_eq!(NodeProvider::exact_version("20"), None);
+        assert_eq!(NodeProvider::exact_version("lts/*"), None);
     }
 
     #[tokio::test]

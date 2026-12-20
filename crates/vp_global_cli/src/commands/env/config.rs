@@ -287,9 +287,8 @@ async fn resolve_version_string(
     version: &str,
     provider: &NodeProvider,
 ) -> Result<(String, Option<Vec<NodeVersionEntry>>), Error> {
-    if NodeProvider::is_exact_version(version) {
-        let normalized = version.strip_prefix('v').unwrap_or(version);
-        return Ok((normalized.to_string(), None));
+    if let Some(exact) = NodeProvider::exact_version(version) {
+        return Ok((exact.to_string(), None));
     }
 
     let index = provider.fetch_version_index().await?;

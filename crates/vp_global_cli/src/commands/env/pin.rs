@@ -748,10 +748,10 @@ async fn resolve_version_for_pin(
     version: &str,
     provider: &NodeProvider,
 ) -> Result<(String, bool), Error> {
-    if NodeProvider::is_exact_version(version) {
+    if let Some(exact) = NodeProvider::exact_version(version) {
         // Validate the version exists by trying to resolve it
         provider.resolve_version(version).await?;
-        return Ok((version.to_string(), false));
+        return Ok((exact.to_string(), false));
     }
     Ok((resolve_version_alias(version, provider).await?, true))
 }
@@ -1976,6 +1976,21 @@ mod tests {
             // Exact version should be returned as-is
             let (resolved, was_alias) =
                 resolve_version_for_pin("20.18.0", &provider).await.unwrap();
+            assert!(!was_alias, "exact version should not be treated as alias");
+            assert_eq!(resolved, "20.18.0");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_version_for_pin_strips_v_prefix() {
+        let vp_home = TempDir::new().unwrap();
+        with_mock_node_index([(env_vars::VP_HOME, vp_home.path().as_os_str())], || async {
+            let provider = NodeProvider::new();
+
+            // Download URLs and install directories add their own `v`.
+            let (resolved, was_alias) =
+                resolve_version_for_pin("v20.18.0", &provider).await.unwrap();
             assert!(!was_alias, "exact version should not be treated as alias");
             assert_eq!(resolved, "20.18.0");
         })

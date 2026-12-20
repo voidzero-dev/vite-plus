@@ -1,0 +1,22 @@
+# node_version_pin_strips_v_prefix
+
+## `vpt write-file $VP_HOME/js_runtime/node/index_cache.json '{"expires_at":4102444800,"source_fingerprint":"sha256.59b7003c27a8fce5a678e30ddd9e9326b7dcf2cbeb484ef0ed75dc0ee2d20dd3","versions":[{"version":"v22.13.0"},{"version":"v24.11.0"}]}'`
+
+
+## `vp env pin v22.13.0 --target node-version --no-install`
+
+an exact version with a leading v is pinned without it
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+✓ Pinned Node.js version to 22.13.0
+  Created .node-version in <workspace>
+note: Version will be downloaded on first use.
+```
+
+## `vpt print-file .node-version`
+
+```
+22.13.0
+```
