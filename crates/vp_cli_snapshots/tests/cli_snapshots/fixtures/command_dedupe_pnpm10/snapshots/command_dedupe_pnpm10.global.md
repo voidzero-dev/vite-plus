@@ -15,10 +15,30 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  --check     Check if deduplication would make changes
-  -h, --help  Print help
+  --check          Check if deduplication would make changes
+  --lockfile-only  Update the lockfile without installing dependencies
+  -h, --help       Print help
 
 Documentation: https://viteplus.dev/guide/package-management/
+```
+
+## `vp dedupe --lockfile-only`
+
+write the lockfile without installing dependencies
+
+```
+```
+
+## `vpt stat-file pnpm-lock.yaml --assert file`
+
+```
+pnpm-lock.yaml: file
+```
+
+## `vpt stat-file node_modules --assert missing`
+
+```
+node_modules: missing
 ```
 
 ## `vp dedupe`

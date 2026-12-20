@@ -5,27 +5,30 @@ Reduce duplicate dependency entries using the selected package manager.
 ```bash
 vp dedupe
 vp dedupe --check
+vp dedupe --lockfile-only
 ```
 
 ## Options
 
-| Option    | Description                                | Notes |
-| --------- | ------------------------------------------ | ----- |
-| `--check` | Check if deduplication would make changes. |       |
+| Option            | Description                                          | Notes                                         |
+| ----------------- | ---------------------------------------------------- | --------------------------------------------- |
+| `--check`         | Check if deduplication would make changes.           |                                               |
+| `--lockfile-only` | Update the lockfile without installing dependencies. | With `--check`, the lockfile stays unchanged. |
 
 ## Compatibility
 
-- **npm:** `npm dedupe`.
+- **npm:** `npm dedupe`. `--lockfile-only` maps to `--package-lock-only`.
 - **pnpm:** `pnpm dedupe`.
 - **Yarn Classic:** Fallback: `yarn install`.
-- **Yarn Modern:** `yarn dedupe`.
+- **Yarn Modern:** `yarn dedupe`. `--lockfile-only` maps to `--mode update-lockfile`.
 - **Bun:** 1.4 or later: `bun dedupe`. Earlier versions use `bun install` as a fallback.
 
-| Option    | npm | pnpm | Yarn Classic | Yarn Modern | Bun          | Notes |
-| --------- | --- | ---- | ------------ | ----------- | ------------ | ----- |
-| `--check` | Yes | Yes  | No           | Yes         | 1.4 or later |       |
+| Option            | npm        | pnpm          | Yarn Classic | Yarn Modern | Bun          | Notes |
+| ----------------- | ---------- | ------------- | ------------ | ----------- | ------------ | ----- |
+| `--check`         | Yes        | Yes           | No           | Yes         | 1.4 or later |       |
+| `--lockfile-only` | 8 or later | 8.14 or later | No           | 3 or later  | 1.4 or later |       |
 
-A fallback install is not a read-only check. Unsupported `--check` requests fail before the fallback runs.
+If the package manager cannot honor `--check` or `--lockfile-only`, Vite+ reports an error instead of running a fallback install.
 
 ## Native Options
 
