@@ -185,4 +185,8 @@ impl Bun {
     pub(crate) fn supports_v1_4_commands(&self) -> bool {
         self.version >= Version::new(1, 4, 0)
     }
+
+    pub(crate) fn supports_save_prod(&self) -> bool {
+        self.version >= Version::new(1, 4, 4)
+    }
 }
