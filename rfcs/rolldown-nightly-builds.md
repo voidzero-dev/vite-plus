@@ -134,14 +134,17 @@ The branch name is fixed, and its head is the last commit that built and passed 
 
 The `report` job keeps at most one open issue, with the `rolldown-nightly` label:
 
-| Result                                                                  | Action                                                                                        |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| A job failed                                                            | Open or comment, with the failed step and each version that moved since the last good nightly |
-| A scheduled run finds no complete preview of the previous nightly       | Open or comment; this run requests a preview again                                            |
-| The ecosystem tests or the preview build of the previous nightly failed | Open or comment, with a link to each failed job                                               |
-| The build passed, and the previous nightly has none of the problems     | Comment and close the issue                                                                   |
+| Result                                                                                     | Action                                                                                        |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| A job failed                                                                               | Open or comment, with the failed step and each version that moved since the last good nightly |
+| A scheduled run finds no complete preview of the previous nightly                          | Open or comment; this run requests a preview again                                            |
+| The ecosystem tests or the preview build of the previous nightly failed                    | Open or comment, with a link to each failed job                                               |
+| No job failed, and the previous nightly has a complete preview and passing ecosystem tests | Comment and close the issue                                                                   |
+| No job failed, but one of the two results of the previous nightly is not known             | Leave the issue as it is                                                                      |
 
 The preview build and the ecosystem tests of a nightly finish after its workflow run ends, so the next run reports them. The third row covers a failed ecosystem project and a failed platform of the preview build, such as Windows. It leaves out the other checks of the pull request, such as the security analysis, because they can fail for a reason that the nightly does not change.
+
+A successful `publish` job shows only that the run requested a preview, so it does not close the issue. The job closes the issue when the registry has the tag of the previous nightly and the newest run of its ecosystem tests passed, also in a run that skips the build because no input changed. In each other case without a failure, the issue stays as it is: the registry bridge does not answer, the tests still run, or the commit has no run of the tests. A failed run stays a problem while a later run for the same commit is in progress. If no previous nightly exists, a published build closes the issue.
 
 A failed nightly means one of two things: one of the inputs has a regression, or Vite+ must adapt to a change in one of them. For the second case, a fix that also works with the current releases goes to the source on `main`. Each other fix goes to the patch directory.
 

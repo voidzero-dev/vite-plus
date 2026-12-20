@@ -475,7 +475,8 @@ jobs:
             const pins = outputs.pins ? JSON.parse(outputs.pins) : undefined;
             const previous = outputs['previous-pins'] ? JSON.parse(outputs['previous-pins']) : undefined;
             const previousHead = outputs['previous-head'];
-            const previewMissing = Boolean(previousHead) && outputs['previous-published'] === 'false';
+            // true, false, or unknown: the registry bridge did not answer.
+            const previousPublished = outputs['previous-published'];
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const sources = {
               rolldown: 'https://github.com/rolldown/rolldown',
@@ -529,8 +530,10 @@ jobs:
             }
             // The preview and the ecosystem tests of a nightly finish after its workflow
             // run ends, so the next run reports their results.
+            let previousTests;
             if (previousHead) {
-              if (previewMissing && context.eventName === 'schedule') {
+              // A manual start can come before the preview of the previous nightly is complete.
+              if (previousPublished === 'false' && context.eventName === 'schedule') {
                 problems.push(
                   `The registry bridge has no complete preview of the previous nightly ${previousHead}. ` +
                     `See the "Publish preview build" runs of the \`${process.env.NIGHTLY_BRANCH}\` branch.`,
@@ -538,7 +541,8 @@ jobs:
               }
               // Only these workflows test the nightly. Other checks of the pull request, such as
               // the security analysis, can fail for a reason that the nightly does not change.
-              const workflows = ['.github/workflows/e2e-test.yml', '.github/workflows/publish-preview.yml'];
+              const tests = '.github/workflows/e2e-test.yml';
+              const workflows = [tests, '.github/workflows/publish-preview.yml'];
               const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner,
                 repo,
@@ -546,16 +550,26 @@ jobs:
                 per_page: 100,
               });
               // A new label cancels the runs in progress, and a label that a workflow does not
-              // handle skips it. The newest of the other runs has the result.
-              const results = new Map();
+              // handle skips it. Those runs have no result.
+              const newest = new Map();
+              const completed = new Map();
               for (const run of runs) {
-                const done = run.status === 'completed' && !['cancelled', 'skipped'].includes(run.conclusion);
-                if (done && workflows.includes(run.path) && !(results.get(run.path)?.run_number > run.run_number)) {
-                  results.set(run.path, run);
+                const done = run.status === 'completed';
+                if (!workflows.includes(run.path) || (done && ['cancelled', 'skipped'].includes(run.conclusion))) {
+                  continue;
+                }
+                for (const results of done ? [newest, completed] : [newest]) {
+                  if (!(results.get(run.path)?.run_number > run.run_number)) {
+                    results.set(run.path, run);
+                  }
                 }
               }
+              // The issue closes only after the newest run of the tests passed.
+              previousTests = newest.get(tests);
+              // A failure of the newest completed run is a problem, also while a later run is in
+              // progress. This workflow run starts one when it requests a preview of the same commit.
               const failedRuns = [];
-              for (const run of results.values()) {
+              for (const run of completed.values()) {
                 if (!['failure', 'timed_out'].includes(run.conclusion)) {
                   continue;
                 }
@@ -579,9 +593,25 @@ jobs:
             const { data: issues } = await github.rest.issues.listForRepo({ owner, repo, labels: label, state: 'open' });
             const issue = issues.find((item) => !item.pull_request);
             if (problems.length === 0) {
-              // A manual start can come before the preview of the previous nightly is complete.
-              if (issue && needs.publish.result === 'success' && !previewMissing) {
-                const body = `[This run](${runUrl}) built ${sources.rolldown}/commit/${pins.rolldown} with ${sources.vite}/commit/${pins.vite}.`;
+              // A published build shows only that this run requested a preview. The issue closes
+              // when the previous nightly has a complete preview and passing ecosystem tests, also
+              // in a run that skips the build. An unknown result keeps the issue as it is.
+              const builtNow = needs.publish.result === 'success';
+              const testsPassed = previousTests?.status === 'completed' && previousTests.conclusion === 'success';
+              const recovered = previousHead ? previousPublished === 'true' && testsPassed : builtNow;
+              if (issue && recovered) {
+                const lines = [];
+                if (builtNow) {
+                  lines.push(
+                    `[This run](${runUrl}) built ${sources.rolldown}/commit/${pins.rolldown} with ${sources.vite}/commit/${pins.vite}.`,
+                  );
+                }
+                if (previousHead) {
+                  lines.push(
+                    `The previous nightly ${previousHead} has a complete preview, and its [ecosystem tests](${previousTests.html_url}) passed.`,
+                  );
+                }
+                const body = lines.join('\n\n');
                 await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body });
                 await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed' });
               }
