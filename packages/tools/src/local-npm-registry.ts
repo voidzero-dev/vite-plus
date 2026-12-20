@@ -699,27 +699,22 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
       { method, headers, agent: upstreamAgent },
       (upstream) => {
         const status = upstream.statusCode ?? 502;
-        // Isolated GETs and HEADs use RegistryCache. Do not pass a redirect
-        // back to a sandboxed client for methods such as npm audit's POST.
-        if (allowedOrigin && status >= 300 && status < 400 && upstream.headers.location) {
-          upstream.on('error', fail);
-          upstream.resume();
-          fail(new Error('Registry redirect refused'));
-          return;
-        }
-        if (
-          status >= 300 &&
-          status < 400 &&
-          upstream.headers.location &&
-          redirectsLeft > 0 &&
-          bodyless
-        ) {
-          // Draining can still emit 'error' (e.g. the socket resets mid-redirect),
-          // so guard it here too — otherwise it's uncaught and crashes the server.
-          upstream.on('error', fail);
-          upstream.resume();
-          fetchUrl(new URL(upstream.headers.location, url).toString(), redirectsLeft - 1);
-          return;
+        // Both draining a redirect and piping a response can emit stream errors.
+        upstream.on('error', fail);
+        const location = upstream.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          // Isolated GETs and HEADs use RegistryCache. Never forward redirects
+          // for other methods (such as npm audit's POST) to a sandboxed client.
+          if (allowedOrigin) {
+            upstream.resume();
+            fail(new Error('Registry redirect refused'));
+            return;
+          }
+          if (bodyless && redirectsLeft > 0) {
+            upstream.resume();
+            fetchUrl(new URL(location, url).href, redirectsLeft - 1);
+            return;
+          }
         }
         const responseHeaders: OutgoingHttpHeaders = {};
         // Forward `location` too, so a 3xx we stop following (or one with no
@@ -734,10 +729,6 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
         // so clients that key off it still recognize a proxied tarball.
         responseHeaders['content-type'] ??= 'application/octet-stream';
         res.writeHead(status, responseHeaders);
-        // `pipe` does not forward source errors, so listen on the response stream
-        // directly; otherwise a mid-stream upstream error is uncaught and crashes
-        // the mock server.
-        upstream.on('error', fail);
         upstream.pipe(res);
       },
     );
