@@ -42,7 +42,6 @@ interface CargoDependency {
   name: string;
   /** The TOML value: a quoted requirement or an inline table. */
   value: string;
-  start: number;
   end: number;
 }
 
@@ -83,7 +82,6 @@ function parseDependencies(section: string): Array<CargoDependency> {
     dependencies.push({
       name: match[1],
       value,
-      start: match.index,
       end: valueStart + value.length,
     });
     entry.lastIndex = end;
@@ -123,7 +121,7 @@ export function parseInheritedDependencies(cargoToml: string): Array<string> {
 }
 
 export interface CargoDependencyChange {
-  name: string;
+  key: string;
   from?: string;
   to: string;
 }
@@ -165,7 +163,7 @@ export function syncCargoRolldownDependencies(
       const to = dependencyRequirement(dependency);
       if (from && to && raisesRequirement(from, to)) {
         section = replaceCargoCrateVersion(section, name, to);
-        changes.push({ name, from, to });
+        changes.push({ key: name, from, to });
       }
       continue;
     }
@@ -187,7 +185,7 @@ export function syncCargoRolldownDependencies(
     const lineEnd = section.indexOf('\n', previous?.end ?? 0);
     const position = lineEnd < 0 ? section.length : lineEnd;
     section = `${section.slice(0, position)}\n${name} = ${value}${section.slice(position)}`;
-    changes.push({ name, to: value });
+    changes.push({ key: name, to: value });
   }
 
   return {

@@ -794,7 +794,7 @@ rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
 [profile.release]
 itertools = "0.1.0"
 `);
-    expect(changes.map(({ name }) => name)).toEqual([
+    expect(changes.map(({ key }) => key)).toEqual([
       'itertools',
       'windows-sys',
       'rolldown_plugin_source_phase_wasm',

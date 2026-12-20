@@ -968,11 +968,8 @@ function syncCargoWithRolldown(rootDir: string): void {
   }
 
   writeFileSync(mainCargoPath, shared.content, 'utf8');
-  for (const change of oxc.changes) {
-    log(`  ${change.key}: ${change.from} -> ${change.to}`);
-  }
-  for (const change of shared.changes) {
-    log(`  ${change.name}: ${change.from ?? '(new)'} -> ${change.to}`);
+  for (const change of [...oxc.changes, ...shared.changes]) {
+    log(`  ${change.key}: ${change.from ?? '(new)'} -> ${change.to}`);
   }
   log('✓ Cargo.toml updated; run `cargo update --workspace` to refresh Cargo.lock');
 }
