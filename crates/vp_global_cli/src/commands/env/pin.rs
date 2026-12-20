@@ -758,10 +758,9 @@ async fn resolve_version_for_pin(
     version: &str,
     provider: &NodeProvider,
 ) -> Result<(String, bool), Error> {
-    if let Some(exact) = NodeProvider::exact_version(version) {
-        // Validate the version exists by trying to resolve it
-        provider.resolve_version(version).await?;
-        return Ok((exact.to_string(), false));
+    if NodeProvider::is_exact_version(version) {
+        let resolved = provider.resolve_version(version).await?;
+        return Ok((resolved.to_string(), false));
     }
     Ok((resolve_version_alias(version, provider).await?, true))
 }

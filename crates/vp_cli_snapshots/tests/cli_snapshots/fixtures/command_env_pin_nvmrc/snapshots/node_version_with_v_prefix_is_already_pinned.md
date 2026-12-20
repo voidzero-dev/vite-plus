@@ -14,6 +14,14 @@ VITE+ - The Unified Toolchain for the Web
 Already pinned to 22.13.0
 ```
 
+## `vp env pin v22.13.0 --target node-version --no-install`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Already pinned to 22.13.0
+```
+
 ## `vpt print-file .node-version`
 
 ```
