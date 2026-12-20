@@ -13,20 +13,24 @@
  */
 
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
+import type { ParseError } from 'jsonc-parser';
+import { parse as parseJsonc } from 'jsonc-parser';
+
+import { isJsonObject } from '../../../packages/cli/src/utils/json-value.ts';
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertMatcherDeclarations,
   assertMatcherTypecheck,
   assertNpmTestResults,
   exists,
   explain,
   extractImportSpecifiers,
   hasJestMemberAccess,
+  listTestSources,
   loadViteConfig,
-  projectDir,
   readJson,
   readText,
   run,
@@ -95,19 +99,6 @@ function dependenciesOf(pkg: JsonObject): Map<string, string> {
 
 function assertCommandPasses(label: string, result: CommandOutput): void {
   assert.equal(result.code, 0, explain(`${label} should pass`, result));
-}
-
-function listFilesUnder(dir: string): Array<string> {
-  const result = run('find', [path.join(projectDir, dir), '-type', 'f'], 30_000);
-  if (result.code !== 0) {
-    return [];
-  }
-  return result.output
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((file) => path.relative(projectDir, file).split(path.sep).join('/'))
-    .filter((file) => !file.includes('/node_modules/'));
 }
 
 const BEHAVIOR_PROBE = `import { expect, it, test, vi } from 'vite-plus/test';
@@ -258,7 +249,8 @@ void test('npm scripts run through vp and test config lives in vite.config.ts', 
 
 void test('tests import from vite-plus/test and do not use jest.* or vitest imports', () => {
   const offenders: Array<string> = [];
-  const allSourceFiles = [...listFilesUnder('src'), ...listFilesUnder('test')];
+  const allSourceFiles = listTestSources();
+  assertMatcherDeclarations(allSourceFiles);
   const testFiles = allSourceFiles.filter((file) => /\.(?:test|spec)\.[cm]?tsx?$/.test(file));
   const minimum = Object.keys(ORIGINAL_TEST_COUNTS).length;
   assert.ok(
@@ -267,9 +259,6 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
   );
 
   for (const file of allSourceFiles) {
-    if (!/\.(?:[cm]?ts|tsx|js|jsx)$/.test(file) || file.endsWith('.d.ts')) {
-      continue;
-    }
     const text = readText(file);
     for (const specifier of extractImportSpecifiers(text)) {
       if (
@@ -300,7 +289,14 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
   }
   assert.equal(offenders.length, 0, offenders.join('\n'));
 
-  const tsconfig = readJson('tsconfig.json');
+  const errors: Array<ParseError> = [];
+  const tsconfig: unknown = parseJsonc(readText('tsconfig.json'), errors, {
+    allowTrailingComma: true,
+  });
+  assert.ok(
+    errors.length === 0 && isJsonObject(tsconfig),
+    'tsconfig.json must be a valid JSONC object',
+  );
   const compilerOptions = isRecord(tsconfig.compilerOptions) ? tsconfig.compilerOptions : {};
   const types = Array.isArray(compilerOptions.types) ? compilerOptions.types : [];
   assert.ok(!types.includes('jest'), 'tsconfig compilerOptions.types must not list "jest"');

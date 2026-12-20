@@ -453,6 +453,9 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 'catalog:'
         version: 0.3.346(@anthropic-ai/sdk@1.20.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(zod@4.6.7)
+      jsonc-parser:
+        specifier: 'catalog:'
+        version: 3.3.1
 
   packages/cli:
     dependencies:

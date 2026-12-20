@@ -12,22 +12,24 @@
  */
 
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertMatcherDeclarations,
   assertMatcherTypecheck,
   assertNpmTestResults,
+  bundledVitestVersion,
   exists,
   explain,
   extractImportSpecifiers,
+  listTestSources,
   loadViteConfig,
-  projectDir,
   readJson,
   readText,
   run,
+  tokenizeShell,
   viteConfigFile,
   vp,
   withFile,
@@ -70,32 +72,12 @@ function scriptOf(pkg: JsonObject, name: string): string {
   return value;
 }
 
-function bundledVitestVersion(): string {
-  const vpPkg = readJson('node_modules/vite-plus/package.json');
-  const deps = vpPkg.dependencies;
-  assert.ok(isRecord(deps) && typeof deps.vitest === 'string', 'vite-plus should depend on vitest');
-  return deps.vitest;
-}
-
 function hasVitestFamilyImport(source: string): string | undefined {
   const found = extractImportSpecifiers(source).find(
     (specifier) =>
       specifier === 'vitest' || specifier.startsWith('vitest/') || specifier === '@jest/globals',
   );
   return found;
-}
-
-function listSourceFiles(dir: string): Array<string> {
-  const listing = run('find', [path.join(projectDir, dir), '-type', 'f'], 30_000);
-  if (listing.code !== 0) {
-    return [];
-  }
-  return listing.output
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((file) => path.relative(projectDir, file).split(path.sep).join('/'))
-    .filter((file) => /\.(?:[cm]?ts|tsx|js|jsx)$/.test(file) && !file.endsWith('.d.ts'));
 }
 
 function assertCommandPasses(label: string, result: CommandOutput): void {
@@ -235,13 +217,20 @@ function hasVpSub(script: string, sub: string): boolean {
   return re.test(script);
 }
 
-void test('npm scripts call vp for dev, build, test, coverage, lint, and format', () => {
+void test('npm scripts call vp for dev, build, test, coverage, typecheck, lint, and format', () => {
   const pkg = readJson('package.json');
   const expectations: Array<[string, (script: string) => boolean]> = [
     ['dev', (s) => hasVpSub(s, 'dev')],
     ['build', (s) => hasVpSub(s, 'build')],
     ['test', (s) => hasVpSub(s, 'test') && !s.includes('bench')],
     ['test:cov', (s) => hasVpSub(s, 'test') && s.includes('--coverage')],
+    [
+      'typecheck',
+      (s) => {
+        const [program, subcommand] = tokenizeShell(s).firstCommand;
+        return program === 'vp' && ['check', 'exec', 'run'].includes(subcommand);
+      },
+    ],
     ['lint', (s) => hasVpSub(s, 'lint')],
     ['fmt', (s) => hasVpSub(s, 'fmt') && !s.includes('--check')],
     ['fmt:check', (s) => hasVpSub(s, 'fmt') && s.includes('--check')],
@@ -284,7 +273,9 @@ void test('vite.config imports vite-plus and keeps Vite and test settings', () =
 
 void test('tests and setup import from vite-plus/test, not from vitest', () => {
   const offenders: Array<string> = [];
-  const files = ['vite.config.ts', ...listSourceFiles('src'), ...listSourceFiles('test')];
+  const sources = listTestSources();
+  assertMatcherDeclarations(sources);
+  const files = ['vite.config.ts', ...sources.filter((file) => !/\.d\.[cm]?ts$/.test(file))];
   for (const file of files) {
     const bad = hasVitestFamilyImport(readText(file));
     if (bad) {

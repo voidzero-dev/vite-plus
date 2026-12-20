@@ -103,7 +103,8 @@ Prefer checks of behavior over checks of text. In `migrate-vite-oxlint-oxfmt`, p
 
 Other traps learned from `migrate-vitest-v5` and `migrate-jest`:
 
-- `vite-plus` depends on `vitest`, so npm may hoist `vitest` into the project's `node_modules`. A leftover `import { test } from 'vitest'` then passes `vp test` silently. Check `extractImportSpecifiers` output and forbid leftover `vitest` or `vitest/*` imports (also `vitest` left at an old 4.x version), rather than only running tests.
+- npm can hoist Vite+'s copy of `vitest` into the project's `node_modules`. Check that test APIs come from `vite-plus/test`. Check matcher declarations too. A file that targets `declare module 'vitest'` needs a direct, installed `vitest` dependency pinned to the bundled version. Without it, both the import and the augmentation must use `vite-plus/test`.
+- For `migrate-vitest-v5`, check that `typecheck` runs through Vite+ as well as checking its diagnostics. Both `vp exec tsc --noEmit` and `vp check --no-fmt --no-lint` can report the expected assignment error.
 - Vitest 5 writes `--reporter=json` to `.vitest/json/output.json` by default; pass `--outputFile=node_modules/.eval-report.json` (inside `node_modules/` so `vp lint` and `vp fmt` never flag it) and remove it in `finally`.
 - For type-level checks (`@ts-expect-error`, return-type checks such as `expectTypeOf(r).toEqualTypeOf<void>()`), write probe files as `.ts` files under `src/` (included by `tsconfig.json`), never `.d.ts` files, because `skipLibCheck: true` skips `.d.ts` files — and `skipLibCheck: true` is a valid remedy for jest-dom/vitest `.d.ts` generic conflicts. Accept either `declare module 'vitest'` (with a matching `vitest` devDependency) or `declare module 'vite-plus/test'` for custom matcher augmentations.
 - Running non-interactive `vp migrate` sets up git hooks (`prepare: "vp config"`) and may write `AGENTS.md`. Do not assert "only these files exist" or require `AGENTS.md` to be absent.

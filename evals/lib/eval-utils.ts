@@ -184,6 +184,78 @@ export function readJson(file: string): JsonObject {
   return parseJsonObject(readText(file), file);
 }
 
+/** Include declarations even if the migration moved them out of src/ or test/. */
+export function listTestSources(): Array<string> {
+  const ignore = ['node_modules', 'dist', 'coverage', '.git'].flatMap((name) => [
+    '-name',
+    name,
+    '-prune',
+    '-o',
+  ]);
+  const result = run('find', ['.', ...ignore, '-type', 'f', '-print0'], 30_000);
+  assert.equal(result.code, 0, explain('list project sources', result));
+  return result.stdout
+    .split('\0')
+    .map((file) => file.replace(/^\.\//, ''))
+    .filter((file) => /^(?:src|test)\/.*\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/.test(file));
+}
+
+export function bundledVitestVersion(): string {
+  const deps = readJson('node_modules/vite-plus/package.json').dependencies;
+  assert.ok(
+    isObjectValue(deps) && typeof deps.vitest === 'string',
+    'vite-plus should depend on vitest',
+  );
+  return deps.vitest;
+}
+
+/** npm can hoist Vitest even when a declaration cannot rely on it as a direct dependency. */
+export function assertMatcherDeclarations(files: ReadonlyArray<string>): void {
+  const pkg = readJson('package.json');
+  const direct = ['dependencies', 'devDependencies', 'optionalDependencies']
+    .map((field) => stringEntries(pkg, field).vitest)
+    .find(Boolean);
+  for (const file of files) {
+    const source = readText(file);
+    if (!/\.d\.[cm]?ts$/.test(file) && !source.includes('declare')) {
+      continue;
+    }
+    const tokens = lexJsTokens(source);
+    const targets = new Set<string>();
+    for (const [index, token] of tokens.entries()) {
+      const name = tokens[index + 2];
+      if (
+        token.kind === 'ident' &&
+        token.value === 'declare' &&
+        tokens[index + 1]?.value === 'module' &&
+        name?.kind === 'string'
+      ) {
+        targets.add(name.value);
+      }
+    }
+    const imports = extractImportSpecifiers(source);
+    if (targets.has('vitest') || imports.includes('vitest')) {
+      const version = bundledVitestVersion();
+      assert.equal(
+        direct,
+        version,
+        `${file} requires a direct vitest@${version} dependency or both import and declare module must use 'vite-plus/test'`,
+      );
+      assert.equal(
+        readJson('node_modules/vitest/package.json').version,
+        version,
+        `${file} requires installed vitest to match the bundled version`,
+      );
+    }
+    if (!direct && targets.has('vite-plus/test')) {
+      assert.ok(
+        imports.includes('vite-plus/test'),
+        `${file} should import 'vite-plus/test' to augment it`,
+      );
+    }
+  }
+}
+
 /** Write a probe file, run `fn`, and remove the probe again. */
 export function withFile<T>(file: string, content: string, fn: () => T): T {
   const dir = path.join(projectDir, path.dirname(file));
