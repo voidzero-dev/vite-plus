@@ -302,7 +302,7 @@ impl Resolve<AddArgs> for Yarn {
             cmd.arg_if("--frozen-lockfile", args.frozen_lockfile)
                 .arg_if("--ignore-scripts", args.ignore_scripts)
                 .arg_if("--ignore-optional", args.no_optional)
-                .arg_if("--prefer-offline", args.prefer_offline)
+                .arg_if("--prefer-offline", args.prefer_offline && !args.offline)
                 .arg_if("--offline", args.offline)
                 .arg_if("--force", args.force)
                 .arg_if("--no-lockfile", args.no_lockfile)

@@ -304,7 +304,7 @@ impl Yarn {
         } else {
             cmd.arg_if("--frozen-lockfile", args.frozen_lockfile);
         }
-        cmd.arg_if("--prefer-offline", args.prefer_offline)
+        cmd.arg_if("--prefer-offline", args.prefer_offline && !args.offline)
             .arg_if("--offline", args.offline)
             .arg_if("--force", args.force)
             .arg_if("--ignore-scripts", args.ignore_scripts)
@@ -1154,7 +1154,6 @@ mod tests {
     fn yarn_classic_keeps_supported_install_options() {
         let args = parse_args::<InstallArgs>([
             "--prefer-offline",
-            "--offline",
             "--no-lockfile",
             "--force",
             "--no-optional",
@@ -1164,14 +1163,7 @@ mod tests {
         assert!(resolution.diagnostics.is_empty());
         assert_eq!(
             expect_run(resolution.outcome).args,
-            vec![
-                "install",
-                "--ignore-optional",
-                "--prefer-offline",
-                "--offline",
-                "--force",
-                "--no-lockfile",
-            ],
+            vec!["install", "--ignore-optional", "--prefer-offline", "--force", "--no-lockfile"],
         );
     }
 

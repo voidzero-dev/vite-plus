@@ -78,6 +78,8 @@ The commands below describe project operations. Global mode is described under [
 
 With package names, [add](./add) compatibility rules apply.
 
+When you pass both `--offline` and `--prefer-offline` to Vite+, it forwards only `--offline` to Yarn Classic. If `.yarnrc` enables `prefer-offline`, Yarn may still fetch missing packages from the registry.
+
 ### Git and Remote Tarball Dependencies
 
 npm 12 disables git dependencies and remote tarball URLs by default. Installs can fail with `EALLOWGIT` or `EALLOWREMOTE`. Opt in through npm's project `allow-git` or `allow-remote` configuration only when those sources are intended.
