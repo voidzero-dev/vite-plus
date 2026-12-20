@@ -1,0 +1,7 @@
+{
+  "jsPlugins": ["./lint/local-plugin.mjs"],
+  "rules": {
+    "local/no-foo": "error",
+    "no-debugger": "error"
+  }
+}

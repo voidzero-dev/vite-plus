@@ -36,5 +36,5 @@ steps = [
     "vpt",
     "print-file",
     "vite.config.ts",
-  ], comment = "the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. KNOWN PRE-EXISTING GAP, unrelated to the import rewrite: the merge drops `local/no-foo`. sanitizeMigratedOxlintConfig derives a plugin's rule namespace from its package name, and a relative-path plugin has no package name. Its namespace comes from `meta.name` at load time instead. Recorded here so a fix shows up as a snapshot diff", continue-on-failure = true },
+  ], comment = "the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. The merge keeps `local/no-foo`: the migrator reads the namespace from the literal `meta.name` in `lint/plugin.js` without loading the plugin.", continue-on-failure = true },
 ]

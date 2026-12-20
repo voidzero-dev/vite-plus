@@ -1123,7 +1123,6 @@ async function executeMigrationPlan(
   }
 
   clearMigrationProgress();
-  completeVitestV5Migration(vitestV5Plan, report);
 
   // 8. Install git hooks
   if (plan.shouldSetupHooks) {
@@ -1177,6 +1176,9 @@ async function executeMigrationPlan(
   );
 
   clearMigrationProgress();
+  // Summarize Vitest v5 findings after installing dependencies so the report can
+  // point to the project's local node_modules/vite-plus/docs/... guide offline.
+  completeVitestV5Migration(vitestV5Plan, report);
   // Process the initial install first so the final install's exit code "wins":
   // if the initial install failed but the final install succeeded, the
   // migration should still report success (exit 0). The initial call opts out

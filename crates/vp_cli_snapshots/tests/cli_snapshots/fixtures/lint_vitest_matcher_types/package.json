@@ -1,0 +1,6 @@
+{
+  "name": "lint-vitest-matcher-types",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module"
+}

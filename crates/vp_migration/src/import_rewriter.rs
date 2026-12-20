@@ -255,13 +255,14 @@ fix: $NEW_IMPORT
 /// - `import { ... } from '@vitest/browser-webdriverio/provider'` → `import { ... } from 'vite-plus/test/browser/providers/webdriverio'`
 ///
 /// `declare module 'vitest' { ... }` (and the subpath/`@vitest/*` variants) are
-/// intentionally NOT rewritten — the `vite-plus/test*` subpaths are thin shims
-/// that `export * from 'vitest'` (and the browser provider packages), so the
-/// underlying type identity is upstream. Augmenting `'vite-plus/test'` would
-/// only augment the shim module and would not merge into the upstream types
-/// the user actually sees through their `import { expect } from 'vite-plus/test'`
-/// statements. Leaving the `declare module 'vitest' { ... }` alone keeps
-/// augmentations targeting the real upstream module identity.
+/// intentionally NOT rewritten — the `vite-plus/test*` subpaths re-export
+/// upstream `vitest` interfaces, so both `declare module 'vitest'` and
+/// `declare module 'vite-plus/test'` merge into the `Matchers`/`Assertion`
+/// interfaces used through `import { expect } from 'vite-plus/test'`. Keeping
+/// the user's existing `'vitest'` target avoids forcing edits to every
+/// declaration block (and `prefer-vite-plus-imports` skips `declare module`
+/// string literals); bare side-effect imports in the same file still rewrite
+/// to `'vite-plus/test'`.
 ///
 /// `vitest/package.json` is also intentionally NOT rewritten. It is a
 /// metadata-access pattern (typically used to read the vitest version) and

@@ -49,6 +49,7 @@ const guideSidebar = [
         link: '/guide/migrate',
         items: [
           { text: 'Migration Rules', link: '/guide/migrate-rules' },
+          { text: 'Migrate from Jest', link: '/guide/migrate-jest' },
           { text: 'Upgrade to Vitest 5', link: '/guide/vitest-v5' },
         ],
       },
