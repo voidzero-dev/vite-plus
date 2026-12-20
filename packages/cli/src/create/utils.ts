@@ -373,6 +373,9 @@ export function appendMissingGitignorePatterns(
     if (line === '' || line.startsWith('#') || missing.has(line)) {
       continue;
     }
+    if (/coverage/i.test(line) && /coverage/i.test(content)) {
+      continue;
+    }
     const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
     // A new .env.* rule takes precedence over an earlier example exception.
     if (
