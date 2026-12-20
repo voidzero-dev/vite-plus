@@ -251,6 +251,23 @@ function checkImports(filename: string, preservedSpecifiers: ReadonlyArray<strin
   new RuleTester().run(PREFER_VITE_PLUS_IMPORTS_RULE_NAME, preferVitePlusImportsRule, tests);
 }
 
+function jestDeclaration(directory: string) {
+  return {
+    filename: path.join(directory, 'test/matchers.d.ts'),
+    code: 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }',
+  };
+}
+
+function checkJestDeclarations(valid: Array<string>, invalid: Array<string>): void {
+  new RuleTester().run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+    valid: valid.map(jestDeclaration),
+    invalid: invalid.map((directory) => ({
+      ...jestDeclaration(directory),
+      errors: [{ messageId: 'jestMatcher' }],
+    })),
+  });
+}
+
 describe('package-specific lint exceptions', () => {
   let projectPath: string;
 
@@ -262,35 +279,70 @@ describe('package-specific lint exceptions', () => {
     fs.rmSync(projectPath, { recursive: true, force: true });
   });
 
-  it('reports the same Jest declaration once the package finishes switching to Vitest', () => {
-    const manifest = path.join(projectPath, 'package.json');
-    const declaration = {
-      filename: path.join(projectPath, 'test/matchers.d.ts'),
-      code: 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }',
-    };
-    const devDependencies = { jest: '*', '@types/jest': '*', 'vite-plus': '*' };
-    const tester = new RuleTester();
-    fs.writeFileSync(manifest, JSON.stringify({ devDependencies, scripts: { test: 'jest --ci' } }));
-    fs.utimesSync(manifest, 100, 100);
-    expect(() =>
-      tester.run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
-        valid: [declaration],
-        invalid: [],
-      }),
-    ).not.toThrow();
+  it.each(['jest --ci', 'vp exec jest --ci'])(
+    'reports leftover Jest declarations after switching from %s to Vitest',
+    (test) => {
+      const manifest = path.join(projectPath, 'package.json');
+      const devDependencies = { jest: '*', '@types/jest': '*', 'vite-plus': '*' };
+      fs.writeFileSync(manifest, JSON.stringify({ devDependencies, scripts: { test } }));
+      fs.utimesSync(manifest, 100, 100);
+      expect(() => checkJestDeclarations([projectPath], [])).not.toThrow();
 
-    // The old dependencies can still be installed when the test script changes.
+      // The old dependencies can still be installed when the test script changes.
+      fs.writeFileSync(
+        manifest,
+        JSON.stringify({ devDependencies, scripts: { test: 'vp test run' } }),
+      );
+      fs.utimesSync(manifest, 101, 101);
+      expect(() => checkJestDeclarations([], [projectPath])).not.toThrow();
+    },
+  );
+
+  it('allows Jest matchers only in configured projects selected by the workspace script', () => {
+    const manifest = path.join(projectPath, 'package.json');
+    const selected = path.join(projectPath, 'packages/app');
+    const sibling = path.join(projectPath, 'packages/app-next');
+    const direct = path.join(projectPath, 'packages/legacy');
     fs.writeFileSync(
       manifest,
-      JSON.stringify({ devDependencies, scripts: { test: 'vp test run' } }),
-    );
-    fs.utimesSync(manifest, 101, 101);
-    expect(() =>
-      tester.run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
-        valid: [],
-        invalid: [{ ...declaration, errors: [{ messageId: 'jestMatcher' }] }],
+      JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: 'jest --projects packages/app --runInBand --ci' },
       }),
-    ).not.toThrow();
+    );
+    for (const directory of [selected, sibling]) {
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, 'jest.config.cjs'), 'module.exports = {}');
+    }
+    fs.writeFileSync(path.join(selected, 'package.json'), '{}');
+    fs.writeFileSync(
+      path.join(sibling, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp test' } }),
+    );
+    fs.mkdirSync(direct);
+    fs.writeFileSync(
+      path.join(direct, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp exec jest --ci' } }),
+    );
+    expect(() => checkJestDeclarations([selected, direct], [sibling])).not.toThrow();
+
+    fs.unlinkSync(path.join(selected, 'jest.config.cjs'));
+    expect(() => checkJestDeclarations([], [selected])).not.toThrow();
+  });
+
+  it('checks a pnpm member again once the root stops selecting its Jest project', () => {
+    const manifest = path.join(projectPath, 'package.json');
+    const selected = path.join(projectPath, 'packages/app');
+    fs.mkdirSync(selected, { recursive: true });
+    fs.writeFileSync(path.join(projectPath, 'pnpm-workspace.yaml'), "packages: ['packages/*']");
+    fs.writeFileSync(path.join(selected, 'package.json'), JSON.stringify({ jest: {} }));
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ scripts: { test: 'vp exec jest --projects=./packages/app' } }),
+    );
+    expect(() => checkJestDeclarations([selected], [])).not.toThrow();
+    fs.writeFileSync(manifest, JSON.stringify({ scripts: { test: 'vp test run' } }));
+    expect(() => checkJestDeclarations([], [selected])).not.toThrow();
   });
 
   it('limits the Jest exception to its package and still checks Vitest matchers there', () => {

@@ -206,7 +206,6 @@ const nuxtTestUtilsPackageCache: PackageMatchCache = new Map();
 const oxlintOwnerPackageCache: PackageMatchCache = new Map();
 const viteKeeperPackageCache: PackageMatchCache = new Map();
 const vitestKeeperPackageCache: PackageMatchCache = new Map();
-const jestRunnerPackageCache: PackageMatchCache = new Map();
 const vitestBrowserKeeperPackageCache: PackageMatchCache = new Map();
 const vitestBrowserPreviewKeeperPackageCache: PackageMatchCache = new Map();
 
@@ -324,28 +323,91 @@ function nearestPackageKeepsVitest(filename: string): boolean {
   );
 }
 
-// During a staged migration Jest can be hoisted, or still installed after the
-// last test script switched to Vitest. Check the owning package's commands.
-function nearestPackageRunsJest(filename: string): boolean {
-  return nearestPackageMatches(filename, jestRunnerPackageCache, (pkg) => {
-    if (!isObjectValue(pkg.scripts)) {
+const JEST_CONFIG_FILES = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'json'].map(
+  (extension) => `jest.config.${extension}`,
+);
+
+// A dependency can be hoisted or left over. Check the package's scripts and
+// only inherit a root Jest command that selects this configured project.
+function packageRunsJest(filename: string): boolean {
+  if (!path.isAbsolute(filename)) {
+    return false;
+  }
+  let member: string | undefined;
+  let dir = path.dirname(filename);
+  while (true) {
+    const manifest = path.join(dir, 'package.json');
+    const pnpmWorkspace = fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+    if (fs.existsSync(manifest)) {
+      let pkg: JsonObject;
+      try {
+        pkg = parseJsonObject(fs.readFileSync(manifest, 'utf8'));
+      } catch {
+        return false;
+      }
+      if (pnpmWorkspace || Object.hasOwn(pkg, 'workspaces')) {
+        return hasJestScript(pkg, dir, member);
+      }
+      if (!member) {
+        if (hasJestScript(pkg, dir)) {
+          return true;
+        }
+        if (
+          !isObjectValue(pkg.jest) &&
+          !JEST_CONFIG_FILES.some((file) => fs.existsSync(path.join(dir, file)))
+        ) {
+          return false;
+        }
+        member = dir;
+      }
+    }
+    const parent = path.dirname(dir);
+    if (pnpmWorkspace || parent === dir) {
       return false;
     }
-    return Object.values(pkg.scripts).some(
-      (script) => typeof script === 'string' && script.split(/[;&|]/).some(runsJest),
-    );
-  });
+    dir = parent;
+  }
 }
 
-function runsJest(command: string): boolean {
-  const tokens = command.trim().split(/\s+/);
-  const executable = tokens.find(
+function hasJestScript(pkg: JsonObject, dir: string, member?: string): boolean {
+  return (
+    isObjectValue(pkg.scripts) &&
+    Object.values(pkg.scripts).some(
+      (script) =>
+        typeof script === 'string' &&
+        script.split(/[;&|]/).some((command) => runsJest(command, dir, member)),
+    )
+  );
+}
+
+function runsJest(command: string, dir: string, member: string | undefined): boolean {
+  const tokens = command.trim().replaceAll('--projects=', '--projects ').split(/\s+/);
+  let index = tokens.findIndex(
     (token) => !/^(?:env|cross-env|\w+=.*|npm|pnpm|yarn|npx|bunx|exec|--)$/.test(token),
   );
-  if (executable === 'node') {
-    return tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token));
+  if (tokens[index] === 'vp' && tokens[index + 1] === 'exec') {
+    index += tokens[index + 2] === '--' ? 3 : 2;
   }
-  return executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
+  const executable = tokens[index];
+  const jest =
+    executable === 'node'
+      ? tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token))
+      : executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
+  if (!jest || !member) {
+    return jest;
+  }
+  let projects = false;
+  for (const token of tokens) {
+    if (token.startsWith('-')) {
+      projects = token === '--projects';
+    } else if (projects) {
+      const target = path.resolve(dir, token.replaceAll(/^['"]|['"]$/g, ''));
+      if (path.matchesGlob(member, target)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // Migration keeps a bundled browser package that the package declares at
@@ -694,8 +756,10 @@ export const vitestMatcherTypesRule = defineRule({
   },
   createOnce(context: Context) {
     let ownsCompatibilityTypes = false;
+    let usesJest: boolean | undefined;
     return {
       Program() {
+        usesJest = undefined;
         ownsCompatibilityTypes =
           path.relative(context.cwd, context.filename).split(path.sep)[0] === 'node_modules' ||
           nearestPackageKeepsVitest(context.filename);
@@ -709,7 +773,7 @@ export const vitestMatcherTypesRule = defineRule({
         if (id?.type === 'Identifier' && id.name === 'jest') {
           if (
             JEST_MATCHER_INTERFACES.has(node.id.name) &&
-            !nearestPackageRunsJest(context.filename)
+            !(usesJest ??= packageRunsJest(context.filename))
           ) {
             context.report({ node: node.id, messageId: 'jestMatcher' });
           }
