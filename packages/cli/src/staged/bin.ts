@@ -4,7 +4,12 @@
 // unstaged changes, runs the commands, stages their fixes, and restores the unstaged
 // changes. JavaScript runs only the parts of the config that are functions.
 
-import { cancelStaged, parseStagedArgs, runStaged } from '../../binding/index.js';
+import {
+  cancelStaged,
+  parseStagedArgs,
+  runStaged,
+  stagedWaitingOnJavascript,
+} from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
 import { findStagedConfig } from './config.ts';
@@ -50,13 +55,17 @@ if (!args.quiet) {
 }
 
 // Node.js owns signal handling here. Forward termination signals to the engine, which kills
-// the tasks and restores the original state before the run ends. A second signal exits at
-// once, for example when a function command never settles; the backup then stays in
-// refs/staged-backup.
+// the tasks and restores the original state before the run ends. The engine cannot stop a
+// function command or task object that never settles, so a second signal while it waits for
+// one exits at once and leaves the backup in place. Otherwise the restore is already under
+// way, and exiting early would orphan tasks that are still being stopped.
 let signals = 0;
 const onSignal = () => {
   signals += 1;
-  if (signals > 1) {
+  if (signals > 1 && stagedWaitingOnJavascript()) {
+    process.stderr.write(
+      '✖ Stopped while a JavaScript function or task was still running. The original state is backed up: list it with `git for-each-ref refs/staged-backup/`.\n',
+    );
     process.exit(130);
   }
   cancelStaged();

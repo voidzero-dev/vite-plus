@@ -10,7 +10,7 @@ mod report;
 
 use std::sync::{
     Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use napi::{
@@ -100,6 +100,16 @@ static ACTIVE_RUN: Mutex<Option<CancelToken>> = Mutex::new(None);
 /// Set by a signal that arrives after JavaScript installed its handlers but before
 /// `run_staged` registered the run, so that signal is not lost.
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Number of engine threads waiting for a JavaScript function command or task object.
+static WAITING_ON_JAVASCRIPT: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the engine is waiting for JavaScript. Cancellation takes effect only after that
+/// JavaScript settles, so a second signal lets the process exit instead of waiting.
+#[napi]
+pub fn staged_waiting_on_javascript() -> bool {
+    WAITING_ON_JAVASCRIPT.load(Ordering::Acquire) > 0
+}
 
 /// Stop the run in progress: kill its tasks and restore the original state.
 #[napi]
@@ -325,6 +335,14 @@ impl TaskCallback for JsTask {
     }
 }
 
+struct WaitingGuard;
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        WAITING_ON_JAVASCRIPT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Call a JavaScript function from an engine thread and wait for its promise.
 fn call_js<T, R>(
     function: &ThreadsafeFunction<T, Promise<R>>,
@@ -336,6 +354,8 @@ where
 {
     let runtime =
         tokio::runtime::Builder::new_current_thread().build().map_err(|error| error.to_string())?;
+    WAITING_ON_JAVASCRIPT.fetch_add(1, Ordering::AcqRel);
+    let _waiting = WaitingGuard;
     runtime.block_on(async {
         let promise = function.call_async(Ok(value)).await.map_err(|error| error.reason.clone())?;
         promise.await.map_err(|error| error.reason.clone())

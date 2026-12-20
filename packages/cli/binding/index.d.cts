@@ -4885,6 +4885,12 @@ export interface StagedTaskResult {
   output: string;
 }
 
+/**
+ * Whether the engine is waiting for JavaScript. Cancellation takes effect only after that
+ * JavaScript settles, so a second signal lets the process exit instead of waiting.
+ */
+export declare function stagedWaitingOnJavascript(): boolean;
+
 /** Result of moving task cache settings under `cache` */
 export interface TaskCacheConfigResult {
   /** The updated vite config content */

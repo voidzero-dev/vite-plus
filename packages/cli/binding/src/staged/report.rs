@@ -165,27 +165,14 @@ impl StagedReporter {
                             .map(|title| self.paint(&red, &format!("\n✖ {reason}: {title}"))),
                     );
                 }
+                self.print_recovery(result);
                 self.print_outputs(&outputs, true);
                 1
             }
             RunStatus::MergeConflict => {
                 self.error(&self.paint(&red, "✖ Failed to restore unstaged changes!"));
                 reverted();
-                if let Ok(RunOutcome { recovery: Some(recovery), .. }) = result
-                    && !recovery.restored
-                {
-                    if let Some(patch) = &recovery.patch_path {
-                        self.notice("Unstaged changes have been kept back in a patch file:");
-                        self.notice(&patch.display().to_string());
-                    }
-                    if let (Some(backup_ref), Some(commit), true) =
-                        (&recovery.backup_ref, &recovery.backup_commit, recovery.stash_compatible)
-                    {
-                        self.notice(&format!(
-                            "The original state is backed up in {backup_ref}. To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
-                        ));
-                    }
-                }
+                self.print_recovery(result);
                 self.print_outputs(&outputs, true);
                 1
             }
@@ -195,6 +182,7 @@ impl StagedReporter {
                 );
                 reverted();
                 self.notice("\n✖ Failed because `--fail-on-changes` was used.\n");
+                self.print_recovery(result);
                 self.print_outputs(&outputs, true);
                 1
             }
@@ -208,6 +196,28 @@ impl StagedReporter {
                 self.print_outputs(&outputs, true);
                 1
             }
+        }
+    }
+
+    /// Where the unstaged edits are that a run without revert could not merge back into the
+    /// tasks' changes. Printed even with `--quiet`, like lint-staged's restore hint.
+    fn print_recovery(&self, result: &Result<RunOutcome, EngineError>) {
+        let Ok(RunOutcome { recovery: Some(recovery), .. }) = result else {
+            return;
+        };
+        if recovery.restored {
+            return;
+        }
+        if let Some(patch) = &recovery.patch_path {
+            self.notice("Unstaged changes have been kept back in a patch file:");
+            self.notice(&patch.display().to_string());
+        }
+        if let (Some(backup_ref), Some(commit), true) =
+            (&recovery.backup_ref, &recovery.backup_commit, recovery.stash_compatible)
+        {
+            self.notice(&format!(
+                "The original state is backed up in {backup_ref}. To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
+            ));
         }
     }
 
@@ -353,12 +363,13 @@ fn write_line(writer: &mut dyn Write, line: &str) {
     let _ = writer.flush();
 }
 
-/// Node.js's color rules, which lint-staged followed: `FORCE_COLOR` decides first (`0` and
-/// `false` turn colors off, other values on), then `NO_COLOR`, `NODE_DISABLE_COLORS`, and
-/// `TERM=dumb` turn them off, else colors follow whether stdout is a terminal.
+/// Node.js's color rules, which lint-staged followed: `FORCE_COLOR` decides first (empty, `1`,
+/// `true`, `2`, and `3` turn colors on, any other value off), then `NO_COLOR`,
+/// `NODE_DISABLE_COLORS`, and `TERM=dumb` turn them off, else colors follow whether stdout is
+/// a terminal.
 fn colors_enabled() -> bool {
     if let Some(force) = std::env::var_os("FORCE_COLOR") {
-        return force != "0" && force != "false";
+        return ["", "1", "true", "2", "3"].iter().any(|value| force == *value);
     }
     let disabled = std::env::var_os("NO_COLOR").is_some()
         || std::env::var_os("NODE_DISABLE_COLORS").is_some()
