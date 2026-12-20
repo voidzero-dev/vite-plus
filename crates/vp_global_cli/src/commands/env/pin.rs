@@ -327,16 +327,6 @@ async fn do_pin(
     Ok(ExitStatus::default())
 }
 
-fn confirm_overwrite_node_pin(
-    source_label: &str,
-    existing_version: &str,
-    resolved_version: &str,
-    force: bool,
-) -> Result<bool, Error> {
-    let existing_version = existing_version.strip_prefix('v').unwrap_or(existing_version);
-    confirm_overwrite_pin(source_label, existing_version, resolved_version, force)
-}
-
 /// Confirm overwriting an existing pin with a different version.
 ///
 /// Returns `false` when the pin is already at `resolved_version` or when the
@@ -347,6 +337,11 @@ fn confirm_overwrite_pin(
     resolved_version: &str,
     force: bool,
 ) -> Result<bool, Error> {
+    let existing_version = if NodeProvider::is_exact_version(existing_version) {
+        existing_version.strip_prefix('v').unwrap_or(existing_version)
+    } else {
+        existing_version
+    };
     if existing_version == resolved_version {
         vp_shared::output::print_stdout_line(format_args!("Already pinned to {resolved_version}"));
         return Ok(false);
@@ -414,7 +409,7 @@ async fn pin_node_version_file(
     if exists {
         let existing_content = tokio::fs::read_to_string(&node_version_path).await?;
         let existing_version = existing_content.trim();
-        if !confirm_overwrite_node_pin(
+        if !confirm_overwrite_pin(
             ".node-version already exists with version",
             existing_version,
             resolved_version,
@@ -463,7 +458,7 @@ async fn pin_nvmrc_file(
     };
     if let Some(span) = nvmrc_version_span(&content)? {
         let existing = &content[span.clone()];
-        if !confirm_overwrite_node_pin(
+        if !confirm_overwrite_pin(
             ".nvmrc already exists with version",
             existing,
             resolved_version,
@@ -500,7 +495,7 @@ async fn pin_dev_engines(
     let package_json_path = cwd.join(PACKAGE_JSON_FILE);
 
     if let Some(existing_version) = read_dev_engines_node_version(cwd).await
-        && !confirm_overwrite_node_pin(
+        && !confirm_overwrite_pin(
             "devEngines.runtime already set to",
             &existing_version,
             resolved_version,
