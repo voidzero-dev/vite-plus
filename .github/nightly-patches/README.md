@@ -6,7 +6,11 @@ A change that also works with the released versions belongs in the source on `ma
 
 ## Add a patch
 
-1. Reproduce the failure. Download the `rolldown-nightly` artifact of the failed run and apply its `nightly.patch` to the commit of `main` that the run used. Then run `pnpm tool sync-remote`, which checks out the pinned upstream commits, and build as [CONTRIBUTING.md](../../CONTRIBUTING.md) describes.
+1. Reproduce the failure. The workflow applies the patch files of this directory before it records `nightly.patch`, so that file does not contain them. Apply both, in the same order:
+   1. Check out the commit of `main` that the failed run used.
+   2. Apply each patch file of this directory, in name order, with `git apply --3way`.
+   3. Download the `rolldown-nightly` artifact of the run and apply its `nightly.patch` with `git apply --index`.
+   4. Run `pnpm tool sync-remote`, which checks out the pinned upstream commits, and build as [CONTRIBUTING.md](../../CONTRIBUTING.md) describes.
 2. Fix the Vite+ source.
 3. Write the fix to a patch file. Name the files of the fix, so that the patch leaves out the pins and lockfiles from `nightly.patch`:
 
