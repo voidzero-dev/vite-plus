@@ -1590,24 +1590,30 @@ describe('sanitizeMigratedOxlintConfig', () => {
     expect(config.rules).toEqual(rules);
   });
 
-  it('keeps rules for loadable local jsPlugins and drops rules when loading fails', () => {
+  it.each([
+    ['a literal export', "export default { meta: { name: 'custom-ns' }, rules: {} };\n"],
+    [
+      'a plugin that throws if loaded',
+      "throw new Error('plugin evaluated during migration');\n" +
+        "const plugin = { meta: { name: 'custom-ns' }, rules: {} };\nexport default plugin;\n",
+    ],
+  ])('keeps statically named local jsPlugin rules for %s', (_description, source) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-'));
     try {
       fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'lint', 'custom.mjs'), source);
       fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'custom.mjs'),
-        "export default { meta: { name: 'custom-ns' }, rules: { 'no-foo': {} } };\n",
-      );
-      fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'broken.mjs'),
-        "throw new Error('plugin failed to load');\n",
+        path.join(tmpDir, 'lint', 'runtime.mjs'),
+        "const meta = { name: 'stale-ns' };\nmeta.name = ['runtime', 'ns'].join('-');\n" +
+          'export default { meta, rules: {} };\n',
       );
 
       const config: OxlintConfig = {
-        jsPlugins: ['./lint/custom.mjs', './lint/broken.mjs'],
+        jsPlugins: ['./lint/custom.mjs', './lint/runtime.mjs'],
         rules: {
           'custom-ns/no-foo': 'error',
-          'broken-ns/no-bar': 'error',
+          'runtime-ns/no-bar': 'error',
+          'stale-ns/no-bar': 'error',
           'orphan/no-rule': 'error',
           'no-debugger': 'error',
         },
@@ -1615,7 +1621,7 @@ describe('sanitizeMigratedOxlintConfig', () => {
 
       sanitizeMigratedOxlintConfig(config, new Set(), tmpDir);
 
-      expect(config.jsPlugins).toEqual(['./lint/custom.mjs', './lint/broken.mjs']);
+      expect(config.jsPlugins).toEqual(['./lint/custom.mjs', './lint/runtime.mjs']);
       expect(config.rules).toEqual({
         'custom-ns/no-foo': 'error',
         'no-debugger': 'error',
@@ -1630,16 +1636,17 @@ describe('sanitizeMigratedOxlintConfig', () => {
     try {
       fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
       fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'custom.mjs'),
-        "export default { meta: { name: 'custom-ns' }, rules: { 'no-foo': {} } };\n",
+        path.join(tmpDir, 'lint', 'custom.cjs'),
+        "module.exports = { meta: { name: 'custom-ns' }, rules: {} };\n",
       );
       fs.writeFileSync(
         path.join(tmpDir, 'lint', 'override.mjs'),
-        "export default { meta: { name: 'override-ns' }, rules: { 'no-bar': {} } };\n",
+        "const definePlugin = (plugin) => plugin;\nconst meta = { name: 'override-ns' };\n" +
+          'export default definePlugin({ meta, rules: {} });\n',
       );
 
       const config: OxlintConfig = JSON.parse(`{
-        "jsPlugins": ["./lint/custom.mjs"],
+        "jsPlugins": ["./lint/custom.cjs"],
         "plugins": ["eslint", "custom-ns"],
         "rules": { "custom-ns/no-foo": "error" },
         "overrides": [

@@ -1,5 +1,7 @@
-export default {
-  meta: { name: 'local' },
+const meta = { name: 'local' };
+
+const plugin = {
+  meta,
   rules: {
     'no-foo': {
       create(context) {
@@ -14,3 +16,5 @@ export default {
     },
   },
 };
+
+export default plugin;

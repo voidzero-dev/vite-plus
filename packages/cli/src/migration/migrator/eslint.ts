@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
+import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
@@ -18,6 +18,13 @@ import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
+import {
+  isString,
+  lookupProperty,
+  memberName,
+  parseSource,
+  unwrapTypeExpression,
+} from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -655,14 +662,61 @@ function isLocalJsPluginPath(entry: string): boolean {
 
 function readLocalJsPluginNamespace(configDir: string, specifier: string): string | undefined {
   try {
-    const loaded: unknown = createRequire(path.join(configDir, '.oxlintrc.json'))(specifier);
-    const plugin =
-      loaded && typeof loaded === 'object' && 'default' in loaded
-        ? (loaded.default ?? loaded)
-        : loaded;
-    const meta = plugin && typeof plugin === 'object' && 'meta' in plugin ? plugin.meta : undefined;
-    const name = meta && typeof meta === 'object' && 'name' in meta ? meta.name : undefined;
-    return typeof name === 'string' && name ? deriveJsPluginNamespace(name) : undefined;
+    const file = path.resolve(configDir, specifier);
+    const { program, bindings } = parseSource(file, fs.readFileSync(file, 'utf8'));
+    const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
+    const constants = new Map<string, Node>();
+    let defaultExport: Node | undefined;
+    let commonJsExport: Node | undefined;
+    for (const statement of program.body) {
+      const declaration =
+        statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+        for (const declarator of declaration.declarations) {
+          if (declarator.id.type === 'Identifier' && declarator.init) {
+            const binding = bindingsByStart.get(declarator.id.start);
+            const initializer = unwrapTypeExpression(declarator.init);
+            // Another reference to an object can modify its metadata.
+            if (binding?.constant && (binding.references.length === 1 || isString(initializer))) {
+              constants.set(declarator.id.name, initializer);
+            }
+          }
+        }
+      } else if (statement.type === 'ExportDefaultDeclaration') {
+        defaultExport = statement.declaration;
+      } else if (statement.type === 'ExpressionStatement') {
+        const expression = statement.expression;
+        if (
+          expression.type === 'AssignmentExpression' &&
+          expression.operator === '=' &&
+          expression.left.type === 'MemberExpression' &&
+          expression.left.object.type === 'Identifier' &&
+          expression.left.object.name === 'module' &&
+          memberName(expression.left) === 'exports'
+        ) {
+          commonJsExport = expression.right;
+        }
+      }
+    }
+
+    function resolve(node: Node | undefined): Node | undefined {
+      const value = node && unwrapTypeExpression(node);
+      return value?.type === 'Identifier' ? constants.get(value.name) : value;
+    }
+
+    let plugin = resolve(defaultExport ?? commonJsExport);
+    if (plugin?.type === 'CallExpression') {
+      plugin = resolve(plugin.arguments[0]);
+    }
+    if (plugin?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const meta = resolve(lookupProperty(plugin, 'meta').property?.value);
+    if (meta?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const name = resolve(lookupProperty(meta, 'name').property?.value);
+    return isString(name) && name.value ? deriveJsPluginNamespace(name.value) : undefined;
   } catch {
     return undefined;
   }
