@@ -197,7 +197,7 @@ Remedies, in order:
 
 For `vitest@5.0.1` specifically, loading browser declarations before Node declarations also rejected `toHaveTextContent(/pattern/)` and CSS custom properties in `toHaveStyle()`; on current Vitest `5.1.2` the remaining jest-dom failures come from the generic-parameter declarations above.
 
-**Custom matcher generics (`assertion-types`).** Vitest 5 interfaces are `Assertion<R extends void | Promise<void> = void, T = unknown>` and `Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>`: **return type `R` first, received type `T` second**. Synchronous matchers return `R`. A matcher that always runs asynchronously returns `Promise<void>`, even when called directly on `expect(value)`. Declare the methods on `Matchers<R, T>` so that `Assertion` inherits them.
+**Custom matcher generics (`assertion-types`).** Vitest 5 interfaces are `Assertion<R extends void | Promise<void> = void, T = unknown>` and `Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>`: **return type `R` first, received type `T` second**. Synchronous matchers return `R`. A matcher that always runs asynchronously returns `Promise<void>`, even when called directly on `expect(value)`. Both parameters have defaults. Use `Matchers<R>` when the methods do not need `T`, or `Matchers` when all methods return `Promise<void>`. The example below shows the full signature.
 
 ```ts
 // Before (Vitest 4)

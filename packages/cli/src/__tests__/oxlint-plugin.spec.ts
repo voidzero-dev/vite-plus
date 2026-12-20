@@ -330,6 +330,63 @@ describe('package-specific lint exceptions', () => {
     expect(() => checkJestDeclarations([], [selected])).not.toThrow();
   });
 
+  it.each([
+    { via: 'package.json', jest: { projects: ['<rootDir>/packages/app'] } },
+    { via: 'config path', command: 'jest --projects packages/app/jest.config.cjs' },
+    { via: 'CommonJS', config: "module.exports = { projects: ['<rootDir>/packages/app'] }" },
+    {
+      via: 'ESM',
+      config: "export default { rootDir: 'packages', projects: ['<rootDir>/app'] }",
+      esm: true,
+    },
+  ])('respects workspace Jest projects selected via $via', ({ jest, command, config, esm }) => {
+    const app = path.join(projectPath, 'packages/app');
+    const other = path.join(projectPath, 'packages/other');
+    for (const member of [app, other]) {
+      fs.mkdirSync(member, { recursive: true });
+      fs.writeFileSync(path.join(member, 'package.json'), '{}');
+      fs.writeFileSync(path.join(member, 'jest.config.cjs'), 'module.exports = {}');
+    }
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: command ?? 'jest --ci' },
+        jest,
+      }),
+    );
+    if (config) {
+      fs.writeFileSync(path.join(projectPath, esm ? 'jest.config.mjs' : 'jest.config.cjs'), config);
+    }
+    expect(() => checkJestDeclarations([app], [other])).not.toThrow();
+  });
+
+  it('does not execute dynamic Jest config or exempt a sibling that moved to Vitest', () => {
+    const app = path.join(projectPath, 'packages/app');
+    const sibling = path.join(projectPath, 'packages/sibling');
+    for (const member of [app, sibling]) {
+      fs.mkdirSync(member, { recursive: true });
+      fs.writeFileSync(path.join(member, 'jest.config.cjs'), 'module.exports = {}');
+    }
+    fs.writeFileSync(path.join(app, 'package.json'), '{}');
+    fs.writeFileSync(
+      path.join(sibling, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp test' } }),
+    );
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      JSON.stringify({ workspaces: ['packages/*'], scripts: { test: 'jest --ci' } }),
+    );
+    const marker = path.join(projectPath, 'evaluated');
+    fs.writeFileSync(
+      path.join(projectPath, 'jest.config.cjs'),
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed');
+       module.exports = { projects: getProjects() };`,
+    );
+    expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it('checks a pnpm member again once the root stops selecting its Jest project', () => {
     const manifest = path.join(projectPath, 'package.json');
     const selected = path.join(projectPath, 'packages/app');
@@ -795,6 +852,32 @@ new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
   {
     valid: [
       {
+        name: 'matcher declarations may omit the unused received type',
+        code: `import 'vite-plus/test';
+          declare module 'vite-plus/test' {
+            interface Matchers<R> { toBePositive(): R }
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'async matchers may omit both defaulted type parameters',
+        code: `import 'vite-plus/test';
+          declare module 'vite-plus/test' {
+            interface Matchers { toBeReady(): Promise<void> }
+            interface Assertion { toBeLoaded: () => Promise<void> }
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'a shortened assertion can bind the result to custom matchers',
+        code: `import 'vitest';
+          interface CustomMatchers<R> { toBePositive(): R }
+          declare module 'vitest' {
+            interface Assertion<R> extends CustomMatchers<R> {}
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
         name: 'async matchers return a promise on plain assertions',
         code: `declare module 'vite-plus/test' {
           interface Assertion<R, T> {
@@ -849,6 +932,21 @@ new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
       },
     ],
     invalid: [
+      {
+        name: 'shortened declarations still require a matcher result',
+        code: `declare module 'vite-plus/test' {
+          interface Matchers<R> { toBePositive(): unknown }
+          interface Assertion { toBeReady(): any }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }, { messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'the legacy received type alone is not the matcher result',
+        code: `declare module 'vitest' { interface Assertion<T> { toBePositive(): T } }`,
+        errors: [{ messageId: 'legacyVitestMatcher' }, { messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
       {
         code: `declare module 'vite-plus/test' {
           interface Assertion<R, T> { toBeValidAsync(): Promise<T> }

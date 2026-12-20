@@ -8,7 +8,7 @@ legacy declaration gets a concise migration hint without enabling unrelated impo
 
 ```
 
-  × vite-plus(vitest-matcher-types): Vitest 5 matcher declarations take two type parameters: the matcher result R first and received type T second. Use Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.
+  × vite-plus(vitest-matcher-types): Vitest 5 uses the matcher result R first and the received type T second. Use Matchers<R> for sync matchers or Matchers<R, T> when you need the received type. See docs/guide/migrate-jest.md.
    ╭─[matchers.d.ts:8:13]
  7 │ declare module 'vite-plus/test' {
  8 │   interface Assertion<T = any> extends CustomMatchers<T> {}
@@ -51,7 +51,7 @@ dynamic check config shares matcher defaults through the lint snapshot
 
 ```
 error: Lint issues found
-× vite-plus(vitest-matcher-types): Vitest 5 matcher declarations take two type parameters: the matcher result R first and received type T second. Use Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.
+× vite-plus(vitest-matcher-types): Vitest 5 uses the matcher result R first and the received type T second. Use Matchers<R> for sync matchers or Matchers<R, T> when you need the received type. See docs/guide/migrate-jest.md.
    ╭─[matchers.d.ts:8:13]
  7 │ declare module 'vite-plus/test' {
  8 │   interface Assertion<T = any> extends CustomMatchers<T> {}
