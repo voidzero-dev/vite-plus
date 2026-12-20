@@ -193,7 +193,7 @@ If the first row applies, start a manual run with `from-nightly` set to the last
 
 The `build` job runs upstream code that nobody in this repository reviewed. It has a read-only token and no secrets.
 
-A scheduled run belongs to `main`, so the job writes to the Actions cache of `main`, as the daily upgrade does. Release builds restore caches from that scope. The cache keys of the nightly differ from the keys of a release build, but code in a job can save a cache under a key of its choice, so the keys do not close this path. A release build without a cache restore would close it. This RFC does not change the release build.
+A scheduled run belongs to `main`, and release builds restore caches from the scope of `main`. Code in a job can save a cache under a key of its choice, so different cache keys do not protect a release build. The `build` job therefore has `cache-mode: read`: GitHub gives it a cache token that can restore a cache and cannot save one. The job restores the Cargo cache that the CI build on `main` saves, and it saves no cache of its own.
 
 The `publish` job holds the app token. It applies two inputs and does not install or run anything from them:
 

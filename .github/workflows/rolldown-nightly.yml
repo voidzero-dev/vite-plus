@@ -266,6 +266,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    # Release builds restore caches from the scope of main, and code in a job can save a
+    # cache under a key of its choice. The cache token of this job can only restore.
+    cache-mode: read
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
@@ -288,8 +291,9 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          save-cache: ${{ github.ref_name == 'main' }}
-          cache-key: rolldown-nightly
+          # Reuse the Cargo cache that the CI build on main saves for the ci profile.
+          save-cache: false
+          cache-key: cli-snapshot-test-x86_64-unknown-linux-gnu-ci
 
       - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
 
