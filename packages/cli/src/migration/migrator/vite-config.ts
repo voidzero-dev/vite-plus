@@ -6050,11 +6050,16 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing inheritance tree can declare JS plugins in another layer,
-  // including local plugins whose namespace is only known at runtime. The
-  // ESLint migration sanitizer cannot validate these rules independently.
+  // A pre-existing `extends` tree can declare JS plugins in another layer,
+  // whose namespaces are not resolved across inherited files here. The ESLint
+  // migration sanitizer cannot validate those rules independently.
   if (!oxlintJson.extends?.length) {
-    sanitizeMigratedOxlintConfig(oxlintJson, availablePackages, report);
+    sanitizeMigratedOxlintConfig(
+      oxlintJson,
+      availablePackages,
+      path.dirname(file.filename),
+      report,
+    );
   } else {
     sanitizeInheritedJsPlugins(
       sourceConfig,
