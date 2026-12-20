@@ -56,11 +56,11 @@ pub struct PublishArgs {
     pub(crate) json: bool,
 
     /// Publish all workspace packages
-    #[arg(short = 'r', long, not_supported(npm < "7.13.0", yarn, bun))]
+    #[arg(short = 'r', long, not_supported(npm < "7.13.0", yarn, bun < "1.4.4"))]
     pub(crate) recursive: bool,
 
     /// Filter packages in monorepo
-    #[arg(long, value_name = "PATTERN", not_supported(npm < "7.13.0", yarn, bun))]
+    #[arg(long, value_name = "PATTERN", not_supported(npm < "7.13.0", yarn, bun < "1.4.4"))]
     pub(crate) filter: Option<Vec<String>>,
 
     /// Additional arguments
@@ -133,9 +133,18 @@ impl Resolve<PublishArgs> for Yarn {
 
 impl Resolve<PublishArgs> for Bun {
     fn resolve(&self, args: &PublishArgs, _diag: &mut Diagnostics) -> CommandResolution {
+        if args.target.is_some() && (args.recursive || args.filter.is_some()) {
+            return CommandResolution::InvalidArgument(
+                "bun publish cannot combine a target with --recursive or --filter.".into(),
+            );
+        }
         let mut cmd = CommandBuilder::new("bun");
         cmd.arg("publish");
         push_common_publish_args(&mut cmd, args);
+        cmd.arg_if("--recursive", args.recursive);
+        if let Some(filters) = &args.filter {
+            cmd.repeated("--filter", filters.iter());
+        }
         cmd.extend(args.pass_through_args.iter());
         cmd.into()
     }
@@ -640,9 +649,40 @@ mod tests {
     }
 
     #[test]
+    fn bun_publish_supports_workspace_selection_from_1_4_4() {
+        let args = parse_args::<PublishArgs>([
+            "--dry-run",
+            "-r",
+            "--filter",
+            "a",
+            "--filter",
+            "b",
+            "--",
+            "--verbose",
+        ])
+        .unwrap();
+        let command = expect_run(resolve(&bun("1.4.4"), args).outcome);
+        assert_eq!(
+            command.args,
+            ["publish", "--dry-run", "--recursive", "--filter", "a", "--filter", "b", "--verbose"]
+        );
+    }
+
+    #[test]
+    fn bun_publish_rejects_workspace_selection_with_a_target() {
+        for args in [vec!["pkg.tgz", "--recursive"], vec!["./pkg", "--filter", "a"]] {
+            let args = parse_args::<PublishArgs>(args).unwrap();
+            expect_unsupported(
+                resolve(&bun("1.5.0"), args),
+                &["bun publish cannot combine a target with --recursive or --filter."],
+            );
+        }
+    }
+
+    #[test]
     fn test_bun_publish_rejects_all_unsupported_flags() {
         let resolution = resolve(
-            &bun("1.3.11"),
+            &bun("1.4.3"),
             PublishArgs {
                 no_git_checks: true,
                 publish_branch: Some("main".to_string()),
@@ -664,8 +704,8 @@ mod tests {
                 "bun does not support --provenance.",
                 "bun does not support --force.",
                 "bun does not support --json.",
-                "bun does not support --recursive.",
-                "bun does not support --filter.",
+                "bun < 1.4.4 does not support --recursive.",
+                "bun < 1.4.4 does not support --filter.",
             ],
         );
     }
