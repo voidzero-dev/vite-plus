@@ -84,8 +84,8 @@ jobs:
           raw() {
             gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$2"
           }
-          # Print the versions that a nightly commit pins. The key order must match the
-          # "Collect the versions" step, because the "decide" step compares the two as text.
+          # Print the versions that a nightly commit pins, with the keys of the
+          # "Collect the versions" step.
           read_pins() {
             local versions tsdown
             # A command substitution does not inherit `set -e`.
@@ -188,13 +188,13 @@ jobs:
             # Compare with the head of main, and not with the commit of this run. An older
             # commit is an ancestor of the branch, so its range also has later changes of main.
             compare=$(gh api "repos/vitejs/vite/compare/$main...$head")
-            canary=$(jq -r --arg head "$head" '
-              if any(.files[].filename; startswith("packages/vite/") and (contains("/__tests") | not))
-              then "\(.merge_base_commit.sha)..\($head)" else "none" end' <<< "$compare")
-            jq -r '
-              ([.files[].filename | select(startswith("packages/vite/") and (contains("/__tests") | not))] | length) as $used |
-              "rolldown-canary changes \(.files | length) files. The build uses the \($used) source files in packages/vite."
-            ' <<< "$compare" >> "$GITHUB_STEP_SUMMARY"
+            used=$(jq '[.files[].filename | select(startswith("packages/vite/") and (contains("/__tests") | not))] | length' <<< "$compare")
+            if (( used > 0 )); then
+              canary="$(jq -r .merge_base_commit.sha <<< "$compare")..$head"
+            else
+              canary=none
+            fi
+            echo "rolldown-canary changes $(jq '.files | length' <<< "$compare") files. The build uses the $used source files in packages/vite." >> "$GITHUB_STEP_SUMMARY"
           fi
           canary="${canary:-none}"
           if [[ ! "$canary" =~ ^(none|[0-9a-f]{40}\.\.[0-9a-f]{40})$ ]]; then
@@ -206,7 +206,8 @@ jobs:
       - name: Collect the versions
         id: pins
         env:
-          DEFAULTS: ${{ steps.previous.outputs.defaults || '{}' }}
+          OXC_NODE: ${{ fromJSON(steps.previous.outputs.defaults || '{}').oxc-node }}
+          TSDOWN: ${{ fromJSON(steps.previous.outputs.defaults || '{}').tsdown }}
           PREVIOUS: ${{ steps.previous.outputs.pins || 'null' }}
           ROLLDOWN: ${{ steps.rolldown.outputs.commit }}
           VITE: ${{ steps.vite.outputs.commit }}
@@ -214,14 +215,8 @@ jobs:
         run: |
           # oxc-node compiles against the Oxc version of Rolldown, and tsdown bundles a
           # plugin that uses the API of Rolldown. Their newest versions follow Rolldown main.
-          oxc_node=$(jq -r '."oxc-node" // ""' <<< "$DEFAULTS")
-          if [[ -z "$oxc_node" ]]; then
-            oxc_node=$(git ls-remote https://github.com/oxc-project/oxc-node refs/heads/main | cut -f1)
-          fi
-          tsdown=$(jq -r '.tsdown // ""' <<< "$DEFAULTS")
-          if [[ -z "$tsdown" ]]; then
-            tsdown=$(curl -fsS --retry 3 https://registry.npmjs.org/tsdown/latest | jq -r .version)
-          fi
+          oxc_node=${OXC_NODE:-$(git ls-remote https://github.com/oxc-project/oxc-node refs/heads/main | cut -f1)}
+          tsdown=${TSDOWN:-$(curl -fsS --retry 3 https://registry.npmjs.org/tsdown/latest | jq -r .version)}
           if [[ ! "$oxc_node" =~ ^[0-9a-f]{40}$ || ! "$tsdown" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::Invalid oxc-node commit '$oxc_node' or tsdown version '$tsdown'"
             exit 1
@@ -251,7 +246,8 @@ jobs:
           PREVIOUS_PUBLISHED: ${{ steps.previous.outputs.published }}
         run: |
           build=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$PINS" == "$PREVIOUS_PINS" && "$PREVIOUS_PUBLISHED" == true ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$PREVIOUS_PUBLISHED" == true ]] &&
+            jq -en --argjson now "$PINS" --argjson before "${PREVIOUS_PINS:-null}" '$now == $before' > /dev/null; then
             build=false
             echo 'The nightly already contains these versions.' >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -469,6 +465,8 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
+            const listJobs = (run_id) =>
+              github.paginate(github.rest.actions.listJobsForWorkflowRun, { owner, repo, run_id, per_page: 100 });
             const needs = JSON.parse(process.env.NEEDS);
             const outputs = needs.resolve.outputs;
             const pins = outputs.pins ? JSON.parse(outputs.pins) : undefined;
@@ -510,12 +508,7 @@ jobs:
             const problems = [];
             const failed = Object.keys(needs).filter((job) => ['failure', 'cancelled'].includes(needs[job].result));
             if (failed.length > 0) {
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-                owner,
-                repo,
-                run_id: context.runId,
-                per_page: 100,
-              });
+              const jobs = await listJobs(context.runId);
               const steps = jobs.flatMap((job) =>
                 (job.steps ?? [])
                   .filter((step) => step.conclusion === 'failure')
@@ -550,34 +543,20 @@ jobs:
               });
               // A new label cancels the runs in progress, and a label that a workflow does not
               // handle skips it. Those runs have no result.
-              const newest = new Map();
-              const completed = new Map();
-              for (const run of runs) {
-                const done = run.status === 'completed';
-                if (!workflows.includes(run.path) || (done && ['cancelled', 'skipped'].includes(run.conclusion))) {
-                  continue;
-                }
-                for (const results of done ? [newest, completed] : [newest]) {
-                  if (!(results.get(run.path)?.run_number > run.run_number)) {
-                    results.set(run.path, run);
-                  }
-                }
-              }
+              const newestFirst = runs
+                .filter((run) => !(run.status === 'completed' && ['cancelled', 'skipped'].includes(run.conclusion)))
+                .sort((a, b) => b.run_number - a.run_number);
               // The issue closes only after the newest run of the tests passed.
-              previousTests = newest.get(tests);
+              previousTests = newestFirst.find((run) => run.path === tests);
               // A failure of the newest completed run is a problem, also while a later run is in
               // progress. This workflow run starts one when it requests a preview of the same commit.
               const failedRuns = [];
-              for (const run of completed.values()) {
-                if (!['failure', 'timed_out'].includes(run.conclusion)) {
+              for (const path of workflows) {
+                const run = newestFirst.find((item) => item.path === path && item.status === 'completed');
+                if (!['failure', 'timed_out'].includes(run?.conclusion)) {
                   continue;
                 }
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-                  owner,
-                  repo,
-                  run_id: run.id,
-                  per_page: 100,
-                });
+                const jobs = await listJobs(run.id);
                 const names = jobs
                   .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
                   .map((job) => `[${job.name}](${job.html_url})`);
