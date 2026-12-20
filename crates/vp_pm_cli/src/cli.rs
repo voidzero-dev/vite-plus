@@ -320,6 +320,7 @@ impl PackageManagerCommand {
         match self {
             Self::Install(args) => args.silent,
             Self::Add(args) => args.silent,
+            Self::Dedupe(args) => args.silent,
             Self::Dlx(args) => args.silent,
             Self::Outdated(args) => {
                 matches!(args.format, Some(OutdatedFormat::Json | OutdatedFormat::List))
@@ -339,6 +340,7 @@ impl PackageManagerCommand {
         match self {
             Self::Install(args) => !args.silent,
             Self::Add(args) => !args.silent,
+            Self::Dedupe(args) => !args.silent,
             Self::Dlx(args) => !args.silent,
             _ => true,
         }
@@ -1182,6 +1184,7 @@ mod tests {
         for args in [
             &["install", "--silent"][..],
             &["add", "react", "--silent"][..],
+            &["dedupe", "--silent"][..],
             &["dlx", "--silent", "tsx"][..],
             &["outdated", "--format", "json"][..],
             &["why", "react", "--parseable"][..],
@@ -1288,6 +1291,7 @@ mod tests {
         for args in [
             &["install", "--silent"][..],
             &["add", "react", "--silent"][..],
+            &["dedupe", "--silent"][..],
             &["dlx", "--silent", "tsx"][..],
         ] {
             assert!(!parse(args).unwrap().should_render_diagnostics(), "{args:?}");

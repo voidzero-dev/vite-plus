@@ -7,6 +7,7 @@ steps = [
   ["vpt", "stat-file", "pnpm-lock.yaml", "--assert", "file"],
   ["vpt", "stat-file", "node_modules", "--assert", "missing"],
   { argv = ["vp", "dedupe"], comment = "should dedupe dependencies" },
+  { argv = ["vp", "dedupe", "--offline", "--ignore-scripts", "--silent"], comment = "reuse the cached dependencies without running scripts or printing progress" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
   { argv = ["vp", "dedupe", "--check"], comment = "should check if deduplication would make changes" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
