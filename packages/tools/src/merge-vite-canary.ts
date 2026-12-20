@@ -53,6 +53,11 @@ export function mergeViteCanary(rootDir: string = process.cwd()): void {
   }
 
   const patch = git(['diff', '--binary', '--full-index', base, head, '--', ...CANARY_PATHS]);
+  if (patch === '') {
+    // `git apply` rejects an empty patch. A range can change tests and other packages only.
+    console.log(`[merge-vite-canary] rolldown-canary ${canary} changes no file of the build`);
+    return;
+  }
   git(['apply', '--3way', '--whitespace=nowarn'], patch);
   // brand-vite restores the files that it patches from HEAD, so commit the changes.
   git([
