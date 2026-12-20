@@ -23,7 +23,8 @@ Delete `vitest.config.*` if you consolidate into `vite.config.ts`: Vitest resolv
 | `transform` (`ts-jest` / `babel-jest`)                                             | Remove. Vite+ compiles TypeScript and JSX natively without `ts-jest` or Babel. If `ts-jest` overrode `tsconfig` options such as `module: 'commonjs'`, align `tsconfig.json` to ESM (`module: 'ESNext'`, `moduleResolution: 'bundler'`) and remove those overrides.                                                                                                                                                                                                        |
 | `moduleNameMapper` path alias (`'^@/(.*)$': '<rootDir>/src/$1'`)                   | `resolve.alias` (applies to both app and tests) or `test.alias`: `{ '@': fileURLToPath(new URL('./src', import.meta.url)) }`. Prefer exact-prefix string keys for directory aliases.                                                                                                                                                                                                                                                                                      |
 | `moduleNameMapper` file extension regex (`'\\.svg$': '<rootDir>/test/svgMock.ts'`) | `test.alias: [{ find: /^.*\.svg$/, replacement: fileURLToPath(new URL('./test/svgMock.ts', import.meta.url)) }]`. **Anchor the regex with `^` and `.*`**: Vite string-replaces the matched substring, so `/\.svg$/` turns `./logo.svg` into `./test/svgMock.ts.svg` instead of replacing the whole path. Keep path mappings in `test.alias` rather than `resolve.alias` when only tests should see mocks, so `vp build` still bundles real `.svg` assets.                 |
-| `clearMocks` / `resetMocks` / `restoreMocks`                                       | Same names under `test`. Jest defaults `clearMocks` to `false` and Vitest 5 defaults `clearMocks` to `true`; set `clearMocks: false` when tests rely on mock call history from setup or earlier tests.                                                                                                                                                                                                                                                                    |
+| `clearMocks` / `restoreMocks`                                                      | Keep both names under `test`. Jest defaults `clearMocks` to `false` and Vitest 5 defaults it to `true`. Set `clearMocks: false` if tests rely on earlier call history.                                                                                                                                                                                                                                                                                                    |
+| `resetMocks`                                                                       | Set `test.mockReset` to the same value. For example, use `mockReset: true` to reset mock implementations before each test.                                                                                                                                                                                                                                                                                                                                                |
 | `testMatch` / `testRegex` / `roots`                                                | `test.include` / `test.exclude` globs relative to the project root. Do not narrow `include` or widen `exclude` to hide old Jest test files — convert every test file.                                                                                                                                                                                                                                                                                                     |
 | `globals: true` (Jest defaults globals on)                                         | Import test APIs from `vite-plus/test` in each test file (recommended). If you enable `test.globals: true` for global `describe`/`it`/`expect`, note that `vi` is also global at runtime and its type comes from `'vite-plus/test/globals'` in `tsconfig.json` `compilerOptions.types` — remove `'jest'` from `types`.                                                                                                                                                    |
 
@@ -65,9 +66,9 @@ expect.extend({
 
 Use the `/vitest` entry (`@testing-library/jest-dom/vitest`), **not** `'@testing-library/jest-dom'`: the root entry registers on Jest's global `expect` (and references Jest's `expect` global), so tests run by `vp test` fail with `expect is not defined` or missing matchers. This holds with both jest-dom 6 and jest-dom 8.
 
-**Custom matcher types (common failure — read carefully).** Jest's `declare namespace jest { interface Matchers<R, T> { ... } }` does not augment Vitest. Many Jest setups also use `interface CustomMatchers<R> { myMatcher(): R }` with `declare module 'vitest' { interface Assertion<T = any> extends CustomMatchers<T> {} }` — **do not carry that pattern into Vitest 5**. In Vitest 5, `expect(5)` is `Assertion<void, number>` (`R` is `void` for sync assertions), so returning `T` or `unknown` makes `expect(5).myMatcher()` return `unknown` (typecheck fails) or `any` (loses type safety).
+**Custom matcher types.** A Jest `declare namespace jest` block does not augment Vitest. Replace legacy `Assertion<T> extends CustomMatchers<T>` declarations when migrating to Vitest 5. The first parameter of `Matchers<R, T>` is the assertion result and the second is the received value.
 
-Instead, declare custom matchers **directly on `Matchers<R, T>`** with return type `R` — not on `Assertion<T>`, not extending a `CustomMatchers<R>` helper with a single type parameter, and never returning `T` or `any` (`R` is the return type first, `T` is the received type second):
+Declare synchronous matchers with return type `R`. For example, `expect(5)` uses `Assertion<void, number>`, so `toBePositive()` below returns `void` in a direct assertion. A matcher that always runs asynchronously must return `Promise<void>` even in a direct assertion.
 
 ```ts
 import 'vite-plus/test';
@@ -79,7 +80,15 @@ declare module 'vite-plus/test' {
 }
 ```
 
-Declaring on `'vite-plus/test'` or on `'vitest'` both merge into Vitest's `Matchers`, which `Assertion` extends (`vite-plus/test` re-exports the same interfaces). Declaring on `'vitest'` keeps `declare module 'vitest'` unrewritten (`vp migrate` preserves it) and may require `vitest` as a direct dependency at the bundled version if you also reference `vitest` in imports or `compilerOptions.types`. Verify with `npm run typecheck` (`tsc --noEmit`): `const r = expect(5).myMatcher();` must type-check as `void` for a synchronous matcher (a temporary `const check: typeof r extends void ? true : false = true;` or a test calling `expect(5).myMatcher()` under `tsc --noEmit` confirms `tsc` checks it).
+Both `'vite-plus/test'` and `'vitest'` augment the same `Matchers` interface. If you keep direct imports or type references to `vitest`, use a direct dependency at the bundled version.
+
+Verify the return type in a TypeScript test with `npm run typecheck`. This check catches an accidental `any` even when the matcher enforces its arguments.
+
+```ts
+import { expect, expectTypeOf } from 'vite-plus/test';
+
+expectTypeOf(expect(5).toBePositive()).toEqualTypeOf<void>();
+```
 
 `vp lint` reports the legacy patterns above through `vite-plus/vitest-matcher-types`, enabled by default when a `vite.config.*` has a `lint` block. It links to this guide when `tsc --noEmit` misses the wrong result type. Set that rule to `'off'` in `rules` or a shared `extends` entry, or use `overrides` for matching files, when intentionally maintaining compatibility declarations for another test-runner version.
 
@@ -88,5 +97,5 @@ Declaring on `'vite-plus/test'` or on `'vitest'` both merge into Vitest's `Match
 ## Type check, snapshots, and validation
 
 - Keep `typescript` installed. Remove `'jest'` from `tsconfig.json` `compilerOptions.types`. With `skipLibCheck: false`, `@types/node` should be present if tests use `process`.
-- Inline snapshots and external `.snap` files are compatible between Jest and Vitest. Run tests with `--ci` or non-interactive CI mode so Vitest fails on mismatches rather than rewriting snapshots silently.
+- Review inline and external snapshot differences. Run `vp test run` with `CI=true` to fail on missing or mismatched snapshots. In a POSIX shell, use `CI=true vp test run`.
 - Run `npm run typecheck` (`tsc --noEmit`), `vp test run`, `vp lint`, `vp fmt --check`, and `vp build` (or `vp pack`) after deleting Jest files and packages.

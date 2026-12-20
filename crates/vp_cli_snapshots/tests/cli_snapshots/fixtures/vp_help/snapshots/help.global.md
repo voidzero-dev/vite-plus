@@ -20,7 +20,8 @@ Start:
 
 Migration:
   Run `vp migrate --no-interactive` before installing vite-plus.
-  If vite-plus is already installed, use `vp migrate --full --no-interactive`.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
   Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
   Guide: https://viteplus.dev/guide/migrate
 

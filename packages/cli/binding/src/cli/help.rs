@@ -197,16 +197,19 @@ pub(super) fn print_help() {
         String::new()
     };
     let docs_url = vp_shared::documentation_url("/guide/");
-    let local_docs_suffix = find_local_docs_path()
+    let local_docs = find_local_docs_path();
+    let local_docs_suffix = local_docs
+        .as_deref()
         .map(|local_docs| format!(" (local: {local_docs})"))
         .unwrap_or_default();
     let bold = "\x1b[1m";
     let bold_underline = "\x1b[1;4m";
     let reset = "\x1b[0m";
-    let local_migration_guide = find_local_docs_path()
+    let migration_guidance = vp_cli_help::MIGRATION_GUIDANCE.join("\n");
+    let local_migration_guide = local_docs
         .map(|local_docs| {
             format!(
-                "\n  For manual migration, read {local_docs}/guide/migrate.md and /guide/vitest-v5.md."
+                "\n  Migration guide: {local_docs}/guide/migrate.md\n  Vitest 5 guide: {local_docs}/guide/vitest-v5.md"
             )
         })
         .unwrap_or_else(|| {
@@ -239,8 +242,7 @@ pub(super) fn print_help() {
   {bold}toolchain{reset}      Show Vite+ tool versions and relationships
 
 {bold_underline}Migration:{reset}
-  Run `vp migrate --no-interactive` before installing vite-plus.
-  If vite-plus is already installed, use `vp migrate --full --no-interactive`.
+{migration_guidance}
   Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.{local_migration_guide}
 
 {bold_underline}Package Manager Commands:{reset}

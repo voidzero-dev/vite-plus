@@ -13,13 +13,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertNpmTestResults,
   exists,
   explain,
   extractImportSpecifiers,
@@ -61,12 +61,12 @@ const JEST_PACKAGES = [
   'jest-environment-node',
 ];
 
-const ORIGINAL_TEST_FILES = [
-  'src/math.test.ts',
-  'src/mock.test.ts',
-  'src/env.test.ts',
-  'src/dom.test.ts',
-];
+const ORIGINAL_TEST_COUNTS = {
+  'src/math.test.ts': 3,
+  'src/mock.test.ts': 2,
+  'src/env.test.ts': 2,
+  'src/dom.test.ts': 1,
+};
 
 function isRecord(value: JsonValue | undefined): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -166,18 +166,16 @@ it('toMatchInlineSnapshot serializes objects consistently', () => {
 });
 `;
 
-const MATCHER_TYPES_PROBE = `import { expect } from 'vite-plus/test';
+const MATCHER_TYPES_PROBE = `import { expect, expectTypeOf } from 'vite-plus/test';
 
-const result = expect(5).toBePositive();
-const exactVoid: typeof result extends void ? true : false = true;
-void exactVoid;
+expectTypeOf(expect(5).toBePositive()).toEqualTypeOf<void>();
 expect(-5).not.toBePositive();
 
 // @ts-expect-error toBePositive takes no arguments
 expect(5).toBePositive('unexpected');
 
 const el = document.createElement('div');
-expect(el).toBeInTheDocument();
+expectTypeOf(expect(el).toBeInTheDocument()).not.toBeAny();
 expect(el).toBeDisabled();
 // @ts-expect-error toBeInTheDocument takes no arguments
 expect(el).toBeInTheDocument(123);
@@ -261,9 +259,10 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
   const offenders: Array<string> = [];
   const allSourceFiles = [...listFilesUnder('src'), ...listFilesUnder('test')];
   const testFiles = allSourceFiles.filter((file) => /\.(?:test|spec)\.[cm]?tsx?$/.test(file));
+  const minimum = Object.keys(ORIGINAL_TEST_COUNTS).length;
   assert.ok(
-    testFiles.length >= ORIGINAL_TEST_FILES.length,
-    `expected at least ${ORIGINAL_TEST_FILES.length} test files, found ${testFiles.length}`,
+    testFiles.length >= minimum,
+    `expected at least ${minimum} test files, found ${testFiles.length}`,
   );
 
   for (const file of allSourceFiles) {
@@ -306,36 +305,8 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
   assert.ok(!types.includes('jest'), 'tsconfig compilerOptions.types must not list "jest"');
 });
 
-void test('all original tests run under vp test with none skipped or failed', () => {
-  const reportPath = 'node_modules/.eval-jest-report.json';
-  try {
-    const result = vp(['test', 'run', '--reporter=json', `--outputFile=${reportPath}`]);
-    assertCommandPasses('vp test run with JSON reporter', result);
-    const report = readJson(reportPath);
-    assert.equal(report.numFailedTests, 0, 'no tests should fail');
-    assert.equal(report.numPendingTests, 0, 'no tests should be skipped or pending');
-    assert.equal(report.numTodoTests, 0, 'no tests should be todo');
-    assert.equal(report.numPassedTests, report.numTotalTests, 'all tests should pass');
-    assert.ok(
-      typeof report.numTotalTests === 'number' && report.numTotalTests >= 8,
-      `at least the 8 original tests must run, got ${typeof report.numTotalTests === 'number' ? String(report.numTotalTests) : 'unknown'}`,
-    );
-    const files = Array.isArray(report.testResults)
-      ? report.testResults.flatMap((entry) =>
-          isRecord(entry) && typeof entry.name === 'string'
-            ? [entry.name.split(path.sep).join('/')]
-            : [],
-        )
-      : [];
-    for (const original of ORIGINAL_TEST_FILES) {
-      assert.ok(
-        files.some((file) => file.endsWith(original)),
-        `${original} must still run (saw ${files.join(', ')})`,
-      );
-    }
-  } finally {
-    rmSync(path.join(projectDir, reportPath), { force: true });
-  }
+void test('npm test runs all original tests with none skipped or failing', () => {
+  assertNpmTestResults(ORIGINAL_TEST_COUNTS);
 });
 
 void test('original test files keep their assertions and scenarios', () => {

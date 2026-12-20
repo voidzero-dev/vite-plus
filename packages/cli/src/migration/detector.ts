@@ -129,7 +129,7 @@ const JEST_MATCHER_REGISTRATION = /\bexpect\s*\.\s*extend\s*\(/;
 const JEST_MATCHER_TYPES_GUIDE =
   'Local guide: node_modules/vite-plus/docs/guide/migrate-jest.md#custom-matchers-and-testing-library-jest-dom';
 const JEST_MATCHER_TYPES_REVIEW =
-  "Jest custom matcher types do not augment Vitest 5. Declare each matcher directly on interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> in declare module 'vite-plus/test' (or 'vitest') and return R (void for synchronous assertions). Do not keep Assertion<T> extends CustomMatchers<T> or return T/unknown/any: expect(5).myMatcher() must return void, and tsc may not report a discarded unknown return value in tests.";
+  "Jest custom matcher types do not augment Vitest 5. Declare each matcher directly on interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> in declare module 'vite-plus/test' (or 'vitest'). Return R for synchronous matchers and Promise<void> for asynchronous matchers. Avoid Assertion<T> extends CustomMatchers<T>. TypeScript can miss an incorrect return type when tests discard the result.";
 
 function hasDependency(packageJson: JsonObject, packageName: string): boolean {
   return ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => {
@@ -138,7 +138,11 @@ function hasDependency(packageJson: JsonObject, packageName: string): boolean {
   });
 }
 
-function findJestMatcherTypes(projectPath: string, stop: () => boolean): Array<string> {
+function findJestMatcherTypes(
+  workspaceRoot: string,
+  packageDir: string,
+  stop: () => boolean,
+): Array<string> {
   const findings: Array<string> = [];
   function scan(directory: string): void {
     if (stop()) {
@@ -179,12 +183,12 @@ function findJestMatcherTypes(projectPath: string, stop: () => boolean): Array<s
       }
       if (kinds.length > 0) {
         findings.push(
-          `  ${path.relative(projectPath, file).split(path.sep).join('/')} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
+          `  ${path.relative(workspaceRoot, file).split(path.sep).join('/')} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
         );
       }
     }
   }
-  scan(projectPath);
+  scan(packageDir);
   return findings;
 }
 
@@ -215,7 +219,7 @@ export function formatJestMatcherTypesWarning(
       continue;
     }
     if (hasDependency(packageJson, 'jest')) {
-      findings.push(...findJestMatcherTypes(directory, stop));
+      findings.push(...findJestMatcherTypes(projectPath, directory, stop));
     }
   }
   if (findings.length === 0) {

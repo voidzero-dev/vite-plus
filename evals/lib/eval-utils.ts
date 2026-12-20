@@ -6,6 +6,7 @@
 // directly must resolve inside the project: the agent may have left symlinks
 // that point elsewhere on the machine.
 
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -21,6 +22,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { JsonObject, JsonValue } from '../../packages/cli/src/utils/json-value.ts';
 import {
+  isObjectValue,
   isStringRecord,
   parseJsonObject,
   parseJsonValue,
@@ -197,6 +199,32 @@ export function withFile<T>(file: string, content: string, fn: () => T): T {
   } finally {
     rmSync(target, { force: true });
   }
+}
+
+/** Check the tests that the project's npm script actually selects, including any filters. */
+export function assertNpmTestResults(expected: Readonly<Record<string, number>>): void {
+  const reportPath = 'node_modules/.eval-test-report.json';
+  withFile(reportPath, '', () => {
+    const result = run('npm', ['test', '--', '--reporter=json', `--outputFile=${reportPath}`]);
+    assert.equal(result.code, 0, explain('npm test with JSON reporter should pass', result));
+    const report = readJson(reportPath);
+    assert.equal(report.numFailedTests, 0, 'no tests should fail');
+    assert.equal(report.numPendingTests, 0, 'no tests should be skipped or pending');
+    assert.equal(report.numTodoTests, 0, 'no tests should be marked todo');
+    assert.equal(report.numPassedTests, report.numTotalTests, 'all collected tests should pass');
+    assert.ok(Array.isArray(report.testResults), 'expected test results from npm test');
+    const counts = new Map<string, number>();
+    for (const entry of report.testResults) {
+      assert.ok(isObjectValue(entry) && typeof entry.name === 'string');
+      assert.ok(Array.isArray(entry.assertionResults));
+      const file = path.relative(projectDir, path.resolve(projectDir, entry.name));
+      counts.set(file, entry.assertionResults.length);
+    }
+    for (const [file, minimum] of Object.entries(expected)) {
+      const count = counts.get(file) ?? 0;
+      assert.ok(count >= minimum, `npm test ran ${count} of ${minimum} expected tests in ${file}`);
+    }
+  });
 }
 
 const VITE_CONFIG_FILES = [

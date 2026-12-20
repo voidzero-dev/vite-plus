@@ -27,8 +27,9 @@ Options:
   -h, --help        Show this help message
 
 Before You Start:
-  Run migration before adding vite-plus to package.json.
-  If vite-plus is already installed, use `vp migrate --full --no-interactive`.
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
   Without global vp, run `npx --package=vite-plus vp migrate --no-interactive`.
 
 Complete Migration:
@@ -42,7 +43,7 @@ Complete Migration:
 Jest:
   vp migrate does not convert Jest tests, config, or dependencies.
   Guide: https://viteplus.dev/guide/migrate-jest
-  Custom matchers: use Matchers<R, T> returning R rather than Assertion<T>/CustomMatchers<T>.
+  Declare custom matchers on Matchers<R, T>. Return R for sync matchers and Promise<void> for async matchers.
 
 Examples:
   vp migrate                                                     # Migrate package (before adding vite-plus)

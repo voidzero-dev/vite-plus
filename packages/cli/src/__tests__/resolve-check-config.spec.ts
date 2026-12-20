@@ -63,6 +63,20 @@ it.each([
   },
 );
 
+it('applies lint defaults to a frozen export without reading unrelated settings', async () => {
+  writeFileSync(
+    path.join(dir, 'vite.config.mjs'),
+    `export default Object.freeze({
+       lint: { rules: { eqeqeq: 'warn' } },
+       get run() { throw new Error('unexpected task settings') },
+     })`,
+  );
+  const loaded = await resolveConfigFields('check', dir);
+  expect(loaded?.config).toMatchObject({
+    lint: { rules: { eqeqeq: 'warn', [VITEST_MATCHER_TYPES_RULE]: 'error' } },
+  });
+});
+
 // Rust runs its own static read before calling this fallback.
 it.each(['check', 'run'] as const)(
   'loads %s settings without a second static read',

@@ -578,6 +578,17 @@ function bareTypeReference(type: ESTree.TSType, name: string): boolean {
   );
 }
 
+// An async matcher returns a promise even on a plain expect(value), where R is void.
+function isPromiseOfVoid(type: ESTree.TSType): boolean {
+  return (
+    type.type === 'TSTypeReference' &&
+    type.typeName.type === 'Identifier' &&
+    type.typeName.name === 'Promise' &&
+    type.typeArguments?.params.length === 1 &&
+    type.typeArguments.params[0]?.type === 'TSVoidKeyword'
+  );
+}
+
 function matcherReturnType(
   signature: ESTree.TSInterfaceDeclaration['body']['body'][number],
 ): ESTree.TSType | undefined {
@@ -618,7 +629,11 @@ function checkVitestMatcherInterface(context: Context, node: ESTree.TSInterfaceD
   if (resultName && receivedName) {
     for (const signature of node.body.body) {
       const returnType = matcherReturnType(signature);
-      if (returnType && !bareTypeReference(returnType, resultName)) {
+      if (
+        returnType &&
+        !bareTypeReference(returnType, resultName) &&
+        !isPromiseOfVoid(returnType)
+      ) {
         context.report({ node: returnType, messageId: 'matcherReturn' });
       }
     }
@@ -643,13 +658,13 @@ export const vitestMatcherTypesRule = defineRule({
     },
     messages: {
       jestMatcher:
-        "Jest matcher types do not augment Vitest. Declare this matcher on Matchers<R, T> in declare module 'vite-plus/test' and return R. See docs/guide/migrate-jest.md.",
+        "Jest matcher types do not augment Vitest. Declare this matcher on Matchers<R, T> in declare module 'vite-plus/test'. Return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.",
       legacyVitestMatcher:
-        'Vitest 5 matcher declarations take two type parameters: the matcher result R first and received type T second. Use Matchers<R, T> and return R. See docs/guide/migrate-jest.md.',
+        'Vitest 5 matcher declarations take two type parameters: the matcher result R first and received type T second. Use Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.',
       customMatchersBinding:
-        'CustomMatchers<T> binds the received type as the matcher result. Declare matchers directly on Matchers<R, T> and return R. See docs/guide/migrate-jest.md.',
+        'CustomMatchers<T> binds the received type as the matcher result. Declare matchers on Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.',
       matcherReturn:
-        'Return the first type parameter (the matcher result, void for synchronous assertions). The second parameter is the received type. See docs/guide/migrate-jest.md.',
+        'Return the first type parameter for synchronous matchers or Promise<void> for async matchers. The second parameter is the received type. See docs/guide/migrate-jest.md.',
     },
   },
   createOnce(context: Context) {

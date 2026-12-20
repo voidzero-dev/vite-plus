@@ -190,12 +190,13 @@ fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
         .unwrap_or_default();
     doc.sections.push(HelpSection::Lines {
         title: "Before You Start".into(),
-        lines: vec![
-            "  Run migration before adding vite-plus to package.json.".into(),
-            "  If vite-plus is already installed, use `vp migrate --full --no-interactive`.".into(),
-            "  Without global vp, run `npx --package=vite-plus vp migrate --no-interactive`."
-                .into(),
-        ],
+        lines: vp_cli_help::MIGRATION_GUIDANCE
+            .into_iter()
+            .chain([
+                "  Without global vp, run `npx --package=vite-plus vp migrate --no-interactive`.",
+            ])
+            .map(Into::into)
+            .collect(),
     });
     let mut complete_migration_lines = vec![
         "  Replace standalone Vite, Vitest, Oxlint, and Oxfmt dependencies with vite-plus.".into(),
@@ -221,7 +222,7 @@ fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
         lines: vec![
             "  vp migrate does not convert Jest tests, config, or dependencies.".into(),
             format!("  Guide: {JEST_GUIDE_URL}{local_guide}").into(),
-            "  Custom matchers: use Matchers<R, T> returning R rather than Assertion<T>/CustomMatchers<T>."
+            "  Declare custom matchers on Matchers<R, T>. Return R for sync matchers and Promise<void> for async matchers."
                 .into(),
         ],
     });
@@ -462,11 +463,7 @@ mod tests {
         let text = lines.join("\n");
         assert!(text.contains("vp migrate does not convert Jest tests, config, or dependencies."));
         assert!(text.contains("Guide: https://viteplus.dev/guide/migrate-jest"));
-        assert!(
-            text.contains(
-                "use Matchers<R, T> returning R rather than Assertion<T>/CustomMatchers<T>"
-            )
-        );
+        assert!(text.contains("Return R for sync matchers and Promise<void> for async matchers."));
         assert_eq!(
             doc.documentation_url.as_deref(),
             Some(vp_shared::documentation_url("/guide/migrate").as_str())
@@ -474,7 +471,10 @@ mod tests {
 
         let rendered = vp_cli_help::render_help_doc(&doc);
         assert!(rendered.contains("Before You Start:"));
-        assert!(rendered.contains("vp migrate --full --no-interactive"));
+        assert!(rendered.contains("Use the same command to upgrade an existing Vite+ project"));
+        assert!(rendered.contains(
+            "For full setup after installation, run `vp migrate --full --no-interactive`"
+        ));
         assert!(rendered.contains("Complete Migration:"));
         assert!(rendered.contains("Jest:"));
         assert!(rendered.contains("Matchers<R, T>"));

@@ -85,8 +85,16 @@ function withVitePlusLintDefaults(
     path.join(pkgRoot, 'dist', 'oxlint-plugin.js'),
   );
   if (fields === undefined) {
-    Object.defineProperty(result.config, 'lint', { ...lintDescriptor, value: defaulted });
-    return result;
+    // The export can be frozen. Copy its descriptors to keep unrelated getters lazy.
+    const config = Object.defineProperties(
+      {},
+      {
+        ...Object.getOwnPropertyDescriptors(result.config),
+        lint: { ...lintDescriptor, value: defaulted },
+      },
+    );
+    Reflect.setPrototypeOf(config, Reflect.getPrototypeOf(result.config));
+    return { ...result, config };
   }
   return {
     ...result,

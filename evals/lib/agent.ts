@@ -184,15 +184,8 @@ function isVpProgram(word: string): boolean {
   return base === 'vp' || base === 'vite-plus' || base.startsWith('vite-plus@');
 }
 
-/**
- * Skip wrapper programs, their flags, and environment assignments until the
- * wrapped command's own words. Returns the remaining words and how many
- * words belong to the wrapper itself (0 when `words[0]` is not a wrapper).
- */
-function skipCommandPrefix(words: ReadonlyArray<string>, depth: number): Array<string> | undefined {
-  if (depth > 8) {
-    return undefined;
-  }
+// Return argv for direct commands and the shell source for npx/npm exec --call.
+function skipCommandPrefix(words: ReadonlyArray<string>): Array<string> | string | undefined {
   let i = 0;
   while (i < words.length) {
     const word = words[i];
@@ -201,144 +194,125 @@ function skipCommandPrefix(words: ReadonlyArray<string>, depth: number): Array<s
       continue;
     }
     const base = baseName(word);
-    if (EXEC_WRAPPERS.has(base)) {
+    if (base === 'npm' || base === 'pnpm' || base === 'bun' || base === 'yarn') {
+      // Skip package-manager options before the subcommand, e.g. pnpm --filter web exec.
       i++;
-      while (i < words.length && words[i].startsWith('-') && words[i] !== '-') {
-        const flag = words[i];
-        i++;
-        if (WRAPPER_VALUE_FLAGS.has(flag) && i < words.length) {
-          i++;
-        }
-      }
-      // `timeout [flags] DURATION command ...` consumes one duration argument.
-      if (base === 'timeout' && i < words.length) {
-        i++;
-      }
-      continue;
-    }
-    if (base === 'npm' || base === 'pnpm' || base === 'bun') {
-      // Only `exec`/`dlx`/`x` execute a binary; `npm run migrate` runs a user script.
-      // Skip global flags such as `pnpm --filter web exec vp migrate` or `npm -w a exec vp migrate`.
-      let sub = i + 1;
-      while (sub < words.length && words[sub].startsWith('-')) {
-        const flag = words[sub];
-        sub++;
-        const next = words[sub];
-        const nextIsSubcommand =
-          next === 'exec' || next === 'run' || next === 'dlx' || next === 'x';
+      while (i < words.length && words[i].startsWith('-')) {
+        const flag = words[i++];
         if (
           ['-w', '--workspace', '-C', '--prefix', '--filter', '-F', '--dir'].includes(flag) &&
-          sub < words.length &&
-          !nextIsSubcommand
+          i < words.length &&
+          !['exec', 'run', 'dlx', 'x'].includes(words[i])
         ) {
-          sub++;
-        }
-      }
-      const subcommand = words[sub];
-      if (
-        subcommand === 'exec' ||
-        (base !== 'npm' && (subcommand === 'dlx' || subcommand === 'x'))
-      ) {
-        i = sub + 1;
-        while (i < words.length && words[i].startsWith('-')) {
-          const flag = words[i];
           i++;
-          if (WRAPPER_VALUE_FLAGS.has(flag) && i < words.length) {
-            i++;
-          }
         }
-        continue;
       }
-      return undefined;
-    }
-    if (base === 'yarn') {
-      if (words[i + 1] === 'exec' || words[i + 1] === 'dlx' || words[i + 1] === 'x') {
-        i += 2;
-        continue;
+      const subcommand = words[i];
+      if (!subcommand) {
+        return undefined;
       }
-      return undefined;
+      // pnpm and Yarn also resolve local binaries without an explicit exec.
+      if ((base === 'pnpm' || base === 'yarn') && isVpProgram(subcommand)) {
+        return words.slice(i);
+      }
+      if (
+        subcommand !== 'exec' &&
+        !(base !== 'npm' && (subcommand === 'dlx' || subcommand === 'x'))
+      ) {
+        return undefined;
+      }
+      i++;
+    } else if (EXEC_WRAPPERS.has(base)) {
+      i++;
+    } else {
+      return words.slice(i);
     }
-    return words.slice(i);
+
+    while (i < words.length && words[i].startsWith('-') && words[i] !== '-') {
+      const flag = words[i++];
+      if (flag === '--') {
+        break;
+      }
+      if (base === 'npx' || base === 'npm') {
+        if (flag === '-c' || flag === '--call') {
+          return words[i];
+        }
+        if (flag.startsWith('--call=') || flag.startsWith('-c=')) {
+          return flag.slice(flag.indexOf('=') + 1);
+        }
+      }
+      if (WRAPPER_VALUE_FLAGS.has(flag) && i < words.length) {
+        i++;
+      }
+    }
+    // `timeout [flags] DURATION command ...` consumes one duration argument.
+    if (base === 'timeout') {
+      i++;
+    }
   }
-  return [];
+  return undefined;
 }
 
-function segmentMentionsMigrate(words: ReadonlyArray<string>, depth = 0): boolean {
-  if (words.length === 0 || depth > 8) {
-    return false;
-  }
-  const rest = skipCommandPrefix(words, depth);
-  if (rest === undefined || rest.length === 0) {
-    return false;
-  }
-  const first = rest[0];
-  const base = baseName(first);
-
-  if (isVpProgram(first)) {
-    // `vp [-C dir] migrate ...` — `vp run migrate` runs a task named `migrate`.
-    for (let i = 1; i < rest.length; i++) {
-      const arg = rest[i];
-      if (arg === '-C' || arg === '--cwd') {
-        i++;
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        continue;
-      }
+function isVpMigrate(args: ReadonlyArray<string>): boolean {
+  // `vp [-C dir] migrate ...` runs the migrator. `vp run migrate` runs a task.
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-C' || arg === '--cwd') {
+      i++;
+    } else if (!arg.startsWith('-')) {
       return arg === 'migrate';
     }
+  }
+  return false;
+}
+
+function matchesMigration(command: string, includeHelp: boolean, depth = 0): boolean {
+  if (depth > 8) {
     return false;
   }
-
-  if (base === 'node') {
-    for (let i = 1; i < rest.length; i++) {
-      const arg = rest[i];
-      if (arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print') {
-        if (i + 1 < rest.length) {
-          return mentionsMigrateInner(rest[i + 1], depth + 1);
-        }
-        return false;
-      }
-      if (arg.startsWith('-')) {
-        continue;
-      }
-      // `node .../node_modules/vite-plus/bin/vp migrate` or `node .../vite-plus migrate`
-      if (/(?:^|\/)vite-plus\/dist\/migration\/bin\.js$/.test(arg)) {
-        return true;
-      }
-      const isVpScript = /(?:^|\/)bin\/vp(?:\.js)?$/.test(arg) || /(?:^|\/)vite-plus$/.test(arg);
-      if (!isVpScript) {
-        return false;
-      }
-      const after = rest.slice(i + 1).filter((w) => w !== '--');
-      for (let j = 0; j < after.length; j++) {
-        if (after[j] === '-C' || after[j] === '--cwd') {
-          j++;
-          continue;
-        }
-        if (after[j].startsWith('-')) {
-          continue;
-        }
-        return after[j] === 'migrate';
-      }
+  const nested = (source: string | undefined) =>
+    source !== undefined && matchesMigration(source, includeHelp, depth + 1);
+  return shellSegments(command).some((words) => {
+    const rest = skipCommandPrefix(words);
+    if (typeof rest === 'string') {
+      return nested(rest);
+    }
+    if (!rest?.length) {
       return false;
     }
-    return false;
-  }
-
-  if (SHELL_PROGRAMS.has(base)) {
-    const cIndex = rest.indexOf('-c');
-    if (cIndex !== -1 && cIndex + 1 < rest.length) {
-      return mentionsMigrateInner(rest[cIndex + 1], depth + 1);
+    const [program, ...args] = rest;
+    const base = baseName(program);
+    if (SHELL_PROGRAMS.has(base)) {
+      const index = args.findIndex((arg) => /^-[a-zA-Z]*c$/.test(arg));
+      return index !== -1 && nested(args[index + 1]);
+    }
+    if (base === 'eval') {
+      return nested(args.join(' '));
+    }
+    // Check help flags on the actual invocation, including inside shell strings.
+    if (!includeHelp && (args.includes('--help') || args.includes('-h'))) {
+      return false;
+    }
+    if (isVpProgram(program)) {
+      return isVpMigrate(args);
+    }
+    if (base === 'node') {
+      for (const [i, arg] of args.entries()) {
+        if (['-e', '--eval', '-p', '--print'].includes(arg)) {
+          return nested(args[i + 1]);
+        }
+        if (arg.startsWith('-')) {
+          continue;
+        }
+        if (/(?:^|\/)vite-plus\/dist\/migration\/bin\.js$/.test(arg)) {
+          return true;
+        }
+        const isVpScript = /(?:^|\/)bin\/vp(?:\.js)?$/.test(arg) || /(?:^|\/)vite-plus$/.test(arg);
+        return isVpScript && isVpMigrate(args.slice(i + 1));
+      }
     }
     return false;
-  }
-
-  if (base === 'eval') {
-    return mentionsMigrateInner(rest.slice(1).join(' '), depth + 1);
-  }
-
-  return false;
+  });
 }
 
 const MIGRATE_UNAVAILABLE =
@@ -352,18 +326,12 @@ const MIGRATE_UNAVAILABLE =
  * `vite-plus/dist/migration/` for indirect runs.
  */
 export function mentionsMigrate(command: string): boolean {
-  return mentionsMigrateInner(command, 0);
-}
-
-function mentionsMigrateInner(command: string, depth: number): boolean {
-  return shellSegments(command).some((words) => segmentMentionsMigrate(words, depth));
+  return matchesMigration(command, true);
 }
 
 /** Whether a Bash command line runs `vp migrate` (help requests do not count). */
 export function isMigrateCommand(command: string): boolean {
-  return shellSegments(command).some(
-    (words) => segmentMentionsMigrate(words) && !words.includes('--help') && !words.includes('-h'),
-  );
+  return matchesMigration(command, false);
 }
 
 function bashCommand(toolInput: unknown): string | undefined {

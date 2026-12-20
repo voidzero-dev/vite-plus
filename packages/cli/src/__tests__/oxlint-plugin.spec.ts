@@ -116,6 +116,19 @@ describe('oxlint plugin config defaults', () => {
     });
   });
 
+  it('honors aliases and explicit rule settings inherited from a shared plugin', () => {
+    const config = ensureVitePlusImportRuleDefaults({
+      extends: [
+        {
+          jsPlugins: [{ name: 'vp', specifier: VITE_PLUS_OXLINT_PLUGIN_SPECIFIER }],
+          rules: { 'vp/vitest-matcher-types': 'off' },
+        },
+      ],
+    });
+    expect(config.rules).toEqual({ 'vp/prefer-vite-plus-imports': 'error' });
+    expect(config.jsPlugins).toEqual([]);
+  });
+
   it('preserves matcher rules configured by shared configs and overrides', () => {
     const config = ensureVitePlusImportRuleDefaults({
       extends: [{ rules: { [VITEST_MATCHER_TYPES_RULE]: 'off' } }],
@@ -667,6 +680,16 @@ new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
   {
     valid: [
       {
+        name: 'async matchers return a promise on plain assertions',
+        code: `declare module 'vite-plus/test' {
+          interface Assertion<R, T> {
+            toBeValidAsync(): Promise<void>
+            toMatchAsync: (expected: T) => Promise<void>
+          }
+        }`,
+        filename: 'matchers.d.ts',
+      },
+      {
         code: `import 'vite-plus/test';
        declare module 'vite-plus/test' {
          interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
@@ -711,6 +734,13 @@ new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
       },
     ],
     invalid: [
+      {
+        code: `declare module 'vite-plus/test' {
+          interface Assertion<R, T> { toBeValidAsync(): Promise<T> }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
       {
         name: 'legacy CustomMatchers binding',
         code: `import 'vite-plus/test';

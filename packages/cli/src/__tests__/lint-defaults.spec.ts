@@ -44,6 +44,25 @@ describe('Vite+ lint defaults', () => {
     expect(result?.config.lint?.jsPlugins).toHaveLength(1);
   });
 
+  it('uses the plugin alias when adding the matcher rule', async () => {
+    writeFileSync(
+      file,
+      `export default {
+         lint: {
+           jsPlugins: [{ name: 'vp', specifier: 'vite-plus/oxlint-plugin' }],
+           rules: { 'vp/prefer-vite-plus-imports': 'warn' },
+           overrides: [{ files: ['*.d.ts'], rules: { 'vp/vitest-matcher-types': 'off' } }],
+         },
+       }`,
+    );
+    const result = await loadUserConfig({ configFile: file, fields: ['lint'] });
+    expect(result?.config.lint).toEqual({
+      jsPlugins: [{ name: 'vp', specifier: 'vite-plus/oxlint-plugin' }],
+      rules: { 'vp/prefer-vite-plus-imports': 'warn', 'vp/vitest-matcher-types': 'error' },
+      overrides: [{ files: ['*.d.ts'], rules: { 'vp/vitest-matcher-types': 'off' } }],
+    });
+  });
+
   it('preserves shared settings without globalizing a file-scoped override', async () => {
     writeFileSync(
       file,

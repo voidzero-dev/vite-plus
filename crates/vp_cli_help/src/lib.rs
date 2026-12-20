@@ -20,6 +20,13 @@ const ROW_LABEL_INDENT: &str = "  ";
 const ROW_DESCRIPTION_GAP: &str = "  ";
 const ROW_DESCRIPTION_INDENT: &str = "    ";
 
+/// Keep first-time setup and upgrade advice consistent across both CLIs.
+pub const MIGRATION_GUIDANCE: [&str; 3] = [
+    "  Run `vp migrate --no-interactive` before installing vite-plus.",
+    "  Use the same command to upgrade an existing Vite+ project.",
+    "  For full setup after installation, run `vp migrate --full --no-interactive`.",
+];
+
 #[derive(Clone, Debug)]
 pub struct HelpDoc {
     pub usage: Cow<'static, str>,

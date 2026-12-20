@@ -280,12 +280,13 @@ pub fn top_level_help_doc() -> HelpDoc {
             ),
             section_lines(
                 "Migration",
-                vec![
-                    "  Run `vp migrate --no-interactive` before installing vite-plus.",
-                    "  If vite-plus is already installed, use `vp migrate --full --no-interactive`.",
-                    "  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.",
-                    "  Guide: https://viteplus.dev/guide/migrate",
-                ],
+                vp_cli_help::MIGRATION_GUIDANCE
+                    .into_iter()
+                    .chain([
+                        "  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.",
+                        "  Guide: https://viteplus.dev/guide/migrate",
+                    ])
+                    .collect(),
             ),
             section_rows(
                 "Develop",
@@ -795,7 +796,10 @@ Options:
             .expect("migration guidance")
             .join("\n");
         assert!(migration.contains("vp migrate --no-interactive"));
-        assert!(migration.contains("vp migrate --full --no-interactive"));
+        assert!(migration.contains("Use the same command to upgrade an existing Vite+ project"));
+        assert!(migration.contains(
+            "For full setup after installation, run `vp migrate --full --no-interactive`"
+        ));
         assert!(migration.contains("dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt"));
         assert!(migration.contains("https://viteplus.dev/guide/migrate"));
     }

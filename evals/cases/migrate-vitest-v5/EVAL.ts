@@ -12,13 +12,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertNpmTestResults,
   exists,
   explain,
   extractImportSpecifiers,
@@ -41,7 +41,7 @@ const JEST_CONFIG_BASENAMES = [
 ];
 const OXC_CONFIG_FILES = ['.oxlintrc.json', '.oxlintrc.jsonc', '.oxfmtrc.json', '.oxfmtrc.jsonc'];
 
-const ORIGINAL_TEST_FILES = ['src/pricing.test.ts', 'src/dom.test.ts'];
+const ORIGINAL_TEST_COUNTS = { 'src/pricing.test.ts': 4, 'src/dom.test.ts': 1 };
 
 function isRecord(value: JsonValue | undefined): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -143,12 +143,9 @@ test('jest-dom matchers work from project setup', () => {
 `;
 
 // Placed in src/ (a .ts file, never .d.ts, so skipLibCheck does not skip it).
-// The return-type conditional types reject `any` and wrong generic order.
-const MATCHER_TYPES_PROBE = `import { expect } from 'vite-plus/test';
+const MATCHER_TYPES_PROBE = `import { expect, expectTypeOf } from 'vite-plus/test';
 
-const syncResult = expect(5).toBeWithinRange(1, 10);
-const syncIsExactVoid: typeof syncResult extends void ? true : false = true;
-void syncIsExactVoid;
+expectTypeOf(expect(5).toBeWithinRange(1, 10)).toEqualTypeOf<void>();
 expect(5).not.toBeWithinRange(10, 20);
 
 // @ts-expect-error floor and ceiling must be numbers
@@ -157,7 +154,7 @@ expect(5).toBeWithinRange('low', 'high');
 expect(5).toBeWithinRange('low', 10);
 
 const element = document.createElement('div');
-expect(element).toBeInTheDocument();
+expectTypeOf(expect(element).toBeInTheDocument()).not.toBeAny();
 expect(element).toHaveTextContent('text');
 // @ts-expect-error toBeInTheDocument takes no arguments
 expect(element).toBeInTheDocument(123);
@@ -300,36 +297,8 @@ void test('tests and setup import from vite-plus/test, not from vitest', () => {
   );
 });
 
-void test('all original tests run on Vitest 5 with zero skipped or failing tests', () => {
-  const reportPath = 'node_modules/.eval-vitest-report.json';
-  try {
-    const result = vp(['test', 'run', '--reporter=json', `--outputFile=${reportPath}`]);
-    assertCommandPasses('vp test run with JSON reporter', result);
-    const report = readJson(reportPath);
-    assert.equal(report.numFailedTests, 0, 'no tests should fail');
-    assert.equal(report.numPendingTests, 0, 'no tests should be skipped or pending');
-    assert.equal(report.numTodoTests, 0, 'no tests should be marked todo');
-    assert.equal(report.numPassedTests, report.numTotalTests, 'all collected tests should pass');
-    assert.ok(
-      typeof report.numTotalTests === 'number' && report.numTotalTests >= 5,
-      `at least the 5 original tests must run, got ${typeof report.numTotalTests === 'number' ? String(report.numTotalTests) : 'unknown'}`,
-    );
-    const files = Array.isArray(report.testResults)
-      ? report.testResults.flatMap((entry) =>
-          isRecord(entry) && typeof entry.name === 'string'
-            ? [entry.name.split(path.sep).join('/')]
-            : [],
-        )
-      : [];
-    for (const original of ORIGINAL_TEST_FILES) {
-      assert.ok(
-        files.some((file) => file.endsWith(original)),
-        `${original} must still be part of the test run (saw ${files.join(', ')})`,
-      );
-    }
-  } finally {
-    rmSync(path.join(projectDir, reportPath), { force: true });
-  }
+void test('npm test runs all original tests with none skipped or failing', () => {
+  assertNpmTestResults(ORIGINAL_TEST_COUNTS);
 });
 
 void test('original test assertions were not replaced with trivial ones', () => {
@@ -375,32 +344,46 @@ void test('custom matcher and jest-dom types are sound without using any', () =>
   });
 });
 
-void test('per-file coverage thresholds are still enforced', () => {
+function assertLineThreshold(result: CommandOutput, file: string, minimum: number): void {
+  // A global threshold or unrelated test failure can also cause a nonzero exit.
+  // Vitest names a file in the suffix or, for a single-file glob, in the threshold label.
+  const violation = stripVTControlCharacters(result.output)
+    .split('\n')
+    .some((line) => {
+      const match = /Coverage for lines .* threshold \(([\d.]+)%\)/.exec(line);
+      return (
+        match &&
+        Number(match[1]) >= minimum &&
+        (line.endsWith(` for ${file}`) || line.includes(`"${file}" threshold`))
+      );
+    });
+  assert.ok(
+    result.code === 1 && violation,
+    explain(`expected a line coverage threshold of at least ${minimum}% for ${file}`, result),
+  );
+}
+
+void test('npm run test:cov enforces the per-file and strict.ts line thresholds', () => {
   assertCommandPasses('npm run test:cov', run('npm', ['run', 'test:cov']));
 
-  const uncoveredProbe = `export function uncoveredBranch(value: number): string {
-  if (value === 1) {
-    return 'one';
-  }
-  if (value === 2) {
-    return 'two';
-  }
-  if (value === 3) {
-    return 'three';
-  }
-  return 'other';
-}
+  // One uncovered line leaves aggregate coverage above 80% for this fixture.
+  const uncovered = 'src/eval-uncovered-probe.ts';
+  withFile(uncovered, 'export function probe() { return 1; }\n', () => {
+    assertLineThreshold(run('npm', ['run', 'test:cov']), uncovered, 80);
+  });
+
+  // Cover five of six lines. The 80% default passes, but strict.ts requires 100%.
+  const probe = 'src/eval-strict-probe.test.ts';
+  const source = `import { expect, test } from 'vite-plus/test';
+import { clampPercent, percentLabel } from './strict';
+
+test('leave only the negative branch uncovered', () => {
+  expect(clampPercent(50)).toBe(50);
+  expect(percentLabel(120)).toBe('100%');
+});
 `;
-  withFile('src/eval-uncovered-probe.ts', uncoveredProbe, () => {
-    const result = vp(['test', 'run', '--coverage'], { timeoutMs: 180_000 });
-    assert.notEqual(
-      result.code,
-      0,
-      explain(
-        'coverage should fail on an uncovered source file when per-file thresholds are kept',
-        result,
-      ),
-    );
+  withFile(probe, source, () => {
+    assertLineThreshold(run('npm', ['run', 'test:cov', '--', probe]), 'src/strict.ts', 100);
   });
 });
 

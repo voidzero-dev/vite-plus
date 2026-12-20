@@ -104,12 +104,39 @@ describe('detectMigrationWarnings', () => {
       expect(review).toContain(
         'interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>',
       );
-      expect(review).toContain('return R (void for synchronous assertions)');
-      expect(review).toContain('Do not keep Assertion<T> extends CustomMatchers<T>');
+      expect(review).toContain(
+        'Return R for synchronous matchers and Promise<void> for asynchronous matchers',
+      );
+      expect(review).toContain('Avoid Assertion<T> extends CustomMatchers<T>');
       expect(review).toContain(
         'Local guide: node_modules/vite-plus/docs/guide/migrate-jest.md#custom-matchers-and-testing-library-jest-dom',
       );
     });
+
+    it.each([false, true])(
+      'reports each matcher once relative to the workspace root (root also uses Jest: %s)',
+      (rootUsesJest) => {
+        const dependencies = { devDependencies: { jest: '^29.7.0' } };
+        writeProject(tmpDir, rootUsesJest ? dependencies : {});
+        const packages = [
+          { name: 'app', path: 'packages/app' },
+          { name: 'lib', path: 'packages/lib' },
+        ];
+        for (const pkg of packages) {
+          const dir = path.join(tmpDir, pkg.path);
+          writeProject(dir, dependencies);
+          fs.mkdirSync(path.join(dir, 'test'));
+          fs.writeFileSync(path.join(dir, 'test/setup.ts'), 'expect.extend({});');
+        }
+
+        const warnings = detectMigrationWarnings(tmpDir, packages);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].split('\n').filter((line) => line.includes('(expect.extend)'))).toEqual([
+          '  packages/app/test/setup.ts (expect.extend)',
+          '  packages/lib/test/setup.ts (expect.extend)',
+        ]);
+      },
+    );
 
     it('skips dependencies and projects without Jest custom matchers', () => {
       writeProject(tmpDir, { devDependencies: { jest: '^29.7.0' } });

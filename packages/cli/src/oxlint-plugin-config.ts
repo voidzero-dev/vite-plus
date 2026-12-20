@@ -16,25 +16,6 @@ export const VITE_PLUS_LINT_RULES = [
 type JsPluginEntry = NonNullable<OxlintConfig['jsPlugins']>[number];
 type LintConfig = Pick<OxlintConfig, 'jsPlugins' | 'rules' | 'extends' | 'overrides'>;
 
-function hasVitePlusPlugin(plugins: unknown, pluginSpecifier: string): boolean {
-  if (plugins === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER || plugins === pluginSpecifier) {
-    return true;
-  }
-  return (
-    Array.isArray(plugins) &&
-    plugins.some(
-      (entry: unknown) =>
-        entry === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER ||
-        entry === pluginSpecifier ||
-        (typeof entry === 'object' &&
-          entry !== null &&
-          'specifier' in entry &&
-          (entry.specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER ||
-            entry.specifier === pluginSpecifier)),
-    )
-  );
-}
-
 function isJsPluginArray(value: unknown): value is Array<JsPluginEntry> {
   return (
     Array.isArray(value) &&
@@ -44,6 +25,11 @@ function isJsPluginArray(value: unknown): value is Array<JsPluginEntry> {
         (typeof entry === 'object' && entry !== null && 'specifier' in entry),
     )
   );
+}
+
+function declaredJsPlugins(config: LintConfig): Array<JsPluginEntry> {
+  const plugins: unknown = Object.getOwnPropertyDescriptor(config, 'jsPlugins')?.value;
+  return isJsPluginArray(plugins) ? plugins : [];
 }
 
 function isRuleRecord(value: unknown): value is NonNullable<OxlintConfig['rules']> {
@@ -72,25 +58,33 @@ function ensureVitePlusRules<T extends LintConfig>(
   pluginSpecifier: string,
   ruleNames: ReadonlyArray<string>,
 ): T & LintConfig {
-  const declaredPlugins: unknown = Object.getOwnPropertyDescriptor(config, 'jsPlugins')?.value;
   const pluginsDescriptor = Object.getOwnPropertyDescriptor(config, 'jsPlugins');
-  if (pluginsDescriptor && !('value' in pluginsDescriptor)) {
+  const rulesDescriptor = Object.getOwnPropertyDescriptor(config, 'rules');
+  if (
+    (pluginsDescriptor && !('value' in pluginsDescriptor)) ||
+    (rulesDescriptor && !('value' in rulesDescriptor))
+  ) {
     return config;
   }
-  const jsPlugins: Array<JsPluginEntry> = isJsPluginArray(declaredPlugins)
-    ? [...declaredPlugins]
-    : [];
-  if (!hasVitePlusPlugin(declaredPlugins, pluginSpecifier)) {
+
+  const inherited = declaredConfigLayers(config);
+  const plugin = inherited.flatMap(declaredJsPlugins).find((entry) => {
+    const specifier = typeof entry === 'string' ? entry : entry.specifier;
+    return specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER || specifier === pluginSpecifier;
+  });
+  const pluginName = typeof plugin === 'object' ? plugin.name : VITE_PLUS_OXLINT_PLUGIN_NAME;
+  const jsPlugins = [...declaredJsPlugins(config)];
+  if (!plugin) {
     jsPlugins.push({
-      name: VITE_PLUS_OXLINT_PLUGIN_NAME,
+      name: pluginName,
       specifier: pluginSpecifier,
     });
   }
 
-  const inherited = declaredConfigLayers(config);
   const existingRules = declaredRules(config);
   const rules = existingRules ? { ...existingRules } : {};
-  for (const rule of ruleNames) {
+  for (const name of ruleNames) {
+    const rule = `${pluginName}/${name}`;
     const configured = inherited.some((layer) => {
       const layerRules = declaredRules(layer);
       return layerRules !== undefined && rule in layerRules;
@@ -100,10 +94,6 @@ function ensureVitePlusRules<T extends LintConfig>(
     }
   }
 
-  const rulesDescriptor = Object.getOwnPropertyDescriptor(config, 'rules');
-  if (rulesDescriptor && !('value' in rulesDescriptor)) {
-    return config;
-  }
   return {
     ...config,
     rules,
@@ -115,11 +105,14 @@ export function ensureVitePlusLintRuleDefaults<T extends LintConfig>(
   config: T,
   pluginSpecifier = VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
 ): T & LintConfig {
-  return ensureVitePlusRules(config, pluginSpecifier, [VITEST_MATCHER_TYPES_RULE]);
+  return ensureVitePlusRules(config, pluginSpecifier, [VITEST_MATCHER_TYPES_RULE_NAME]);
 }
 
 export function ensureVitePlusImportRuleDefaults<T extends LintConfig>(config: T): T & LintConfig {
-  return ensureVitePlusRules(config, VITE_PLUS_OXLINT_PLUGIN_SPECIFIER, VITE_PLUS_LINT_RULES);
+  return ensureVitePlusRules(config, VITE_PLUS_OXLINT_PLUGIN_SPECIFIER, [
+    PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
+    VITEST_MATCHER_TYPES_RULE_NAME,
+  ]);
 }
 
 export function createDefaultVitePlusLintConfig(options?: {
