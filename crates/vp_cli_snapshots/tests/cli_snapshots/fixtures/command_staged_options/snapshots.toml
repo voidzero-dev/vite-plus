@@ -1,0 +1,23 @@
+[[case]]
+name = "command_staged_options"
+vp = ["local", "global"]
+comment = "Task changes to other tracked files are staged, --fail-on-changes keeps the fixes for review, and backslashes in commands stay literal."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "package.json", "vite.config.ts", "fix.cjs", "args.cjs", "generated.md"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "changed\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt"], snapshot = false },
+  { argv = ["vp", "staged", "--fail-on-changes"], comment = "Fails because the task changed files.", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "a.txt"], comment = "The task's fix stays in the working tree for review." },
+  { argv = ["git", "show", ":a.txt"], comment = "The index keeps the original staged content." },
+  { argv = ["git", "for-each-ref", "refs/staged-backup/"], comment = "No backup is left behind." },
+  { argv = ["vpt", "write-file", "a.txt", "changed\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "generated.md", "generated v1\n"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "Succeeds and stages the fixes." },
+  { argv = ["git", "diff", "--cached", "--name-only"], comment = "The generated file the task changed is staged too." },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "fixed"], snapshot = false },
+  { argv = ["vpt", "write-file", "debug.log", "log\n"], snapshot = false },
+  { argv = ["git", "add", "debug.log"], snapshot = false },
+  { argv = ["vp", "staged", "--verbose"], comment = "The backslash reaches the command unchanged." },
+]

@@ -129,6 +129,7 @@ export class StagedRules {
     }
 
     const errors: Array<string> = [];
+    let usesGitAdd = false;
     for (const [pattern, value] of entries) {
       if (Array.isArray(value)) {
         if (!isSequentialTasks(value)) {
@@ -170,10 +171,19 @@ export class StagedRules {
         );
       }
       this.values.push(value);
-      this.rules.push(this.toRule(fixedPattern, value));
+      const rule = this.toRule(fixedPattern, value);
+      this.rules.push(rule);
+      if (rule.steps.some((step) => step.some((action) => action.command?.includes('git add')))) {
+        usesGitAdd = true;
+      }
     }
     if (errors.length > 0) {
       throw new StagedConfigError(errors.join('\n\n'));
+    }
+    if (usesGitAdd) {
+      this.warnings.push(
+        '⚠ Some of your tasks use `git add` command. Please remove it from the config since all modifications made by tasks will be automatically added to the git commit index.\n',
+      );
     }
   }
 
@@ -208,7 +218,17 @@ export class StagedRules {
     files: ReadonlyArray<string>,
     maxArgLength: number,
   ): Promise<Array<Array<StagedAction>>> {
-    const prepared = await prepare(this.values[index], [...files], maxArgLength);
+    let prepared: Array<Prepared>;
+    try {
+      prepared = await prepare(this.values[index], [...files], maxArgLength);
+    } catch (error) {
+      if (error instanceof StagedConfigError) {
+        throw error;
+      }
+      throw new StagedConfigError(
+        `✖ The function for '${this.rules[index].pattern}' failed:\n\n${inspect(error)}`,
+      );
+    }
     // Each top-level entry is a step: a single action, or an array that runs in parallel.
     return prepared.flatMap((entry) => (Array.isArray(entry) ? entry : [entry])).map(actionsOf);
   }

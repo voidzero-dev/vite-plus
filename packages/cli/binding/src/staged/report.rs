@@ -2,8 +2,8 @@
 //! one `✔`/`✖` line per command as it finishes, then a summary when something failed, then
 //! the collected task output. Successful runs print task output only with `--verbose`.
 //!
-//! Like lint-staged, regular lines go to stdout and failures to stderr, `--quiet` keeps only
-//! failures and task output, and task output prints last.
+//! Like lint-staged, regular lines go to stdout and failures to stderr, task output prints
+//! last, and `--quiet` keeps failures, the final explanations, and task output.
 
 use std::{
     io::Write,
@@ -41,7 +41,7 @@ impl StagedReporter {
             verbose,
             debug,
             diff,
-            colors: console::colors_enabled(),
+            colors: colors_enabled(),
             started: Instant::now(),
             state: Mutex::new(ReportState::default()),
         }
@@ -73,18 +73,23 @@ impl StagedReporter {
 
     fn log(&self, line: &str) {
         if !self.quiet {
-            let _ = writeln!(std::io::stdout().lock(), "{line}");
+            write_line(&mut std::io::stdout().lock(), line);
         }
     }
 
     fn warn(&self, line: &str) {
         if !self.quiet {
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            write_line(&mut std::io::stderr().lock(), line);
         }
     }
 
     fn error(&self, line: &str) {
-        let _ = writeln!(std::io::stderr().lock(), "{line}");
+        write_line(&mut std::io::stderr().lock(), line);
+    }
+
+    /// The explanations lint-staged printed after a failed run, even with `--quiet`.
+    fn notice(&self, line: &str) {
+        write_line(&mut std::io::stderr().lock(), line);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ReportState> {
@@ -170,13 +175,13 @@ impl StagedReporter {
                     && !recovery.restored
                 {
                     if let Some(patch) = &recovery.patch_path {
-                        self.warn("Unstaged changes have been kept back in a patch file:");
-                        self.warn(&patch.display().to_string());
+                        self.notice("Unstaged changes have been kept back in a patch file:");
+                        self.notice(&patch.display().to_string());
                     }
                     if let (Some(backup_ref), Some(commit), true) =
                         (&recovery.backup_ref, &recovery.backup_commit, recovery.stash_compatible)
                     {
-                        self.warn(&format!(
+                        self.notice(&format!(
                             "The original state is backed up in {backup_ref}. To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
                         ));
                     }
@@ -189,14 +194,14 @@ impl StagedReporter {
                     &self.paint(&red, "✖ Tasks modified files and --fail-on-changes was used!"),
                 );
                 reverted();
-                self.warn("\n✖ Failed because `--fail-on-changes` was used.\n");
+                self.notice("\n✖ Failed because `--fail-on-changes` was used.\n");
                 self.print_outputs(&outputs, true);
                 1
             }
             RunStatus::EmptyCommit => {
                 self.error(&self.paint(&red, "✖ Prevented an empty git commit!"));
                 reverted();
-                self.warn(&self.paint(
+                self.notice(&self.paint(
                     &Style::new().yellow(),
                     "\n  ⚠ Prevented an empty git commit.\n  Use the --allow-empty option to continue, or check your task configuration\n",
                 ));
@@ -212,7 +217,7 @@ impl StagedReporter {
         let mut err = std::io::stderr().lock();
         for output in outputs {
             let writer: &mut dyn Write = if failed { &mut err } else { &mut out };
-            let _ = writeln!(writer, "{output}");
+            write_line(writer, output);
         }
     }
 
@@ -271,7 +276,7 @@ impl StagedReporter {
             }
             _ => return,
         };
-        let _ = writeln!(std::io::stderr().lock(), "[vp staged +{elapsed:.1}ms] {line}");
+        write_line(&mut std::io::stderr().lock(), &format!("[vp staged +{elapsed:.1}ms] {line}"));
     }
 }
 
@@ -325,4 +330,38 @@ impl EventSink for StagedReporter {
             _ => {}
         }
     }
+}
+
+/// Write a line, retrying interrupted and would-block writes like
+/// `vp_shared::output::print_and_flush`, but ignoring every other error. That helper panics on
+/// errors such as `EIO` after a terminal hangup, and release builds abort on panic, which would
+/// end the run before it restores the original state.
+fn write_line(writer: &mut dyn Write, line: &str) {
+    let message = format!("{line}\n");
+    let mut remaining = message.as_bytes();
+    while !remaining.is_empty() {
+        match writer.write(remaining) {
+            Ok(0) => return,
+            Ok(written) => remaining = &remaining[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::yield_now();
+            }
+            Err(_) => return,
+        }
+    }
+    let _ = writer.flush();
+}
+
+/// Node.js's color rules, which lint-staged followed: `FORCE_COLOR` decides first (`0` and
+/// `false` turn colors off, other values on), then `NO_COLOR`, `NODE_DISABLE_COLORS`, and
+/// `TERM=dumb` turn them off, else colors follow whether stdout is a terminal.
+fn colors_enabled() -> bool {
+    if let Some(force) = std::env::var_os("FORCE_COLOR") {
+        return force != "0" && force != "false";
+    }
+    let disabled = std::env::var_os("NO_COLOR").is_some()
+        || std::env::var_os("NODE_DISABLE_COLORS").is_some()
+        || std::env::var_os("TERM").is_some_and(|term| term == "dumb");
+    !disabled && vp_shared::is_stdout_terminal()
 }

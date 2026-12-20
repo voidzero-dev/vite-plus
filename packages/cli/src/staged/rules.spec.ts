@@ -147,4 +147,25 @@ describe('StagedRules', () => {
     expect(failed.success).toBe(false);
     expect(failed.output).toContain('broken docs');
   });
+
+  it('names the rule when a function command throws', async () => {
+    const staged = rulesFor({
+      '*.ts': () => {
+        throw new TypeError('boom');
+      },
+    });
+
+    const failure = staged.resolveRule(0, ['a.ts'], 1000);
+    await expect(failure).rejects.toThrow(StagedConfigError);
+    await expect(failure).rejects.toThrow(
+      /The function for '\*\.ts' failed:[\s\S]*TypeError: boom/,
+    );
+  });
+
+  it('warns about `git add`, which staging makes unnecessary', () => {
+    expect(rulesFor({ '*.ts': ['vp fmt', 'git add'] }).warnings).toEqual([
+      expect.stringContaining('use `git add` command'),
+    ]);
+    expect(rulesFor({ '*.ts': 'vp fmt' }).warnings).toEqual([]);
+  });
 });

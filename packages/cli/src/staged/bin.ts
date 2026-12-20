@@ -50,9 +50,19 @@ if (!args.quiet) {
 }
 
 // Node.js owns signal handling here. Forward termination signals to the engine, which kills
-// the tasks and restores the original state before the run ends.
+// the tasks and restores the original state before the run ends. A second signal exits at
+// once, for example when a function command never settles; the backup then stays in
+// refs/staged-backup.
+let signals = 0;
+const onSignal = () => {
+  signals += 1;
+  if (signals > 1) {
+    process.exit(130);
+  }
+  cancelStaged();
+};
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-  process.on(signal, cancelStaged);
+  process.on(signal, onSignal);
 }
 
 const exitCode = await runStaged({

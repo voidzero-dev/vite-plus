@@ -8,7 +8,10 @@
 
 mod report;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 use napi::{
     Either,
@@ -94,10 +97,14 @@ pub struct StagedRunOptions {
 /// Cancellation for the run in progress. JavaScript calls `cancel_staged` from its signal
 /// handlers: Node.js owns SIGINT, SIGTERM, and SIGHUP in this process.
 static ACTIVE_RUN: Mutex<Option<CancelToken>> = Mutex::new(None);
+/// Set by a signal that arrives after JavaScript installed its handlers but before
+/// `run_staged` registered the run, so that signal is not lost.
+static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Stop the run in progress: kill its tasks and restore the original state.
 #[napi]
 pub fn cancel_staged() {
+    CANCEL_REQUESTED.store(true, Ordering::Release);
     if let Some(cancel) = ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
         cancel.cancel();
     }
@@ -106,45 +113,28 @@ pub fn cancel_staged() {
 /// Run the staged tasks and return the process exit code.
 #[napi]
 pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
-    let reporter = StagedReporter::new(
-        options.quiet.unwrap_or(false),
-        options.verbose.unwrap_or(false),
-        options.debug.unwrap_or(false),
-        options.diff.is_some(),
-    );
-
-    let mut run_options = RunOptions {
-        cwd: options.cwd.into(),
-        allow_empty: options.allow_empty.unwrap_or(false),
-        continue_on_error: options.continue_on_error.unwrap_or(false),
+    let flags = StagedFlags {
+        allow_empty: options.allow_empty,
+        concurrent: options.concurrent,
+        continue_on_error: options.continue_on_error,
         diff: options.diff,
         diff_filter: options.diff_filter,
-        fail_on_changes: options.fail_on_changes.unwrap_or(false),
-        hide_unstaged: options.hide_unstaged.unwrap_or(false),
-        max_arg_length: options.max_arg_length.map(|length| length as usize),
-        relative: options.relative.unwrap_or(false),
-        revert: options.revert.unwrap_or(true),
-        stash: options.stash.unwrap_or(true),
-        verbose: options.verbose.unwrap_or(false),
-        // lint-staged tells tasks whether to print colors.
-        task_env: vec![if reporter.colors() {
-            ("FORCE_COLOR".into(), "true".into())
-        } else {
-            ("NO_COLOR".into(), "true".into())
-        }],
-        ..RunOptions::default()
+        fail_on_changes: options.fail_on_changes,
+        hide_partially_staged: options.hide_partially_staged,
+        hide_unstaged: options.hide_unstaged,
+        max_arg_length: options.max_arg_length,
+        relative: options.relative,
+        revert: options.revert,
+        stash: options.stash,
+        verbose: options.verbose,
     };
-    if let Some(hide) = options.hide_partially_staged {
-        run_options.hide_partially_staged = hide;
-    }
-    if run_options.hide_unstaged {
-        run_options.hide_partially_staged = false;
-    }
-    match options.concurrent {
-        Some(Either::A(false)) => run_options.concurrency = 1,
-        Some(Either::B(limit)) => run_options.concurrency = (limit as usize).max(1),
-        Some(Either::A(true)) | None => {}
-    }
+    let reporter = StagedReporter::new(
+        options.quiet.unwrap_or(false),
+        flags.verbose.unwrap_or(false),
+        options.debug.unwrap_or(false),
+        flags.diff.is_some(),
+    );
+    let run_options = run_options(options.cwd.into(), flags, reporter.colors());
 
     if run_options.diff.is_some() {
         reporter.warn_skipping_backup("`--diff` was used");
@@ -161,6 +151,9 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
 
     let cancel = CancelToken::new();
     *ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
+    if CANCEL_REQUESTED.load(Ordering::Acquire) {
+        cancel.cancel();
+    }
 
     // The engine blocks on processes and on JavaScript callbacks, so it runs on its own
     // thread while the JavaScript thread stays free to answer those callbacks.
@@ -172,7 +165,65 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
     });
     let exit_code = rx.await;
     *ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    CANCEL_REQUESTED.store(false, Ordering::Release);
+    // Only reachable in builds that unwind: release builds abort on panic.
     exit_code.map_err(|_| napi::Error::from_reason("The staged engine thread panicked"))
+}
+
+/// The command-line options of `vp staged`, apart from output and the JavaScript callbacks.
+#[derive(Default)]
+struct StagedFlags {
+    allow_empty: Option<bool>,
+    concurrent: Option<Either<bool, u32>>,
+    continue_on_error: Option<bool>,
+    diff: Option<String>,
+    diff_filter: Option<String>,
+    fail_on_changes: Option<bool>,
+    hide_partially_staged: Option<bool>,
+    hide_unstaged: Option<bool>,
+    max_arg_length: Option<u32>,
+    relative: Option<bool>,
+    revert: Option<bool>,
+    stash: Option<bool>,
+    verbose: Option<bool>,
+}
+
+/// Map the options to the engine, with lint-staged 17's defaults (`parseOptions.js`).
+fn run_options(cwd: std::path::PathBuf, flags: StagedFlags, colors: bool) -> RunOptions {
+    let fail_on_changes = flags.fail_on_changes.unwrap_or(false);
+    // `--diff` compares commits, so there is nothing to back up or restore.
+    let stash = flags.stash.unwrap_or(true) && flags.diff.is_none();
+    let hide_unstaged = flags.hide_unstaged.unwrap_or(false);
+    let mut run_options = RunOptions {
+        cwd,
+        allow_empty: flags.allow_empty.unwrap_or(false),
+        continue_on_error: flags.continue_on_error.unwrap_or(false),
+        diff: flags.diff,
+        diff_filter: flags.diff_filter,
+        fail_on_changes,
+        hide_unstaged,
+        // `--hide-unstaged` covers partially staged files too.
+        hide_partially_staged: !hide_unstaged && flags.hide_partially_staged.unwrap_or(true),
+        max_arg_length: flags.max_arg_length.map(|length| length as usize),
+        relative: flags.relative.unwrap_or(false),
+        // `--fail-on-changes` keeps the task fixes in the working tree unless `--revert`.
+        revert: flags.revert.unwrap_or(!fail_on_changes) && stash,
+        stash,
+        verbose: flags.verbose.unwrap_or(false),
+        // lint-staged tells tasks whether to print colors.
+        task_env: vec![if colors {
+            ("FORCE_COLOR".into(), "true".into())
+        } else {
+            ("NO_COLOR".into(), "true".into())
+        }],
+        ..RunOptions::default()
+    };
+    match flags.concurrent {
+        Some(Either::A(false)) => run_options.concurrency = 1,
+        Some(Either::B(limit)) => run_options.concurrency = (limit as usize).max(1),
+        Some(Either::A(true)) | None => {}
+    }
+    run_options
 }
 
 struct JsRulesResolver {
@@ -261,7 +312,12 @@ struct JsTask {
 
 impl TaskCallback for JsTask {
     fn run(&self, files: &[String]) -> CallbackResult {
-        let request = StagedTaskRequest { id: self.id, files: files.to_vec() };
+        // lint-staged gives task objects forward-slash paths, like function commands.
+        let files = files
+            .iter()
+            .map(|file| if cfg!(windows) { file.replace('\\', "/") } else { file.clone() })
+            .collect();
+        let request = StagedTaskRequest { id: self.id, files };
         match call_js(&self.run_task, request) {
             Ok(result) => CallbackResult { success: result.success, output: result.output },
             Err(message) => CallbackResult { success: false, output: message },
@@ -284,4 +340,78 @@ where
         let promise = function.call_async(Ok(value)).await.map_err(|error| error.reason.clone())?;
         promise.await.map_err(|error| error.reason.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapped(flags: StagedFlags) -> RunOptions {
+        run_options("/repo".into(), flags, false)
+    }
+
+    #[test]
+    fn defaults_match_lint_staged() {
+        let options = mapped(StagedFlags::default());
+        assert!(options.stash);
+        assert!(options.revert);
+        assert!(options.hide_partially_staged);
+        assert!(!options.hide_unstaged);
+        assert!(!options.fail_on_changes);
+        assert_eq!(options.task_env, [("NO_COLOR".into(), "true".into())]);
+    }
+
+    #[test]
+    fn fail_on_changes_keeps_fixes_unless_revert_is_passed() {
+        let kept = mapped(StagedFlags { fail_on_changes: Some(true), ..StagedFlags::default() });
+        assert!(kept.stash);
+        assert!(!kept.revert);
+
+        let reverted = mapped(StagedFlags {
+            fail_on_changes: Some(true),
+            revert: Some(true),
+            ..StagedFlags::default()
+        });
+        assert!(reverted.revert);
+    }
+
+    #[test]
+    fn diff_and_no_stash_disable_backup_and_revert() {
+        let options = mapped(StagedFlags { diff: Some("HEAD~1".into()), ..StagedFlags::default() });
+        assert!(!options.stash);
+        assert!(!options.revert);
+
+        let options = mapped(StagedFlags { stash: Some(false), ..StagedFlags::default() });
+        assert!(!options.stash);
+        assert!(!options.revert);
+    }
+
+    #[test]
+    fn hide_unstaged_replaces_hide_partially_staged() {
+        let options = mapped(StagedFlags {
+            hide_unstaged: Some(true),
+            hide_partially_staged: Some(true),
+            ..StagedFlags::default()
+        });
+        assert!(options.hide_unstaged);
+        assert!(!options.hide_partially_staged);
+    }
+
+    #[test]
+    fn concurrent_maps_to_a_task_limit() {
+        let serial =
+            mapped(StagedFlags { concurrent: Some(Either::A(false)), ..StagedFlags::default() });
+        assert_eq!(serial.concurrency, 1);
+        let limited =
+            mapped(StagedFlags { concurrent: Some(Either::B(3)), ..StagedFlags::default() });
+        assert_eq!(limited.concurrency, 3);
+        let default = mapped(StagedFlags::default());
+        assert_eq!(default.concurrency, RunOptions::default().concurrency);
+    }
+
+    #[test]
+    fn colors_reach_tasks() {
+        let options = run_options("/repo".into(), StagedFlags::default(), true);
+        assert_eq!(options.task_env, [("FORCE_COLOR".into(), "true".into())]);
+    }
 }
