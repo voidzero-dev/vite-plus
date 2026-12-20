@@ -19,7 +19,7 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 
 import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
-import { migratePrettierToOxfmt } from '../migrator/prettier.ts';
+import { detectPrettierProject, migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
@@ -44,6 +44,21 @@ describe('Prettier migration', () => {
     vi.unstubAllEnvs();
     fs.rmSync(projectPath, { recursive: true, force: true });
     mockRunCommandSilently.mockReset();
+  });
+
+  it('detects .prettierrc.json5 as the Prettier config', () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json5'), '{ semi: false }\n');
+
+    expect(detectPrettierProject(projectPath)).toEqual({
+      hasDependency: true,
+      configFile: '.prettierrc.json5',
+    });
+  });
+
+  it('does not detect .prettierrc.jsonc, which Prettier does not load', () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.jsonc'), '{ "semi": false }\n');
+
+    expect(detectPrettierProject(projectPath).configFile).toBeUndefined();
   });
 
   it.each([
