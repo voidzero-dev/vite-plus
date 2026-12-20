@@ -847,14 +847,16 @@ function completeVitestV5Migration(plan: VitestV5MigrationPlan, report: Migratio
  * dependencies: the lockfile is then stale, pnpm and Yarn default to a frozen
  * lockfile under CI, and npm and Bun need `--force` to re-resolve.
  */
-function runMigrationInstall(
-  rootDir: string,
+async function runMigrationInstall(
+  workspace: WorkspaceInfoOptional,
   interactive: boolean,
   packageManager: PackageManager | undefined,
-  options: { refreshLockfile: boolean; skip?: boolean },
+  options:
+    | { refreshLockfile: false; skip: boolean }
+    | { refreshLockfile: true; typeScriptPinDirs: ReadonlyArray<string> },
 ): Promise<CommandRunSummary> {
-  if (options.skip) {
-    return Promise.resolve({ status: 'skipped', durationMs: 0 });
+  if (!options.refreshLockfile && options.skip) {
+    return { status: 'skipped', durationMs: 0 };
   }
   let installArgs: Array<string> | undefined;
   if (options.refreshLockfile) {
@@ -863,11 +865,30 @@ function runMigrationInstall(
         ? ['--force']
         : ['--no-frozen-lockfile'];
   }
-  return runViteInstall(rootDir, interactive, installArgs, {
-    silent: true,
-    packageManager,
-    skipLifecycleSetup: true,
-  });
+  // A skipped install still reconciles the preview registry, but must not move packages or prune the lockfile.
+  const preparation =
+    options.refreshLockfile && packageManager === PackageManager.npm && !process.env.VP_SKIP_INSTALL
+      ? prepareNpmReinstall(
+          workspace.rootDir,
+          getWorkspaceProjectPaths(workspace),
+          options.typeScriptPinDirs,
+        )
+      : undefined;
+  let summary: CommandRunSummary | undefined;
+  try {
+    summary = await runViteInstall(workspace.rootDir, interactive, installArgs, {
+      silent: true,
+      packageManager,
+      skipLifecycleSetup: true,
+    });
+    return summary;
+  } finally {
+    if (summary?.status === 'installed') {
+      preparation?.commit();
+    } else {
+      preparation?.restore();
+    }
+  }
 }
 
 function applyRefreshedVitestV5Migration(plan: VitestV5MigrationPlan): VitestV5MigrationPlan {
@@ -974,7 +995,7 @@ async function executeMigrationPlan(
     updateMigrationProgress('Installing dependencies');
   }
   const initialInstallSummary = await runMigrationInstall(
-    workspaceInfo.rootDir,
+    workspaceInfo,
     interactive,
     workspaceInfo.packageManager,
     { refreshLockfile: false, skip: skipInitialInstall },
@@ -1147,26 +1168,13 @@ async function executeMigrationPlan(
   );
 
   // 12. Reinstall after migration
-  const npmReinstallPreparation =
-    plan.packageManager === PackageManager.npm
-      ? prepareNpmReinstall(
-          workspaceInfo.rootDir,
-          getWorkspaceProjectPaths(workspaceInfo),
-          typeScriptPinDirs,
-        )
-      : undefined;
   updateMigrationProgress('Installing dependencies');
   const finalInstallSummary = await runMigrationInstall(
-    workspaceInfo.rootDir,
+    workspaceInfo,
     interactive,
     workspaceInfo.packageManager,
-    { refreshLockfile: true },
+    { refreshLockfile: true, typeScriptPinDirs },
   );
-  if (finalInstallSummary.status === 'failed') {
-    npmReinstallPreparation?.restore();
-  } else {
-    npmReinstallPreparation?.commit();
-  }
 
   clearMigrationProgress();
   // Process the initial install first so the final install's exit code "wins":
@@ -1813,25 +1821,14 @@ async function main() {
     async function installExistingDependencies(): Promise<CommandRunSummary> {
       await ensureExistingPackageManager();
       updateMigrationProgress('Installing dependencies');
-      const npmReinstallPreparation =
-        packageManager === PackageManager.npm
-          ? prepareNpmReinstall(
-              workspaceInfoOptional.rootDir,
-              getWorkspaceProjectPaths(workspaceInfoOptional),
-              typeScriptPinDirs,
-            )
-          : undefined;
       const installSummary = await runMigrationInstall(
-        workspaceInfoOptional.rootDir,
+        workspaceInfoOptional,
         options.interactive,
         packageManager,
-        { refreshLockfile: true },
+        { refreshLockfile: true, typeScriptPinDirs },
       );
       if (installSummary.status === 'failed') {
         clearMigrationProgress();
-        npmReinstallPreparation?.restore();
-      } else {
-        npmReinstallPreparation?.commit();
       }
       finalInstallOk = installSummary.status !== 'failed';
       installedAfterPnpConversion = convertYarnPnp && installSummary.status === 'installed';
