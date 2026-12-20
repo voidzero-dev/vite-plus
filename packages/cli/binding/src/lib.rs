@@ -34,6 +34,8 @@ mod migration;
 #[allow(dead_code)]
 mod package_manager;
 #[allow(dead_code)]
+mod staged;
+#[allow(dead_code)]
 mod utils;
 
 use std::{collections::HashMap, error::Error as StdError, ffi::OsStr, fmt::Write as _, sync::Arc};

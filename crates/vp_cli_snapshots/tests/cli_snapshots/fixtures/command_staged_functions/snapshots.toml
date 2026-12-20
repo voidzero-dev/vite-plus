@@ -1,0 +1,20 @@
+[[case]]
+name = "command_staged_functions"
+vp = ["local", "global"]
+comment = "Function commands, parallel groups, and in-process task objects run like lint-staged's."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "a\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "b.txt", "b\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "notes.md", "notes\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "data.json", "{}\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt", "b.txt", "notes.md", "data.json"], snapshot = false },
+  { argv = ["vp", "staged", "--verbose", "--no-concurrent"], comment = "Rules run in order; the parallel pair finishes second-first." },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "checked"], snapshot = false },
+  { argv = ["vpt", "write-file", "x.bad", "x\n"], snapshot = false },
+  { argv = ["git", "add", "x.bad"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "A task object that throws fails the run and reports what it threw.", continue-on-failure = true },
+  { argv = ["git", "show", ":x.bad"], comment = "The index keeps the staged file." },
+]

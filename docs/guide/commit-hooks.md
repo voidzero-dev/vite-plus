@@ -100,12 +100,11 @@ Project-owned hook scripts such as `.vite-hooks/pre-commit` should be committed 
 
 ### `vp staged`
 
-`vp staged` runs staged-file checks using the `staged` config from `vite.config.ts`. It bundles `lint-staged` 17 and requires:
+`vp staged` runs staged-file checks using the `staged` config from `vite.config.ts`. A native engine runs the checks. It accepts the same rules as `lint-staged` 17 and requires Git `2.32.0` or later on developer machines and CI runners.
 
-- Node.js `22.22.1` or later in the `22.x` line, or `24.11.0` or later
-- Git `2.32.0` or later
+Before tasks run, `vp staged` backs up the index and working tree to a private ref, `refs/staged-backup/<id>`, and hides the unstaged changes of partially staged files. After the tasks, it stages their fixes and merges the unstaged changes back. When a task fails or you press Ctrl+C, it restores the original index and working tree. Rules whose files overlap run one after another in declaration order, and rules with separate files run in parallel.
 
-Node.js `20.x` is no longer supported for staged checks. These requirements also apply when a pre-commit hook runs `vp staged`. Upgrade the project's Node.js runtime and the Git installation on developer machines and CI runners before using the command. See the [lint-staged 17 release notes](https://github.com/lint-staged/lint-staged/releases/tag/v17.0.0) for the upstream changes.
+If the process is killed before it can restore the original state, the backup ref stays. List leftover backups with `git for-each-ref refs/staged-backup/`. To restore one, create a worktree at `HEAD` with `git worktree add --detach <dir> HEAD`, and run `git stash apply --index <ref>` in it.
 
 To run it before each commit, add it to the project-owned pre-commit hook:
 
@@ -145,7 +144,7 @@ When you opt into hooks during `vp create`, Vite+ scaffolds this configuration a
 
 If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
 
-`vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function and passes task functions to `lint-staged`. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
+`vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function. Node.js runs function commands and `{ title, task }` objects, and the native engine runs everything else. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
 
 ## Disabling Hooks in Specific Environments
 

@@ -84,7 +84,7 @@ Debug mode still runs, but its full workflow log is not recorded.
 No staged files is still reported.
 
 ```
-→ lint-staged could not find any staged files.
+→ No staged files found.
 ```
 
 ## `vpt write-file note.txt 'no matching task
@@ -99,7 +99,7 @@ No staged files is still reported.
 No matching tasks is still reported.
 
 ```
-→ lint-staged could not find any staged files matching configured tasks.
+→ No staged files match any configured task.
 ```
 
 ## `vpt write-file output.out 'output

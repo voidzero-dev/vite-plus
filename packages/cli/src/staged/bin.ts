@@ -1,47 +1,18 @@
-// Runs staged linters on staged files using the lint-staged programmatic API.
-// Bundled by rolldown — no runtime dependency needed in user projects.
+// Runs tasks on staged files with the native staged engine (staged-core).
 //
-// Reads the "staged" key from vite.config.ts and passes it
-// to lint-staged as an explicit config object.  Exits with a warning if no
-// staged config is found.
-//
-// We use the programmatic API instead of importing lint-staged/bin because
-// lint-staged's dependency tree includes CJS modules that use require('node:events')
-// etc., which breaks when bundled to ESM format by rolldown.
+// Reads the "staged" key from vite.config.ts. The engine matches files, backs up and hides
+// unstaged changes, runs the commands, stages their fixes, and restores the unstaged
+// changes. JavaScript runs only the parts of the config that are functions.
 
-import type { Options } from 'lint-staged';
-import lintStaged from 'lint-staged';
-
-import { parseStagedArgs } from '../../binding/index.js';
+import { cancelStaged, parseStagedArgs, runStaged } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
 import { findStagedConfig } from './config.ts';
-import { createStagedLogger } from './logger.ts';
+import { StagedConfigError, StagedRules } from './rules.ts';
 
 const args = unwrapCliParseOutcome(parseStagedArgs(process.argv.slice(3)));
-const options: Options = {};
 
-// Leave unspecified flags to lint-staged's defaults, and preserve explicit false.
-for (const flag of [
-  'allowEmpty',
-  'debug',
-  'continueOnError',
-  'failOnChanges',
-  'hidePartiallyStaged',
-  'hideUnstaged',
-  'quiet',
-  'relative',
-  'revert',
-  'stash',
-  'verbose',
-] as const) {
-  const value = args[flag];
-  if (value !== undefined && value !== null) {
-    options[flag] = value;
-  }
-}
-
-// Read "staged" from vite.config.ts and pass it as an inline config object to lint-staged.
+// Read "staged" from vite.config.ts.
 let stagedConfig;
 try {
   stagedConfig = await findStagedConfig(args.cwd ?? undefined);
@@ -51,10 +22,7 @@ try {
   log(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
-if (stagedConfig) {
-  options.config = stagedConfig;
-  options.cwd = process.cwd();
-} else {
+if (!stagedConfig) {
   printHeader();
   errorMsg('No "staged" config found in vite.config.ts. Please add a staged config:');
   log('');
@@ -64,18 +32,62 @@ if (stagedConfig) {
   log('  });');
   process.exit(1);
 }
-for (const flag of ['diff', 'diffFilter'] as const) {
-  const value = args[flag];
-  if (value !== undefined && value !== null) {
-    options[flag] = value;
+
+let rules: StagedRules;
+try {
+  rules = new StagedRules(stagedConfig);
+} catch (error) {
+  if (!(error instanceof StagedConfigError)) {
+    throw error;
+  }
+  process.stderr.write(`${error.message}\n`);
+  process.exit(1);
+}
+if (!args.quiet) {
+  for (const warning of rules.warnings) {
+    process.stderr.write(`${warning}\n`);
   }
 }
-if (args.concurrent !== null && args.concurrent !== undefined) {
-  options.concurrent = args.concurrent;
+
+// Node.js owns signal handling here. Forward termination signals to the engine, which kills
+// the tasks and restores the original state before the run ends.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, cancelStaged);
 }
 
-const success = await lintStaged(
-  options,
-  options.debug || options.quiet ? undefined : createStagedLogger(),
-);
-process.exit(success ? 0 : 1);
+const exitCode = await runStaged({
+  // findStagedConfig changed to the config's directory, or to an explicit --cwd.
+  cwd: process.cwd(),
+  allowEmpty: args.allowEmpty ?? undefined,
+  concurrent: args.concurrent ?? undefined,
+  continueOnError: args.continueOnError ?? undefined,
+  debug: args.debug ?? undefined,
+  diff: args.diff ?? undefined,
+  diffFilter: args.diffFilter ?? undefined,
+  failOnChanges: args.failOnChanges ?? undefined,
+  hidePartiallyStaged: args.hidePartiallyStaged ?? undefined,
+  hideUnstaged: args.hideUnstaged ?? undefined,
+  // cmd.exe limits a command line to 8191 characters. Leave half of it for argument quoting
+  // and the commands that package-manager shims expand to.
+  maxArgLength: process.platform === 'win32' ? Math.floor(8191 / 2) : undefined,
+  quiet: args.quiet ?? undefined,
+  relative: args.relative ?? undefined,
+  revert: args.revert ?? undefined,
+  stash: args.stash ?? undefined,
+  verbose: args.verbose ?? undefined,
+  rules: rules.rules,
+  // Thread-safe callbacks receive an error first, like Node.js callbacks.
+  resolveRule: (error, request) => {
+    if (error) {
+      throw error;
+    }
+    return rules.resolveRule(request.index, request.files, request.maxArgLength);
+  },
+  runTask: (error, request) => {
+    if (error) {
+      throw error;
+    }
+    return rules.runTask(request.id, request.files);
+  },
+});
+process.exit(exitCode);

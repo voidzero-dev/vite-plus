@@ -44,7 +44,6 @@ type PnpmWorkspaceVersions = {
   vitest: string;
   tsdown: string;
   lightningcss: string;
-  lintStaged: string;
   oxcNodeCli: string;
   oxcNodeCore: string;
   oxfmt: string;
@@ -342,12 +341,6 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
       newVersion: versions.lightningcss,
     },
     {
-      name: 'lint-staged',
-      pattern: /\n {2}lint-staged: \^([\d.]+(?:-[\w.]+)?)\n/,
-      replacement: `\n  lint-staged: ^${versions.lintStaged}\n`,
-      newVersion: versions.lintStaged,
-    },
-    {
       name: '@oxc-node/cli',
       pattern: /'@oxc-node\/cli': \^([\d.]+(?:-[\w.]+)?)/,
       replacement: `'@oxc-node/cli': ^${versions.oxcNodeCli}`,
@@ -617,7 +610,6 @@ async function upgradeDependencies(): Promise<void> {
     vitestVersion,
     tsdownVersion,
     lightningcssVersion,
-    lintStagedVersion,
     oxcNodeCliVersion,
     oxcNodeCoreVersion,
     oxfmtVersion,
@@ -632,7 +624,6 @@ async function upgradeDependencies(): Promise<void> {
     getNpmVersion('tsdown'),
     // Mirror exactly what the bundled @tsdown/css depends on.
     getNpmDependencyRange('@tsdown/css', 'lightningcss'),
-    getNpmVersion('lint-staged'),
     getNpmVersion('@oxc-node/cli'),
     getNpmVersion('@oxc-node/core'),
     getNpmVersion('oxfmt'),
@@ -647,7 +638,6 @@ async function upgradeDependencies(): Promise<void> {
   console.log(`vitest: ${vitestVersion}`);
   console.log(`tsdown: ${tsdownVersion}`);
   console.log(`lightningcss (from @tsdown/css): ${lightningcssVersion}`);
-  console.log(`lint-staged: ${lintStagedVersion}`);
   console.log(`@oxc-node/cli: ${oxcNodeCliVersion}`);
   console.log(`@oxc-node/core: ${oxcNodeCoreVersion}`);
   console.log(`oxfmt: ${oxfmtVersion}`);
@@ -668,7 +658,6 @@ async function upgradeDependencies(): Promise<void> {
     vitest: vitestVersion,
     tsdown: tsdownVersion,
     lightningcss: lightningcssVersion,
-    lintStaged: lintStagedVersion,
     oxcNodeCli: oxcNodeCliVersion,
     oxcNodeCore: oxcNodeCoreVersion,
     oxfmt: oxfmtVersion,

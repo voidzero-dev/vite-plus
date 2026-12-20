@@ -390,7 +390,6 @@
     "detect-indent": "catalog:",
     "detect-newline": "catalog:",
     "jsonc-parser": "catalog:",
-    "lint-staged": "catalog:",
     "minimatch": "catalog:",
     "nanotar": "catalog:",
     "picocolors": "catalog:",
