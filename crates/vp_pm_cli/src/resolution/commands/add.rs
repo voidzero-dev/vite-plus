@@ -331,7 +331,7 @@ impl Resolve<AddArgs> for Bun {
                 cmd.arg("--optional");
             }
             Some(SaveDependencyTarget::Production) => {
-                cmd.arg_if("--save-prod", self.supports_save_prod());
+                cmd.arg_if("--save-prod", self.supports_v1_4_4_commands());
             }
             None => {}
         }

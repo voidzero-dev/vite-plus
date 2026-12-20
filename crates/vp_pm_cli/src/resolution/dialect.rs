@@ -186,7 +186,8 @@ impl Bun {
         self.version >= Version::new(1, 4, 0)
     }
 
-    pub(crate) fn supports_save_prod(&self) -> bool {
+    /// `bun add --save-prod` landed in Bun 1.4.4.
+    pub(crate) fn supports_v1_4_4_commands(&self) -> bool {
         self.version >= Version::new(1, 4, 4)
     }
 }
