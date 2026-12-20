@@ -87,6 +87,8 @@ The transform does not evaluate configuration code. Objects with spreads, comput
 
 If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command. Projects already building declarations with `typescript@7.0` can keep using it.
 
+`vp migrate` in Vite+ 1.10 installed `typescript@7.1.0-beta`, and in Vite+ 1.11 it installed `typescript@7.1.1-rc`. Vite+ core no longer accepts these prereleases as peers, so npm rejects the install of a project that aliases `vite` to core. Migration upgrades these two exact versions to the stable release in each workspace package, also when a project adopts Vite+ with one of them. A root `overrides.typescript` entry with one of these versions gets the same upgrade, because npm rejects an override that differs from the direct dependency.
+
 Migration keeps TypeScript 6 or older when something needs the classic TypeScript API. This applies to a package that imports that API, a package or direct dependency whose `typescript` peer range excludes the new version, and a config that selects `generator: 'tsc'` with the same compiler. Migration then changes `generator: 'tsgo'` to `generator: 'tsc'`, which builds declarations with the existing compiler, and reports the change. When another package already builds the same config with TypeScript 7, which cannot run `tsc`, migration keeps the config and `@typescript/native-preview` unchanged and reports the conflict. To use `tsgo` later, upgrade `typescript` to 7.1 or later and select `generator: 'tsgo'` again.
 
 Migration reports these configs for review: a config with a dynamic compiler selection or a custom `tsgo.path`, and a config function with statements other than variable declarations and one final `return`. After variable declarations, a returned `defineConfig` call counts as the config helper only when the file imports `defineConfig` from `vite-plus`, `vite`, `vitest/config`, `vite-plus/pack`, or `tsdown`, and no local declaration replaces it. Otherwise, migration reports the config for review. On TypeScript 7.1, `tsgo.path` identifies the API server executable. Migration does not change the compiler of a config that it reports for review, and it also reports each other config that loads the same compiler. When another package builds that config with TypeScript 7, after an upgrade or already before migration, the report asks for TypeScript 7.1 for the reviewed compiler and keeps `generator: 'tsgo'`. When declarations use source maps, set `compilerOptions.declarationMap: true` in the tsconfig. With TypeScript 7, `vp pack` needs it to write declaration maps that point to the TypeScript sources. [Upstream migration notes](https://github.com/rolldown/tsdown/releases/tag/v0.23.5)
@@ -96,7 +98,7 @@ Migration reports these configs for review: a config with a dynamic compiler sel
 If you upgrade Vite+ without `vp migrate`, `vp pack` stops with an error such as this one for a package that still uses `@typescript/native-preview`:
 
 ```
-The selected TypeScript version does not support tsgo. Install `typescript@7.1.0-beta` or newer, or set `tsgo.moduleUrl` to a compatible version.
+The selected TypeScript version does not support tsgo. Install TypeScript 7.1, or set `tsgo.moduleUrl` to a compatible version.
 ```
 
 Make the same changes as the migration:
@@ -494,6 +496,8 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ### Yarn
 
 - Vite+ does not support Plug'n'Play. Migration detects explicit and implicit PnP and converts the project to `nodeLinker: node-modules`, preserving all unrelated `.yarnrc.yml` settings. `--no-interactive` accepts the conversion; a process-level `YARN_NODE_LINKER=pnp` must be fixed by the caller.
+- Before conversion, `vp migrate` can read the Vitest version from `yarn.lock` without loading `.pnp.cjs`. It looks for the workspace's direct `vitest` dependency first. If the workspace gets Vitest from `vite-plus`, it follows that dependency to the bundled `vitest` entry.
+- For `catalog:` and named catalogs such as `catalog:tools`, `vp migrate` checks that the workspace entry in `yarn.lock` matches the original reference. It then uses the range from `.yarnrc.yml` to find the locked version. For example, if a project declares `"vitest": "catalog:"`, the catalog specifies `^4 || ^5`, and Yarn locked Vitest to `5.1.3`, migration uses `5.1.3` for the version check.
 - Catalog references and user hoisting settings are preserved.
 - Migration avoids split Vitest copies under workspace hoisting isolation: it applies a package-level fix where possible and warns when the isolation cannot be changed safely.
 
@@ -507,7 +511,8 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ## After the Migration
 
 - Each Vite config is inspected for Rolldown-incompatible patterns (such as `manualChunks`). Anything found is reported as a warning; the config is not changed.
-- Dependencies are reinstalled once to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- Migration reinstalls dependencies to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- When upgrading an existing Vite+ project from Yarn PnP to `node-modules`, migration checks the installed packages after a successful install. It adds Vitest if a package requires it as a peer and removes `@oxlint/plugins` if no code or peer still needs it. These checks trigger one more install only if they change dependency declarations.
 - The project's lifecycle scripts run during these installs, but a `vp config` call from `prepare` or `postinstall` does nothing, and Husky skips its install (`HUSKY=0`). Migration applies the Git hook and agent file choices itself, so [a plain upgrade](#upgrade-vs-full-setup), `--no-hooks`, and `--no-agent` leave hooks, `core.hooksPath`, and agent files unchanged.
 - When the package manager skips dependency build scripts that still need an approval, the summary lists those packages once with the command to approve them: `vp pm approve-builds` for pnpm, npm, and Bun, or `dependenciesMeta` for Yarn. The list leaves out packages that the migration removed or approved. The migration still succeeds.
 - After a successful migration, `vp fmt` runs on the files changed during migration, excluding paths that were already dirty in the Git worktree. Oxfmt selects the supported formats; non-Git projects retain full-project formatting. Formatting is skipped while the project still uses Prettier. A formatter failure is reported as a warning so the migration result and the manual formatting command remain available.

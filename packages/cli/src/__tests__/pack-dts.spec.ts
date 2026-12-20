@@ -322,8 +322,13 @@ describe('readIsolatedDeclarations', () => {
 });
 
 describe('warning suppression', () => {
-  it('matches the declaration plugin notice for tsrs only', () => {
+  it('matches the current and legacy declaration plugin notices for tsrs only', () => {
     expect(TSRS_EXPERIMENTAL_WARNING.test(TSRS_NOTICE)).toBe(true);
+    expect(
+      TSRS_EXPERIMENTAL_WARNING.test(
+        'tsrs support is experimental. Some options will be unavailable.',
+      ),
+    ).toBe(true);
     expect(TSRS_EXPERIMENTAL_WARNING.test('TypeScript Go is experimental.')).toBe(false);
   });
 

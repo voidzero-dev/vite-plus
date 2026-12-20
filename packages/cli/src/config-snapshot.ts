@@ -24,17 +24,23 @@ function findTempDir(cwd: string): string | undefined {
 }
 
 // Only share plain data that survives a JSON round trip without invoking user code.
-function isShareable(value: unknown, seen: Set<object>): value is JsonValue {
+function isShareable(
+  value: unknown,
+  visiting: Set<object>,
+  verified: Set<object>,
+): value is JsonValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return true;
   }
   if (typeof value === 'number') {
     return Number.isFinite(value) && !Object.is(value, -0);
   }
-  if (typeof value !== 'object' || types.isProxy(value) || seen.has(value)) {
+  if (typeof value !== 'object' || types.isProxy(value) || visiting.has(value)) {
     return false;
   }
-  seen.add(value);
+  if (verified.has(value)) {
+    return true;
+  }
   const array = Array.isArray(value);
   if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
     return false;
@@ -43,7 +49,8 @@ function isShareable(value: unknown, seen: Set<object>): value is JsonValue {
   if (array && keys.length !== value.length + 1) {
     return false;
   }
-  return keys.every((key, index) => {
+  visiting.add(value);
+  const shareable = keys.every((key, index) => {
     if (array && index === value.length) {
       return key === 'length';
     }
@@ -51,8 +58,15 @@ function isShareable(value: unknown, seen: Set<object>): value is JsonValue {
       return false;
     }
     const desc = Object.getOwnPropertyDescriptor(value, key);
-    return desc?.enumerable === true && 'value' in desc && isShareable(desc.value, seen);
+    return (
+      desc?.enumerable === true && 'value' in desc && isShareable(desc.value, visiting, verified)
+    );
   });
+  visiting.delete(value);
+  if (shareable) {
+    verified.add(value);
+  }
+  return shareable;
 }
 
 // Rust calls the fallback before launching either tool, so only the parent
@@ -71,7 +85,7 @@ export function writeCheckSnapshot(
     }
     if (Object.hasOwn(result.config, field)) {
       const value = result.config[field];
-      if (!isShareable(value, new Set())) {
+      if (!isShareable(value, new Set(), new Set())) {
         continue;
       }
       config[field] = value;

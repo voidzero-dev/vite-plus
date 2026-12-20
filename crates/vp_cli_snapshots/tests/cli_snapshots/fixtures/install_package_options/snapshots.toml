@@ -25,11 +25,12 @@ steps = [
 [[case]]
 name = "npm_offline"
 vp = "global"
-# Keep registry configuration out of PowerShell shim arguments and use a fresh cache on every platform.
+# Only the probe uses the unreachable registry. Keep npm itself on the runner's registry.
 env = { npm_config_fetch_retries = "0", npm_config_cache = ".npm-cache" }
 steps = [
-  { argv = ["npm", "--version"], comment = "provision npm before pointing its registry at an unreachable endpoint", snapshot = false },
-  { argv = ["vp", "install", "vp-install-option-uncached-probe@1.0.0", "--offline"], envs = [["npm_config_registry", "http://127.0.0.1:9"]], comment = "an uncached package fails in offline mode rather than attempting a connection", continue-on-failure = true },
+  { argv = ["npm", "--version"], comment = "provision npm before the offline install", snapshot = false },
+  { argv = ["vpt", "write-file", ".npmrc", "@vp-offline:registry=http://127.0.0.1:9/offline/"], snapshot = false },
+  { argv = ["vp", "install", "@vp-offline/uncached-probe@1.0.0", "--offline"], comment = "an uncached package fails in offline mode rather than attempting a connection", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "node_modules", "--assert", "missing"], continue-on-failure = true },
   ["vpt", "stat-file", "package-lock.json", "--assert", "missing"],
 ]

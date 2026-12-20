@@ -2,10 +2,13 @@
 
 A devEngines pnpm range selects the version that pnpm-lock.yaml locks, because pnpm switches to that version on startup.
 
-## `vpt mkdir -p $VP_HOME/package_manager`
+## `vpt mkdir -p $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0`
 
 
-## `vpt cp -r pnpm-installs $VP_HOME/package_manager/pnpm`
+## `vpt cp -r pnpm-installs/12.7.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY`
+
+
+## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY`
 
 
 ## `vp env current pm`
@@ -20,8 +23,8 @@ Package Manager:
   Version    12.7.0
   Source     devEngines.packageManager
   Bin Paths
-    pnpm     <home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm
-    pnpx     <home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx
+    pnpm     <home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm
+    pnpx     <home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx
   Installed  true
   Mode       managed
 ```
@@ -33,7 +36,7 @@ which reports the locked version
 ```
 VITE+ - The Unified Toolchain for the Web
 
-<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm
+<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm
   Package:    pnpm@12.7.0
   Source:     <workspace>/package.json
 ```

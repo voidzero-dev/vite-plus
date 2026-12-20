@@ -1,0 +1,7 @@
+{
+  "name": "vite-plugin-gherkin",
+  "version": "0.2.0",
+  "peerDependencies": {
+    "vitest": "^5.0.0"
+  }
+}

@@ -19,10 +19,10 @@ Already up to date
 Done in <duration> using pnpm <version>
 ```
 
-## `vpt stat-file ../home/.vite-plus/package_manager/pnpm/10.18.0`
+## `vpt stat-file ../home/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0`
 
 the pinned pnpm was downloaded
 
 ```
-../home/.vite-plus/package_manager/pnpm/<version>: dir
+../home/.vite-plus/package_manager/pnpm/.cache-v1/<version>: dir
 ```

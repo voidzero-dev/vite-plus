@@ -45,7 +45,22 @@ function parseYarnLockfile(text: string) {
     if (document.errors.length) {
       return undefined;
     }
-    return { modern: true as const, entries: record(document.toJS()) ?? {} };
+    // A Yarn Berry lockfile can group several descriptors under one key.
+    // Index them once per plan and reject conflicting matches.
+    const entries = new Map<string, YamlMapping | undefined>();
+    const workspaces = new Map<string, YamlMapping | undefined>();
+    for (const [keys, value] of Object.entries(record(document.toJS()) ?? {})) {
+      const entry = record(value);
+      for (const key of keys.split(/,\s+/)) {
+        if (key === entry?.resolution && key.includes('@workspace:')) {
+          const relative = key.slice(key.indexOf('@workspace:') + '@workspace:'.length);
+          workspaces.set(relative, workspaces.has(relative) ? undefined : entry);
+        } else if (key.startsWith('vite-plus@') || key.startsWith('vitest@')) {
+          entries.set(key, entries.has(key) ? undefined : entry);
+        }
+      }
+    }
+    return { modern: true as const, entries, workspaces };
   }
   // Classic's quoted descriptor lists are YAML flow scalars, but its entry
   // bodies are not YAML. Read only the exact descriptor and version field.
@@ -62,6 +77,39 @@ function parseYarnLockfile(text: string) {
     }
   }
   return { modern: false as const, entries };
+}
+
+function resolveYarnNpmEntry(
+  entries: Map<string, YamlMapping | undefined>,
+  name: 'vite-plus' | 'vitest',
+  range: string,
+  spec = range,
+): { version: string; dependencies: YamlMapping | undefined } | undefined {
+  // Yarn 3 omits npm: in dependency values but keeps it in lockfile keys.
+  const prefix = `${name}@npm:`;
+  let entry: YamlMapping | undefined;
+  for (const key of [`${name}@${spec}`, `${prefix}${range}`]) {
+    if (!entries.has(key)) {
+      continue;
+    }
+    // Grouped keys can share an entry. Duplicate or conflicting keys are ambiguous.
+    const candidate = entries.get(key);
+    if (!candidate || (entry && entry !== candidate)) {
+      return undefined;
+    }
+    entry = candidate;
+  }
+  if (typeof entry?.resolution !== 'string' || !entry.resolution.startsWith(prefix)) {
+    return undefined;
+  }
+  const version = entry.resolution.slice(prefix.length);
+  if (!normalize(version)) {
+    return undefined;
+  }
+  const matches = normalizeRange(range)
+    ? satisfies(version, range, { includePrerelease: true })
+    : /^[\w.-]+$/.test(range);
+  return matches ? { version, dependencies: record(entry.dependencies) } : undefined;
 }
 
 /** Return the project document of a pnpm lockfile. pnpm 12 can write a boot
@@ -90,6 +138,40 @@ function declaredVitest(pkg: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Follow this workspace's direct Vitest dependency or the runner bundled by vite-plus. */
+export function lockedYarnWorkspaceVitestVersion(
+  root: string,
+  directory: string,
+  name: 'vite-plus' | 'vitest',
+  declaration: string,
+  resolvedSpec: string,
+  readLockfile: LockfileReader,
+): string | undefined {
+  const lock = readLockfile.yarn(path.join(root, 'yarn.lock'), parseYarnLockfile);
+  if (!lock?.modern) {
+    return undefined;
+  }
+  const relative = path.relative(root, directory).replaceAll('\\', '/') || '.';
+  const owner = lock.workspaces.get(relative);
+  const reference = record(owner?.dependencies)?.[name];
+  const range = resolvedSpec.replace(/^npm:/, '');
+  // The workspace keeps the catalog reference, but the package key uses its npm range.
+  const matchesWorkspace = declaration.startsWith('catalog:')
+    ? reference === declaration
+    : reference === range || reference === `npm:${range}`;
+  if (!matchesWorkspace) {
+    return undefined;
+  }
+  const entry = resolveYarnNpmEntry(lock.entries, name, range);
+  if (name === 'vitest') {
+    return entry?.version;
+  }
+  const runner = entry?.dependencies?.vitest;
+  return typeof runner === 'string'
+    ? resolveYarnNpmEntry(lock.entries, 'vitest', runner.replace(/^npm:/, ''))?.version
+    : undefined;
 }
 
 /** Read a direct upstream Vitest edge without installing or changing a lockfile.
@@ -156,17 +238,7 @@ export function lockedVitestVersion(
         return undefined;
       }
       if (lock.modern) {
-        const descriptors = new Set([`vitest@${spec}`, `vitest@npm:${range}`]);
-        const entries = Object.entries(lock.entries).filter(([keys]) =>
-          keys.split(/,\s+/).some((key) => descriptors.has(key)),
-        );
-        if (entries.length !== 1) {
-          return undefined;
-        }
-        const entry = record(entries[0][1]);
-        return typeof entry?.resolution === 'string' && entry.resolution.startsWith('vitest@npm:')
-          ? valid(entry.resolution.slice('vitest@npm:'.length))
-          : undefined;
+        return resolveYarnNpmEntry(lock.entries, 'vitest', range, spec)?.version;
       }
       const matches: Array<string> = [];
       for (const { keys, version } of lock.entries) {

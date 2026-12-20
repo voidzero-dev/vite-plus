@@ -53,7 +53,7 @@ The commands below describe project operations. Global mode is described under [
 
 | Option                       | npm             | pnpm             | Yarn Classic | Yarn Modern | Bun            | Notes                                              |
 | ---------------------------- | --------------- | ---------------- | ------------ | ----------- | -------------- | -------------------------------------------------- |
-| `-P, --save-prod`            | Yes             | Yes              | Yes          | Yes         | Yes            | Yarn and Bun leave an existing entry in place.     |
+| `-P, --save-prod`            | Yes             | Yes              | Yes          | Yes         | Yes            | Yarn and Bun before 1.4.4 keep existing entries.   |
 | `-D, --save-dev`             | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 | `--save-peer`                | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 | `-O, --save-optional`        | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
@@ -64,13 +64,13 @@ The commands below describe project operations. Global mode is described under [
 | `--ignore-scripts`           | Yes             | Yes              | Yes          | 3 or later  | Yes            | On Yarn Modern, lockfile-only mode takes priority. |
 | `--no-optional`              | Yes             | Yes              | Yes          | No          | Yes            |                                                    |
 | `--frozen-lockfile`          | No              | No               | Yes          | No          | Yes            |                                                    |
-| `--no-frozen-lockfile`       | No              | No               | No           | No          | Yes            |                                                    |
+| `--no-frozen-lockfile`       | No              | No               | No           | No          | CLI only       | Bun honors `frozenLockfile` in `bunfig.toml`.      |
 | `--lockfile-only`            | Yes             | Yes              | No           | 3 or later  | Yes            |                                                    |
 | `--prefer-offline`           | Yes             | Yes              | Yes          | No          | 1.4.1 or later |                                                    |
 | `--offline`                  | Yes             | Yes              | Yes          | No          | 1.4.1 or later |                                                    |
 | `-f, --force`                | Yes             | Yes              | Yes          | No          | Yes            |                                                    |
 | `--no-lockfile`              | Yes             | Yes              | Yes          | No          | No             |                                                    |
-| `--shamefully-hoist`         | No              | Yes              | No           | No          | No             |                                                    |
+| `--shamefully-hoist`         | No              | Yes              | No           | No          | 1.4.4 or later |                                                    |
 | `--silent`                   | Yes             | Yes              | Yes          | No          | Yes            |                                                    |
 | `--filter <pattern>`         | 7.14.0 or later | Yes              | No           | Yes         | 1.4 or later   |                                                    |
 | `-w, --workspace-root`       | 8.1.0 or later  | Yes              | Yes          | No          | No             |                                                    |
@@ -78,6 +78,10 @@ The commands below describe project operations. Global mode is described under [
 | `-g, --global`               | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 | `--node <version>`           | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
 | `--concurrency <number>`     | Yes             | Yes              | Yes          | Yes         | Yes            |                                                    |
+
+When you pass both `--offline` and `--prefer-offline` to Vite+, it forwards only `--offline` to Yarn Classic. If `.yarnrc` enables `prefer-offline`, Yarn may still fetch missing packages from the registry.
+
+With Bun 1.4.4 or later, `--save-prod` moves an existing development or optional dependency to `dependencies`. For a peer dependency, Bun adds it to `dependencies` and keeps the peer entry.
 
 ## Native Options
 

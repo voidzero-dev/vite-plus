@@ -118,7 +118,7 @@ Options:
   --ignore-scripts             Do not run lifecycle scripts
   --no-lockfile                Don't read or generate lockfile
   --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@4+ only)
-  --shamefully-hoist           Create flat `node_modules` (pnpm only)
+  --shamefully-hoist           Hoist dependencies (pnpm, Bun <version>+)
   --resolution-only            Re-run resolution for peer dependency analysis (pnpm only)
   --silent                     Suppress output (silent mode)
   --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
@@ -168,7 +168,7 @@ Options:
   --offline                           Only use packages already in cache
   -f, --force                         Force reinstall all dependencies
   --no-lockfile                       Don't read or generate lockfile
-  --shamefully-hoist                  Create flat node_modules (pnpm only)
+  --shamefully-hoist                  Hoist dependencies (pnpm, Bun <version>+)
   --silent                            Suppress Vite+ output and enable native silent mode where supported
   --filter <PATTERN>                  Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root                Add to workspace root
@@ -303,8 +303,13 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  --check     Check if deduplication would make changes
-  -h, --help  Print help
+  --check           Check if deduplication would make changes
+  --lockfile-only   Update the lockfile without installing dependencies
+  --prefer-offline  Use cached packages when available
+  --offline         Only use packages already in cache
+  --ignore-scripts  Do not run lifecycle scripts
+  --silent          Suppress Vite+ output and request native quiet output
+  -h, --help        Print help
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```

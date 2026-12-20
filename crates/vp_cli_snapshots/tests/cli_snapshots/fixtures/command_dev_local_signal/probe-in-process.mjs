@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { failAndStopGroup, linesWithin, localLauncher, parseListening } from './helpers.mjs';
+import { STEP_DEADLINE_MS, failAndStopGroup, linesWithin, localLauncher, parseListening } from './helpers.mjs';
 
 // `vp dev` runs Vite in the launcher process, so each Node.js option, preload,
 // and IPC channel of the launcher applies to Vite once, as when Vite runs directly.
@@ -116,7 +116,7 @@ async function run(setting) {
     assert.equal(pid, child.pid, 'Vite runs in the launcher process');
     process.kill(pid, 'SIGTERM');
     // `close` waits for the output that exit hooks write.
-    const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(5_000) });
+    const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) });
     assert.deepEqual([code, signal], [143, null]);
     setting.check({ dir, pid, stderr, messages });
     console.log(`${setting.name}: applied once, to Vite in the launch PID`);

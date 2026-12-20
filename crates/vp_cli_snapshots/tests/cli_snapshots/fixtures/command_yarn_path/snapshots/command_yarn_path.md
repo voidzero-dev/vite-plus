@@ -201,8 +201,8 @@ A failed version query must report an error rather than fall back to the launche
 ```
 Failed to read the Yarn version selected by yarnPath:
 Internal Error: The "yarn-path" option has been set (in <workspace>/.yarnrc.yml), but the specified location doesn't exist (<workspace>/.yarn/releases/missing.cjs).
-    at i (<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn.js:447:11180)
-    at async t (<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn.js:447:10283)
+    at i (<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn.js:447:11180)
+    at async t (<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn.js:447:10283)
 ```
 
 ## `vpt write-file .yarn/releases/invalid.cjs 'console.log('\''not-a-version'\'');

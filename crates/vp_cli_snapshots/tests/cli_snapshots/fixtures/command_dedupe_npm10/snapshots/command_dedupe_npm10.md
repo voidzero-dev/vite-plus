@@ -58,6 +58,22 @@ up to date in <duration>
 }
 ```
 
+## `vp dedupe --check --lockfile-only`
+
+**Exit code:** 1
+
+```
+npm dedupe cannot combine --check with --lockfile-only or --silent.
+```
+
+## `vp dedupe --check --silent`
+
+**Exit code:** 1
+
+```
+npm dedupe cannot combine --check with --lockfile-only or --silent.
+```
+
 ## `vp dedupe -- --loglevel=warn`
 
 support pass through arguments

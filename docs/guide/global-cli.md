@@ -201,11 +201,20 @@ Low-priority managed shims live in `<DATA>/fallback-bin`, where `<DATA>` is the 
 - **Purpose**: Custom npm registry URL
 - **Default**: `https://registry.npmjs.org`
 - **CLI equivalent**: `--registry`
-- **Managed package managers**: When Vite+ downloads a pinned npm, pnpm,
-  Yarn, or Bun version, it also reads the workspace-root and user `.npmrc`.
-  Package-scoped registries and registry-scoped `_authToken`, `_auth`, or
-  `username`/`_password` credentials are honored. Keep secrets in environment
-  variables and reference them from `.npmrc`, for example:
+- **Managed package managers**: When Vite+ resolves or downloads npm, pnpm,
+  Yarn, or Bun, it does not automatically read project or workspace `.npmrc`
+  files. If your mirror is configured only there, set `NPM_CONFIG_REGISTRY`
+  or add it to `~/.npmrc`.
+  Project dependencies still use the package manager's usual configuration.
+
+  Set `NPM_CONFIG_USERCONFIG` to select a different user file. Vite+ also
+  reads a global file selected by `NPM_CONFIG_GLOBALCONFIG` or `globalconfig`
+  in the user file. Relative paths resolve from the directory where you
+  start Vite+. In CI, use absolute paths to trusted files outside the checkout.
+
+  Vite+ honors package-scoped registries and registry-scoped `_authToken`,
+  `_auth`, or `username`/`_password` credentials. Keep secrets in environment
+  variables and reference them from your user `.npmrc`.
 
   ```ini
   registry=https://npm.corp.example/repository/npm/
@@ -472,7 +481,7 @@ $env:VP_NODE_DIST_MIRROR = "https://artifacts.corp.example/nodejs/dist"
 - **npm registry** (`NPM_CONFIG_REGISTRY`). The installer reads the global CLI package for your platform, such as `@voidzero-dev/vite-plus-cli-win32-x64-msvc` for Windows x64. The registry must preserve the published `dist.integrity` and `dist.attestations.provenance.predicateType` fields and serve the tarball at a URL your machine can reach. The bootstrap scripts need read access to this package without credentials from `.npmrc`. The registry must also serve the installer's pinned pnpm and the dependencies for your platform in the global CLI package's `vp-install-lock.yaml`.
 - **Node.js mirror** (`VP_NODE_DIST_MIRROR`). The installer expects the Node.js distribution layout, including `index.json`, the archive for your platform, and the checksum files. The `vpNodeVersion` field in the global CLI package specifies the default Node.js version. See [Custom Node.js Mirror](/guide/env#custom-node-js-mirror).
 
-You can also find `vp-install-lock.yaml` next to the `vp` binary in the [release archive](https://github.com/voidzero-dev/vite-plus/releases) for the version you plan to install. To find the installer's pnpm version, check `PINNED_PNPM_VERSION` in `crates/vp_setup/src/install.rs` at the same release tag.
+You can also find `vp-install-lock.yaml` next to the `vp` binary in the [release archive](https://github.com/voidzero-dev/vite-plus/releases) for the version you plan to install. At the same release tag, check `PINNED_PNPM_VERSION` in `crates/vp_pm_cli/src/package_manager/bootstrap.rs` to find the pnpm version your mirror must provide.
 
 :::
 
@@ -508,10 +517,10 @@ On Linux, you can copy `install.sh` from a connected machine and run `bash ./ins
 
 ### Setup and everyday use
 
-| Default host                                                                                                    | When you need it                                                                                                                                                   | Override                                                                                             |
-| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `registry.npmjs.org`                                                                                            | Setup and `vp upgrade` fetch the CLI, pnpm, and dependencies. `vp env` downloads package managers. `vp install`, `vp dlx`, and `vp create` can fetch npm packages. | [`NPM_CONFIG_REGISTRY`](#npm-config-registry). Managed package-manager downloads also read `.npmrc`. |
-| `nodejs.org` on macOS, Windows, and glibc Linux. `unofficial-builds.nodejs.org` on musl Linux (such as Alpine). | Setup and `vp env` resolve versions such as `lts` and download Node.js.                                                                                            | [`VP_NODE_DIST_MIRROR`](#vp-node-dist-mirror)                                                        |
+| Default host                                                                                                    | When you need it                                                                                                                                                   | Override                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `registry.npmjs.org`                                                                                            | Setup and `vp upgrade` fetch the CLI, pnpm, and dependencies. `vp env` downloads package managers. `vp install`, `vp dlx`, and `vp create` can fetch npm packages. | [`NPM_CONFIG_REGISTRY`](#npm-config-registry). Managed package-manager downloads also read your user `.npmrc`. |
+| `nodejs.org` on macOS, Windows, and glibc Linux. `unofficial-builds.nodejs.org` on musl Linux (such as Alpine). | Setup and `vp env` resolve versions such as `lts` and download Node.js.                                                                                            | [`VP_NODE_DIST_MIRROR`](#vp-node-dist-mirror)                                                                  |
 
 `vp env list-remote` lists Node.js and package-manager versions. Use `vp env list-remote node` to query only the Node.js index. [Node.js signature verification](/guide/env#node-js-signature-verification) uses bundled keys and needs no keyserver.
 

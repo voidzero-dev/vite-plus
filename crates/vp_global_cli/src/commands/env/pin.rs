@@ -337,6 +337,11 @@ fn confirm_overwrite_pin(
     resolved_version: &str,
     force: bool,
 ) -> Result<bool, Error> {
+    let existing_version = if NodeProvider::is_exact_version(existing_version) {
+        existing_version.strip_prefix('v').unwrap_or(existing_version)
+    } else {
+        existing_version
+    };
     if existing_version == resolved_version {
         vp_shared::output::print_stdout_line(format_args!("Already pinned to {resolved_version}"));
         return Ok(false);
@@ -455,7 +460,7 @@ async fn pin_nvmrc_file(
         let existing = &content[span.clone()];
         if !confirm_overwrite_pin(
             ".nvmrc already exists with version",
-            existing.strip_prefix('v').unwrap_or(existing),
+            existing,
             resolved_version,
             force,
         )? {
@@ -749,9 +754,8 @@ async fn resolve_version_for_pin(
     provider: &NodeProvider,
 ) -> Result<(String, bool), Error> {
     if NodeProvider::is_exact_version(version) {
-        // Validate the version exists by trying to resolve it
-        provider.resolve_version(version).await?;
-        return Ok((version.to_string(), false));
+        let resolved = provider.resolve_version(version).await?;
+        return Ok((resolved.to_string(), false));
     }
     Ok((resolve_version_alias(version, provider).await?, true))
 }
@@ -1232,6 +1236,28 @@ mod tests {
         let content = "20.18.0\n22.13.0\n";
         tokio::fs::write(&path, content).await.unwrap();
         assert!(pin_nvmrc_file(&cwd, "24.11.0", "24.11.0", false, true).await.is_err());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), content);
+    }
+
+    #[tokio::test]
+    async fn node_version_pin_treats_existing_v_prefix_as_already_pinned() {
+        let temp = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let path = cwd.join(NODE_VERSION_FILE);
+        tokio::fs::write(&path, "v22.13.1\n").await.unwrap();
+        assert!(!pin_node_version_file(&cwd, "22.13.1", "22.13.1", false, true).await.unwrap());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "v22.13.1\n");
+    }
+
+    #[tokio::test]
+    async fn dev_engines_pin_treats_existing_v_prefix_as_already_pinned() {
+        let temp = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let path = cwd.join(PACKAGE_JSON_FILE);
+        let content =
+            "{\"devEngines\":{\"runtime\":{\"name\":\"node\",\"version\":\"v22.13.1\"}}}\n";
+        tokio::fs::write(&path, content).await.unwrap();
+        assert!(!pin_dev_engines(&cwd, "22.13.1", "22.13.1", false, true).await.unwrap());
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), content);
     }
 
@@ -1976,6 +2002,19 @@ mod tests {
             // Exact version should be returned as-is
             let (resolved, was_alias) =
                 resolve_version_for_pin("20.18.0", &provider).await.unwrap();
+            assert!(!was_alias, "exact version should not be treated as alias");
+            assert_eq!(resolved, "20.18.0");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_version_for_pin_strips_v_prefix() {
+        let vp_home = TempDir::new().unwrap();
+        with_mock_node_index([(env_vars::VP_HOME, vp_home.path().as_os_str())], || async {
+            let provider = NodeProvider::new();
+            let (resolved, was_alias) =
+                resolve_version_for_pin("v20.18.0", &provider).await.unwrap();
             assert!(!was_alias, "exact version should not be treated as alias");
             assert_eq!(resolved, "20.18.0");
         })

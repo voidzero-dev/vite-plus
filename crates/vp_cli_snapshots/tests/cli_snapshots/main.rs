@@ -38,6 +38,7 @@ use std::{
 
 use flavor::{Flavor, FlavorRuntime};
 use redact::redact_output;
+use sha2::{Digest, Sha256};
 use vt_pty_terminal_test::{CommandBuilder, ScreenSize, TestTerminal};
 
 /// Cases have isolated package-manager installs. Downloading a native Bun or
@@ -1022,6 +1023,18 @@ fn registry_env_alias(key: &str) -> Option<&'static str> {
     }
 }
 
+// Fake managed installs must use the same registry as the CLI. The local
+// registry runs on a different port each time, so fixtures cannot pin its key.
+fn set_registry_key(env: &mut BTreeMap<String, OsString>) {
+    let registry = ["npm_config_registry", "NPM_CONFIG_REGISTRY"]
+        .into_iter()
+        .filter_map(|key| env.get(key)?.to_str())
+        .find(|value| !value.is_empty())
+        .unwrap_or("https://registry.npmjs.org");
+    let digest = Sha256::digest(registry.trim_end_matches('/').as_bytes());
+    env.insert("VPT_REGISTRY_KEY".into(), format!("r-{}", hex::encode(&digest[..16])).into());
+}
+
 fn step_context<'a>(
     step: &Step,
     case_env: &'a BTreeMap<String, OsString>,
@@ -1054,6 +1067,7 @@ fn step_context<'a>(
             // env, so the entries stay order-independent.
             env.insert(k.clone(), expand_env_value(v, &cwd, case_env));
         }
+        set_registry_key(&mut env);
         Cow::Owned(env)
     };
     // Resolution honors a per-step PATH override and runs from the step cwd
@@ -1396,6 +1410,7 @@ fn run_case<'a>(
         }
     }
 
+    set_registry_key(&mut case_env);
     drop(registry_phase);
 
     let stage_str = stage.to_str().unwrap().to_owned();
