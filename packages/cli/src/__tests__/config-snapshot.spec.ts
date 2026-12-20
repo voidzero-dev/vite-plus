@@ -49,6 +49,17 @@ async function publish(source: string) {
   return snapshot;
 }
 
+it('preserves the matcher default when lint consumes a dynamic check snapshot', async () => {
+  await publish(`export default () => ({ lint: { rules: { eqeqeq: 'error' } } });`);
+  writeFileSync(file, `throw Error('unexpected config reload')`);
+  const result = await loadUserConfig({ cwd, fields: ['lint'], skipStaticExtraction: true });
+  expect(result?.config.lint?.rules).toEqual({
+    eqeqeq: 'error',
+    [VITEST_MATCHER_TYPES_RULE]: 'error',
+  });
+  expect(result?.config.lint?.jsPlugins).toHaveLength(1);
+});
+
 it('shares only the requested tool field and preserves dependencies and known absences', async () => {
   const dep = join(cwd, 'settings.mjs');
   writeFileSync(dep, 'export const fmt = { semi: false }');

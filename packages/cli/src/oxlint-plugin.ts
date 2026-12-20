@@ -336,7 +336,16 @@ interface JestMember {
 }
 
 function jestConfigFile(dir: string): string | undefined {
-  return JEST_CONFIG_FILES.map((file) => path.join(dir, file)).find((file) => fs.existsSync(file));
+  return JEST_CONFIG_FILES.map((file) => path.join(dir, file)).find(fs.existsSync);
+}
+
+function scriptCommands(pkg: JsonObject): Array<string> {
+  if (!isObjectValue(pkg.scripts)) {
+    return [];
+  }
+  return Object.values(pkg.scripts).flatMap((script) =>
+    typeof script === 'string' ? script.split(/[;&|]/) : [],
+  );
 }
 
 // A dependency can be hoisted or left over. Check the package's scripts and
@@ -357,20 +366,15 @@ function packageRunsJest(filename: string): boolean {
       } catch {
         return false;
       }
-      if (pnpmWorkspace || Object.hasOwn(pkg, 'workspaces')) {
-        return hasJestScript(pkg, dir, member);
-      }
-      if (!member) {
-        if (hasJestScript(pkg, dir)) {
-          return true;
+      const workspace = pnpmWorkspace || Object.hasOwn(pkg, 'workspaces');
+      if (workspace || !member) {
+        const commands = scriptCommands(pkg);
+        const usesJest = commands.some((command) => runsJest(command, pkg, dir, member));
+        if (workspace || usesJest) {
+          return usesJest;
         }
         const config = isObjectValue(pkg.jest) ? manifest : jestConfigFile(dir);
-        const usesVitest =
-          isObjectValue(pkg.scripts) &&
-          Object.values(pkg.scripts).some(
-            (script) =>
-              typeof script === 'string' && /(?:^|[\s;&|])vp\s+test(?:$|[\s;&|])/.test(script),
-          );
+        const usesVitest = commands.some((command) => /(?:^|\s)vp\s+test(?:$|\s)/.test(command));
         member = { dir, config, usesVitest };
       }
     }
@@ -380,17 +384,6 @@ function packageRunsJest(filename: string): boolean {
     }
     dir = parent;
   }
-}
-
-function hasJestScript(pkg: JsonObject, dir: string, member?: JestMember): boolean {
-  return (
-    isObjectValue(pkg.scripts) &&
-    Object.values(pkg.scripts).some(
-      (script) =>
-        typeof script === 'string' &&
-        script.split(/[;&|]/).some((command) => runsJest(command, pkg, dir, member)),
-    )
-  );
 }
 
 // Only inspect literals. A config that needs evaluation must not run inside lint.
@@ -429,8 +422,7 @@ function matchesJestProject(member: JestMember, root: string, project: string): 
   );
 }
 
-function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMember): boolean {
-  const tokens = command.trim().replaceAll('--projects=', '--projects ').split(/\s+/);
+function isJestCommand(tokens: ReadonlyArray<string>): boolean {
   let index = tokens.findIndex(
     (token) => !/^(?:env|cross-env|\w+=.*|npm|pnpm|yarn|npx|bunx|exec|--)$/.test(token),
   );
@@ -438,21 +430,28 @@ function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMe
     index += tokens[index + 2] === '--' ? 3 : 2;
   }
   const executable = tokens[index];
-  const jest =
-    executable === 'node'
-      ? tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token))
-      : executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
-  if (!jest || !member) {
-    return jest;
+  if (executable === 'node') {
+    return tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token));
+  }
+  return executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
+}
+
+function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMember): boolean {
+  const tokens = command.trim().replaceAll('--projects=', '--projects ').split(/\s+/);
+  if (!isJestCommand(tokens)) {
+    return false;
+  }
+  if (!member) {
+    return true;
   }
   // Command-line projects take precedence over the workspace config.
   if (tokens.includes('--projects')) {
-    let projects = false;
+    let readingProjects = false;
     for (const token of tokens) {
       if (token.startsWith('-')) {
-        projects = token === '--projects';
+        readingProjects = token === '--projects';
       } else if (
-        projects &&
+        readingProjects &&
         matchesJestProject(member, dir, token.replaceAll(/^['"]|['"]$/g, ''))
       ) {
         return true;
@@ -719,21 +718,25 @@ function enclosingModule(
   return undefined;
 }
 
-function bareTypeReference(type: ESTree.TSType, name: string): boolean {
+function isNamedTypeReference(
+  type: ESTree.TSType | undefined,
+  name: string | undefined,
+): type is ESTree.TSTypeReference {
   return (
-    type.type === 'TSTypeReference' &&
+    type?.type === 'TSTypeReference' &&
     type.typeName.type === 'Identifier' &&
-    type.typeName.name === name &&
-    type.typeArguments === null
+    type.typeName.name === name
   );
+}
+
+function bareTypeReference(type: ESTree.TSType | undefined, name: string | undefined): boolean {
+  return isNamedTypeReference(type, name) && type.typeArguments === null;
 }
 
 // An async matcher returns a promise even on a plain expect(value), where R is void.
 function isPromiseOfVoid(type: ESTree.TSType): boolean {
   return (
-    type.type === 'TSTypeReference' &&
-    type.typeName.type === 'Identifier' &&
-    type.typeName.name === 'Promise' &&
+    isNamedTypeReference(type, 'Promise') &&
     type.typeArguments?.params.length === 1 &&
     type.typeArguments.params[0]?.type === 'TSVoidKeyword'
   );
@@ -766,25 +769,19 @@ function checkVitestMatcherInterface(context: Context, node: ESTree.TSInterfaceD
   const resultName = legacyReceived ? undefined : first?.name.name;
   const receivedName = legacyReceived ? first.name.name : second?.name.name;
   for (const heritage of node.extends) {
-    const argument = heritage.typeArguments?.params[0];
+    const args = heritage.typeArguments?.params;
     if (
       heritage.expression.type === 'Identifier' &&
       heritage.expression.name === 'CustomMatchers' &&
-      heritage.typeArguments?.params.length === 1 &&
-      argument &&
-      receivedName &&
-      bareTypeReference(argument, receivedName)
+      args?.length === 1 &&
+      bareTypeReference(args[0], receivedName)
     ) {
       context.report({ node: heritage, messageId: 'customMatchersBinding' });
     }
   }
   for (const signature of node.body.body) {
     const returnType = matcherReturnType(signature);
-    if (
-      returnType &&
-      !isPromiseOfVoid(returnType) &&
-      (!resultName || !bareTypeReference(returnType, resultName))
-    ) {
+    if (returnType && !isPromiseOfVoid(returnType) && !bareTypeReference(returnType, resultName)) {
       context.report({ node: returnType, messageId: 'matcherReturn' });
     }
   }
@@ -823,8 +820,7 @@ export const vitestMatcherTypesRule = defineRule({
         if (ownsCompatibilityTypes) {
           return;
         }
-        const module = enclosingModule(node);
-        const id = module?.id;
+        const id = enclosingModule(node)?.id;
         if (id?.type === 'Identifier' && id.name === 'jest') {
           if (
             JEST_MATCHER_INTERFACES.has(node.id.name) &&

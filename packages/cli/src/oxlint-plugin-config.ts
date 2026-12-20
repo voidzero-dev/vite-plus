@@ -16,6 +16,11 @@ export const VITE_PLUS_LINT_RULES = [
 type JsPluginEntry = NonNullable<OxlintConfig['jsPlugins']>[number];
 type LintConfig = Pick<OxlintConfig, 'jsPlugins' | 'rules' | 'extends' | 'overrides'>;
 
+interface LintLayer {
+  jsPlugins: Array<JsPluginEntry>;
+  rules: NonNullable<OxlintConfig['rules']>;
+}
+
 function isJsPluginArray(value: unknown): value is Array<JsPluginEntry> {
   return (
     Array.isArray(value) &&
@@ -27,30 +32,31 @@ function isJsPluginArray(value: unknown): value is Array<JsPluginEntry> {
   );
 }
 
-function declaredJsPlugins(config: LintConfig): Array<JsPluginEntry> {
-  const plugins: unknown = Object.getOwnPropertyDescriptor(config, 'jsPlugins')?.value;
-  return isJsPluginArray(plugins) ? plugins : [];
-}
-
 function isRuleRecord(value: unknown): value is NonNullable<OxlintConfig['rules']> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function declaredRules(config: LintConfig): NonNullable<OxlintConfig['rules']> | undefined {
+// Only global declarations affect defaults. File-scoped overrides still apply later.
+function declaredConfigLayers(config: LintConfig): Array<LintLayer> {
+  const plugins: unknown = Object.getOwnPropertyDescriptor(config, 'jsPlugins')?.value;
   const rules: unknown = Object.getOwnPropertyDescriptor(config, 'rules')?.value;
-  return isRuleRecord(rules) ? rules : undefined;
-}
-
-function configArray(value: unknown): ReadonlyArray<LintConfig> {
-  if (!Array.isArray(value)) {
-    return [];
+  const parents: unknown = Object.getOwnPropertyDescriptor(config, 'extends')?.value;
+  const layer = {
+    jsPlugins: isJsPluginArray(plugins) ? plugins : [],
+    rules: isRuleRecord(rules) ? rules : {},
+  };
+  if (!Array.isArray(parents)) {
+    return [layer];
   }
-  return value.filter((layer): layer is LintConfig => typeof layer === 'object' && layer !== null);
+  const configs = parents.filter(
+    (parent): parent is LintConfig => typeof parent === 'object' && parent !== null,
+  );
+  return [layer, ...configs.flatMap(declaredConfigLayers)];
 }
 
-function declaredConfigLayers(config: LintConfig): Array<LintConfig> {
-  const layers = configArray(Object.getOwnPropertyDescriptor(config, 'extends')?.value);
-  return [config, ...layers.flatMap((layer) => declaredConfigLayers(layer))];
+function hasAccessor(config: LintConfig, key: keyof LintLayer): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(config, key);
+  return descriptor !== undefined && !('value' in descriptor);
 }
 
 function ensureVitePlusRules<T extends LintConfig>(
@@ -58,47 +64,32 @@ function ensureVitePlusRules<T extends LintConfig>(
   pluginSpecifier: string,
   ruleNames: ReadonlyArray<string>,
 ): T & LintConfig {
-  const pluginsDescriptor = Object.getOwnPropertyDescriptor(config, 'jsPlugins');
-  const rulesDescriptor = Object.getOwnPropertyDescriptor(config, 'rules');
-  if (
-    (pluginsDescriptor && !('value' in pluginsDescriptor)) ||
-    (rulesDescriptor && !('value' in rulesDescriptor))
-  ) {
+  if (hasAccessor(config, 'jsPlugins') || hasAccessor(config, 'rules')) {
     return config;
   }
 
-  const inherited = declaredConfigLayers(config);
-  const plugin = inherited.flatMap(declaredJsPlugins).find((entry) => {
-    const specifier = typeof entry === 'string' ? entry : entry.specifier;
-    return specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER || specifier === pluginSpecifier;
-  });
-  const pluginName = typeof plugin === 'object' ? plugin.name : VITE_PLUS_OXLINT_PLUGIN_NAME;
-  const jsPlugins = [...declaredJsPlugins(config)];
-  if (!plugin) {
-    jsPlugins.push({
-      name: pluginName,
-      specifier: pluginSpecifier,
+  const layers = declaredConfigLayers(config);
+  const plugin = layers
+    .flatMap((layer) => layer.jsPlugins)
+    .find((entry) => {
+      const specifier = typeof entry === 'string' ? entry : entry.specifier;
+      return specifier === VITE_PLUS_OXLINT_PLUGIN_SPECIFIER || specifier === pluginSpecifier;
     });
+  const pluginName = typeof plugin === 'object' ? plugin.name : VITE_PLUS_OXLINT_PLUGIN_NAME;
+  const jsPlugins = [...layers[0].jsPlugins];
+  if (!plugin) {
+    jsPlugins.push({ name: pluginName, specifier: pluginSpecifier });
   }
 
-  const existingRules = declaredRules(config);
-  const rules = existingRules ? { ...existingRules } : {};
+  const rules = { ...layers[0].rules };
   for (const name of ruleNames) {
     const rule = `${pluginName}/${name}`;
-    const configured = inherited.some((layer) => {
-      const layerRules = declaredRules(layer);
-      return layerRules !== undefined && rule in layerRules;
-    });
-    if (!configured && !(rule in rules)) {
+    if (!layers.some((layer) => rule in layer.rules)) {
       rules[rule] = 'error';
     }
   }
 
-  return {
-    ...config,
-    rules,
-    jsPlugins,
-  };
+  return { ...config, rules, jsPlugins };
 }
 
 export function ensureVitePlusLintRuleDefaults<T extends LintConfig>(

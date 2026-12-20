@@ -19,6 +19,7 @@ import {
   rewriteVitePlusImportSpecifier,
   vitestMatcherTypesRule,
 } from '../oxlint-plugin.ts';
+import type { JsonObject } from '../utils/json-value.ts';
 
 const nuxtTestFilename = path.join(
   import.meta.dirname,
@@ -251,7 +252,7 @@ function checkImports(filename: string, preservedSpecifiers: ReadonlyArray<strin
   new RuleTester().run(PREFER_VITE_PLUS_IMPORTS_RULE_NAME, preferVitePlusImportsRule, tests);
 }
 
-function jestDeclaration(directory: string) {
+function jestDeclaration(directory: string): RuleTester.ValidTestCase {
   return {
     filename: path.join(directory, 'test/matchers.d.ts'),
     code: 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }',
@@ -279,51 +280,43 @@ describe('package-specific lint exceptions', () => {
     fs.rmSync(projectPath, { recursive: true, force: true });
   });
 
+  function writePackage(relativePath: string, manifest: JsonObject): string {
+    const directory = path.join(projectPath, relativePath);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify(manifest));
+    return directory;
+  }
+
+  function writeMemberWithJestConfig(name: string, manifest: JsonObject = {}): string {
+    const directory = writePackage(`packages/${name}`, manifest);
+    fs.writeFileSync(path.join(directory, 'jest.config.cjs'), 'module.exports = {}');
+    return directory;
+  }
+
   it.each(['jest --ci', 'vp exec jest --ci'])(
     'reports leftover Jest declarations after switching from %s to Vitest',
     (test) => {
       const manifest = path.join(projectPath, 'package.json');
       const devDependencies = { jest: '*', '@types/jest': '*', 'vite-plus': '*' };
-      fs.writeFileSync(manifest, JSON.stringify({ devDependencies, scripts: { test } }));
+      writePackage('.', { devDependencies, scripts: { test } });
       fs.utimesSync(manifest, 100, 100);
       expect(() => checkJestDeclarations([projectPath], [])).not.toThrow();
 
       // The old dependencies can still be installed when the test script changes.
-      fs.writeFileSync(
-        manifest,
-        JSON.stringify({ devDependencies, scripts: { test: 'vp test run' } }),
-      );
+      writePackage('.', { devDependencies, scripts: { test: 'vp test run' } });
       fs.utimesSync(manifest, 101, 101);
       expect(() => checkJestDeclarations([], [projectPath])).not.toThrow();
     },
   );
 
   it('respects --projects with or without a local Jest config', () => {
-    const manifest = path.join(projectPath, 'package.json');
-    const selected = path.join(projectPath, 'packages/app');
-    const sibling = path.join(projectPath, 'packages/app-next');
-    const direct = path.join(projectPath, 'packages/legacy');
-    fs.writeFileSync(
-      manifest,
-      JSON.stringify({
-        workspaces: ['packages/*'],
-        scripts: { test: 'jest --projects packages/app --runInBand --ci' },
-      }),
-    );
-    for (const directory of [selected, sibling]) {
-      fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(path.join(directory, 'jest.config.cjs'), 'module.exports = {}');
-    }
-    fs.writeFileSync(path.join(selected, 'package.json'), '{}');
-    fs.writeFileSync(
-      path.join(sibling, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp test' } }),
-    );
-    fs.mkdirSync(direct);
-    fs.writeFileSync(
-      path.join(direct, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp exec jest --ci' } }),
-    );
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: 'jest --projects packages/app --runInBand --ci' },
+    });
+    const selected = writeMemberWithJestConfig('app');
+    const sibling = writeMemberWithJestConfig('app-next', { scripts: { test: 'vp test' } });
+    const direct = writePackage('packages/legacy', { scripts: { test: 'vp exec jest --ci' } });
     expect(() => checkJestDeclarations([selected, direct], [sibling])).not.toThrow();
 
     fs.unlinkSync(path.join(selected, 'jest.config.cjs'));
@@ -331,34 +324,21 @@ describe('package-specific lint exceptions', () => {
   });
 
   it('allows a Jest project defined entirely by the workspace root', () => {
-    const app = path.join(projectPath, 'packages/app');
-    const sibling = path.join(projectPath, 'packages/sibling');
-    fs.mkdirSync(app, { recursive: true });
-    fs.mkdirSync(sibling);
-    fs.writeFileSync(
-      path.join(app, 'package.json'),
-      JSON.stringify({ name: 'app', private: true }),
-    );
-    fs.writeFileSync(
-      path.join(sibling, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp test' } }),
-    );
-    fs.writeFileSync(
-      path.join(projectPath, 'package.json'),
-      JSON.stringify({
-        workspaces: ['packages/*'],
-        scripts: { test: 'jest --ci --runInBand' },
-        jest: {
-          projects: [
-            {
-              displayName: 'app',
-              rootDir: '<rootDir>/packages/app',
-              testMatch: ['<rootDir>/test/**/*.test.js'],
-            },
-          ],
-        },
-      }),
-    );
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: 'jest --ci --runInBand' },
+      jest: {
+        projects: [
+          {
+            displayName: 'app',
+            rootDir: '<rootDir>/packages/app',
+            testMatch: ['<rootDir>/test/**/*.test.js'],
+          },
+        ],
+      },
+    });
+    const app = writePackage('packages/app', { name: 'app', private: true });
+    const sibling = writePackage('packages/sibling', { scripts: { test: 'vp test' } });
     expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
   });
 
@@ -372,21 +352,13 @@ describe('package-specific lint exceptions', () => {
       esm: true,
     },
   ])('respects workspace Jest projects selected via $via', ({ jest, command, config, esm }) => {
-    const app = path.join(projectPath, 'packages/app');
-    const other = path.join(projectPath, 'packages/other');
-    for (const member of [app, other]) {
-      fs.mkdirSync(member, { recursive: true });
-      fs.writeFileSync(path.join(member, 'package.json'), '{}');
-      fs.writeFileSync(path.join(member, 'jest.config.cjs'), 'module.exports = {}');
-    }
-    fs.writeFileSync(
-      path.join(projectPath, 'package.json'),
-      JSON.stringify({
-        workspaces: ['packages/*'],
-        scripts: { test: command ?? 'jest --ci' },
-        jest,
-      }),
-    );
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: command ?? 'jest --ci' },
+      jest,
+    });
+    const app = writeMemberWithJestConfig('app');
+    const other = writeMemberWithJestConfig('other');
     if (config) {
       fs.writeFileSync(path.join(projectPath, esm ? 'jest.config.mjs' : 'jest.config.cjs'), config);
     }
@@ -394,21 +366,9 @@ describe('package-specific lint exceptions', () => {
   });
 
   it('does not execute dynamic Jest config or exempt a sibling that moved to Vitest', () => {
-    const app = path.join(projectPath, 'packages/app');
-    const sibling = path.join(projectPath, 'packages/sibling');
-    for (const member of [app, sibling]) {
-      fs.mkdirSync(member, { recursive: true });
-      fs.writeFileSync(path.join(member, 'jest.config.cjs'), 'module.exports = {}');
-    }
-    fs.writeFileSync(path.join(app, 'package.json'), '{}');
-    fs.writeFileSync(
-      path.join(sibling, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp test' } }),
-    );
-    fs.writeFileSync(
-      path.join(projectPath, 'package.json'),
-      JSON.stringify({ workspaces: ['packages/*'], scripts: { test: 'jest --ci' } }),
-    );
+    writePackage('.', { workspaces: ['packages/*'], scripts: { test: 'jest --ci' } });
+    const app = writeMemberWithJestConfig('app');
+    const sibling = writeMemberWithJestConfig('sibling', { scripts: { test: 'vp test' } });
     const marker = path.join(projectPath, 'evaluated');
     fs.writeFileSync(
       path.join(projectPath, 'jest.config.cjs'),
@@ -422,31 +382,19 @@ describe('package-specific lint exceptions', () => {
   });
 
   it('checks a pnpm member again once the root stops selecting its Jest project', () => {
-    const manifest = path.join(projectPath, 'package.json');
-    const selected = path.join(projectPath, 'packages/app');
-    fs.mkdirSync(selected, { recursive: true });
     fs.writeFileSync(path.join(projectPath, 'pnpm-workspace.yaml'), "packages: ['packages/*']");
-    fs.writeFileSync(path.join(selected, 'package.json'), JSON.stringify({ jest: {} }));
-    fs.writeFileSync(
-      manifest,
-      JSON.stringify({ scripts: { test: 'vp exec jest --projects=./packages/app' } }),
-    );
+    const selected = writePackage('packages/app', { jest: {} });
+    writePackage('.', { scripts: { test: 'vp exec jest --projects=./packages/app' } });
     expect(() => checkJestDeclarations([selected], [])).not.toThrow();
-    fs.writeFileSync(manifest, JSON.stringify({ scripts: { test: 'vp test run' } }));
+    writePackage('.', { scripts: { test: 'vp test run' } });
     expect(() => checkJestDeclarations([], [selected])).not.toThrow();
   });
 
   it('limits the Jest exception to its package and still checks Vitest matchers there', () => {
-    const child = path.join(projectPath, 'packages/app');
-    fs.mkdirSync(child, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectPath, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp test', 'test:legacy': 'pnpm exec jest --ci' } }),
-    );
-    fs.writeFileSync(
-      path.join(child, 'package.json'),
-      JSON.stringify({ scripts: { test: 'vp test', lint: 'vp lint jest.config.ts' } }),
-    );
+    writePackage('.', { scripts: { test: 'vp test', 'test:legacy': 'pnpm exec jest --ci' } });
+    const child = writePackage('packages/app', {
+      scripts: { test: 'vp test', lint: 'vp lint jest.config.ts' },
+    });
     const filename = path.join(projectPath, 'matchers.d.ts');
     const code = 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }';
     expect(() =>

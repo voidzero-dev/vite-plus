@@ -6,6 +6,7 @@ import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { ensureVitePlusLintRuleDefaults } from './oxlint-plugin-config.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { VITE_CONFIG_FILES } from './utils/constants.ts';
 import { configLoadError } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { pkgRoot } from './utils/path.ts';
@@ -61,48 +62,29 @@ function selectFields(config: UserConfig, fields: LoadUserConfigOptions['fields'
   return Object.fromEntries(entries);
 }
 
-function withVitePlusLintDefaults(
-  result: LoadUserConfigResult,
-  configFile: string,
-  fields: LoadUserConfigOptions['fields'],
-): LoadUserConfigResult {
-  if (
-    (fields !== undefined && !fields.includes('lint')) ||
-    !/^vite\.config\.[cm]?[jt]s$/.test(path.basename(configFile))
-  ) {
+function withVitePlusLintDefaults(result: LoadUserConfigResult): LoadUserConfigResult {
+  const filename = path.basename(result.path);
+  if (!VITE_CONFIG_FILES.some((name) => name === filename)) {
     return result;
   }
-  const lintDescriptor = Object.getOwnPropertyDescriptor(result.config, 'lint');
-  if (!lintDescriptor || !('value' in lintDescriptor)) {
-    return result;
-  }
-  const lint: unknown = lintDescriptor.value;
+  const descriptor = Object.getOwnPropertyDescriptor(result.config, 'lint');
+  const lint: unknown = descriptor?.value;
   if (!lint || typeof lint !== 'object' || Array.isArray(lint)) {
     return result;
   }
-  const defaulted = ensureVitePlusLintRuleDefaults(
-    lint,
-    path.join(pkgRoot, 'dist', 'oxlint-plugin.js'),
-  );
-  if (fields === undefined) {
-    // The export can be frozen. Copy its descriptors to keep unrelated getters lazy.
-    const config = Object.defineProperties(
-      {},
-      {
-        ...Object.getOwnPropertyDescriptors(result.config),
-        lint: { ...lintDescriptor, value: defaulted },
-      },
-    );
-    Reflect.setPrototypeOf(config, Reflect.getPrototypeOf(result.config));
-    return { ...result, config };
-  }
-  return {
-    ...result,
-    config: {
-      ...result.config,
-      lint: defaulted,
+
+  // The export can be frozen. Copy its descriptors to keep unrelated getters lazy.
+  const plugin = path.join(pkgRoot, 'dist', 'oxlint-plugin.js');
+  const defaulted = ensureVitePlusLintRuleDefaults(lint, plugin);
+  const config = Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(result.config),
+      lint: { ...descriptor, value: defaulted },
     },
-  };
+  );
+  Reflect.setPrototypeOf(config, Reflect.getPrototypeOf(result.config));
+  return { ...result, config };
 }
 
 /**
@@ -137,7 +119,7 @@ export async function loadUserConfig(
       const { readCheckSnapshot } = await import('./config-snapshot.ts');
       const snapshot = readCheckSnapshot(snapshotFile, file, cwd, fields[0]);
       if (snapshot) {
-        return withVitePlusLintDefaults(snapshot, file, fields);
+        return withVitePlusLintDefaults(snapshot);
       }
     }
     // defineConfig injects internal plugins. Read the actual export if a caller
@@ -149,11 +131,11 @@ export async function loadUserConfig(
     ) {
       const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
-        return withVitePlusLintDefaults(
-          { path: file, dependencies: [file], config: parseJsonObject(json) },
-          file,
-          fields,
-        );
+        return withVitePlusLintDefaults({
+          path: file,
+          dependencies: [file],
+          config: parseJsonObject(json),
+        });
       }
     }
 
@@ -181,11 +163,11 @@ export async function loadUserConfig(
     }
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    return withVitePlusLintDefaults(
-      { path: file, dependencies: [...dependencies], config: selectFields(config, fields) },
-      file,
-      fields,
-    );
+    return withVitePlusLintDefaults({
+      path: file,
+      dependencies: [...dependencies],
+      config: selectFields(config, fields),
+    });
   } catch (error) {
     throw configLoadError(file, error);
   }
