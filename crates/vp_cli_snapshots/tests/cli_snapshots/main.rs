@@ -745,7 +745,8 @@ impl CaseHome {
         // This fresh installation has no setup marker. Its first invocation
         // creates the environment files and shims, then exits with no args.
         // Passing `env setup --refresh` would run setup a second time.
-        let output = std::process::Command::new(vp)
+        let mut command = std::process::Command::new(vp);
+        command
             .env_clear()
             .envs(&env)
             // The unmarked case binary runs self-setup first. Its Windows
@@ -758,9 +759,22 @@ impl CaseHome {
             // its own version's platform package on npm, which does not exist
             // on a release branch before publishing. Case commands do not
             // inherit this override either.
-            .env("VP_SKIP_DEPS_INSTALL", "1")
-            .output()
-            .map_err(|e| format!("failed to run first-start setup: {e}"))?;
+            .env("VP_SKIP_DEPS_INSTALL", "1");
+        // This case's `vp` was just copied into its home. A case on another thread that forks
+        // during the copy holds the copy's write descriptor until it calls exec, and Linux
+        // refuses to execute a file that is open for writing (ETXTBSY). The window closes
+        // within milliseconds, so retry.
+        let mut attempts = 0;
+        let output = loop {
+            match command.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 100 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => break result,
+            }
+        }
+        .map_err(|e| format!("failed to run first-start setup: {e}"))?;
         if output.status.success() {
             return Ok(());
         }
