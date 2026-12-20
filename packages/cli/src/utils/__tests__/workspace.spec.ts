@@ -84,6 +84,16 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     expect(parsed?.packages).toEqual(['packages/*', '!**/test/**', 'tools/*']);
   });
 
+  it('skips update when a negated pattern excludes the project path (pnpm)', () => {
+    const workspaceYaml = "packages:\n  - 'packages/*'\n  - '!**/test/**'\n";
+    fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), workspaceYaml);
+    updateWorkspaceConfig(
+      'tools/test/foo',
+      makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!**/test/**'] }),
+    );
+    expect(fs.readFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
+  });
+
   it('skips update when the project path already matches an existing pattern', () => {
     fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
     updateWorkspaceConfig(

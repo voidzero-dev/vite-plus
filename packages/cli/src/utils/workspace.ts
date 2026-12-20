@@ -281,7 +281,7 @@ export function updatePackageJsonWithDeps(
 export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
   // Check if project path matches any workspace pattern
   for (const pattern of workspaceInfo.workspacePatterns) {
-    if (!pattern.startsWith('!') && minimatch(projectPath, pattern)) {
+    if (minimatch(projectPath, pattern, { flipNegate: true })) {
       return;
     }
   }
