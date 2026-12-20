@@ -22,9 +22,9 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import { isJsonObject } from '../../../packages/cli/src/utils/json-value.ts';
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
-  assertMatcherDeclarations,
   assertMatcherTypecheck,
   assertNpmTestResults,
+  assertTestImports,
   exists,
   explain,
   extractImportSpecifiers,
@@ -248,29 +248,14 @@ void test('npm scripts run through vp and test config lives in vite.config.ts', 
 });
 
 void test('tests import from vite-plus/test and do not use jest.* or vitest imports', () => {
-  const offenders: Array<string> = [];
   const allSourceFiles = listTestSources();
-  assertMatcherDeclarations(allSourceFiles);
+  assertTestImports(allSourceFiles);
   const testFiles = allSourceFiles.filter((file) => /\.(?:test|spec)\.[cm]?tsx?$/.test(file));
   const minimum = Object.keys(ORIGINAL_TEST_COUNTS).length;
   assert.ok(
     testFiles.length >= minimum,
     `expected at least ${minimum} test files, found ${testFiles.length}`,
   );
-
-  for (const file of allSourceFiles) {
-    const text = readText(file);
-    for (const specifier of extractImportSpecifiers(text)) {
-      if (
-        specifier === 'jest' ||
-        specifier.startsWith('jest/') ||
-        specifier === '@jest/globals' ||
-        specifier.startsWith('@jest/')
-      ) {
-        offenders.push(`${file} imports '${specifier}'`);
-      }
-    }
-  }
 
   for (const file of testFiles) {
     const text = readText(file);
@@ -282,12 +267,7 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
       `${file} should import test APIs from vite-plus/test`,
     );
     assert.ok(!hasJestMemberAccess(text), `${file} still calls jest.* APIs`);
-    assert.ok(
-      !specifiers.some((s) => s === 'vitest' || s.startsWith('vitest/')),
-      `${file} should import from vite-plus/test, not vitest`,
-    );
   }
-  assert.equal(offenders.length, 0, offenders.join('\n'));
 
   const errors: Array<ParseError> = [];
   const tsconfig: unknown = parseJsonc(readText('tsconfig.json'), errors, {

@@ -209,15 +209,30 @@ export function bundledVitestVersion(): string {
   return deps.vitest;
 }
 
-/** npm can hoist Vitest even when a declaration cannot rely on it as a direct dependency. */
-export function assertMatcherDeclarations(files: ReadonlyArray<string>): void {
+/** Check runtime imports in tests and setup separately from matcher declarations. */
+export function assertTestImports(files: ReadonlyArray<string>): void {
   const pkg = readJson('package.json');
   const direct = ['dependencies', 'devDependencies', 'optionalDependencies']
     .map((field) => stringEntries(pkg, field).vitest)
     .find(Boolean);
+  const offenders: Array<string> = [];
   for (const file of files) {
     const source = readText(file);
-    if (!/\.d\.[cm]?ts$/.test(file) && !source.includes('declare')) {
+    const declaration = /\.d\.[cm]?ts$/.test(file);
+    const imports = extractImportSpecifiers(source);
+    for (const specifier of imports) {
+      if (
+        specifier === 'jest' ||
+        specifier.startsWith('jest/') ||
+        specifier.startsWith('@jest/') ||
+        (!declaration && (specifier === 'vitest' || specifier.startsWith('vitest/')))
+      ) {
+        offenders.push(`${file} imports '${specifier}'`);
+      }
+    }
+
+    // npm can hoist Vitest even when a declaration cannot rely on it as a direct dependency.
+    if (!declaration && !source.includes('declare')) {
       continue;
     }
     const tokens = lexJsTokens(source);
@@ -233,7 +248,6 @@ export function assertMatcherDeclarations(files: ReadonlyArray<string>): void {
         targets.add(name.value);
       }
     }
-    const imports = extractImportSpecifiers(source);
     if (targets.has('vitest') || imports.includes('vitest')) {
       const version = bundledVitestVersion();
       assert.equal(
@@ -254,6 +268,11 @@ export function assertMatcherDeclarations(files: ReadonlyArray<string>): void {
       );
     }
   }
+  assert.equal(
+    offenders.length,
+    0,
+    `test APIs should come from vite-plus/test:\n${offenders.join('\n')}`,
+  );
 }
 
 /** Write a probe file, run `fn`, and remove the probe again. */
@@ -425,17 +444,13 @@ function isShellSeparator(ch: string): boolean {
 export interface ShellTokens {
   firstCommand: Array<string>;
   allWords: Array<string>;
+  commands: Array<Array<string>>;
 }
 
-/**
- * Split a simple shell command string into words while respecting quotes and
- * escapes, and record the words of its first simple command separately from
- * the rest of the command line.
- */
+/** Split a shell script into simple commands and words, respecting quotes and escapes. */
 export function tokenizeShell(command: string): ShellTokens {
-  const firstCommand: Array<string> = [];
-  const allWords: Array<string> = [];
-  let inFirstCommand = true;
+  const commands: Array<Array<string>> = [];
+  let words: Array<string> = [];
   let current = '';
   let hasWord = false;
   let quote: "'" | '"' | null = null;
@@ -444,12 +459,16 @@ export function tokenizeShell(command: string): ShellTokens {
     if (!hasWord) {
       return;
     }
-    allWords.push(current);
-    if (inFirstCommand) {
-      firstCommand.push(current);
-    }
+    words.push(current);
     current = '';
     hasWord = false;
+  };
+  const finishCommand = () => {
+    flush();
+    if (words.length > 0) {
+      commands.push(words);
+      words = [];
+    }
   };
 
   for (let i = 0; i < command.length; i += 1) {
@@ -482,16 +501,15 @@ export function tokenizeShell(command: string): ShellTokens {
       while (i < command.length && command[i] !== '\n') {
         i += 1;
       }
-      inFirstCommand = false;
+      finishCommand();
+      continue;
+    }
+    if (isShellSeparator(ch)) {
+      finishCommand();
       continue;
     }
     if (isAsciiWhitespace(ch)) {
       flush();
-      continue;
-    }
-    if (isShellSeparator(ch)) {
-      flush();
-      inFirstCommand = false;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -508,8 +526,8 @@ export function tokenizeShell(command: string): ShellTokens {
     current += ch;
     hasWord = true;
   }
-  flush();
-  return { firstCommand, allWords };
+  finishCommand();
+  return { firstCommand: commands[0] ?? [], allWords: commands.flat(), commands };
 }
 
 interface JsToken {

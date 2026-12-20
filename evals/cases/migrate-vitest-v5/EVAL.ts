@@ -17,13 +17,12 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
-  assertMatcherDeclarations,
   assertMatcherTypecheck,
   assertNpmTestResults,
+  assertTestImports,
   bundledVitestVersion,
   exists,
   explain,
-  extractImportSpecifiers,
   listTestSources,
   loadViteConfig,
   readJson,
@@ -70,14 +69,6 @@ function scriptOf(pkg: JsonObject, name: string): string {
   const value = isRecord(scripts) && typeof scripts[name] === 'string' ? scripts[name].trim() : '';
   assert.ok(value, `package.json script "${name}" should exist`);
   return value;
-}
-
-function hasVitestFamilyImport(source: string): string | undefined {
-  const found = extractImportSpecifiers(source).find(
-    (specifier) =>
-      specifier === 'vitest' || specifier.startsWith('vitest/') || specifier === '@jest/globals',
-  );
-  return found;
 }
 
 function assertCommandPasses(label: string, result: CommandOutput): void {
@@ -227,8 +218,16 @@ void test('npm scripts call vp for dev, build, test, coverage, typecheck, lint, 
     [
       'typecheck',
       (s) => {
-        const [program, subcommand] = tokenizeShell(s).firstCommand;
-        return program === 'vp' && ['check', 'exec', 'run'].includes(subcommand);
+        const { firstCommand, commands } = tokenizeShell(s);
+        const [program, subcommand] = firstCommand;
+        // The type probe verifies that flags or config actually enable TypeScript diagnostics.
+        if (program !== 'vp' || !['check', 'exec', 'lint', 'run'].includes(subcommand)) {
+          return false;
+        }
+        // In `vp lint && tsc`, the standalone compiler can supply the probe's diagnostic.
+        return commands.every(
+          (words) => words[0] === 'vp' || !words.some((word) => /(?:^|\/)tsc(?:\.js)?$/.test(word)),
+        );
       },
     ],
     ['lint', (s) => hasVpSub(s, 'lint')],
@@ -272,21 +271,7 @@ void test('vite.config imports vite-plus and keeps Vite and test settings', () =
 });
 
 void test('tests and setup import from vite-plus/test, not from vitest', () => {
-  const offenders: Array<string> = [];
-  const sources = listTestSources();
-  assertMatcherDeclarations(sources);
-  const files = ['vite.config.ts', ...sources.filter((file) => !/\.d\.[cm]?ts$/.test(file))];
-  for (const file of files) {
-    const bad = hasVitestFamilyImport(readText(file));
-    if (bad) {
-      offenders.push(`${file} imports '${bad}'`);
-    }
-  }
-  assert.equal(
-    offenders.length,
-    0,
-    `test/config files should import from vite-plus/test:\n${offenders.join('\n')}`,
-  );
+  assertTestImports(['vite.config.ts', ...listTestSources()]);
 });
 
 void test('npm test runs all original tests with none skipped or failing', () => {
