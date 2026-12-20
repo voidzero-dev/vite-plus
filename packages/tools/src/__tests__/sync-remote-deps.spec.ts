@@ -730,6 +730,7 @@ itertools = "0.16.0"
 napi = { version = "3", features = ["anyhow"] }
 walkdir = "2.6.0"
 oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
 dev_tool = "1"
 windows-sys = { version = "0.101.0", features = [
   "Win32_Foundation",
@@ -748,6 +749,7 @@ napi = { features = [
   "async",
 ], workspace = true }
 oxc = { workspace = true, features = ["cfg"] }
+oxc_resolver = { workspace = true }
 rolldown_plugin_source_phase_wasm = { workspace = true }
 walkdir = { workspace = true }
 serde = { version = "1" }
@@ -784,7 +786,8 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 winreg = "0.56.0"
 
-oxc = "0.161.0"
+oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
 
 # rolldown crates
 rolldown_plugin = { path = "./rolldown/crates/rolldown_plugin" }
@@ -796,6 +799,8 @@ itertools = "0.1.0"
 `);
     expect(changes.map(({ key }) => key)).toEqual([
       'itertools',
+      'oxc',
+      'oxc_resolver',
       'windows-sys',
       'rolldown_plugin_source_phase_wasm',
     ]);

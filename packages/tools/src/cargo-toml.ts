@@ -133,7 +133,9 @@ export interface CargoDependencyChange {
  *
  * Adds each missing dependency that a Rolldown crate inherits, and raises a shared
  * requirement that is older than Rolldown's. Keeps root features and every requirement
- * with an operator. `syncCargoOxcVersions` owns the `oxc*` crates.
+ * with an operator. `syncCargoOxcVersions` runs first and sets the `oxc*` entries of the
+ * root to the versions of Rolldown, so this pass only adds an `oxc*` crate that the root
+ * does not declare.
  */
 export function syncCargoRolldownDependencies(
   mainCargoSrc: string,
@@ -153,7 +155,7 @@ export function syncCargoRolldownDependencies(
   );
   for (const dependency of upstream) {
     const { name } = dependency;
-    if (!inherited.has(name) || /^oxc(?:[_-]|$)/.test(name)) {
+    if (!inherited.has(name)) {
       continue;
     }
     const entries = parseDependencies(section);
