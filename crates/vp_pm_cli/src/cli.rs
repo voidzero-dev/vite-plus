@@ -313,22 +313,28 @@ impl PackageManagerCommand {
         }
     }
 
-    /// Whether normal informational output would corrupt or pollute the
-    /// command's requested output format.
-    #[must_use]
-    pub fn is_quiet_or_machine_readable(&self) -> bool {
+    fn is_silent(&self) -> bool {
         match self {
             Self::Install(args) => args.silent,
             Self::Add(args) => args.silent,
             Self::Dedupe(args) => args.silent,
             Self::Dlx(args) => args.silent,
+            _ => false,
+        }
+    }
+
+    /// Whether normal informational output would corrupt or pollute the
+    /// command's requested output format.
+    #[must_use]
+    pub fn is_quiet_or_machine_readable(&self) -> bool {
+        match self {
             Self::Outdated(args) => {
                 matches!(args.format, Some(OutdatedFormat::Json | OutdatedFormat::List))
             }
             Self::Why(args) => args.is_machine_readable(),
             Self::Info(args) => args.json,
             Self::Pm(command) => command.is_quiet_or_machine_readable(),
-            _ => false,
+            _ => self.is_silent(),
         }
     }
 
@@ -337,13 +343,7 @@ impl PackageManagerCommand {
     /// Machine-readable output uses stdout while diagnostics use stderr, so
     /// only explicit silent modes suppress them.
     pub(crate) fn should_render_diagnostics(&self) -> bool {
-        match self {
-            Self::Install(args) => !args.silent,
-            Self::Add(args) => !args.silent,
-            Self::Dedupe(args) => !args.silent,
-            Self::Dlx(args) => !args.silent,
-            _ => true,
-        }
+        !self.is_silent()
     }
 
     /// Return the install command's `--silent` value when this is `install`.
