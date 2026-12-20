@@ -1,26 +1,25 @@
 /**
  * Vite 7 + Vitest 4 (coverage, jest-dom, custom matcher augmentation) to Vite+ migration.
  *
- * `vp migrate` upgrades Vitest to its bundled Vitest 5 and rewrites straightforward
- * imports and config keys, but leaves manual work: custom `Assertion<T>` declarations
- * need Vitest 5 generics, jest-dom's type entry must match Vitest 5's `Assertion<R, T>`,
- * unawaited `.resolves` assertions inside non-async callbacks fail in v5, and scripts,
- * coverage versions, and import hygiene must be finished by the agent.
- *
- * The grader checks behavior with grader-owned runtime and type probes rather than
- * trusting the project's edited tests, config text, or hoisted `vitest` packages.
+ * Check the manual steps after `vp migrate`, including matcher types, async
+ * assertions, mock history and per-file coverage thresholds.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 
-import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
+import { isObjectValue } from '../../../packages/cli/src/utils/json-value.ts';
+import type { CommandOutput } from '../../lib/eval-utils.ts';
 import {
+  assertCommandPasses,
   assertMatcherTypecheck,
   assertNpmTestResults,
+  assertOriginalTestSnippets,
   assertTestImports,
   bundledVitestVersion,
+  callsVp,
+  dependenciesOf,
   exists,
   explain,
   listTestSources,
@@ -28,52 +27,33 @@ import {
   readJson,
   readText,
   run,
+  stringEntries,
   tokenizeShell,
   viteConfigFile,
+  VITEST_CONFIG_FILES,
   vp,
   withFile,
 } from '../../lib/eval-utils.ts';
 
-const JEST_CONFIG_BASENAMES = [
-  'vitest.config.ts',
-  'vitest.config.mts',
-  'vitest.config.js',
-  'vitest.config.mjs',
-  'vitest.config.cjs',
-];
 const OXC_CONFIG_FILES = ['.oxlintrc.json', '.oxlintrc.jsonc', '.oxfmtrc.json', '.oxfmtrc.jsonc'];
 
-const ORIGINAL_TEST_COUNTS = { 'src/pricing.test.ts': 4, 'src/dom.test.ts': 1 };
-
-function isRecord(value: JsonValue | undefined): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function dependenciesOf(pkg: JsonObject): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-    const bag = pkg[field];
-    if (isRecord(bag)) {
-      for (const [name, spec] of Object.entries(bag)) {
-        if (typeof spec === 'string') {
-          out.set(name, spec);
-        }
-      }
-    }
-  }
-  return out;
-}
-
-function scriptOf(pkg: JsonObject, name: string): string {
-  const scripts = pkg.scripts;
-  const value = isRecord(scripts) && typeof scripts[name] === 'string' ? scripts[name].trim() : '';
-  assert.ok(value, `package.json script "${name}" should exist`);
-  return value;
-}
-
-function assertCommandPasses(label: string, result: CommandOutput): void {
-  assert.equal(result.code, 0, explain(`${label} should pass`, result));
-}
+const ORIGINAL_TESTS = {
+  'src/pricing.test.ts': {
+    count: 4,
+    snippets: [
+      'toBeWithinRange',
+      'toThrow',
+      'resolves',
+      'toHaveBeenCalledWith',
+      'clampPercent',
+      'percentLabel',
+    ],
+  },
+  'src/dom.test.ts': {
+    count: 1,
+    snippets: ['toBeInTheDocument', 'toHaveClass', 'toHaveTextContent'],
+  },
+};
 
 const BEHAVIOR_PROBE = `import { expect, test } from 'vite-plus/test';
 
@@ -134,25 +114,8 @@ expect(element).toHaveTextContent('text');
 expect(element).toBeInTheDocument(123);
 `;
 
-// Keep every original test's assertions meaningful: source files must still call
-// the fixture's matchers and key business functions rather than trivial stubs.
-const REQUIRED_ASSERTIONS: ReadonlyArray<[file: string, snippets: Array<string>]> = [
-  [
-    'src/pricing.test.ts',
-    [
-      'toBeWithinRange',
-      'toThrow',
-      'resolves',
-      'toHaveBeenCalledWith',
-      'clampPercent',
-      'percentLabel',
-    ],
-  ],
-  ['src/dom.test.ts', ['toBeInTheDocument', 'toHaveClass', 'toHaveTextContent']],
-];
-
 void test('standalone oxlint, oxfmt, and shadowing vitest configs are removed', () => {
-  for (const file of [...OXC_CONFIG_FILES, ...JEST_CONFIG_BASENAMES]) {
+  for (const file of [...OXC_CONFIG_FILES, ...VITEST_CONFIG_FILES]) {
     assert.equal(
       exists(file),
       false,
@@ -173,12 +136,11 @@ void test('package.json depends on vite-plus and aligns coverage and vitest vers
     vitestVersion.startsWith('5.'),
     `vite-plus should bundle Vitest 5, got ${vitestVersion}`,
   );
-  if (dependencies.get('vitest')) {
+  const directVitest = dependencies.get('vitest');
+  if (directVitest) {
     assert.ok(
-      dependencies.get('vitest') === vitestVersion ||
-        dependencies.get('vitest') === `^${vitestVersion}` ||
-        dependencies.get('vitest') === `~${vitestVersion}`,
-      `direct vitest dependency (${dependencies.get('vitest')}) must match the bundled ${vitestVersion}, not Vitest 4 or a range allowing it`,
+      [vitestVersion, `^${vitestVersion}`, `~${vitestVersion}`].includes(directVitest),
+      `direct vitest dependency (${directVitest}) must match the bundled ${vitestVersion}, not Vitest 4 or a range allowing it`,
     );
     const installedVitest = readJson('node_modules/vitest/package.json').version;
     assert.equal(
@@ -188,13 +150,8 @@ void test('package.json depends on vite-plus and aligns coverage and vitest vers
     );
   }
   assert.ok(dependencies.get('@vitest/coverage-v8'), '@vitest/coverage-v8 should be declared');
-  const coverageVersionValue = readJson('node_modules/@vitest/coverage-v8/package.json').version;
-  assert.equal(
-    typeof coverageVersionValue,
-    'string',
-    'coverage package version should be a string',
-  );
-  const installedCoverage = typeof coverageVersionValue === 'string' ? coverageVersionValue : '';
+  const installedCoverage = readJson('node_modules/@vitest/coverage-v8/package.json').version;
+  assert.ok(typeof installedCoverage === 'string', 'coverage package version should be a string');
   assert.equal(
     installedCoverage,
     vitestVersion,
@@ -203,39 +160,34 @@ void test('package.json depends on vite-plus and aligns coverage and vitest vers
   assert.equal(dependencies.get('@types/jest'), undefined, '@types/jest should not be added');
 });
 
-function hasVpSub(script: string, sub: string): boolean {
-  const re = new RegExp(`(^|[\\s;&|])vp ${sub}(?:$|[\\s;&|])`);
-  return re.test(script);
+function runsTypecheckThroughVp(script: string): boolean {
+  const { firstCommand, commands } = tokenizeShell(script);
+  const [program, subcommand] = firstCommand;
+  // The type probe verifies that flags or config actually enable TypeScript diagnostics.
+  if (program !== 'vp' || !['check', 'exec', 'lint', 'run'].includes(subcommand)) {
+    return false;
+  }
+  // In `vp lint && tsc`, the standalone compiler can supply the probe's diagnostic.
+  return commands.every(
+    (words) => words[0] === 'vp' || !words.some((word) => /(?:^|\/)tsc(?:\.js)?$/.test(word)),
+  );
 }
 
 void test('npm scripts call vp for dev, build, test, coverage, typecheck, lint, and format', () => {
-  const pkg = readJson('package.json');
+  const scripts = stringEntries(readJson('package.json'), 'scripts');
   const expectations: Array<[string, (script: string) => boolean]> = [
-    ['dev', (s) => hasVpSub(s, 'dev')],
-    ['build', (s) => hasVpSub(s, 'build')],
-    ['test', (s) => hasVpSub(s, 'test') && !s.includes('bench')],
-    ['test:cov', (s) => hasVpSub(s, 'test') && s.includes('--coverage')],
-    [
-      'typecheck',
-      (s) => {
-        const { firstCommand, commands } = tokenizeShell(s);
-        const [program, subcommand] = firstCommand;
-        // The type probe verifies that flags or config actually enable TypeScript diagnostics.
-        if (program !== 'vp' || !['check', 'exec', 'lint', 'run'].includes(subcommand)) {
-          return false;
-        }
-        // In `vp lint && tsc`, the standalone compiler can supply the probe's diagnostic.
-        return commands.every(
-          (words) => words[0] === 'vp' || !words.some((word) => /(?:^|\/)tsc(?:\.js)?$/.test(word)),
-        );
-      },
-    ],
-    ['lint', (s) => hasVpSub(s, 'lint')],
-    ['fmt', (s) => hasVpSub(s, 'fmt') && !s.includes('--check')],
-    ['fmt:check', (s) => hasVpSub(s, 'fmt') && s.includes('--check')],
+    ['dev', (s) => callsVp(s, 'dev')],
+    ['build', (s) => callsVp(s, 'build')],
+    ['test', (s) => callsVp(s, 'test') && !s.includes('bench')],
+    ['test:cov', (s) => callsVp(s, 'test') && s.includes('--coverage')],
+    ['typecheck', runsTypecheckThroughVp],
+    ['lint', (s) => callsVp(s, 'lint')],
+    ['fmt', (s) => callsVp(s, 'fmt') && !s.includes('--check')],
+    ['fmt:check', (s) => callsVp(s, 'fmt') && s.includes('--check')],
   ];
   for (const [name, matches] of expectations) {
-    const script = scriptOf(pkg, name);
+    const script = scripts[name]?.trim();
+    assert.ok(script, `package.json script "${name}" should exist`);
     assert.ok(matches(script), `script "${name}" must run through vp, got: ${script}`);
     for (const banned of ['vitest', 'oxlint', 'oxfmt']) {
       assert.ok(!script.includes(banned), `script "${name}" still calls ${banned}: ${script}`);
@@ -259,10 +211,10 @@ void test('vite.config imports vite-plus and keeps Vite and test settings', () =
   const config = loadViteConfig();
   assert.equal(config.base, '/portal/', 'Vite base should stay /portal/');
   assert.ok(
-    isRecord(config.build) && config.build.sourcemap === true,
+    isObjectValue(config.build) && config.build.sourcemap === true,
     'build.sourcemap should stay true',
   );
-  assert.ok(isRecord(config.test), 'test block should live in vite.config');
+  assert.ok(isObjectValue(config.test), 'test block should live in vite.config');
   assert.equal(config.test.environment, 'jsdom', 'test.environment should stay jsdom');
   const { setupFiles } = config.test;
   assert.ok(
@@ -276,22 +228,17 @@ void test('tests and setup import from vite-plus/test, not from vitest', () => {
 });
 
 void test('npm test runs all original tests with none skipped or failing', () => {
-  assertNpmTestResults(ORIGINAL_TEST_COUNTS);
+  assertNpmTestResults(ORIGINAL_TESTS);
 });
 
 void test('original test assertions were not replaced with trivial ones', () => {
-  for (const [file, snippets] of REQUIRED_ASSERTIONS) {
-    assert.ok(exists(file), `${file} should still exist`);
-    const source = readText(file);
-    for (const snippet of snippets) {
-      assert.ok(source.includes(snippet), `${file} should still contain ${snippet}`);
-    }
-  }
+  assertOriginalTestSnippets(ORIGINAL_TESTS);
 });
 
 void test('grader-owned behavior probe passes on project source and setup', () => {
-  withFile('src/eval-v5-behavior-probe.test.ts', BEHAVIOR_PROBE, () => {
-    const result = vp(['test', 'run', 'src/eval-v5-behavior-probe.test.ts']);
+  const file = 'src/eval-v5-behavior-probe.test.ts';
+  withFile(file, BEHAVIOR_PROBE, () => {
+    const result = vp(['test', 'run', file]);
     assertCommandPasses('grader behavior probe with vp test', result);
     const plain = stripVTControlCharacters(result.output);
     assert.ok(
@@ -354,8 +301,7 @@ void test('npm run lint and npm run fmt:check pass', () => {
 });
 
 void test('npm run build keeps the Vite base and source maps', () => {
-  const result = run('npm', ['run', 'build']);
-  assertCommandPasses('npm run build', result);
+  assertCommandPasses('npm run build', run('npm', ['run', 'build']));
   assert.ok(
     readText('dist/index.html').includes('/portal/assets/'),
     'dist/index.html should reference /portal/assets/',

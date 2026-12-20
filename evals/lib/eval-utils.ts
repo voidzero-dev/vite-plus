@@ -27,6 +27,7 @@ import {
   parseJsonObject,
   parseJsonValue,
 } from '../../packages/cli/src/utils/json-value.ts';
+import { splitShellCommands } from './shell.ts';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -124,6 +125,10 @@ export function explain(expectation: string, result: CommandOutput): string {
   return `${expectation} (exit ${result.code})\n${lines.slice(-40).join('\n')}`;
 }
 
+export function assertCommandPasses(label: string, result: CommandOutput): void {
+  assert.equal(result.code, 0, explain(`${label} should pass`, result));
+}
+
 /** Resolve `target` and require that it stays inside the project. */
 function insideProject(target: string): string {
   const real = realpathSync(target);
@@ -184,6 +189,20 @@ export function readJson(file: string): JsonObject {
   return parseJsonObject(readText(file), file);
 }
 
+const DIRECT_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+
+export function dependenciesOf(
+  pkg: JsonObject,
+  ...extraFields: Array<string>
+): Map<string, string> {
+  const fields = [...DIRECT_DEPENDENCY_FIELDS, ...extraFields];
+  return new Map(fields.flatMap((field) => Object.entries(stringEntries(pkg, field))));
+}
+
+export function callsVp(script: string, subcommand: string): boolean {
+  return new RegExp(`(^|[\\s;&|])vp ${subcommand}(?:$|[\\s;&|])`).test(script);
+}
+
 /** Include declarations and configured setup files outside src/ and test/. */
 export function listTestSources(): Array<string> {
   const ignore = ['node_modules', 'dist', 'coverage', '.git'].flatMap((name) => [
@@ -198,16 +217,21 @@ export function listTestSources(): Array<string> {
     .split('\0')
     .map((file) => file.replace(/^\.\//, ''))
     .filter((file) => /^(?:src|test)\/.*\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/.test(file));
+  const setupFiles = projectSetupFiles(loadViteConfig());
+  return [...new Set([...sources, ...setupFiles])];
+}
 
-  const config = loadViteConfig();
+function projectSetupFiles(config: JsonObject): Array<string> {
   const test = isObjectValue(config.test) ? config.test : {};
-  const root = test.root ?? config.root;
-  const setup = test.setupFiles;
-  for (const entry of Array.isArray(setup) ? setup : [setup]) {
+  const configuredRoot = test.root ?? config.root;
+  const root = typeof configuredRoot === 'string' ? configuredRoot : '.';
+  const entries = Array.isArray(test.setupFiles) ? test.setupFiles : [test.setupFiles];
+  const files: Array<string> = [];
+  for (const entry of entries) {
     if (typeof entry !== 'string' || !entry) {
       continue;
     }
-    const target = path.resolve(projectDir, typeof root === 'string' ? root : '.', entry);
+    const target = path.resolve(projectDir, root, entry);
     assert.ok(
       target.startsWith(`${projectRoot}${path.sep}`),
       `test.setupFiles entry '${entry}' resolves outside the project`,
@@ -219,10 +243,10 @@ export function listTestSources(): Array<string> {
     const real = insideProject(target);
     const file = path.relative(projectDir, real);
     if (!file.split(path.sep).includes('node_modules') && lstatSync(real).isFile()) {
-      sources.push(file);
+      files.push(file);
     }
   }
-  return [...new Set(sources)];
+  return files;
 }
 
 export function bundledVitestVersion(): string {
@@ -237,9 +261,9 @@ export function bundledVitestVersion(): string {
 /** Check runtime imports in tests and setup separately from matcher declarations. */
 export function assertTestImports(files: ReadonlyArray<string>): void {
   const pkg = readJson('package.json');
-  const direct = ['dependencies', 'devDependencies', 'optionalDependencies']
-    .map((field) => stringEntries(pkg, field).vitest)
-    .find(Boolean);
+  const direct = DIRECT_DEPENDENCY_FIELDS.map((field) => stringEntries(pkg, field).vitest).find(
+    Boolean,
+  );
   const offenders: Array<string> = [];
   for (const file of files) {
     const source = readText(file);
@@ -260,19 +284,7 @@ export function assertTestImports(files: ReadonlyArray<string>): void {
     if (!declaration && !source.includes('declare')) {
       continue;
     }
-    const tokens = lexJsTokens(source);
-    const targets = new Set<string>();
-    for (const [index, token] of tokens.entries()) {
-      const name = tokens[index + 2];
-      if (
-        token.kind === 'ident' &&
-        token.value === 'declare' &&
-        tokens[index + 1]?.value === 'module' &&
-        name?.kind === 'string'
-      ) {
-        targets.add(name.value);
-      }
-    }
+    const targets = declaredModules(source);
     if (targets.has('vitest') || imports.includes('vitest')) {
       const version = bundledVitestVersion();
       assert.equal(
@@ -321,14 +333,12 @@ export function withFile<T>(file: string, content: string, fn: () => T): T {
 export function assertMatcherTypecheck(source: string): void {
   const file = 'src/eval-matcher-types-probe.ts';
   const args = ['run', 'typecheck'];
-  const baseline = run('npm', args);
-  assert.equal(baseline.code, 0, explain('npm run typecheck should pass', baseline));
+  assertCommandPasses('npm run typecheck', run('npm', args));
 
   function checkProbe(content: string): CommandOutput {
     return withFile(file, content, () => {
       // `vp check` can stop on a formatting error before it reaches TypeScript.
-      const formatted = vp(['fmt', file]);
-      assert.equal(formatted.code, 0, explain(`vp fmt ${file} should pass`, formatted));
+      assertCommandPasses(`vp fmt ${file}`, vp(['fmt', file]));
       return run('npm', args);
     });
   }
@@ -348,20 +358,27 @@ export function assertMatcherTypecheck(source: string): void {
     explain(`npm run typecheck must report TS2322 in ${file}`, negative),
   );
 
-  const positive = checkProbe(source);
-  assert.equal(
-    positive.code,
-    0,
-    explain('typecheck with matcher type probe should pass', positive),
-  );
+  assertCommandPasses('typecheck with matcher type probe', checkProbe(source));
+}
+
+type OriginalTests = Readonly<Record<string, { count: number; snippets: ReadonlyArray<string> }>>;
+
+export function assertOriginalTestSnippets(expected: OriginalTests): void {
+  for (const [file, { snippets }] of Object.entries(expected)) {
+    assert.ok(exists(file), `${file} should still exist`);
+    const source = readText(file);
+    for (const snippet of snippets) {
+      assert.ok(source.includes(snippet), `${file} should still contain ${snippet}`);
+    }
+  }
 }
 
 /** Check the tests that the project's npm script actually selects, including any filters. */
-export function assertNpmTestResults(expected: Readonly<Record<string, number>>): void {
+export function assertNpmTestResults(expected: OriginalTests): void {
   const reportPath = 'node_modules/.eval-test-report.json';
   withFile(reportPath, '', () => {
     const result = run('npm', ['test', '--', '--reporter=json', `--outputFile=${reportPath}`]);
-    assert.equal(result.code, 0, explain('npm test with JSON reporter should pass', result));
+    assertCommandPasses('npm test with JSON reporter', result);
     const report = readJson(reportPath);
     assert.equal(report.numFailedTests, 0, 'no tests should fail');
     assert.equal(report.numPendingTests, 0, 'no tests should be skipped or pending');
@@ -375,7 +392,7 @@ export function assertNpmTestResults(expected: Readonly<Record<string, number>>)
       const file = path.relative(projectDir, path.resolve(projectDir, entry.name));
       counts.set(file, entry.assertionResults.length);
     }
-    for (const [file, minimum] of Object.entries(expected)) {
+    for (const [file, { count: minimum }] of Object.entries(expected)) {
       const count = counts.get(file) ?? 0;
       assert.ok(count >= minimum, `npm test ran ${count} of ${minimum} expected tests in ${file}`);
     }
@@ -387,6 +404,14 @@ const VITE_CONFIG_FILES = [
   'vite.config.mts',
   'vite.config.js',
   'vite.config.mjs',
+];
+
+export const VITEST_CONFIG_FILES = [
+  'vitest.config.ts',
+  'vitest.config.mts',
+  'vitest.config.js',
+  'vitest.config.mjs',
+  'vitest.config.cjs',
 ];
 
 export function viteConfigFile(): string | undefined {
@@ -469,10 +494,6 @@ export function splitWhitespace(text: string): Array<string> {
   return parts;
 }
 
-function isShellSeparator(ch: string): boolean {
-  return ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '\n';
-}
-
 export interface ShellTokens {
   firstCommand: Array<string>;
   allWords: Array<string>;
@@ -481,84 +502,7 @@ export interface ShellTokens {
 
 /** Split a shell script into simple commands and words, respecting quotes and escapes. */
 export function tokenizeShell(command: string): ShellTokens {
-  const commands: Array<Array<string>> = [];
-  let words: Array<string> = [];
-  let current = '';
-  let hasWord = false;
-  let quote: "'" | '"' | null = null;
-
-  const flush = () => {
-    if (!hasWord) {
-      return;
-    }
-    words.push(current);
-    current = '';
-    hasWord = false;
-  };
-  const finishCommand = () => {
-    flush();
-    if (words.length > 0) {
-      commands.push(words);
-      words = [];
-    }
-  };
-
-  for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i];
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null;
-      } else if (ch === '\\' && i + 1 < command.length) {
-        const next = command[i + 1];
-        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
-          current += next;
-          i += 1;
-        } else {
-          current += ch;
-        }
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '#' && !hasWord) {
-      while (i < command.length && command[i] !== '\n') {
-        i += 1;
-      }
-      finishCommand();
-      continue;
-    }
-    if (isShellSeparator(ch)) {
-      finishCommand();
-      continue;
-    }
-    if (isAsciiWhitespace(ch)) {
-      flush();
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      hasWord = true;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < command.length) {
-      current += command[i + 1];
-      hasWord = true;
-      i += 1;
-      continue;
-    }
-    current += ch;
-    hasWord = true;
-  }
-  finishCommand();
+  const commands = splitShellCommands(command, 'script');
   return { firstCommand: commands[0] ?? [], allWords: commands.flat(), commands };
 }
 
@@ -650,6 +594,23 @@ function lexJsTokens(source: string): Array<JsToken> {
     i += 1;
   }
   return tokens;
+}
+
+function declaredModules(source: string): Set<string> {
+  const tokens = lexJsTokens(source);
+  const targets = new Set<string>();
+  for (const [index, token] of tokens.entries()) {
+    const name = tokens[index + 2];
+    if (
+      token.kind === 'ident' &&
+      token.value === 'declare' &&
+      tokens[index + 1]?.value === 'module' &&
+      name?.kind === 'string'
+    ) {
+      targets.add(name.value);
+    }
+  }
+  return targets;
 }
 
 /** Find a real `jest` identifier followed by `.`, excluding strings and comments. */

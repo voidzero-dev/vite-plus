@@ -10,6 +10,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { IsolationPolicy } from './isolation.ts';
 import { createIsolatedSpawner } from './isolation.ts';
+import { splitShellCommands } from './shell.ts';
 
 export interface AgentRunOptions {
   prompt: string;
@@ -54,9 +55,6 @@ export interface AgentRunResult {
   migrateCommands: Array<MigrateCommand>;
 }
 
-// Shell separators and grouping characters that end one simple command.
-const SHELL_BOUNDARIES = new Set([';', '&', '|', '\n', '(', ')', '`']);
-
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 // Prefix programs that run another command from their arguments.
@@ -89,92 +87,6 @@ const WRAPPER_VALUE_FLAGS = new Set([
 
 const SHELL_PROGRAMS = new Set(['bash', 'dash', 'sh', 'zsh']);
 
-function isWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
-}
-
-/**
- * Split a shell command line into simple commands of words, removing quotes and
- * backslash escapes so quoted text (`git commit -m "... vp migrate"`,
- * `grep -rn "vp migrate" docs`) never looks like a command position.
- */
-function shellSegments(command: string): Array<Array<string>> {
-  const segments: Array<Array<string>> = [];
-  let words: Array<string> = [];
-  let current = '';
-  let hasWord = false;
-  let quote: "'" | '"' | null = null;
-
-  const flushWord = () => {
-    if (hasWord) {
-      words.push(current);
-      current = '';
-      hasWord = false;
-    }
-  };
-  const flushSegment = () => {
-    flushWord();
-    if (words.length > 0) {
-      segments.push(words);
-      words = [];
-    }
-  };
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '\\' && i + 1 < command.length) {
-      current += command[i + 1];
-      hasWord = true;
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      hasWord = true;
-      continue;
-    }
-    if (ch === '#' && !hasWord) {
-      while (i < command.length && command[i] !== '\n') {
-        i++;
-      }
-      flushSegment();
-      continue;
-    }
-    if (isWhitespace(ch)) {
-      if (ch === '\n') {
-        flushSegment();
-      } else {
-        flushWord();
-      }
-      continue;
-    }
-    if (SHELL_BOUNDARIES.has(ch)) {
-      flushSegment();
-      continue;
-    }
-    current += ch;
-    hasWord = true;
-  }
-  flushSegment();
-  return segments;
-}
-
 function baseName(word: string): string {
   return word.slice(word.lastIndexOf('/') + 1);
 }
@@ -182,6 +94,21 @@ function baseName(word: string): string {
 function isVpProgram(word: string): boolean {
   const base = baseName(word);
   return base === 'vp' || base === 'vite-plus' || base.startsWith('vite-plus@');
+}
+
+// Options before the subcommand can take a value, as in pnpm --filter web exec.
+function packageManagerSubcommandIndex(words: ReadonlyArray<string>, index: number): number {
+  while (words[index]?.startsWith('-')) {
+    const flag = words[index++];
+    if (
+      ['-w', '--workspace', '-C', '--prefix', '--filter', '-F', '--dir'].includes(flag) &&
+      index < words.length &&
+      !['exec', 'run', 'dlx', 'x'].includes(words[index])
+    ) {
+      index++;
+    }
+  }
+  return index;
 }
 
 // Return argv for direct commands and the shell source for npx/npm exec --call.
@@ -195,18 +122,7 @@ function skipCommandPrefix(words: ReadonlyArray<string>): Array<string> | string
     }
     const base = baseName(word);
     if (base === 'npm' || base === 'pnpm' || base === 'bun' || base === 'yarn') {
-      // Skip package-manager options before the subcommand, e.g. pnpm --filter web exec.
-      i++;
-      while (i < words.length && words[i].startsWith('-')) {
-        const flag = words[i++];
-        if (
-          ['-w', '--workspace', '-C', '--prefix', '--filter', '-F', '--dir'].includes(flag) &&
-          i < words.length &&
-          !['exec', 'run', 'dlx', 'x'].includes(words[i])
-        ) {
-          i++;
-        }
-      }
+      i = packageManagerSubcommandIndex(words, i + 1);
       const subcommand = words[i];
       if (!subcommand) {
         return undefined;
@@ -215,10 +131,8 @@ function skipCommandPrefix(words: ReadonlyArray<string>): Array<string> | string
       if ((base === 'pnpm' || base === 'yarn') && isVpProgram(subcommand)) {
         return words.slice(i);
       }
-      if (
-        subcommand !== 'exec' &&
-        !(base !== 'npm' && (subcommand === 'dlx' || subcommand === 'x'))
-      ) {
+      const runsBinary = base !== 'npm' && (subcommand === 'dlx' || subcommand === 'x');
+      if (subcommand !== 'exec' && !runsBinary) {
         return undefined;
       }
       i++;
@@ -272,7 +186,7 @@ function matchesMigration(command: string, includeHelp: boolean, depth = 0): boo
   }
   const nested = (source: string | undefined) =>
     source !== undefined && matchesMigration(source, includeHelp, depth + 1);
-  return shellSegments(command).some((words) => {
+  return splitShellCommands(command, 'agent').some((words) => {
     const rest = skipCommandPrefix(words);
     if (typeof rest === 'string') {
       return nested(rest);
@@ -296,20 +210,21 @@ function matchesMigration(command: string, includeHelp: boolean, depth = 0): boo
     if (isVpProgram(program)) {
       return isVpMigrate(args);
     }
-    if (base === 'node') {
-      for (const [i, arg] of args.entries()) {
-        if (['-e', '--eval', '-p', '--print'].includes(arg)) {
-          return nested(args[i + 1]);
-        }
-        if (arg.startsWith('-')) {
-          continue;
-        }
-        if (/(?:^|\/)vite-plus\/dist\/migration\/bin\.js$/.test(arg)) {
-          return true;
-        }
-        const isVpScript = /(?:^|\/)bin\/vp(?:\.js)?$/.test(arg) || /(?:^|\/)vite-plus$/.test(arg);
-        return isVpScript && isVpMigrate(args.slice(i + 1));
+    if (base !== 'node') {
+      return false;
+    }
+    for (const [i, arg] of args.entries()) {
+      if (['-e', '--eval', '-p', '--print'].includes(arg)) {
+        return nested(args[i + 1]);
       }
+      if (arg.startsWith('-')) {
+        continue;
+      }
+      if (/(?:^|\/)vite-plus\/dist\/migration\/bin\.js$/.test(arg)) {
+        return true;
+      }
+      const isVpScript = /(?:^|\/)bin\/vp(?:\.js)?$/.test(arg) || /(?:^|\/)vite-plus$/.test(arg);
+      return isVpScript && isVpMigrate(args.slice(i + 1));
     }
     return false;
   });

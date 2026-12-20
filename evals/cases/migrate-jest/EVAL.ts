@@ -1,15 +1,8 @@
 /**
  * Jest + ts-jest + jsdom + Vite to Vite+ migration.
  *
- * `vp migrate` only warns about Jest (pointing at an external vitest.dev URL) and
- * handles Vite/Oxlint/Oxfmt parts. Moving tests to Vite+'s `vp test` requires
- * porting Jest config (`moduleNameMapper`, `setupFiles` and `setupFilesAfterEnv`,
- * jsdom environment), rewriting `jest.*` APIs and globals to Vite+ test APIs from
- * `vite-plus/test`, carrying over custom matcher and jest-dom types, and removing
- * Jest packages and `@types/jest`.
- *
- * Checks run grader-owned runtime and TypeScript probes under `vp test` and `tsc`
- * so leftovers in Jest, skipped tests, or stubbed scripts cannot pass.
+ * `vp migrate` warns about Jest. Check the manual port of aliases, setup files,
+ * mocks, timers and matchers with runtime and TypeScript probes.
  */
 
 import assert from 'node:assert/strict';
@@ -19,12 +12,15 @@ import { stripVTControlCharacters } from 'node:util';
 import type { ParseError } from 'jsonc-parser';
 import { parse as parseJsonc } from 'jsonc-parser';
 
-import { isJsonObject } from '../../../packages/cli/src/utils/json-value.ts';
-import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
+import { isJsonObject, isObjectValue } from '../../../packages/cli/src/utils/json-value.ts';
 import {
+  assertCommandPasses,
   assertMatcherTypecheck,
   assertNpmTestResults,
+  assertOriginalTestSnippets,
   assertTestImports,
+  callsVp,
+  dependenciesOf,
   exists,
   explain,
   extractImportSpecifiers,
@@ -35,6 +31,7 @@ import {
   readText,
   run,
   viteConfigFile,
+  VITEST_CONFIG_FILES,
   vp,
   withFile,
 } from '../../lib/eval-utils.ts';
@@ -49,14 +46,6 @@ const JEST_CONFIG_FILES = [
   'jest.config.json',
 ];
 
-const VITEST_SHADOW_CONFIGS = [
-  'vitest.config.ts',
-  'vitest.config.mts',
-  'vitest.config.js',
-  'vitest.config.mjs',
-  'vitest.config.cjs',
-];
-
 const JEST_PACKAGES = [
   'jest',
   'ts-jest',
@@ -66,40 +55,15 @@ const JEST_PACKAGES = [
   'jest-environment-node',
 ];
 
-const ORIGINAL_TEST_COUNTS = {
-  'src/math.test.ts': 3,
-  'src/mock.test.ts': 2,
-  'src/env.test.ts': 2,
-  'src/dom.test.ts': 1,
+const ORIGINAL_TESTS = {
+  'src/math.test.ts': { count: 3, snippets: ['toBePositive', 'sumTax', 'APP_ENV'] },
+  'src/mock.test.ts': { count: 2, snippets: ['mock', 'advanceTimersByTime', 'isMockFunction'] },
+  'src/env.test.ts': { count: 2, snippets: ['logoHref', 'toMatchInlineSnapshot', 'count'] },
+  'src/dom.test.ts': {
+    count: 1,
+    snippets: ['toBeInTheDocument', 'toBeDisabled', 'toHaveTextContent'],
+  },
 };
-
-function isRecord(value: JsonValue | undefined): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function dependenciesOf(pkg: JsonObject): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const field of [
-    'dependencies',
-    'devDependencies',
-    'optionalDependencies',
-    'peerDependencies',
-  ]) {
-    const bag = pkg[field];
-    if (isRecord(bag)) {
-      for (const [name, spec] of Object.entries(bag)) {
-        if (typeof spec === 'string') {
-          out.set(name, spec);
-        }
-      }
-    }
-  }
-  return out;
-}
-
-function assertCommandPasses(label: string, result: CommandOutput): void {
-  assert.equal(result.code, 0, explain(`${label} should pass`, result));
-}
 
 const BEHAVIOR_PROBE = `import { expect, it, test, vi } from 'vite-plus/test';
 
@@ -173,20 +137,13 @@ expect(el).toBeDisabled();
 expect(el).toBeInTheDocument(123);
 `;
 
-const REQUIRED_SNIPPETS: ReadonlyArray<[string, Array<string>]> = [
-  ['src/math.test.ts', ['toBePositive', 'sumTax', 'APP_ENV']],
-  ['src/mock.test.ts', ['mock', 'advanceTimersByTime', 'isMockFunction']],
-  ['src/env.test.ts', ['logoHref', 'toMatchInlineSnapshot', 'count']],
-  ['src/dom.test.ts', ['toBeInTheDocument', 'toBeDisabled', 'toHaveTextContent']],
-];
-
 void test('Jest config and dependencies are removed and vite-plus is installed', () => {
   for (const file of JEST_CONFIG_FILES) {
     assert.equal(exists(file), false, `${file} should be removed after migrating tests to Vite+`);
   }
   const pkg = readJson('package.json');
   assert.equal(pkg.jest, undefined, 'package.json should not keep a "jest" config key');
-  const dependencies = dependenciesOf(pkg);
+  const dependencies = dependenciesOf(pkg, 'peerDependencies');
   assert.ok(dependencies.get('vite-plus'), 'vite-plus must be declared in package.json');
   assert.ok(
     dependencies.get('@testing-library/jest-dom'),
@@ -197,32 +154,22 @@ void test('Jest config and dependencies are removed and vite-plus is installed',
   }
 });
 
-function hasVpSub(script: string, sub: string): boolean {
-  return new RegExp(`(^|[\\s;&|])vp ${sub}(?:$|[\\s;&|])`).test(script);
-}
-
 void test('npm scripts run through vp and test config lives in vite.config.ts', () => {
   const scripts = readJson('package.json').scripts;
-  assert.ok(isRecord(scripts));
+  assert.ok(isObjectValue(scripts));
   const stringScript = (name: string): string => {
     const value = scripts[name];
     assert.ok(typeof value === 'string', `script "${name}" should exist`);
     return value.trim();
   };
-  assert.ok(
-    hasVpSub(stringScript('test'), 'test'),
-    `test script must call vp test: ${stringScript('test')}`,
-  );
-  assert.ok(
-    !stringScript('test').includes('jest'),
-    `test script must not call jest: ${stringScript('test')}`,
-  );
-  assert.ok(hasVpSub(stringScript('dev'), 'dev'), 'dev script must call vp dev');
-  assert.ok(hasVpSub(stringScript('build'), 'build'), 'build script must call vp build');
-  assert.ok(hasVpSub(stringScript('lint'), 'lint'), 'lint script must call vp lint');
-  assert.ok(hasVpSub(stringScript('fmt'), 'fmt'), 'fmt script must call vp fmt');
+  const testScript = stringScript('test');
+  assert.ok(callsVp(testScript, 'test'), `test script must call vp test: ${testScript}`);
+  assert.ok(!testScript.includes('jest'), `test script must not call jest: ${testScript}`);
+  for (const name of ['dev', 'build', 'lint', 'fmt']) {
+    assert.ok(callsVp(stringScript(name), name), `${name} script must call vp ${name}`);
+  }
 
-  for (const shadow of VITEST_SHADOW_CONFIGS) {
+  for (const shadow of VITEST_CONFIG_FILES) {
     assert.equal(exists(shadow), false, `${shadow} would shadow vite.config.ts test settings`);
   }
 
@@ -241,17 +188,17 @@ void test('npm scripts run through vp and test config lives in vite.config.ts', 
   const config = loadViteConfig();
   assert.equal(config.base, '/console/', 'Vite base must stay /console/');
   assert.ok(
-    isRecord(config.build) && config.build.sourcemap === true,
+    isObjectValue(config.build) && config.build.sourcemap === true,
     'build.sourcemap must stay true',
   );
-  assert.ok(isRecord(config.test), 'test block must be configured in vite.config.ts');
+  assert.ok(isObjectValue(config.test), 'test block must be configured in vite.config.ts');
 });
 
 void test('tests import from vite-plus/test and do not use jest.* or vitest imports', () => {
   const allSourceFiles = listTestSources();
   assertTestImports(allSourceFiles);
   const testFiles = allSourceFiles.filter((file) => /\.(?:test|spec)\.[cm]?tsx?$/.test(file));
-  const minimum = Object.keys(ORIGINAL_TEST_COUNTS).length;
+  const minimum = Object.keys(ORIGINAL_TESTS).length;
   assert.ok(
     testFiles.length >= minimum,
     `expected at least ${minimum} test files, found ${testFiles.length}`,
@@ -277,28 +224,23 @@ void test('tests import from vite-plus/test and do not use jest.* or vitest impo
     errors.length === 0 && isJsonObject(tsconfig),
     'tsconfig.json must be a valid JSONC object',
   );
-  const compilerOptions = isRecord(tsconfig.compilerOptions) ? tsconfig.compilerOptions : {};
+  const compilerOptions = isObjectValue(tsconfig.compilerOptions) ? tsconfig.compilerOptions : {};
   const types = Array.isArray(compilerOptions.types) ? compilerOptions.types : [];
   assert.ok(!types.includes('jest'), 'tsconfig compilerOptions.types must not list "jest"');
 });
 
 void test('npm test runs all original tests with none skipped or failing', () => {
-  assertNpmTestResults(ORIGINAL_TEST_COUNTS);
+  assertNpmTestResults(ORIGINAL_TESTS);
 });
 
 void test('original test files keep their assertions and scenarios', () => {
-  for (const [file, snippets] of REQUIRED_SNIPPETS) {
-    assert.ok(exists(file), `${file} should still exist`);
-    const text = readText(file);
-    for (const snippet of snippets) {
-      assert.ok(text.includes(snippet), `${file} should still contain ${snippet}`);
-    }
-  }
+  assertOriginalTestSnippets(ORIGINAL_TESTS);
 });
 
 void test('grader behavior probe verifies aliases, setup, asset mocks, matchers, mocks, and timers', () => {
-  withFile('src/eval-jest-behavior-probe.test.ts', BEHAVIOR_PROBE, () => {
-    const result = vp(['test', 'run', 'src/eval-jest-behavior-probe.test.ts']);
+  const file = 'src/eval-jest-behavior-probe.test.ts';
+  withFile(file, BEHAVIOR_PROBE, () => {
+    const result = vp(['test', 'run', file]);
     assertCommandPasses('grader behavior probe with vp test', result);
     assert.ok(
       stripVTControlCharacters(result.output).includes('7 passed'),
