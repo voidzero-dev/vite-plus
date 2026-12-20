@@ -11,7 +11,7 @@ pub struct ListArgs {
     pub(crate) pattern: Option<String>,
 
     /// Maximum depth of dependency tree
-    #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun))]
+    #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun < "1.4.4"))]
     pub(crate) depth: Option<u32>,
 
     /// Output in JSON format
@@ -27,7 +27,7 @@ pub struct ListArgs {
     pub(crate) parseable: bool,
 
     /// Only production dependencies
-    #[arg(short = 'P', long, conflicts_with = "global", not_supported(yarn >= "2", bun))]
+    #[arg(short = 'P', long, conflicts_with = "global", not_supported(yarn >= "2", bun < "1.4.4"))]
     pub(crate) prod: bool,
 
     /// Include dev dependencies
@@ -35,11 +35,11 @@ pub struct ListArgs {
     pub(crate) dev: bool,
 
     /// Exclude optional dependencies
-    #[arg(long, conflicts_with = "global", not_supported(npm < "7", yarn, bun))]
+    #[arg(long, conflicts_with = "global", not_supported(npm < "7", yarn, bun < "1.4.4"))]
     pub(crate) no_optional: bool,
 
     /// Exclude peer dependencies
-    #[arg(long, conflicts_with = "global", not_supported(npm < "7", yarn, bun))]
+    #[arg(long, conflicts_with = "global", not_supported(npm < "7", yarn, bun < "1.4.4"))]
     pub(crate) exclude_peers: bool,
 
     /// Show only project packages
@@ -171,10 +171,21 @@ impl Resolve<ListArgs> for Bun {
             return Npm::unknown_version().resolve_list(args);
         }
 
+        if args.depth.is_some_and(|depth| depth > 0) {
+            return CommandResolution::InvalidArgument("bun pm ls only supports --depth 0.".into());
+        }
+
         let mut cmd = CommandBuilder::new("bun");
         cmd.arg("pm").arg("ls");
         if let Some(pattern) = &args.pattern {
             cmd.arg(pattern);
+        }
+        cmd.option("--depth", args.depth).arg_if("--prod", args.prod);
+        if args.no_optional {
+            cmd.arg("--omit").arg("optional");
+        }
+        if args.exclude_peers {
+            cmd.arg("--omit").arg("peer");
         }
         cmd.extend(args.pass_through_args.iter());
         cmd.into()
@@ -642,9 +653,33 @@ mod tests {
     }
 
     #[test]
+    fn bun_list_supports_direct_dependency_filters_from_1_4_4() {
+        let args = parse_args::<ListArgs>([
+            "react",
+            "--depth",
+            "0",
+            "-P",
+            "--no-optional",
+            "--exclude-peers",
+        ])
+        .unwrap();
+        let command = expect_run(resolve(&bun("1.4.4"), args).outcome);
+        assert_eq!(
+            command.args,
+            ["pm", "ls", "react", "--depth", "0", "--prod", "--omit", "optional", "--omit", "peer"]
+        );
+    }
+
+    #[test]
+    fn bun_list_rejects_nonzero_depth() {
+        let args = parse_args::<ListArgs>(["--depth", "1"]).unwrap();
+        expect_unsupported(resolve(&bun("1.5.0"), args), &["bun pm ls only supports --depth 0."]);
+    }
+
+    #[test]
     fn test_bun_list_rejects_all_unsupported_flags() {
         let resolution = resolve(
-            &bun("1.3.11"),
+            &bun("1.4.3"),
             ListArgs {
                 depth: Some(1),
                 json: true,
@@ -664,14 +699,14 @@ mod tests {
         expect_unsupported(
             resolution,
             &[
-                "bun does not support --depth.",
+                "bun < 1.4.4 does not support --depth.",
                 "bun does not support --json.",
                 "bun does not support --long.",
                 "bun does not support --parseable.",
-                "bun does not support --prod.",
+                "bun < 1.4.4 does not support --prod.",
                 "bun does not support --dev.",
-                "bun does not support --no-optional.",
-                "bun does not support --exclude-peers.",
+                "bun < 1.4.4 does not support --no-optional.",
+                "bun < 1.4.4 does not support --exclude-peers.",
                 "bun does not support --only-projects.",
                 "bun does not support --find-by.",
                 "bun does not support --recursive.",
