@@ -1,0 +1,9 @@
+[[case]]
+name = "migration_from_oxfmt"
+vp = "global"
+steps = [
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "format.js"],
+  ["vpt", "print-file", "types.ts"],
+]
