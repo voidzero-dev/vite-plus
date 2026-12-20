@@ -142,6 +142,8 @@ EVAL_PROJECT_DIR="$(node -p 'require(process.argv[1]).project' "$trial/result.js
 
 The check must report `test/setup-tests.ts imports 'vitest'` even when npm hoists Vitest and `npm test` passes. Restore the original import and verify that the check passes.
 
+Repeat with the file moved to `./setup.ts` at the project root. Update its path in `test.setupFiles` and the TypeScript `include` list. The same import must fail at either location, and the check must report the file only once.
+
 ## Results
 
 Each trial writes `results/<time>/<variant>/<case>/run-<n>/`:

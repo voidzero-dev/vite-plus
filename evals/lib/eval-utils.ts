@@ -184,7 +184,7 @@ export function readJson(file: string): JsonObject {
   return parseJsonObject(readText(file), file);
 }
 
-/** Include declarations even if the migration moved them out of src/ or test/. */
+/** Include declarations and configured setup files outside src/ and test/. */
 export function listTestSources(): Array<string> {
   const ignore = ['node_modules', 'dist', 'coverage', '.git'].flatMap((name) => [
     '-name',
@@ -194,10 +194,35 @@ export function listTestSources(): Array<string> {
   ]);
   const result = run('find', ['.', ...ignore, '-type', 'f', '-print0'], 30_000);
   assert.equal(result.code, 0, explain('list project sources', result));
-  return result.stdout
+  const sources = result.stdout
     .split('\0')
     .map((file) => file.replace(/^\.\//, ''))
     .filter((file) => /^(?:src|test)\/.*\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/.test(file));
+
+  const config = loadViteConfig();
+  const test = isObjectValue(config.test) ? config.test : {};
+  const root = test.root ?? config.root;
+  const setup = test.setupFiles;
+  for (const entry of Array.isArray(setup) ? setup : [setup]) {
+    if (typeof entry !== 'string' || !entry) {
+      continue;
+    }
+    const target = path.resolve(projectDir, typeof root === 'string' ? root : '.', entry);
+    assert.ok(
+      target.startsWith(`${projectRoot}${path.sep}`),
+      `test.setupFiles entry '${entry}' resolves outside the project`,
+    );
+    // Package specifiers such as @testing-library/jest-dom/vitest are not project sources.
+    if (!exists(path.relative(projectDir, target))) {
+      continue;
+    }
+    const real = insideProject(target);
+    const file = path.relative(projectDir, real);
+    if (!file.split(path.sep).includes('node_modules') && lstatSync(real).isFile()) {
+      sources.push(file);
+    }
+  }
+  return [...new Set(sources)];
 }
 
 export function bundledVitestVersion(): string {
@@ -368,6 +393,9 @@ export function viteConfigFile(): string | undefined {
   return VITE_CONFIG_FILES.find(exists);
 }
 
+// Each grader runs in its own process. Config and import checks must inspect the same settings.
+let cachedViteConfig: JsonObject | undefined;
+
 /**
  * Load the project's Vite config inside the sandbox and return it as JSON.
  * Uses `vite-plus/register` when installed so `.js` imports of sibling `.ts`
@@ -375,6 +403,9 @@ export function viteConfigFile(): string | undefined {
  * Functions become the string "[function]".
  */
 export function loadViteConfig(): JsonObject {
+  if (cachedViteConfig) {
+    return cachedViteConfig;
+  }
   const file = viteConfigFile();
   if (!file) {
     throw new Error('No vite.config file found');
@@ -399,7 +430,8 @@ export function loadViteConfig(): JsonObject {
   if (result.code !== 0) {
     throw new Error(explain(`Could not load ${file}`, result));
   }
-  return parseJsonObject(result.stdout, file);
+  cachedViteConfig = parseJsonObject(result.stdout, file);
+  return cachedViteConfig;
 }
 
 export function stringEntries(pkg: JsonObject, field: string): Record<string, string> {

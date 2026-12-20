@@ -264,8 +264,9 @@ void test('vite.config imports vite-plus and keeps Vite and test settings', () =
   );
   assert.ok(isRecord(config.test), 'test block should live in vite.config');
   assert.equal(config.test.environment, 'jsdom', 'test.environment should stay jsdom');
+  const { setupFiles } = config.test;
   assert.ok(
-    Array.isArray(config.test.setupFiles) && config.test.setupFiles.length > 0,
+    (typeof setupFiles === 'string' || Array.isArray(setupFiles)) && setupFiles.length > 0,
     'test.setupFiles should be configured',
   );
 });
