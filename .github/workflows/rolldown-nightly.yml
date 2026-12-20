@@ -304,7 +304,6 @@ jobs:
           VITE_CANARY: ${{ fromJSON(needs.resolve.outputs.pins).vite-canary }}
           OXC_NODE_COMMIT: ${{ fromJSON(needs.resolve.outputs.pins).oxc-node }}
           TSDOWN_VERSION: ${{ fromJSON(needs.resolve.outputs.pins).tsdown }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           node .github/scripts/upgrade-deps.ts \
             --rolldown-commit "$ROLLDOWN_COMMIT" \

@@ -91,7 +91,7 @@ A manual run publishes from a second pull request, `nightly/rolldown-manual`, an
 
 A pull request that adds a patch runs the `resolve` and `build` jobs with it, so a reviewer sees whether the fix works. The pull request that upgrades `main` to the release applies the patch to the source and deletes the file.
 
-**Pins.** `upgrade-deps.ts --rolldown-commit <sha> --vite-commit <sha>` takes each version as an option and changes the versions that must move together:
+**Pins.** `upgrade-deps.ts --rolldown-commit <sha> --vite-commit <sha> --oxc-node-commit <sha> --tsdown-version <version>` takes each version as an option and changes the versions that must move together:
 
 | Dependency                       | Nightly version                           | Reason                                                                                              |
 | -------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------- |

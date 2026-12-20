@@ -145,18 +145,6 @@ async function getLatestTag(
   return { sha: latest.commit.sha, tag: latest.name };
 }
 
-async function getMainCommit(owner: string, repo: string): Promise<string> {
-  const res = await fetchGitHubRepo(owner, repo, 'commits/main');
-  if (!res.ok) {
-    throw new Error(`Failed to fetch ${owner}/${repo} main: ${res.status} ${res.statusText}`);
-  }
-  const { sha } = requireJsonObject(await res.json(), `${owner}/${repo} main`);
-  if (typeof sha !== 'string' || !isFullSha(sha)) {
-    throw new Error(`Invalid commit for ${owner}/${repo} main`);
-  }
-  return sha;
-}
-
 // Whether `head` contains every commit of `base`, so moving a pin from `base` to `head`
 // drops nothing.
 async function containsCommit(
@@ -522,6 +510,16 @@ const formatOld = (v: Change): string => {
   return v.old;
 };
 
+function versionTable(changed: ReadonlyArray<[string, Change]>): Array<string> {
+  return [
+    '| Package | From | To |',
+    '| --- | --- | --- |',
+    ...changed.map(
+      ([name, v]) => `| \`${name}\` | \`${formatOld(v)}\` | \`${formatVersion(v)}\` |`,
+    ),
+  ];
+}
+
 function writeMetaFiles(): void {
   if (!META_DIR) {
     return;
@@ -561,10 +559,7 @@ function writeMetaFiles(): void {
   }
   bodyLines.push('', '## Dependency updates', '');
   if (changed.length) {
-    bodyLines.push('| Package | From | To |', '| --- | --- | --- |');
-    for (const [name, v] of changed) {
-      bodyLines.push(`| \`${name}\` | \`${formatOld(v)}\` | \`${formatVersion(v)}\` |`);
-    }
+    bodyLines.push(...versionTable(changed));
   } else {
     bodyLines.push('_No version changes._');
   }
@@ -759,35 +754,29 @@ type NightlyPins = {
   vite: string;
   // Range of rolldown-canary commits to add to the Vite commit.
   viteCanary?: string;
-  // The workflow passes both, so that a later run can build the same versions again.
-  oxcNode?: string;
-  tsdown?: string;
+  // The workflow selects both, so that a later run can build the same versions again.
+  oxcNode: string;
+  tsdown: string;
 };
 
 async function pinUpstreamCommits(pins: NightlyPins): Promise<void> {
-  const [oxcNodeCommit, tsdownVersion] = await Promise.all([
-    // oxc-node compiles against Rolldown's Oxc crates. Its main branch follows an Oxc
-    // upgrade within hours, but its releases can be weeks apart.
-    pins.oxcNode ?? getMainCommit('oxc-project', 'oxc-node'),
-    pins.tsdown ?? getNpmVersion('tsdown'),
-  ]);
   const lightningcssVersion = await getNpmDependencyRange(
     '@tsdown/css',
     'lightningcss',
-    tsdownVersion,
+    pins.tsdown,
   );
 
   const data = readUpstreamVersions();
   recordChange('rolldown', data.rolldown.hash, pins.rolldown);
   recordChange('vite', data.vite.hash, pins.vite);
-  recordChange('oxc-node', data['oxc-node'].hash, oxcNodeCommit);
+  recordChange('oxc-node', data['oxc-node'].hash, pins.oxcNode);
   data.rolldown.hash = pins.rolldown;
   data.rolldown.preview = true;
   data.vite.hash = pins.vite;
   data.vite.canary = pins.viteCanary;
-  data['oxc-node'].hash = oxcNodeCommit;
+  data['oxc-node'].hash = pins.oxcNode;
   writeUpstreamVersions(data);
-  updatePnpmWorkspace({ tsdown: tsdownVersion, lightningcss: lightningcssVersion });
+  updatePnpmWorkspace({ tsdown: pins.tsdown, lightningcss: lightningcssVersion });
 
   installAndSync();
   writeNightlyPullRequestBody(pins.rolldown, pins.vite, pins.viteCanary);
@@ -833,12 +822,7 @@ function writeNightlyPullRequestBody(
       '',
       '**Do not merge.** The Rolldown Nightly workflow replaces the commit on this branch. See [the RFC](https://github.com/voidzero-dev/vite-plus/blob/main/rfcs/rolldown-nightly-builds.md).',
       '',
-      '| Package | From | To |',
-      '| --- | --- | --- |',
-      ...changed.map(
-        ([name, change]) =>
-          `| \`${name}\` | \`${formatOld(change)}\` | \`${formatVersion(change)}\` |`,
-      ),
+      ...versionTable(changed),
       '',
     ].join('\n'),
   );
@@ -860,23 +844,26 @@ function readCommitOption(name: string): string | undefined {
 function readNightlyPins(): NightlyPins {
   const rolldown = readCommitOption('--rolldown-commit');
   const vite = readCommitOption('--vite-commit');
-  if (!rolldown || !vite) {
-    throw new Error('A nightly build requires --rolldown-commit and --vite-commit');
+  const oxcNode = readCommitOption('--oxc-node-commit');
+  const tsdown = readOption('--tsdown-version');
+  if (!rolldown || !vite || !oxcNode || tsdown === undefined) {
+    throw new Error(
+      'A nightly build requires --rolldown-commit, --vite-commit, --oxc-node-commit, and --tsdown-version',
+    );
   }
   // `none` lets the workflow pass a value for each option.
   const viteCanary = readOption('--vite-canary');
   if (viteCanary !== undefined && !/^(?:none|[0-9a-f]{40}\.\.[0-9a-f]{40})$/.test(viteCanary)) {
     throw new Error("--vite-canary requires a '<base>..<head>' range of full SHAs, or 'none'");
   }
-  const tsdown = readOption('--tsdown-version');
-  if (tsdown !== undefined && !/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(tsdown)) {
+  if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(tsdown)) {
     throw new Error('--tsdown-version requires an exact version');
   }
   return {
     rolldown,
     vite,
     viteCanary: viteCanary === 'none' ? undefined : viteCanary,
-    oxcNode: readCommitOption('--oxc-node-commit'),
+    oxcNode,
     tsdown,
   };
 }
