@@ -105,9 +105,6 @@ impl NodeProvider {
     }
 
     /// Return an exact version without its leading `v`, or `None` for a range or alias.
-    ///
-    /// Download URLs and install directories add their own `v`, so use the
-    /// returned string instead of the input.
     #[must_use]
     pub fn exact_version(version_str: &str) -> Option<&str> {
         Version::parse(version_str).ok()?;

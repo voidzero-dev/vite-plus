@@ -5,8 +5,6 @@
 
 ## `vp env pin v22.13.0 --target node-version --no-install`
 
-an exact version with a leading v is pinned without it
-
 ```
 VITE+ - The Unified Toolchain for the Web
 

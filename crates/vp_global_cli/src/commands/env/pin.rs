@@ -1987,8 +1987,6 @@ mod tests {
         let vp_home = TempDir::new().unwrap();
         with_mock_node_index([(env_vars::VP_HOME, vp_home.path().as_os_str())], || async {
             let provider = NodeProvider::new();
-
-            // Download URLs and install directories add their own `v`.
             let (resolved, was_alias) =
                 resolve_version_for_pin("v20.18.0", &provider).await.unwrap();
             assert!(!was_alias, "exact version should not be treated as alias");
