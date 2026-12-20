@@ -22,25 +22,6 @@ Options:
   -h, --help            Print help
 ```
 
-## `vp dedupe --lockfile-only`
-
-write the lockfile without installing dependencies
-
-```
-```
-
-## `vpt stat-file pnpm-lock.yaml --assert file`
-
-```
-pnpm-lock.yaml: file
-```
-
-## `vpt stat-file node_modules --assert missing`
-
-```
-node_modules: missing
-```
-
 ## `vp dedupe`
 
 should dedupe dependencies
@@ -56,13 +37,6 @@ optionalDependencies:
 
 devDependencies:
  test-vite-plus-package 1.0.0
-```
-
-## `vp dedupe --offline --ignore-scripts --silent`
-
-reuse the cached dependencies without running scripts or printing progress
-
-```
 ```
 
 ## `vpt print-file package.json`
