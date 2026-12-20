@@ -45,14 +45,12 @@ export async function startLocalRegistry(
   workDir: string,
 ): Promise<LocalRegistry> {
   const script = path.join(repoRoot, 'packages', 'tools', 'src', 'local-npm-registry.ts');
-  // --snapshot-cache also rewrites packument `dist.tarball` URLs to this
-  // loopback server. Without it, pnpm, Yarn, and Bun fetch tarballs straight
-  // from registry.npmjs.org, which the sandbox's loopback-only network blocks.
+  // Keep tarball URLs on loopback. The registry process owns the temporary
+  // cache and restricts upstream requests to the configured registry origin.
   const args = [
     script,
     '--serve',
-    '--snapshot-cache',
-    path.join(workDir, 'registry-cache'),
+    '--isolated-cache',
     ...(packagesDir === undefined ? [] : ['--packages-dir', packagesDir]),
   ];
   // The registry also reads ./tarballs, ./mock-manifest.json, and
