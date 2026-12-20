@@ -118,7 +118,7 @@ Options:
   --ignore-scripts             Do not run lifecycle scripts
   --no-lockfile                Don't read or generate lockfile
   --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@4+ only)
-  --shamefully-hoist           Create flat `node_modules` (pnpm only)
+  --shamefully-hoist           Hoist dependencies (pnpm, Bun <version>+)
   --resolution-only            Re-run resolution for peer dependency analysis (pnpm only)
   --silent                     Suppress output (silent mode)
   --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
@@ -168,7 +168,7 @@ Options:
   --offline                           Only use packages already in cache
   -f, --force                         Force reinstall all dependencies
   --no-lockfile                       Don't read or generate lockfile
-  --shamefully-hoist                  Create flat node_modules (pnpm only)
+  --shamefully-hoist                  Hoist dependencies (pnpm, Bun <version>+)
   --silent                            Suppress Vite+ output and enable native silent mode where supported
   --filter <PATTERN>                  Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root                Add to workspace root
