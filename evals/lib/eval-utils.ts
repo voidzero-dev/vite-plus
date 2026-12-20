@@ -201,6 +201,45 @@ export function withFile<T>(file: string, content: string, fn: () => T): T {
   }
 }
 
+/** Check the same source path with and without a deliberate TypeScript assignment error. */
+export function assertMatcherTypecheck(source: string): void {
+  const file = 'src/eval-matcher-types-probe.ts';
+  const args = ['run', 'typecheck'];
+  const baseline = run('npm', args);
+  assert.equal(baseline.code, 0, explain('npm run typecheck should pass', baseline));
+
+  function checkProbe(content: string): CommandOutput {
+    return withFile(file, content, () => {
+      // `vp check` can stop on a formatting error before it reaches TypeScript.
+      const formatted = vp(['fmt', file]);
+      assert.equal(formatted.code, 0, explain(`vp fmt ${file} should pass`, formatted));
+      return run('npm', args);
+    });
+  }
+
+  const negative = checkProbe("export const wrong: number = 'not a number';\n");
+  const lines = stripVTControlCharacters(negative.output).split('\n');
+  // tsc puts the path on the diagnostic line. vp check prints it on the next line.
+  const rejected = lines.some((line, index) => {
+    if (line.includes('typescript(TS2322)')) {
+      return lines[index + 1]?.includes(`${file}:`);
+    }
+    const tsc = /^(.+?)(?:\(\d+,\d+\):|:\d+:\d+ -) error TS2322:/.exec(line);
+    return tsc?.[1]?.endsWith(file);
+  });
+  assert.ok(
+    negative.code !== null && negative.code !== 0 && rejected,
+    explain(`npm run typecheck must report TS2322 in ${file}`, negative),
+  );
+
+  const positive = checkProbe(source);
+  assert.equal(
+    positive.code,
+    0,
+    explain('typecheck with matcher type probe should pass', positive),
+  );
+}
+
 /** Check the tests that the project's npm script actually selects, including any filters. */
 export function assertNpmTestResults(expected: Readonly<Record<string, number>>): void {
   const reportPath = 'node_modules/.eval-test-report.json';

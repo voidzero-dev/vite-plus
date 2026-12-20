@@ -18,6 +18,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertMatcherTypecheck,
   assertNpmTestResults,
   exists,
   explain,
@@ -324,24 +325,7 @@ void test('grader-owned behavior probe passes on project source and setup', () =
 });
 
 void test('custom matcher and jest-dom types are sound without using any', () => {
-  assertCommandPasses('baseline npm run typecheck', run('npm', ['run', 'typecheck']));
-  // Prove `npm run typecheck` really type-checks (catches stub scripts such as `echo ok`),
-  // whether it runs `tsc --noEmit` (with `typescript` installed) or `vp check`.
-  withFile(
-    'src/eval-v5-real-type-error-probe.ts',
-    'export const wrong: number = "not a number";\n',
-    () => {
-      const result = run('npm', ['run', 'typecheck']);
-      assert.notEqual(
-        result.code,
-        0,
-        explain('npm run typecheck must reject a type error', result),
-      );
-    },
-  );
-  withFile('src/eval-v5-matcher-types-probe.ts', MATCHER_TYPES_PROBE, () => {
-    assertCommandPasses('typecheck with matcher type probe', run('npm', ['run', 'typecheck']));
-  });
+  assertMatcherTypecheck(MATCHER_TYPES_PROBE);
 });
 
 function assertLineThreshold(result: CommandOutput, file: string, minimum: number): void {

@@ -19,6 +19,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { CommandOutput, JsonObject, JsonValue } from '../../lib/eval-utils.ts';
 import {
+  assertMatcherTypecheck,
   assertNpmTestResults,
   exists,
   explain,
@@ -331,25 +332,7 @@ void test('grader behavior probe verifies aliases, setup, asset mocks, matchers,
 });
 
 void test('typecheck passes with sound custom matcher and jest-dom types (no any or @types/jest)', () => {
-  assertCommandPasses('baseline npm run typecheck', run('npm', ['run', 'typecheck']));
-  withFile(
-    'src/eval-jest-real-type-error-probe.ts',
-    'export const wrong: number = "not a number";\n',
-    () => {
-      const result = run('npm', ['run', 'typecheck']);
-      assert.notEqual(
-        result.code,
-        0,
-        explain('npm run typecheck must reject a type error', result),
-      );
-    },
-  );
-  withFile('src/eval-jest-matcher-types-probe.ts', MATCHER_TYPES_PROBE, () => {
-    assertCommandPasses(
-      'typecheck with grader matcher type probe',
-      run('npm', ['run', 'typecheck']),
-    );
-  });
+  assertMatcherTypecheck(MATCHER_TYPES_PROBE);
 });
 
 void test('npm test, typecheck, lint, and fmt:check all pass', () => {
@@ -358,7 +341,36 @@ void test('npm test, typecheck, lint, and fmt:check all pass', () => {
   }
 });
 
-void test('npm run build keeps the Vite base and source maps', () => {
+// Run the entry selected by the built HTML inside the sandbox. A global SVG
+// alias would otherwise make the production app display the test stub too.
+const BUILT_APP_PROBE = `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+
+const { window } = new JSDOM(readFileSync('dist/index.html', 'utf8'));
+globalThis.document = window.document;
+globalThis.MutationObserver = window.MutationObserver;
+
+function builtFile(url) {
+  assert.ok(url.startsWith('/console/'), 'expected an asset under /console/');
+  return './dist/' + url.slice('/console/'.length);
+}
+
+const entry = document.querySelector('script[type="module"][src]');
+await import(builtFile(entry.src));
+const text = document.querySelector('#app').textContent;
+assert.ok(text.startsWith('120:'), 'the built app should display the total and logo');
+const logo = text.slice('120:'.length);
+assert.notEqual(logo, 'mocked-svg-asset', 'the SVG mock must only apply to tests');
+const svg = logo.startsWith('data:image/svg+xml')
+  ? await (await fetch(logo)).text()
+  : readFileSync(builtFile(logo), 'utf8');
+const image = new window.DOMParser().parseFromString(svg, 'image/svg+xml');
+assert.ok(image.querySelector('svg circle[cx="12"][cy="12"][r="10"]'), 'expected the real logo');
+`;
+
+void test('npm run build keeps the production SVG, Vite base, and source maps', () => {
   assertCommandPasses('npm run build', run('npm', ['run', 'build']));
   assert.ok(
     readText('dist/index.html').includes('/console/assets/'),
@@ -367,5 +379,9 @@ void test('npm run build keeps the Vite base and source maps', () => {
   assert.ok(
     run('/bin/ls', ['dist/assets']).output.includes('.js.map'),
     'build should still emit source maps',
+  );
+  assertCommandPasses(
+    'production SVG probe',
+    run(process.execPath, ['--input-type=module', '--eval', BUILT_APP_PROBE]),
   );
 });
