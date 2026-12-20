@@ -20,7 +20,12 @@ const ROW_LABEL_INDENT: &str = "  ";
 const ROW_DESCRIPTION_GAP: &str = "  ";
 const ROW_DESCRIPTION_INDENT: &str = "    ";
 
-/// Keep first-time setup and upgrade advice consistent across both CLIs.
+/// Text shared by the global and local top-level help.
+pub const MIGRATION_ROW: &str = "Migrate all tools to Vite+";
+pub const MIGRATION_SCOPE: &str =
+    "  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.";
+
+/// The top-level help and `vp migrate --help` share these setup instructions.
 pub const MIGRATION_GUIDANCE: [&str; 3] = [
     "  Run `vp migrate --no-interactive` before installing vite-plus.",
     "  Use the same command to upgrade an existing Vite+ project.",

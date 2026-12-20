@@ -1,3 +1,5 @@
+use std::{borrow::Cow, path::Path};
+
 use clap::{ArgAction, Args, Command};
 use napi::bindgen_prelude::{Either, Either3};
 use napi_derive::napi;
@@ -8,57 +10,30 @@ use crate::js_command_args::parser::{CliParseError, ParseResult, help_arg, parse
 
 const JEST_GUIDE_URL: &str = "https://viteplus.dev/guide/migrate-jest";
 
-fn find_local_guide_path_from(start_dir: &std::path::Path, guide: &str) -> Option<String> {
-    for (depth, dir) in start_dir.ancestors().enumerate() {
-        if !dir.join("package.json").is_file() {
-            continue;
+fn find_local_guide_path_from(start_dir: &Path, guide: &str) -> Option<String> {
+    let path = format!("node_modules/vite-plus/docs/guide/{guide}");
+    let depth = start_dir
+        .ancestors()
+        .position(|dir| dir.join("package.json").is_file() && dir.join(&path).is_file())?;
+    Some(format!("{}{path}", "../".repeat(depth)))
+}
+
+fn migration_guide_lines(start_dir: Option<&Path>) -> Vec<Cow<'static, str>> {
+    let mut lines = Vec::new();
+    for (label, file) in
+        [("Manual migration checklist", "migrate.md"), ("Vitest 5 guide", "vitest-v5.md")]
+    {
+        if let Some(path) = start_dir.and_then(|dir| find_local_guide_path_from(dir, file)) {
+            lines.push(format!("  {label}: {path}").into());
         }
-
-        let guide_path =
-            dir.join("node_modules").join("vite-plus").join("docs").join("guide").join(guide);
-        if !guide_path.is_file() {
-            continue;
-        }
-
-        let prefix = "../".repeat(depth);
-        return Some(format!("{prefix}node_modules/vite-plus/docs/guide/{guide}"));
     }
-
-    None
-}
-
-fn find_local_guide_path(guide: &str) -> Option<String> {
-    let cwd = std::env::current_dir().ok()?;
-    find_local_guide_path_from(&cwd, guide)
-}
-
-fn format_local_guide_lines(guides: Vec<String>) -> Vec<String> {
-    if guides.is_empty() {
-        vec![format!(
-            "  Manual migration guide: {}",
-            vp_shared::documentation_url("/guide/migrate")
-        )]
-    } else {
-        guides
+    if lines.is_empty() {
+        lines.push(
+            format!("  Manual migration guide: {}", vp_shared::documentation_url("/guide/migrate"))
+                .into(),
+        );
     }
-}
-
-fn local_guide_lines_from(start_dir: &std::path::Path, guides: &[(&str, &str)]) -> Vec<String> {
-    format_local_guide_lines(
-        guides
-            .iter()
-            .filter_map(|(label, guide)| {
-                find_local_guide_path_from(start_dir, guide)
-                    .map(|path| format!("  {label}: {path}"))
-            })
-            .collect(),
-    )
-}
-
-fn local_guide_lines(guides: &[(&str, &str)]) -> Vec<String> {
-    std::env::current_dir()
-        .map(|cwd| local_guide_lines_from(&cwd, guides))
-        .unwrap_or_else(|_| format_local_guide_lines(Vec::new()))
+    lines
 }
 
 #[derive(Debug, Args)]
@@ -185,9 +160,7 @@ pub enum ParseMigrateArgsOutcome {
 fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
     let mut doc =
         help_doc_from_command(command, Some(vp_shared::documentation_url("/guide/migrate").into()));
-    let local_guide = find_local_guide_path("migrate-jest.md")
-        .map(|path| format!("\n  Local guide: {path}"))
-        .unwrap_or_default();
+    let cwd = std::env::current_dir().ok();
     doc.sections.push(HelpSection::Lines {
         title: "Before You Start".into(),
         lines: vp_cli_help::MIGRATION_GUIDANCE
@@ -204,19 +177,17 @@ fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
         "  Route dev, build, test, lint, and fmt scripts through vp.".into(),
         "  Read the local migration checklist and Vitest 5 guide before editing.".into(),
     ];
-    complete_migration_lines.extend(
-        local_guide_lines(&[
-            ("Manual migration checklist", "migrate.md"),
-            ("Vitest 5 guide", "vitest-v5.md"),
-        ])
-        .into_iter()
-        .map(Into::into),
-    );
+    complete_migration_lines.extend(migration_guide_lines(cwd.as_deref()));
     complete_migration_lines.push("  Resolve Vitest 5 REVIEW items before finishing.".into());
     doc.sections.push(HelpSection::Lines {
         title: "Complete Migration".into(),
         lines: complete_migration_lines,
     });
+    let local_guide = cwd
+        .as_deref()
+        .and_then(|dir| find_local_guide_path_from(dir, "migrate-jest.md"))
+        .map(|path| format!("\n  Local guide: {path}"))
+        .unwrap_or_default();
     doc.sections.push(HelpSection::Lines {
         title: "Jest".into(),
         lines: vec![
@@ -354,9 +325,8 @@ mod tests {
     #[test]
     fn local_guide_paths_require_regular_files_and_package_json() {
         let project_root = tempfile::tempdir().unwrap();
-        let guide_dir =
-            project_root.path().join("node_modules").join("vite-plus").join("docs").join("guide");
-        let nested_dir = project_root.path().join("packages").join("app");
+        let guide_dir = project_root.path().join("node_modules/vite-plus/docs/guide");
+        let nested_dir = project_root.path().join("packages/app");
         std::fs::create_dir_all(&guide_dir).unwrap();
         std::fs::create_dir_all(&nested_dir).unwrap();
         let guide_path = guide_dir.join("migrate-jest.md");
@@ -393,37 +363,26 @@ mod tests {
     #[test]
     fn complete_migration_help_has_local_guides_and_an_online_fallback() {
         let project_root = tempfile::tempdir().unwrap();
-        let guide_dir =
-            project_root.path().join("node_modules").join("vite-plus").join("docs").join("guide");
-        let nested_dir = project_root.path().join("packages").join("app");
+        let guide_dir = project_root.path().join("node_modules/vite-plus/docs/guide");
+        let nested_dir = project_root.path().join("packages/app");
         std::fs::create_dir_all(&guide_dir).unwrap();
         std::fs::create_dir_all(&nested_dir).unwrap();
         std::fs::write(project_root.path().join("package.json"), "{}").unwrap();
         std::fs::write(guide_dir.join("migrate.md"), "# Migration").unwrap();
         std::fs::write(guide_dir.join("vitest-v5.md"), "# Vitest 5").unwrap();
 
-        let guides = local_guide_lines_from(
-            &nested_dir,
-            &[("Manual migration checklist", "migrate.md"), ("Vitest 5 guide", "vitest-v5.md")],
-        );
         assert_eq!(
-            guides,
+            migration_guide_lines(Some(&nested_dir)),
             [
                 "  Manual migration checklist: ../../node_modules/vite-plus/docs/guide/migrate.md",
                 "  Vitest 5 guide: ../../node_modules/vite-plus/docs/guide/vitest-v5.md",
             ]
         );
         let fallback_root = tempfile::tempdir().unwrap();
-        assert_eq!(
-            local_guide_lines_from(
-                fallback_root.path(),
-                &[("Manual migration checklist", "migrate.md")]
-            ),
-            [format!(
-                "  Manual migration guide: {}",
-                vp_shared::documentation_url("/guide/migrate")
-            )]
-        );
+        let fallback =
+            format!("  Manual migration guide: {}", vp_shared::documentation_url("/guide/migrate"));
+        assert_eq!(migration_guide_lines(Some(fallback_root.path())), [fallback.as_str()]);
+        assert_eq!(migration_guide_lines(None), [fallback.as_str()]);
     }
 
     #[test]
@@ -432,38 +391,32 @@ mod tests {
             panic!("expected help");
         };
         let doc = migrate_help_doc(*command);
-        let titles = doc
-            .sections
-            .iter()
-            .map(|section| match section {
-                HelpSection::Rows { title, .. } | HelpSection::Lines { title, .. } => {
-                    title.as_ref()
-                }
-            })
-            .collect::<Vec<_>>();
-        let jest_index = titles.iter().position(|title| *title == "Jest").unwrap();
-        let complete_migration_index =
-            titles.iter().position(|title| *title == "Complete Migration").unwrap();
-        assert!(complete_migration_index < jest_index);
-        let HelpSection::Lines { lines, .. } = &doc.sections[complete_migration_index] else {
-            panic!("expected complete migration lines");
+        let section = |name: &str| {
+            doc.sections
+                .iter()
+                .enumerate()
+                .find_map(|(index, section)| match section {
+                    HelpSection::Lines { title, lines } if title == name => {
+                        Some((index, lines.join("\n")))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected {name} lines"))
         };
-        let complete_migration = lines.join("\n");
+        let (complete_index, complete_migration) = section("Complete Migration");
+        let (jest_index, jest) = section("Jest");
+        let (examples_index, _) = section("Examples");
+        assert!(complete_index < jest_index);
+        assert_eq!(jest_index + 1, examples_index);
+
         assert!(complete_migration.contains("Oxlint, and Oxfmt dependencies"));
         assert!(complete_migration.contains("Move .oxlintrc* and .oxfmtrc*"));
         assert!(complete_migration.contains("lint, and fmt scripts through vp"));
         assert!(complete_migration.contains("Resolve Vitest 5 REVIEW items"));
 
-        let examples_index = titles.iter().position(|title| *title == "Examples").unwrap();
-        assert_eq!(jest_index + 1, examples_index);
-
-        let HelpSection::Lines { lines, .. } = &doc.sections[jest_index] else {
-            panic!("expected Jest lines");
-        };
-        let text = lines.join("\n");
-        assert!(text.contains("vp migrate does not convert Jest tests, config, or dependencies."));
-        assert!(text.contains("Guide: https://viteplus.dev/guide/migrate-jest"));
-        assert!(text.contains("Return R for sync matchers and Promise<void> for async matchers."));
+        assert!(jest.contains("vp migrate does not convert Jest tests, config, or dependencies."));
+        assert!(jest.contains("Guide: https://viteplus.dev/guide/migrate-jest"));
+        assert!(jest.contains("Return R for sync matchers and Promise<void> for async matchers."));
         assert_eq!(
             doc.documentation_url.as_deref(),
             Some(vp_shared::documentation_url("/guide/migrate").as_str())

@@ -4,8 +4,7 @@ import path from 'node:path';
 import type { WorkspacePackage } from '../types/index.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import type { JsonObject } from '../utils/json.ts';
-import { parseJsonValue, isJsonObject } from '../utils/json.ts';
-import { readJsonFile } from '../utils/json.ts';
+import { isJsonObject, parseJsonValue, readJsonFile } from '../utils/json.ts';
 
 export interface ConfigFiles {
   viteConfig?: string;
@@ -101,14 +100,9 @@ const MIGRATION_WARNING_DETECTIONS = [
 ] as const;
 
 const JEST_SOURCE_EXTENSIONS = new Set([
-  '.js',
+  ...CONFIG_SCRIPT_EXTENSIONS.map((extension) => `.${extension}`),
   '.jsx',
-  '.mjs',
-  '.cjs',
-  '.ts',
   '.tsx',
-  '.mts',
-  '.cts',
 ]);
 const JEST_SCAN_SKIP_DIRS = new Set([
   'node_modules',
@@ -138,14 +132,37 @@ function hasDependency(packageJson: JsonObject, packageName: string): boolean {
   });
 }
 
-function findJestMatcherTypes(
+function jestMatcherKinds(file: string): Array<string> {
+  let source: string;
+  try {
+    source = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const kinds: Array<string> = [];
+  if (JEST_NAMESPACE_TYPES.test(source) && JEST_NAMESPACE_MATCHERS.test(source)) {
+    kinds.push('declare namespace jest');
+  }
+  if (JEST_MATCHER_REGISTRATION.test(source)) {
+    kinds.push('expect.extend');
+  }
+  return kinds;
+}
+
+/**
+ * Vitest accepts Jest's `expect.extend` at runtime, but TypeScript can miss
+ * incorrectly typed matchers when a test discards the assertion result.
+ */
+function formatJestMatcherTypesWarning(
   workspaceRoot: string,
-  packageDir: string,
-  stop: () => boolean,
-): Array<string> {
-  const findings: Array<string> = [];
+  jestPackages: ReadonlyArray<string>,
+): string | undefined {
+  // Limit the advisory scan to one second across the workspace.
+  const deadline = Date.now() + 1000;
+  const findings = new Set<string>();
+
   function scan(directory: string): void {
-    if (stop()) {
+    if (Date.now() >= deadline) {
       return;
     }
     let entries: Array<fs.Dirent>;
@@ -155,7 +172,7 @@ function findJestMatcherTypes(
       return;
     }
     for (const entry of entries) {
-      if (stop()) {
+      if (Date.now() >= deadline) {
         return;
       }
       if (entry.isDirectory()) {
@@ -168,65 +185,26 @@ function findJestMatcherTypes(
         continue;
       }
       const file = path.join(directory, entry.name);
-      let source: string;
-      try {
-        source = fs.readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
-      const kinds: Array<string> = [];
-      if (JEST_NAMESPACE_TYPES.test(source) && JEST_NAMESPACE_MATCHERS.test(source)) {
-        kinds.push('declare namespace jest');
-      }
-      if (JEST_MATCHER_REGISTRATION.test(source)) {
-        kinds.push('expect.extend');
-      }
+      const kinds = jestMatcherKinds(file);
       if (kinds.length > 0) {
-        findings.push(
-          `  ${path.relative(workspaceRoot, file).split(path.sep).join('/')} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
+        const relative = path.relative(workspaceRoot, file).split(path.sep).join('/');
+        findings.add(
+          `  ${relative} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
         );
       }
     }
   }
-  scan(packageDir);
-  return findings;
-}
 
-/**
- * Jest projects need explicit guidance for custom matchers: Vitest 5's runtime
- * accepts Jest's `expect.extend`, while `tsc` does not reject a discarded
- * `unknown` return value from an incorrect `Assertion<T>` augmentation.
- */
-export function formatJestMatcherTypesWarning(
-  projectPath: string,
-  packages: ReadonlyArray<WorkspacePackage> = [],
-): string | undefined {
-  // These are advisory scans only. Bound work in unusually large workspaces.
-  const deadline = Date.now() + 1000;
-  const stop = () => Date.now() >= deadline;
-  const findings: Array<string> = [];
-  for (const directory of [
-    projectPath,
-    ...packages.map((workspacePackage) => path.join(projectPath, workspacePackage.path)),
-  ]) {
-    if (stop()) {
+  for (const directory of jestPackages) {
+    if (Date.now() >= deadline) {
       break;
     }
-    let packageJson: JsonObject;
-    try {
-      packageJson = readJsonFile(path.join(directory, 'package.json'));
-    } catch {
-      continue;
-    }
-    if (hasDependency(packageJson, 'jest')) {
-      findings.push(...findJestMatcherTypes(projectPath, directory, stop));
-    }
+    scan(directory);
   }
-  if (findings.length === 0) {
+  if (findings.size === 0) {
     return undefined;
   }
-  const unique = [...new Set(findings)].toSorted();
-  return `Jest custom matcher migration needs review:\n${unique.join('\n')}`;
+  return `Jest custom matcher migration needs review:\n${[...findings].toSorted().join('\n')}`;
 }
 
 /**
@@ -241,6 +219,7 @@ export function detectMigrationWarnings(
     ...packages.map((workspacePackage) => path.join(projectPath, workspacePackage.path)),
   ];
   const detected = new Set<string>();
+  const jestPackages: Array<string> = [];
   let rootPackageJson: JsonObject | undefined;
 
   for (const currentPath of projectPaths) {
@@ -257,6 +236,9 @@ export function detectMigrationWarnings(
     }
     if (currentPath === projectPath) {
       rootPackageJson = packageJson;
+    }
+    if (hasDependency(packageJson, 'jest')) {
+      jestPackages.push(currentPath);
     }
 
     for (const detection of MIGRATION_WARNING_DETECTIONS) {
@@ -280,13 +262,14 @@ export function detectMigrationWarnings(
     }
   }
 
-  const matcherTypesWarning = formatJestMatcherTypesWarning(projectPath, packages);
-  return [
-    ...MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
-      detected.has(warning) ? [warning] : [],
-    ),
-    ...(matcherTypesWarning ? [matcherTypesWarning] : []),
-  ];
+  const warnings: Array<string> = MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
+    detected.has(warning) ? [warning] : [],
+  );
+  const matcherTypesWarning = formatJestMatcherTypesWarning(projectPath, jestPackages);
+  if (matcherTypesWarning) {
+    warnings.push(matcherTypesWarning);
+  }
+  return warnings;
 }
 
 // https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format

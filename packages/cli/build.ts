@@ -950,7 +950,7 @@ export default toolchain;
   console.log(`  Created ./versions (${Object.keys(versions).length} tools)`);
 }
 
-async function copyBundledDocs() {
+async function copyBundledDocs(): Promise<void> {
   console.log('\nCopying bundled docs...');
 
   const docsSourceDir = join(projectDir, '..', '..', 'docs');
@@ -976,6 +976,11 @@ async function copyBundledDocs() {
     },
   });
 
+  await renderBundledPrompts(docsTargetDir);
+  console.log('  Copied Markdown docs to docs/');
+}
+
+async function renderBundledPrompts(docsTargetDir: string): Promise<void> {
   // Use the same templates as VitePress, with production URLs for the npm package.
   const { createMigrationPrompts } =
     await import('../../docs/.vitepress/theme/data/migration-prompts.ts');
@@ -984,7 +989,7 @@ async function copyBundledDocs() {
     installShUrl: 'https://vite.plus',
     installPs1Url: 'https://vite.plus/ps1',
   });
-  const renderedPrompts = new Map(Object.entries(prompts));
+  const promptsByName = new Map(Object.entries(prompts));
   for (const relativeDoc of ['guide/migrate.md', 'guide/index.md']) {
     const filePath = join(docsTargetDir, relativeDoc);
     const text = await readFile(filePath, 'utf8');
@@ -995,7 +1000,7 @@ async function copyBundledDocs() {
       .replaceAll(
         /<CopyPrompt(?:\s+:prompt="(\w+)")?(?:\s+label="[^"]*")?\s*\/>/g,
         (_tag, promptVar: string = 'setupPrompt') => {
-          const prompt = renderedPrompts.get(promptVar);
+          const prompt = promptsByName.get(promptVar);
           if (!prompt) {
             throw new Error(`Unknown prompt ${promptVar} in ${relativeDoc}`);
           }
@@ -1013,8 +1018,6 @@ async function copyBundledDocs() {
     }
     await writeFile(filePath, rendered);
   }
-
-  console.log('  Copied Markdown docs to docs/');
 }
 
 async function syncReadmeFromRoot() {

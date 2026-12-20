@@ -267,7 +267,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 "Start",
                 vec![
                     row("create", "Create a new project from a template"),
-                    row("migrate", "Migrate all tools to Vite+"),
+                    row("migrate", vp_cli_help::MIGRATION_ROW),
                     row("config", "Configure hooks and agent integration"),
                     row("hooks", "Manage the Git hook dispatcher"),
                     row("staged", "Run linters on staged files"),
@@ -283,7 +283,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 vp_cli_help::MIGRATION_GUIDANCE
                     .into_iter()
                     .chain([
-                        "  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.",
+                        vp_cli_help::MIGRATION_SCOPE,
                         "  Guide: https://viteplus.dev/guide/migrate",
                     ])
                     .collect(),

@@ -6492,21 +6492,18 @@ export function readInjectedDefaults(
       configKey === 'lint' && !onlyIgnores
         ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
         : {};
-    const config = patterns ? { ...defaults, ignorePatterns } : defaults;
-    const expected = parseConfigObject(`(${JSON.stringify(config)})`);
-    if (expected && sameStaticValue(existing, expected)) {
-      return { ignorePatterns };
-    }
-    if (configKey === 'lint' && defaults.rules) {
-      // A default added after a project was generated must not make its old
-      // config look user-owned on the next migration.
-      delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
-      const legacy = parseConfigObject(`(${JSON.stringify(config)})`);
-      if (legacy && sameStaticValue(existing, legacy)) {
-        return { ignorePatterns };
+    if (defaults.rules) {
+      // Older generated lint configs predate the matcher rule. Compare them
+      // against those defaults without treating an explicit override as generated.
+      const rules = objectProperty(existing, 'rules')?.value;
+      if (rules?.type === 'ObjectExpression' && !objectProperty(rules, VITEST_MATCHER_TYPES_RULE)) {
+        delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
       }
     }
-    return undefined;
+    const expected = parseConfigObject(
+      `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
+    );
+    return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
   } catch {
     return undefined;
   }

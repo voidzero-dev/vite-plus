@@ -888,18 +888,9 @@ export function formatVitestV5Findings(
       `    Docs: ${vitestV5Documentation(item.code)}`,
     );
   }
-  // https:// links in `Docs:` cannot be opened offline or without web tools.
-  // Point to the project's local copy once vite-plus is installed there.
-  const projectGuide = path.join(
-    plan.rootDir,
-    'node_modules',
-    'vite-plus',
-    'docs',
-    'guide',
-    'vitest-v5.md',
-  );
-  if (fs.existsSync(projectGuide)) {
-    lines.push('', 'Local guide (works offline): node_modules/vite-plus/docs/guide/vitest-v5.md');
+  const localGuide = 'node_modules/vite-plus/docs/guide/vitest-v5.md';
+  if (fs.existsSync(path.join(plan.rootDir, localGuide))) {
+    lines.push('', `Local guide (works offline): ${localGuide}`);
   }
   return lines.join('\n');
 }

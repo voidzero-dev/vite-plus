@@ -20,6 +20,8 @@ function writeProject(
 }
 
 describe('detectMigrationWarnings', () => {
+  const jestWarning =
+    'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.';
   let tmpDir: string;
 
   beforeEach(() => {
@@ -43,7 +45,7 @@ describe('detectMigrationWarnings', () => {
     expect(detectMigrationWarnings(tmpDir)).toEqual([
       'Rollup configuration detected. Rollup is API-compatible with Rolldown and can be migrated first before migrating further to tsdown or Vite. Once migrated to tsdown or Vite, re-run vp migrate.',
       'Rolldown configuration detected. Rolldown can be migrated to tsdown or Vite, and it is recommended to do so. Once migrated, re-run vp migrate.',
-      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
+      jestWarning,
     ]);
   });
 
@@ -59,9 +61,7 @@ describe('detectMigrationWarnings', () => {
       jest: { testEnvironment: 'node' },
     });
 
-    expect(detectMigrationWarnings(tmpDir)).toEqual([
-      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
-    ]);
+    expect(detectMigrationWarnings(tmpDir)).toEqual([jestWarning]);
   });
 
   it('detects matching packages and configs in workspace packages', () => {
@@ -70,7 +70,7 @@ describe('detectMigrationWarnings', () => {
     ]);
 
     expect(detectMigrationWarnings(tmpDir, [{ name: 'app', path: 'packages/app' }])).toEqual([
-      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
+      jestWarning,
     ]);
   });
 
@@ -79,7 +79,7 @@ describe('detectMigrationWarnings', () => {
     writeProject(path.join(tmpDir, 'packages/app'), {}, ['jest.config.js']);
 
     expect(detectMigrationWarnings(tmpDir, [{ name: 'app', path: 'packages/app' }])).toEqual([
-      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
+      jestWarning,
     ]);
   });
 
