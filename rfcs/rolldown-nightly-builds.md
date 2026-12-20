@@ -145,7 +145,7 @@ The preview build and the ecosystem tests of a nightly finish after its workflow
 
 A failed nightly means one of two things: one of the inputs has a regression, or Vite+ must adapt to a change in one of them. For the second case, a fix that also works with the current releases goes to the source on `main`. Each other fix goes to the patch directory.
 
-A Rolldown maintainer triages the issue and reports or fixes each regression that comes from Rolldown.
+[hyfdev](https://github.com/hyfdev) triages the issue and reports or fixes each regression that comes from Rolldown.
 
 ## Consumer contract
 
