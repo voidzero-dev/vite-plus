@@ -80,7 +80,7 @@ declare module 'vite-plus/test' {
 }
 ```
 
-Both `'vite-plus/test'` and `'vitest'` augment the same `Matchers` interface. If you keep direct imports or type references to `vitest`, use a direct dependency at the bundled version.
+Without a direct `vitest` dependency, use `vite-plus/test` for both the import and the augmentation as shown above. If you keep `declare module 'vitest'`, the package containing the declaration needs a direct `vitest` dependency pinned to Vite+'s exact bundled version.
 
 Verify the return type in a TypeScript test with `npm run typecheck`. This check catches an accidental `any` even when the matcher enforces its arguments.
 

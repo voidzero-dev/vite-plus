@@ -45,7 +45,7 @@ Resolve BLOCK findings and rerun migration. Review every REVIEW finding and manu
 
 Review the resulting changes against the migration rules:
 
-- Confirm Vite and test imports use the supported vite-plus and vite-plus/test* entries. Keep type augmentations on their upstream module identities and the community WebDriverIO provider on @vitest/browser-webdriverio.
+- Confirm Vite and test imports use the supported vite-plus and vite-plus/test* entries. Keep a direct \`vitest\` dependency at the exact bundled version for \`declare module 'vitest'\`. Before removing that dependency, change both the import and the matcher augmentation to \`vite-plus/test\`. Keep the community WebDriverIO provider on @vitest/browser-webdriverio.
 - Preserve dependencies, aliases, catalogs, and overrides configured by the migrator. On pnpm, keep the configured vite and vitest entries. Retain upstream packages when the migration rules require them.
 - Move remaining tool-specific configuration into the appropriate blocks in vite.config.ts. Review manual follow-up for lint, formatting, packaging, and hooks without discarding project-specific behavior.
 - Distinguish built-ins from tasks: \`vp dev\` and \`vp test\` run built-in tools; \`vp run dev\` and \`vp run test\` run the corresponding project scripts or tasks. The packageManager field selects the package manager used by \`vp install\`, \`vp add\`, and \`vp remove\`.

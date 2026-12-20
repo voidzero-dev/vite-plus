@@ -251,7 +251,7 @@ function checkImports(filename: string, preservedSpecifiers: ReadonlyArray<strin
   new RuleTester().run(PREFER_VITE_PLUS_IMPORTS_RULE_NAME, preferVitePlusImportsRule, tests);
 }
 
-describe('package import exceptions', () => {
+describe('package-specific lint exceptions', () => {
   let projectPath: string;
 
   beforeEach(() => {
@@ -260,6 +260,69 @@ describe('package import exceptions', () => {
 
   afterEach(() => {
     fs.rmSync(projectPath, { recursive: true, force: true });
+  });
+
+  it('reports the same Jest declaration once the package finishes switching to Vitest', () => {
+    const manifest = path.join(projectPath, 'package.json');
+    const declaration = {
+      filename: path.join(projectPath, 'test/matchers.d.ts'),
+      code: 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }',
+    };
+    const devDependencies = { jest: '*', '@types/jest': '*', 'vite-plus': '*' };
+    const tester = new RuleTester();
+    fs.writeFileSync(manifest, JSON.stringify({ devDependencies, scripts: { test: 'jest --ci' } }));
+    fs.utimesSync(manifest, 100, 100);
+    expect(() =>
+      tester.run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+        valid: [declaration],
+        invalid: [],
+      }),
+    ).not.toThrow();
+
+    // The old dependencies can still be installed when the test script changes.
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ devDependencies, scripts: { test: 'vp test run' } }),
+    );
+    fs.utimesSync(manifest, 101, 101);
+    expect(() =>
+      tester.run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+        valid: [],
+        invalid: [{ ...declaration, errors: [{ messageId: 'jestMatcher' }] }],
+      }),
+    ).not.toThrow();
+  });
+
+  it('limits the Jest exception to its package and still checks Vitest matchers there', () => {
+    const child = path.join(projectPath, 'packages/app');
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp test', 'test:legacy': 'pnpm exec jest --ci' } }),
+    );
+    fs.writeFileSync(
+      path.join(child, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vp test', lint: 'vp lint jest.config.ts' } }),
+    );
+    const filename = path.join(projectPath, 'matchers.d.ts');
+    const code = 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }';
+    expect(() =>
+      new RuleTester().run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+        valid: [{ filename, code }],
+        invalid: [
+          {
+            filename: path.join(child, 'matchers.d.ts'),
+            code,
+            errors: [{ messageId: 'jestMatcher' }],
+          },
+          {
+            filename,
+            code: "declare module 'vite-plus/test' { interface Matchers<R, T> { toBePositive(): T } }",
+            errors: [{ messageId: 'matcherReturn' }],
+          },
+        ],
+      }),
+    ).not.toThrow();
   });
 
   it('refreshes independent exceptions when the manifest changes', () => {

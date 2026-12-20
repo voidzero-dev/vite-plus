@@ -208,7 +208,7 @@ declare module 'vitest' {
   }
 }
 
-// After (Vitest 5) — either augmentation target works
+// After (Vitest 5 without a direct vitest dependency)
 import 'vite-plus/test';
 declare module 'vite-plus/test' {
   interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
@@ -217,7 +217,7 @@ declare module 'vite-plus/test' {
 }
 ```
 
-Both `declare module 'vitest'` and `declare module 'vite-plus/test'` merge into Vitest's `Matchers`/`Assertion` interfaces used by `import { expect } from 'vite-plus/test'`. Prefer `declare module 'vitest'` when you already keep a direct `vitest` dependency at the bundled version, or `declare module 'vite-plus/test'` (with `import 'vite-plus/test'`) when you want to remove `vitest` from `package.json` entirely.
+To remove the direct `vitest` dependency, change both the import and the matcher augmentation to `vite-plus/test` as shown above. `vp migrate` rewrites the import but preserves `declare module 'vitest'`. If you keep that target, the package containing the declaration needs a direct `vitest` dependency pinned to Vite+'s exact bundled version. See [When Vitest Is Directly Required](./migrate-rules.md#when-vitest-is-directly-required).
 
 When a `vite.config.*` has a `lint` block, `vite-plus/vitest-matcher-types` checks these declarations by default and reports legacy Jest namespaces, wrong generic shapes, and matcher methods that return the received type instead of the result type. This supplements ordinary `tsc --noEmit`, which can accept a discarded `unknown` matcher result. See [the lint guide](/guide/lint#vitest-custom-matcher-types) for the opt-out and compatibility-package behavior.
 

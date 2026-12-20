@@ -206,6 +206,7 @@ const nuxtTestUtilsPackageCache: PackageMatchCache = new Map();
 const oxlintOwnerPackageCache: PackageMatchCache = new Map();
 const viteKeeperPackageCache: PackageMatchCache = new Map();
 const vitestKeeperPackageCache: PackageMatchCache = new Map();
+const jestRunnerPackageCache: PackageMatchCache = new Map();
 const vitestBrowserKeeperPackageCache: PackageMatchCache = new Map();
 const vitestBrowserPreviewKeeperPackageCache: PackageMatchCache = new Map();
 
@@ -321,6 +322,30 @@ function nearestPackageKeepsVitest(filename: string): boolean {
   return nearestPackageMatches(filename, vitestKeeperPackageCache, (pkg) =>
     dependsOnAtRuntime(pkg, 'vitest'),
   );
+}
+
+// During a staged migration Jest can be hoisted, or still installed after the
+// last test script switched to Vitest. Check the owning package's commands.
+function nearestPackageRunsJest(filename: string): boolean {
+  return nearestPackageMatches(filename, jestRunnerPackageCache, (pkg) => {
+    if (!isObjectValue(pkg.scripts)) {
+      return false;
+    }
+    return Object.values(pkg.scripts).some(
+      (script) => typeof script === 'string' && script.split(/[;&|]/).some(runsJest),
+    );
+  });
+}
+
+function runsJest(command: string): boolean {
+  const tokens = command.trim().split(/\s+/);
+  const executable = tokens.find(
+    (token) => !/^(?:env|cross-env|\w+=.*|npm|pnpm|yarn|npx|bunx|exec|--)$/.test(token),
+  );
+  if (executable === 'node') {
+    return tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token));
+  }
+  return executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
 }
 
 // Migration keeps a bundled browser package that the package declares at
@@ -682,7 +707,10 @@ export const vitestMatcherTypesRule = defineRule({
         const module = enclosingModule(node);
         const id = module?.id;
         if (id?.type === 'Identifier' && id.name === 'jest') {
-          if (JEST_MATCHER_INTERFACES.has(node.id.name)) {
+          if (
+            JEST_MATCHER_INTERFACES.has(node.id.name) &&
+            !nearestPackageRunsJest(context.filename)
+          ) {
             context.report({ node: node.id, messageId: 'jestMatcher' });
           }
           return;
