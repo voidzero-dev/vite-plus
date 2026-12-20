@@ -715,11 +715,6 @@ async function upgradeDependencies(): Promise<void> {
     tsrs: tsrsVersion,
     oxcParser: oxcParserVersion,
   });
-  // Keep the old versions in the metadata until sync-remote selects the new ones.
-  for (const name of ROLLDOWN_OXC_PACKAGES) {
-    const version = readCatalogExactVersion(name);
-    recordChange(name, version, version);
-  }
   updateCliVersionConstant('VITEST_VERSION', vitestVersion, 'VITEST_VERSION constant');
   updateNodeVersionFile(nodeVersion);
   installAndSync(typescriptDistTags);
@@ -729,6 +724,11 @@ async function upgradeDependencies(): Promise<void> {
 
 // The migration target for TypeScript moves only when the caller passes its dist-tags.
 function installAndSync(typescriptDistTags?: Readonly<Record<string, string>>): void {
+  // Keep the old versions in the metadata until sync-remote selects the new ones.
+  for (const name of ROLLDOWN_OXC_PACKAGES) {
+    const version = readCatalogExactVersion(name);
+    recordChange(name, version, version);
+  }
   // Keep the selected versions available if installation or upstream sync fails.
   writeMetaFiles();
 
