@@ -8,8 +8,6 @@
 
 ## `vp env pin 22.13.0 --target node-version --no-install`
 
-an existing pin with a leading v matches the same version
-
 ```
 VITE+ - The Unified Toolchain for the Web
 
@@ -17,8 +15,6 @@ Already pinned to 22.13.0
 ```
 
 ## `vpt print-file .node-version`
-
-the file keeps v22.13.0, which the snapshot redacts to <version>
 
 ```
 <version>

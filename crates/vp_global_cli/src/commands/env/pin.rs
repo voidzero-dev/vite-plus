@@ -327,7 +327,6 @@ async fn do_pin(
     Ok(ExitStatus::default())
 }
 
-/// [`confirm_overwrite_pin`] for a Node.js pin, which may be written with a leading `v`.
 fn confirm_overwrite_node_pin(
     source_label: &str,
     existing_version: &str,
