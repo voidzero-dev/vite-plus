@@ -267,7 +267,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 "Start",
                 vec![
                     row("create", "Create a new project from a template"),
-                    row("migrate", "Migrate an existing project to Vite+"),
+                    row("migrate", vp_cli_help::MIGRATION_ROW),
                     row("config", "Configure hooks and agent integration"),
                     row("hooks", "Manage the Git hook dispatcher"),
                     row("staged", "Run linters on staged files"),
@@ -277,6 +277,16 @@ pub fn top_level_help_doc() -> HelpDoc {
                     ),
                     row("env", "Manage Node.js and package managers"),
                 ],
+            ),
+            section_lines(
+                "Migration",
+                vp_cli_help::MIGRATION_GUIDANCE
+                    .into_iter()
+                    .chain([
+                        vp_cli_help::MIGRATION_SCOPE,
+                        "  Guide: https://viteplus.dev/guide/migrate",
+                    ])
+                    .collect(),
             ),
             section_rows(
                 "Develop",
@@ -572,10 +582,10 @@ pub fn print_unified_clap_help_for_path(command_path: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        HelpDoc, documentation_url_for_command_path, has_help_flag_before_terminator,
+        HelpDoc, HelpSection, documentation_url_for_command_path, has_help_flag_before_terminator,
         parse_clap_help_to_doc, parse_command_rows, parse_rows, render_help_doc,
         should_skip_parent_help_for_unknown_direct_nested_child, split_label_and_description,
-        strip_ansi,
+        strip_ansi, top_level_help_doc,
     };
 
     #[test]
@@ -759,6 +769,39 @@ Options:
         assert_eq!(doc.usage, "vp add [OPTIONS] <PACKAGES>...");
         assert_eq!(doc.summary, vec!["Add packages to dependencies"]);
         assert_eq!(doc.sections.len(), 2);
+    }
+
+    #[test]
+    fn top_level_help_explains_full_toolchain_migration() {
+        let doc = top_level_help_doc();
+        let description = doc
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                HelpSection::Rows { rows, .. } => {
+                    rows.iter().find(|row| row.label == "migrate").map(|row| &row.description)
+                }
+                HelpSection::Lines { .. } => None,
+            })
+            .expect("migrate row");
+        assert_eq!(description, &["Migrate all tools to Vite+"]);
+
+        let migration = doc
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                HelpSection::Lines { title, lines } if title == "Migration" => Some(lines),
+                _ => None,
+            })
+            .expect("migration guidance")
+            .join("\n");
+        assert!(migration.contains("vp migrate --no-interactive"));
+        assert!(migration.contains("Use the same command to upgrade an existing Vite+ project"));
+        assert!(migration.contains(
+            "For full setup after installation, run `vp migrate --full --no-interactive`"
+        ));
+        assert!(migration.contains("dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt"));
+        assert!(migration.contains("https://viteplus.dev/guide/migrate"));
     }
 
     #[test]

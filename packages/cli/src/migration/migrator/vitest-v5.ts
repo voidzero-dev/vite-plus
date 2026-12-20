@@ -888,6 +888,10 @@ export function formatVitestV5Findings(
       `    Docs: ${vitestV5Documentation(item.code)}`,
     );
   }
+  const localGuide = 'node_modules/vite-plus/docs/guide/vitest-v5.md';
+  if (fs.existsSync(path.join(plan.rootDir, localGuide))) {
+    lines.push('', `Local guide (works offline): ${localGuide}`);
+  }
   return lines.join('\n');
 }
 

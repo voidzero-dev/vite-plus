@@ -36,6 +36,8 @@ import {
   createDefaultVitePlusLintConfig,
   ensureVitePlusImportRuleDefaults,
   PREFER_VITE_PLUS_IMPORTS_RULE,
+  VITE_PLUS_LINT_RULES,
+  VITEST_MATCHER_TYPES_RULE,
 } from '../../oxlint-plugin-config.ts';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import {
@@ -6071,13 +6073,13 @@ function mergeOxlintConfigFile(
   for (const layer of layers) {
     ensureSvelteRuneGlobals(layer);
   }
-  const hasInheritedImportRule = layers.some(
-    (layer) => layer.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] !== undefined,
-  );
   const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  if (hasInheritedImportRule && oxlintJson.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] === undefined) {
-    // Keep the shared rule live: copying its value into the root would mask later edits.
-    delete normalizedOxlintConfig.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE];
+  for (const rule of VITE_PLUS_LINT_RULES) {
+    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+      // Keep the shared rule live: copying its value into the root would mask later edits.
+      delete normalizedOxlintConfig.rules?.[rule];
+    }
   }
   try {
     const plan: OxlintModulePlan =
@@ -6490,6 +6492,14 @@ export function readInjectedDefaults(
       configKey === 'lint' && !onlyIgnores
         ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
         : {};
+    if (defaults.rules) {
+      // Older generated lint configs predate the matcher rule. Compare them
+      // against those defaults without treating an explicit override as generated.
+      const rules = objectProperty(existing, 'rules')?.value;
+      if (rules?.type === 'ObjectExpression' && !objectProperty(rules, VITEST_MATCHER_TYPES_RULE)) {
+        delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
+      }
+    }
     const expected = parseConfigObject(
       `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
     );
