@@ -43,3 +43,15 @@ steps = [
   ["vpt", "print-file", "vite.config.ts"],
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_from_tsdown_named_exports"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "tsdown.config.ts", "export const externals = ['vue'];\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts", '{"build":"vite build"}'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "tsdown.config.ts"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", "package.json"],
+]
