@@ -327,6 +327,17 @@ async fn do_pin(
     Ok(ExitStatus::default())
 }
 
+/// [`confirm_overwrite_pin`] for a Node.js pin, which may be written with a leading `v`.
+fn confirm_overwrite_node_pin(
+    source_label: &str,
+    existing_version: &str,
+    resolved_version: &str,
+    force: bool,
+) -> Result<bool, Error> {
+    let existing_version = existing_version.strip_prefix('v').unwrap_or(existing_version);
+    confirm_overwrite_pin(source_label, existing_version, resolved_version, force)
+}
+
 /// Confirm overwriting an existing pin with a different version.
 ///
 /// Returns `false` when the pin is already at `resolved_version` or when the
@@ -404,7 +415,7 @@ async fn pin_node_version_file(
     if exists {
         let existing_content = tokio::fs::read_to_string(&node_version_path).await?;
         let existing_version = existing_content.trim();
-        if !confirm_overwrite_pin(
+        if !confirm_overwrite_node_pin(
             ".node-version already exists with version",
             existing_version,
             resolved_version,
@@ -453,9 +464,9 @@ async fn pin_nvmrc_file(
     };
     if let Some(span) = nvmrc_version_span(&content)? {
         let existing = &content[span.clone()];
-        if !confirm_overwrite_pin(
+        if !confirm_overwrite_node_pin(
             ".nvmrc already exists with version",
-            existing.strip_prefix('v').unwrap_or(existing),
+            existing,
             resolved_version,
             force,
         )? {
@@ -490,7 +501,7 @@ async fn pin_dev_engines(
     let package_json_path = cwd.join(PACKAGE_JSON_FILE);
 
     if let Some(existing_version) = read_dev_engines_node_version(cwd).await
-        && !confirm_overwrite_pin(
+        && !confirm_overwrite_node_pin(
             "devEngines.runtime already set to",
             &existing_version,
             resolved_version,
@@ -1232,6 +1243,28 @@ mod tests {
         let content = "20.18.0\n22.13.0\n";
         tokio::fs::write(&path, content).await.unwrap();
         assert!(pin_nvmrc_file(&cwd, "24.11.0", "24.11.0", false, true).await.is_err());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), content);
+    }
+
+    #[tokio::test]
+    async fn node_version_pin_treats_existing_v_prefix_as_already_pinned() {
+        let temp = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let path = cwd.join(NODE_VERSION_FILE);
+        tokio::fs::write(&path, "v22.13.1\n").await.unwrap();
+        assert!(!pin_node_version_file(&cwd, "22.13.1", "22.13.1", false, true).await.unwrap());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "v22.13.1\n");
+    }
+
+    #[tokio::test]
+    async fn dev_engines_pin_treats_existing_v_prefix_as_already_pinned() {
+        let temp = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let path = cwd.join(PACKAGE_JSON_FILE);
+        let content =
+            "{\"devEngines\":{\"runtime\":{\"name\":\"node\",\"version\":\"v22.13.1\"}}}\n";
+        tokio::fs::write(&path, content).await.unwrap();
+        assert!(!pin_dev_engines(&cwd, "22.13.1", "22.13.1", false, true).await.unwrap());
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), content);
     }
 
