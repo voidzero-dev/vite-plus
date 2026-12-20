@@ -653,6 +653,15 @@ mod tests {
     }
 
     #[test]
+    fn bun_list_omits_optional_and_peer_dependencies_independently() {
+        for (flag, group) in [("--no-optional", "optional"), ("--exclude-peers", "peer")] {
+            let args = parse_args::<ListArgs>([flag]).unwrap();
+            let command = expect_run(resolve(&bun("1.4.4"), args).outcome);
+            assert_eq!(command.args, ["pm", "ls", "--omit", group]);
+        }
+    }
+
+    #[test]
     fn bun_list_supports_direct_dependency_filters_from_1_4_4() {
         let args = parse_args::<ListArgs>([
             "react",

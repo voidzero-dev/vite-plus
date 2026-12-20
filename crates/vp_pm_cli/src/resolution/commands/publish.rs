@@ -649,6 +649,17 @@ mod tests {
     }
 
     #[test]
+    fn bun_publish_forwards_recursive_and_filter_independently() {
+        let args = parse_args::<PublishArgs>(["--recursive"]).unwrap();
+        let command = expect_run(resolve(&bun("1.4.4"), args).outcome);
+        assert_eq!(command.args, ["publish", "--recursive"]);
+
+        let args = parse_args::<PublishArgs>(["--filter", "app"]).unwrap();
+        let command = expect_run(resolve(&bun("1.4.4"), args).outcome);
+        assert_eq!(command.args, ["publish", "--filter", "app"]);
+    }
+
+    #[test]
     fn bun_publish_supports_workspace_selection_from_1_4_4() {
         let args = parse_args::<PublishArgs>([
             "--dry-run",
