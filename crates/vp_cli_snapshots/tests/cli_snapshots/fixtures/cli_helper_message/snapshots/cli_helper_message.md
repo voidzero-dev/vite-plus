@@ -303,8 +303,13 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  --check     Check if deduplication would make changes
-  -h, --help  Print help
+  --check           Check if deduplication would make changes
+  --lockfile-only   Update the lockfile without installing dependencies
+  --prefer-offline  Use cached packages when available
+  --offline         Only use packages already in cache
+  --ignore-scripts  Do not run lifecycle scripts
+  --silent          Suppress Vite+ output and request native quiet output
+  -h, --help        Print help
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
