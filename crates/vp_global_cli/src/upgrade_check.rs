@@ -131,7 +131,7 @@ fn now_secs() -> u64 {
 }
 
 fn checks_disabled() -> bool {
-    std::env::var_os("VP_NO_UPDATE_CHECK").is_some()
+    vp_shared::is_env_truthy(vp_shared::env_vars::VP_NO_UPDATE_CHECK)
         || vp_shared::EnvConfig::get().is_ci
         || std::env::var_os("VP_CLI_TEST").is_some()
         || crate::homebrew::owns_current_exe()
@@ -478,7 +478,10 @@ mod tests {
     }
 
     fn with_env_vars_cleared<F: FnOnce()>(f: F) {
-        temp_env::with_vars_unset(["CI", "VP_CLI_TEST", "VP_NO_UPDATE_CHECK"], f);
+        temp_env::with_vars_unset(
+            ["CI", "VP_CLI_TEST", vp_shared::env_vars::VP_NO_UPDATE_CHECK],
+            f,
+        );
     }
 
     #[test]
@@ -537,9 +540,20 @@ mod tests {
     #[test]
     fn should_check_returns_false_when_disabled() {
         with_env_vars_cleared(|| {
-            temp_env::with_var("VP_NO_UPDATE_CHECK", Some("1"), || {
+            temp_env::with_var(vp_shared::env_vars::VP_NO_UPDATE_CHECK, Some("1"), || {
                 assert!(!should_check(None, "1.0.0", now_secs()));
             });
+        });
+    }
+
+    #[test]
+    fn should_check_ignores_falsy_no_update_check() {
+        with_env_vars_cleared(|| {
+            for value in ["0", "false", "no", "off", ""] {
+                temp_env::with_var(vp_shared::env_vars::VP_NO_UPDATE_CHECK, Some(value), || {
+                    assert!(should_check(None, "1.0.0", now_secs()), "{value:?}");
+                });
+            }
         });
     }
 
@@ -658,7 +672,7 @@ mod tests {
             (vp_shared::env_vars::NPM_CONFIG_REGISTRY, Some(OsStr::new(&registry))),
             ("CI", None),
             ("VP_CLI_TEST", None),
-            ("VP_NO_UPDATE_CHECK", None),
+            (vp_shared::env_vars::VP_NO_UPDATE_CHECK, None),
         ];
         vp_shared::EnvConfig::with_vars_async(vars, |_| async {
             let checks = (0..5).map(|_| tokio::spawn(run_background_check())).collect::<Vec<_>>();

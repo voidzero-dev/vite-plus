@@ -174,6 +174,9 @@ pub const VP_UPDATE_TASK_TYPES: &str = "VP_UPDATE_TASK_TYPES";
 /// Override directory for global CLI JS scripts.
 pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 
+/// Disable the global CLI's automatic update checks when truthy (`1`, `true`, `yes`, `on`).
+pub const VP_NO_UPDATE_CHECK: &str = "VP_NO_UPDATE_CHECK";
+
 // ── Runtime: set/removed during shim dispatch for child processes ────────
 
 /// Bypass the vite-plus shim and use the system tool directly.

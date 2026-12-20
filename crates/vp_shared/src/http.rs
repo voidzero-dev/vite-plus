@@ -501,7 +501,8 @@ fn empty_trust_store_override() -> Option<Str> {
 /// Avoids the footgun where `VP_INSECURE_TLS=0` or `VP_INSECURE_TLS=false`
 /// is interpreted as "the variable is set, so feature on" — users naturally
 /// expect those values to *disable* the flag.
-fn is_env_truthy(var: &str) -> bool {
+#[must_use]
+pub fn is_env_truthy(var: &str) -> bool {
     let Some(value) = std::env::var_os(var) else { return false };
     let Some(s) = value.to_str() else { return false };
     let trimmed = s.trim();

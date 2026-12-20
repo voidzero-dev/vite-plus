@@ -323,7 +323,7 @@ fn vp_untracked_env_vars() -> Vec<Str> {
         env_vars::VP_INSECURE_TLS,
         env_vars::VP_TRAMPOLINE_PATH,
         "VP_VERSION",
-        "VP_NO_UPDATE_CHECK",
+        env_vars::VP_NO_UPDATE_CHECK,
     ]
     .into_iter()
     .map(Str::from)
