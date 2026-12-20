@@ -367,7 +367,22 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/*\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode', 'package.json']);
-      expect(gitignore()).toBe(`.vscode/*\n${vscodeUnignoreBlock}`);
+      expect(gitignore()).toBe(
+        '.vscode/*\n!/.vscode/\n!.vscode/settings.json\n!.vscode/extensions.json\n',
+      );
+    });
+
+    it.skipIf(process.platform === 'win32')('does not append to a linked .gitignore', () => {
+      const target = path.join(projectDir, 'target');
+      fs.mkdirSync(path.join(target, '.vscode'), { recursive: true });
+      fs.writeFileSync(path.join(target, '.vscode/settings.json'), '{}\n');
+      const outside = path.join(projectDir, 'outside');
+      fs.writeFileSync(outside, 'original\n');
+      fs.symlinkSync(outside, path.join(target, '.gitignore'));
+
+      ensureGitignoreVsCodeEditorConfigs(target, ['.vscode']);
+
+      expect(fs.readFileSync(outside, 'utf8')).toBe('original\n');
     });
 
     it('leaves the ignore rules of existing VS Code settings unchanged', () => {
@@ -381,7 +396,7 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
-      const expected = '.vscode/\n!.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
+      const expected = '.vscode/\n!/.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
       expect(gitignore()).toBe(expected);
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
       expect(gitignore()).toBe(expected);
