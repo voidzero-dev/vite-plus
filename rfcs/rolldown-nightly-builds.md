@@ -64,7 +64,7 @@ The `resolve` job selects each version that the build moves and writes them to o
 
 **Vite.** The nightly uses the latest commit of `main`. Vite `main` follows the released Rolldown, though. The changes that Vite needs for an unreleased Rolldown wait on its `rolldown-canary` branch, which maintainers of Vite and Rolldown rebase onto `main`. If that branch changes files in `packages/vite` other than tests, the nightly adds those changes to the Vite commit. The range of changes starts where the branch leaves `main`, so it contains the commits of the branch only.
 
-Rolldown's own CI rebases the whole branch onto Vite `main`. The nightly takes the source files of `packages/vite` and leaves out the tests, the lockfile, and the other packages, which change often on both branches. The run summary shows how many files the branch changes and how many of them the build uses.
+Rolldown's own CI rebases the whole branch onto Vite `main` and runs the Vite tests of that branch. The nightly takes the source files of `packages/vite` and leaves out the tests, the lockfile, and the other packages, which change often on both branches. The two therefore test different code: a change to a test, the lockfile, or another package on the branch reaches Rolldown's CI only. The run summary shows how many files the branch changes and how many of them the build uses.
 
 From August to mid-December 2026, the branch had such changes on 88 of 137 nights. On 14 December, they covered 18 source files.
 
@@ -144,6 +144,8 @@ The `report` job keeps at most one open issue, with the `rolldown-nightly` label
 The preview build and the ecosystem tests of a nightly finish after its workflow run ends, so the next run reports them. The third row covers a failed ecosystem project and a failed platform of the preview build, such as Windows. It leaves out the other checks of the pull request, such as the security analysis, because they can fail for a reason that the nightly does not change.
 
 A failed nightly means one of two things: one of the inputs has a regression, or Vite+ must adapt to a change in one of them. For the second case, a fix that also works with the current releases goes to the source on `main`. Each other fix goes to the patch directory.
+
+A Rolldown maintainer triages the issue and reports or fixes each regression that comes from Rolldown.
 
 ## Consumer contract
 
@@ -230,7 +232,7 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 - **Conflicts with `rolldown-canary`.** The nightly fails when the changes on that branch conflict with Vite `main`, until somebody rebases the branch. This applied to 1 of the 88 nights above.
 - **Test scope.** The unit tests on Linux x64 gate the preview. The ecosystem tests run on Linux and Windows after the workflow requests the preview, so a consumer can install a nightly that fails them. No job runs the binaries of the other platforms.
 - **One run per day.** The nightly tests the last versions of a day. The issue lists the range of each input, and manual runs can bisect it within these limits:
-  - pkg.pr.new has a build for about one in three Rolldown commits.
+  - pkg.pr.new has a build for about one in three Rolldown commits, so a bisect ends at a range of commits.
   - Each run resolves the lockfile again, so a transitive dependency can differ from an earlier nightly.
   - A new label cancels the preview build in progress, so wait for each preview before the next manual run.
 
@@ -270,7 +272,6 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 2. Start a manual run without inputs and check the pull request, the preview, the ecosystem tests, and the issue handling.
 3. Point the first external suite at the `pr-<n>` tag.
 
-## Open questions
+## Open question
 
-- Who triages the `rolldown-nightly` issue, and who reports a confirmed regression to Rolldown?
-- Should the ecosystem tests gate the preview? They finish after the workflow requests it.
+Should the ecosystem tests gate the preview? They finish after the workflow requests it.
