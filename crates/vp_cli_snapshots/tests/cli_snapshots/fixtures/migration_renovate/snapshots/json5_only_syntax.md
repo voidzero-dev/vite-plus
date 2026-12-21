@@ -21,5 +21,5 @@
 ## `vpt print-file renovate.json5`
 
 ```
-{extends: [/* shared */ 'config:recommended','group:vitePlus',],}
+{extends: [/* shared */ 'config:recommended', 'group:vitePlus',],}
 ```
