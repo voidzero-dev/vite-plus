@@ -518,4 +518,25 @@ describe('appendMissingGitignorePatterns', () => {
     expect(appendMissingGitignorePatterns(gitignorePath, '/coverage/\ndist\n')).toEqual(['dist']);
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(`${content}\n# Added by vp create\ndist\n`);
   });
+
+  it.each(['coverage', '/coverage/', '**/coverage/**', '!coverage/.gitkeep'])(
+    'does not add /coverage/ next to %s',
+    (pattern) => {
+      fs.writeFileSync(gitignorePath, `${pattern}\n`);
+
+      expect(appendMissingGitignorePatterns(gitignorePath, '/coverage/\n')).toEqual([]);
+    },
+  );
+
+  it.each(['.coverage', 'coverage.xml', '# coverage reports', 'src/coverage/'])(
+    'adds coverage rules next to the unrelated line %s',
+    (line) => {
+      fs.writeFileSync(gitignorePath, `${line}\n`);
+
+      expect(appendMissingGitignorePatterns(gitignorePath, 'coverage\n/coverage/\n')).toEqual([
+        'coverage',
+        '/coverage/',
+      ]);
+    },
+  );
 });

@@ -367,13 +367,17 @@ export function appendMissingGitignorePatterns(
   const content = fs.readFileSync(gitignorePath, 'utf8');
   const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
+  const hasCoverage = [...existing].some((entry) =>
+    /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
+  );
   const missing = new Set<string>();
   for (const rawLine of templateContent.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '' || line.startsWith('#') || missing.has(line)) {
       continue;
     }
-    if (/coverage/i.test(line) && /coverage/i.test(content)) {
+    // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
+    if (line === '/coverage/' && hasCoverage) {
       continue;
     }
     const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
