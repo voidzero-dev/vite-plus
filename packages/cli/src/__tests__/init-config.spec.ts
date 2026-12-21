@@ -38,12 +38,15 @@ describe('applyToolInitConfigToViteConfig', () => {
   it('returns false for non-init command invocations', async () => {
     const projectPath = createTempDir();
     await expect(
-      applyToolInitConfigToViteConfig('lint', ['src/index.ts'], projectPath),
+      applyToolInitConfigToViteConfig(inspectInitCommand('lint', ['src/index.ts'], projectPath)),
     ).resolves.toEqual({ handled: false });
   });
 
   it('creates vite.config.ts and writes lint config with options for vp lint --init', async () => {
     const projectPath = createTempDir();
+    const existing = path.join(projectPath, '.vite-plus-lint-init.oxlintrc.json');
+    fs.writeFileSync(existing, 'preserve me');
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
     fs.writeFileSync(
       path.join(projectPath, '.oxlintrc.json'),
       JSON.stringify(
@@ -57,9 +60,10 @@ describe('applyToolInitConfigToViteConfig', () => {
       ),
     );
 
-    const result = await applyToolInitConfigToViteConfig('lint', ['--init'], projectPath);
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
+    expect(fs.readFileSync(existing, 'utf8')).toBe('preserve me');
 
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     expect(fs.existsSync(viteConfigPath)).toBe(true);
@@ -103,7 +107,9 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
 `,
     );
 
-    const result = await applyToolInitConfigToViteConfig('lint', ['--init'], projectPath);
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxlintrc.json'), '{}');
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
 
@@ -114,8 +120,37 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     expect(tsconfig).not.toContain('"baseUrl"');
   });
 
+  it('preserves a replacement .oxlintrc.json created while fixing baseUrl', async () => {
+    const projectPath = createTempDir();
+    const fixerPath = path.join(projectPath, 'fix-baseurl.mjs');
+    fs.writeFileSync(
+      fixerPath,
+      `#!/usr/bin/env node
+import fs from 'node:fs';
+fs.writeFileSync('tsconfig.json', '{}');
+fs.writeFileSync('.oxlintrc.json', '{"rules":{"no-console":"error"}}', { flag: 'wx' });
+`,
+      { mode: 0o755 },
+    );
+    process.env.VP_CLI_BIN = fixerPath;
+    fs.writeFileSync(
+      path.join(projectPath, 'tsconfig.json'),
+      '{"compilerOptions":{"baseUrl":"."}}',
+    );
+
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
+    const configPath = path.join(projectPath, '.oxlintrc.json');
+    fs.writeFileSync(configPath, '{}');
+
+    await expect(applyToolInitConfigToViteConfig(inspection)).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{"rules":{"no-console":"error"}}');
+  });
+
   it('ignores generated lint init defaults and still writes lint with options', async () => {
     const projectPath = createTempDir();
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
     fs.writeFileSync(
       path.join(projectPath, '.oxlintrc.json'),
       JSON.stringify(
@@ -163,7 +198,7 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
       ),
     );
 
-    const result = await applyToolInitConfigToViteConfig('lint', ['--init'], projectPath);
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
 
@@ -188,13 +223,10 @@ export default defineConfig({
 });
 `,
     );
+    const inspection = inspectInitCommand('fmt', ['--migrate=prettier'], projectPath);
     fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{\n  "semi": true\n}\n');
 
-    const result = await applyToolInitConfigToViteConfig(
-      'fmt',
-      ['--migrate=prettier'],
-      projectPath,
-    );
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
 
@@ -206,9 +238,10 @@ export default defineConfig({
 
   it('treats format as a fmt init alias when merging generated config', async () => {
     const projectPath = createTempDir();
+    const inspection = inspectInitCommand('format', ['--init'], projectPath);
     fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{\n  "semi": true\n}\n');
 
-    const result = await applyToolInitConfigToViteConfig('format', ['--init'], projectPath);
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
 
@@ -218,23 +251,42 @@ export default defineConfig({
     expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
   });
 
-  it('uses explicit --config path when provided', async () => {
+  it('leaves existing lint files alone when the tool exits successfully without generating a config', async () => {
+    const projectPath = createTempDir();
+    const configPath = path.join(projectPath, '.oxlintrc.json');
+    const existing = '{"rules":{"no-console":"error"}}';
+    fs.writeFileSync(configPath, existing);
+
+    const inspection = inspectInitCommand('lint', ['--init', '--help'], projectPath);
+    const result = await applyToolInitConfigToViteConfig(inspection);
+    expect(result.action).toBe('no-generated-config');
+
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(existing);
+    expect(fs.existsSync(path.join(projectPath, 'vite.config.ts'))).toBe(false);
+  });
+
+  it('merges only the newly generated fmt config when --config points to an existing file', async () => {
     const projectPath = createTempDir();
     const customConfigPath = path.join(projectPath, 'custom-oxfmt.json');
-    fs.writeFileSync(customConfigPath, '{\n  "tabWidth": 4\n}\n');
-
-    const result = await applyToolInitConfigToViteConfig(
+    const existing = '{"tabWidth":4}';
+    fs.writeFileSync(customConfigPath, existing);
+    const inspection = inspectInitCommand(
       'fmt',
       ['--init', '--config', 'custom-oxfmt.json'],
       projectPath,
     );
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{"semi":true}');
+
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('added');
 
     const content = fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8');
     expect(content).toContain('fmt:');
-    expect(content).toContain('tabWidth');
-    expect(fs.existsSync(customConfigPath)).toBe(false);
+    expect(content).toContain('semi');
+    expect(content).not.toContain('tabWidth');
+    expect(fs.readFileSync(customConfigPath, 'utf8')).toBe(existing);
+    expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
   });
 
   it('removes generated file when key already exists', async () => {
@@ -248,13 +300,14 @@ export default defineConfig({
   },
 });
 `;
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
     fs.writeFileSync(viteConfigPath, existing);
     fs.writeFileSync(
       path.join(projectPath, '.oxlintrc.json'),
       '{\n  "rules": { "no-console": "warn" }\n}\n',
     );
 
-    const result = await applyToolInitConfigToViteConfig('lint', ['--init'], projectPath);
+    const result = await applyToolInitConfigToViteConfig(inspection);
     expect(result.handled).toBe(true);
     expect(result.action).toBe('skipped-existing');
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(existing);
@@ -274,9 +327,10 @@ export default defineConfig({
 `,
     );
     const inspection = inspectInitCommand('fmt', ['--init'], projectPath);
-    expect(inspection.handled).toBe(true);
-    expect(inspection.configKey).toBe('fmt');
-    expect(inspection.hasExistingConfigKey).toBe(true);
-    expect(inspection.existingViteConfigPath).toBe(viteConfigPath);
+    expect(inspection).toMatchObject({
+      handled: true,
+      configKey: 'fmt',
+      viteConfigPathWithExistingKey: viteConfigPath,
+    });
   });
 });
