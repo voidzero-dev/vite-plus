@@ -94,8 +94,8 @@ generated.md
 The backslash reaches the command unchanged.
 
 ```
-✔ node args.cjs scripts\lint.js
+✔ node args.cjs \lint.js
 
-→ node args.cjs scripts\lint.js:
-scripts\lint.js
+→ node args.cjs \lint.js:
+\lint.js
 ```
