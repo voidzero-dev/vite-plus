@@ -10383,6 +10383,37 @@ export default defineConfig({
   });
 
   it.each([
+    ['ts', "export const externals = ['vue', 'export default'];"],
+    ['js', '// export default {};\nexport function createConfig() { return {}; }'],
+    ['mts', "export * from './shared.js';"],
+    ['ts', "export { default as helper } from './shared.js';"],
+  ])('keeps a .%s tsdown config with only named ESM exports (%s)', (extension, tsdownConfig) => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const tsdownConfigPath = path.join(tmpDir, `tsdown.config.${extension}`);
+    const viteConfig =
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n";
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    fs.writeFileSync(tsdownConfigPath, tsdownConfig);
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toBe(tsdownConfig);
+    expect(report.tsdownImportCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
+  });
+
+  it('skips a named-exports-only tsdown config without creating vite.config.ts', () => {
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), "export const externals = ['vue'];\n");
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(report.createdViteConfigCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
+  });
+
+  it.each([
     [
       'a comment',
       "// import config from './.oxlintrc.json';\nconst config = { rules: { 'no-console': 'error' } };",
@@ -11598,6 +11629,38 @@ describe('source-tree scan read amplification (#2420)', () => {
       [0, 0, 2],
       [0, 0, 2],
     ]);
+  });
+
+  it('checks nested tsconfigs without listing directories again after a full source scan', () => {
+    const dir = path.join(tmpDir, 'config');
+    fs.mkdirSync(dir);
+    const config = path.join(dir, 'tsconfig.test.json');
+    fs.writeFileSync(config, JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }));
+    const sourceScans = createPackageSourceScanCache();
+    const reads = vi.spyOn(fs, 'readFileSync');
+    expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+
+    const listings = vi.spyOn(fs, 'readdirSync');
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    expect(listings).not.toHaveBeenCalled();
+  });
+
+  it('checks tsconfigs before reading more sources when a scan stops early', () => {
+    const files = writeSourceFiles(tmpDir, 3);
+    for (const file of files) {
+      fs.writeFileSync(file, "import '@vitest/browser/context';\n");
+    }
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest'] } }),
+    );
+    const sourceScans = createPackageSourceScanCache();
+    const [reads] = countSourceFileReads([files], () => {
+      expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(true);
+      expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    });
+    expect(reads).toEqual([0, 0, 1]);
   });
 
   it('gives each reader the answer and the reads of its own scan in any request order', () => {
