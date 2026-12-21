@@ -1,4 +1,29 @@
 [[case]]
+name = "migration_typescript_prerelease_pin_npm_spawn_error"
+vp = "local"
+unset-env = ["VP_SKIP_INSTALL"]
+env = { VP_CLI_BIN = "./missing-vp" }
+comment = "If the reinstall cannot start, restore the previous compiler and report the spawn error."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/typescript/package.json", '{"name":"typescript","version":"7.1.0-beta"}'], snapshot = false },
+  { argv = ["node", "check-spawn-error.mjs"], snapshot = false },
+  ["vpt", "print-file", "node_modules/typescript/package.json"],
+  ["vpt", "stat-file", "node_modules/.vite-plus-migrate-stale-typescript", "--assert", "missing"],
+]
+
+[[case]]
+name = "migration_typescript_prerelease_pin_npm_skip_install"
+vp = "local"
+env = { VP_VERSION = "0.0.0-commit.abc123", VP_SKIP_INSTALL = "1" }
+comment = "A preview upgrade still configures the registry bridge when installation is skipped, without removing the installed compiler."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/typescript/package.json", '{"name":"typescript","version":"7.1.0-beta"}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], snapshot = false },
+  ["vpt", "grep-file", ".npmrc", "registry=https://registry-bridge.viteplus.dev/"],
+  ["vpt", "print-file", "node_modules/typescript/package.json"],
+]
+
+[[case]]
 name = "migration_typescript_prerelease_pin_npm_upgrade"
 vp = "global"
 local-registry = true
