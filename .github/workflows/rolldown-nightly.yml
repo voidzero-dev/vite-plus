@@ -487,9 +487,11 @@ jobs:
 
             // A failure can come from each input that moved, not only from Rolldown and Vite.
             const short = (value) => (value ? value.replace(/[0-9a-f]{40}/g, (sha) => sha.slice(0, 7)) : '-');
+            const canaryUrl = (range) => `${sources.vite}/compare/${range.replace('..', '...')}`;
+            // The previous nightly is the base of the comparison. Its ecosystem tests can fail.
             const versionTable = () =>
               [
-                '| Input | Last good nightly | This run | Changes |',
+                '| Input | Previous nightly | This run | Changes |',
                 '| --- | --- | --- | --- |',
                 ...Object.entries(pins).map(([name, now]) => {
                   const before = previous?.[name];
@@ -497,11 +499,24 @@ jobs:
                   if (before === now) {
                     changes = 'none';
                   } else if (name === 'vite-canary') {
-                    changes = now === 'none' ? '' : `[range](${sources.vite}/compare/${now.replace('..', '...')})`;
+                    changes = now === 'none' ? '' : `[range](${canaryUrl(now)})`;
                   } else if (sources[name] && before) {
                     changes = `[compare](${sources[name]}/compare/${ref(name, before)}...${ref(name, now)})`;
                   }
                   return `| ${name} | \`${short(before)}\` | \`${short(now)}\` | ${changes} |`;
+                }),
+              ].join('\n');
+            // The versions that the previous nightly contains, each with a link to its source.
+            const previousVersions = () =>
+              [
+                '| Input | Previous nightly |',
+                '| --- | --- |',
+                ...Object.entries(previous).map(([name, value]) => {
+                  let url = `${sources[name]}/${name === 'tsdown' ? 'releases/tag' : 'commit'}/${ref(name, value)}`;
+                  if (name === 'vite-canary') {
+                    url = value === 'none' ? undefined : canaryUrl(value);
+                  }
+                  return `| ${name} | ${url ? `[\`${short(value)}\`](${url})` : `\`${value}\``} |`;
                 }),
               ].join('\n');
 
@@ -564,6 +579,9 @@ jobs:
               }
               if (failedRuns.length > 0) {
                 problems.push(`The previous nightly ${previousHead} did not pass:\n${failedRuns.join('\n')}`);
+                if (previous) {
+                  problems.push(previousVersions());
+                }
               }
             }
 

@@ -134,13 +134,13 @@ The branch name is fixed, and its head is the last commit that built and passed 
 
 The `report` job keeps at most one open issue, with the `rolldown-nightly` label:
 
-| Result                                                                                     | Action                                                                                        |
-| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| A job failed                                                                               | Open or comment, with the failed step and each version that moved since the last good nightly |
-| A scheduled run finds no complete preview of the previous nightly                          | Open or comment; this run requests a preview again                                            |
-| The ecosystem tests or the preview build of the previous nightly failed                    | Open or comment, with a link to each failed job                                               |
-| No job failed, and the previous nightly has a complete preview and passing ecosystem tests | Comment and close the issue                                                                   |
-| No job failed, but one of the two results of the previous nightly is not known             | Leave the issue as it is                                                                      |
+| Result                                                                                     | Action                                                                                       |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| A job failed                                                                               | Open or comment, with the failed step and each version that moved since the previous nightly |
+| A scheduled run finds no complete preview of the previous nightly                          | Open or comment; this run requests a preview again                                           |
+| The ecosystem tests or the preview build of the previous nightly failed                    | Open or comment, with a link to each failed job and each version of that nightly             |
+| No job failed, and the previous nightly has a complete preview and passing ecosystem tests | Comment and close the issue                                                                  |
+| No job failed, but one of the two results of the previous nightly is not known             | Leave the issue as it is                                                                     |
 
 The preview build and the ecosystem tests of a nightly finish after its workflow run ends, so the next run reports them. The third row covers a failed ecosystem project and a failed platform of the preview build, such as Windows. It leaves out the other checks of the pull request, such as the security analysis, because they can fail for a reason that the nightly does not change.
 
