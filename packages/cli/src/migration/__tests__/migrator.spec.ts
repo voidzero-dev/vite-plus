@@ -11631,6 +11631,38 @@ describe('source-tree scan read amplification (#2420)', () => {
     ]);
   });
 
+  it('checks nested tsconfigs without listing directories again after a full source scan', () => {
+    const dir = path.join(tmpDir, 'config');
+    fs.mkdirSync(dir);
+    const config = path.join(dir, 'tsconfig.test.json');
+    fs.writeFileSync(config, JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }));
+    const sourceScans = createPackageSourceScanCache();
+    const reads = vi.spyOn(fs, 'readFileSync');
+    expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+
+    const listings = vi.spyOn(fs, 'readdirSync');
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    expect(listings).not.toHaveBeenCalled();
+  });
+
+  it('checks tsconfigs before reading more sources when a scan stops early', () => {
+    const files = writeSourceFiles(tmpDir, 3);
+    for (const file of files) {
+      fs.writeFileSync(file, "import '@vitest/browser/context';\n");
+    }
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest'] } }),
+    );
+    const sourceScans = createPackageSourceScanCache();
+    const [reads] = countSourceFileReads([files], () => {
+      expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(true);
+      expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    });
+    expect(reads).toEqual([0, 0, 1]);
+  });
+
   it('gives each reader the answer and the reads of its own scan in any request order', () => {
     const files = Object.entries({
       'plain.ts': 'export {};\n',
