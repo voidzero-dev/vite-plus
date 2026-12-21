@@ -150,13 +150,13 @@ if (path.basename(process.argv[1] ?? '') === 'vpr') {
   process.argv = process.argv.slice(0, 2).concat(args);
 }
 
-// Only the internal dlx call that runs a remote template belongs to create.
-// Remove its marker before forwarding the arguments to dlx.
-if (args[0] === CREATE_DLX && args[1] === 'dlx') {
-  args.shift();
+// Strip the private marker before dlx parses its arguments.
+const isCreateDlx = args[0] === CREATE_DLX && args[1] === 'dlx';
+if (isCreateDlx) {
   process.argv.splice(2, 1);
-  setUserAgent('create');
-} else if (args[0] === 'create') {
+  args = process.argv.slice(2);
+}
+if (args[0] === 'create' || isCreateDlx) {
   setUserAgent('create');
 }
 

@@ -357,11 +357,13 @@ These variables are set by Vite+ for tools it starts.
 
 #### `VP_USER_AGENT`
 
-`vp`, `vpr`, and `vpx` set `VP_USER_AGENT` for their child processes. It identifies Vite+ even when a package manager replaces `npm_config_user_agent`. When the global CLI delegates to a project-local `vite-plus`, the local CLI reports its own version.
+`vp`, `vpr`, and `vpx` set `VP_USER_AGENT` to `vp/<version>` for their child processes. The version comes from the CLI that runs the command, even when the global CLI delegates to a project-local `vite-plus`.
 
-`vp create` adds `command/create` for the templates and generators it runs, including remote templates it starts through `dlx`. Other commands report only `vp/<version>`. For example, `vp create vue` passes `vp/1.11.1 command/create` to the initializer, while `vp dlx create-vue` passes `vp/1.11.1`.
+Only `vp create` appends `command/create` for its templates and generators. For example, `vp create vue` passes `vp/<version> command/create` to the initializer through its internal `dlx` call. Running `vp dlx create-vue` directly passes only `vp/<version>`.
 
-Split the value on spaces. Read the first field for the CLI version, match `command/create` as a whole field, and ignore unknown fields. Ordinary tool shims such as `node`, `npm`, and `npx` preserve an inherited value without creating one.
+Split the value on spaces. Read the first field for the CLI version, match `command/create` as a whole field, and ignore unknown fields.
+
+Package managers can replace `npm_config_user_agent` without affecting `VP_USER_AGENT`. Tool shims such as `node`, `npm`, and `npx` preserve an inherited value without creating one.
 
 ### TLS/CA Configuration
 
