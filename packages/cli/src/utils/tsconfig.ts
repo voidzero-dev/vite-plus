@@ -38,7 +38,7 @@ export function hasBaseUrlInTsconfigFile(filePath: string): boolean {
   }
 }
 
-const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
+export const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
 
 export function findTsconfigFiles(projectPath: string): Array<string> {
   try {
