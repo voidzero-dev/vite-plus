@@ -118,6 +118,8 @@ async fn install_new_version(
     if !opts.quiet {
         print_info("extracting binary...");
     }
+    // The wrapper lets a retry reuse this directory when extraction is interrupted.
+    install::generate_wrapper_package_json(version_dir, version).await?;
     install::extract_platform_package(platform_data, version_dir).await?;
 
     let binary_path = version_dir.join("bin").join(VP_BINARY_NAME);
@@ -131,8 +133,6 @@ async fn install_new_version(
                 .into(),
         );
     }
-
-    install::generate_wrapper_package_json(version_dir, version).await?;
 
     if !opts.quiet {
         print_info("installing dependencies (this may take a moment)...");
