@@ -483,6 +483,15 @@ pub(crate) fn pair_key_matches<D: Doc>(key_node: &Node<'_, D>, config_key: &str)
 /// Make declaration-generator selection explicit for tsdown 0.23.
 /// Only inspect config objects, leaving plugin options and computed values alone.
 pub(crate) fn rewrite_pack_dts_generators(content: &str, standalone: bool) -> String {
+    rewrite_pack_dts_generators_matching(content, |config| {
+        crate::pack_config::is_pack_object(config, standalone)
+    })
+}
+
+pub(crate) fn rewrite_pack_dts_generators_matching(
+    content: &str,
+    matches_options: impl Fn(&Node<'_, StrDoc<SupportLang>>) -> bool,
+) -> String {
     let grep = SupportLang::TypeScript.ast_grep(content);
     let root = grep.root();
     let mut edits = Vec::new();
@@ -493,7 +502,7 @@ pub(crate) fn rewrite_pack_dts_generators(content: &str, standalone: bool) -> St
             continue;
         }
         let Some(config) = node.parent() else { continue };
-        if !crate::pack_config::is_pack_object(&config, standalone)
+        if !matches_options(&config)
             || !crate::pack_config::can_edit_object(&config)
             || crate::pack_config::external_skip_needs_manual_migration(&config)
         {
@@ -1131,7 +1140,7 @@ fn is_value_reference<D: Doc>(node: &Node<'_, D>) -> bool {
     true
 }
 
-fn is_shadowed_before_module_scope<D: Doc>(node: &Node<'_, D>, name: &str) -> bool {
+pub(crate) fn is_shadowed_before_module_scope<D: Doc>(node: &Node<'_, D>, name: &str) -> bool {
     let range = node.range();
     for ancestor in node.ancestors() {
         match ancestor.kind().as_ref() {

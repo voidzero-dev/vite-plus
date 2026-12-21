@@ -2571,13 +2571,6 @@ fn rewrite_import(
     let content = std::fs::read_to_string(file_path)?;
     let is_tsdown_config = file_path.file_stem().is_some_and(|stem| stem == "tsdown.config");
     let is_vite_config = is_vite_config_file(file_path);
-    // `vp pack` reads the pack options in a Vite config even when the package keeps
-    // its tsdown imports. A kept tsdown still owns its standalone config.
-    let preserve_defaults = if is_vite_config || (!skip_packages.skip_tsdown && is_tsdown_config) {
-        Some(pack_config::preserve_legacy_defaults(file_path, root, is_tsdown_config, &content))
-    } else {
-        None
-    };
 
     // Issue #2004: `vite` specifiers are rewritten only in config entry files;
     // everything else keeps its `vite` imports (they still resolve through the
@@ -2594,12 +2587,26 @@ fn rewrite_import(
         is_vite_config,
         file_path.to_str(),
     )?;
-    if let Some(preserve_defaults) = preserve_defaults {
+    // `vp pack` reads the pack options in a Vite config even when the package keeps
+    // its tsdown imports. A kept tsdown still owns its standalone config.
+    if is_vite_config || (!skip_packages.skip_tsdown && is_tsdown_config) {
+        let preserve_defaults =
+            pack_config::preserve_legacy_defaults(file_path, root, is_tsdown_config, &content);
         let rewritten =
             pack_config::rewrite_pack_config(&result.content, is_tsdown_config, preserve_defaults);
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
+    }
+    // Any file can call the `build()` it imports from `vite-plus/pack`.
+    if result.content.contains("vite-plus/pack") {
+        let preserve_defaults =
+            pack_config::preserve_legacy_defaults(file_path, root, !is_vite_config, &content);
+        let (rewritten, warnings) =
+            pack_config::rewrite_pack_build_options(&result.content, preserve_defaults);
+        result.updated |= rewritten != result.content;
+        result.content = rewritten;
+        result.warnings.extend(warnings);
     }
     Ok(result)
 }
@@ -3184,15 +3191,29 @@ import { defineConfig as pack } from 'tsdown';
         let vite_config = package.join("vite.config.ts");
         let tsdown_config = package.join("tsdown.config.mts");
         let source_file = package.join("example.ts");
-        std::fs::write(&vite_config, "export default { pack: { bundle: false } };").unwrap();
-        std::fs::write(&tsdown_config, "export default { publicDir: 'public' };").unwrap();
-        let example = "export default { pack: { bundle: false } };";
+        let import = "import { build } from 'tsdown';\n";
+        let call = "export const buildAssets = () => build({ publicDir: 'assets' });\n";
+        std::fs::write(
+            &vite_config,
+            format!("{import}{call}export default {{ pack: {{ bundle: false }} }};"),
+        )
+        .unwrap();
+        std::fs::write(
+            &tsdown_config,
+            format!("{import}{call}export default {{ publicDir: 'public' }};"),
+        )
+        .unwrap();
+        let example = "// vite-plus/pack\nexport default { pack: { bundle: false } };";
         std::fs::write(&source_file, example).unwrap();
         let result = rewrite_imports_in_directory(temp.path()).unwrap();
         assert!(result.errors.is_empty());
         assert_eq!(result.modified_files.len(), 2);
-        assert!(std::fs::read_to_string(vite_config).unwrap().contains("unbundle: true"));
-        assert!(std::fs::read_to_string(tsdown_config).unwrap().contains("copy: 'public'"));
+        for (file, upgraded) in [(vite_config, "unbundle: true"), (tsdown_config, "copy: 'public'")]
+        {
+            let actual = std::fs::read_to_string(file).unwrap();
+            assert!(actual.contains(upgraded), "{actual}");
+            assert!(actual.contains("copy: 'assets'"), "{actual}");
+        }
         assert_eq!(std::fs::read_to_string(source_file).unwrap(), example);
         assert!(rewrite_imports_in_directory(temp.path()).unwrap().modified_files.is_empty());
     }
@@ -3211,14 +3232,69 @@ import { defineConfig as pack } from 'tsdown';
         std::fs::write(&vite_config, "export default { pack: { bundle: false } };").unwrap();
         let tsdown_options = "export default { publicDir: 'public' };";
         std::fs::write(&tsdown_config, tsdown_options).unwrap();
-        let source = "import { build } from 'tsdown';";
+        let source = "import { build } from 'tsdown';\nimport { build as packBuild } from 'vite-plus/pack';\nawait build({ publicDir: 'standalone' });\nawait packBuild({ publicDir: 'bundled' });";
         std::fs::write(&source_file, source).unwrap();
         let result = rewrite_imports_in_directory(temp.path()).unwrap();
         assert!(result.errors.is_empty());
-        assert_eq!(result.modified_files, vec![vite_config.clone()]);
+        assert_eq!(result.modified_files.len(), 2);
         assert!(std::fs::read_to_string(vite_config).unwrap().contains("unbundle: true"));
         assert_eq!(std::fs::read_to_string(tsdown_config).unwrap(), tsdown_options);
-        assert_eq!(std::fs::read_to_string(source_file).unwrap(), source);
+        let actual = std::fs::read_to_string(source_file).unwrap();
+        assert!(actual.contains("import { build } from 'tsdown';"), "{actual}");
+        assert!(actual.contains("await build({ publicDir: 'standalone' });"), "{actual}");
+        assert!(actual.contains("copy: 'bundled'"), "{actual}");
+    }
+
+    #[test]
+    fn migrate_tsdown_build_script_options() {
+        for (version, legacy) in [("0.22.3", true), ("0.23.0", false)] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            write_pack_fixture(root, ".gitignore", "node_modules/\n");
+            write_pack_fixture(root, "package.json", r#"{"devDependencies":{"tsdown":"*"}}"#);
+            write_tsdown_fixture(root, version);
+            write_pack_fixture(
+                root,
+                "scripts/build.ts",
+                "import { build } from 'tsdown';\nawait build({ entry: ['src/index.ts'], skipNodeModulesBundle: true, external: ['cloudflare:workers'] });\n",
+            );
+            write_pack_fixture(
+                root,
+                "scripts/bundled.ts",
+                "import { build } from 'vite-plus/pack';\nawait build({ entry: ['src/index.ts'], skipNodeModulesBundle: true });\n",
+            );
+            write_pack_fixture(
+                root,
+                "scripts/warn.ts",
+                "import { build } from 'tsdown';\nawait build({ external: dynamicExternal, skipNodeModulesBundle: true });\n",
+            );
+
+            let namespace = "import * as tsdown from 'tsdown';\nawait tsdown.build({ skipNodeModulesBundle: true });\n";
+            write_pack_fixture(root, "scripts/namespace.ts", namespace);
+
+            let result = rewrite_imports_in_directory(root).unwrap();
+            assert!(result.errors.is_empty());
+            assert_eq!(result.modified_files.len(), 4);
+            assert_eq!(result.warnings.len(), 1);
+            assert_eq!(result.warnings[0].0, root.join("scripts/warn.ts"));
+            assert!(result.warnings[0].1.contains("Cannot safely combine external"));
+
+            for file in ["scripts/build.ts", "scripts/bundled.ts"] {
+                let actual = std::fs::read_to_string(root.join(file)).unwrap();
+                assert!(actual.contains("from 'vite-plus/pack'"), "{file}: {actual}");
+                assert!(actual.contains("neverBundle: true"), "{file}: {actual}");
+                assert!(!actual.contains("skipNodeModulesBundle"), "{file}: {actual}");
+                assert_eq!(actual.contains("resolveDepSubpath: true"), legacy, "{file}: {actual}");
+            }
+            assert_eq!(
+                std::fs::read_to_string(root.join("scripts/namespace.ts")).unwrap(),
+                namespace.replace("from 'tsdown'", "from 'vite-plus/pack'")
+            );
+            let warn_file = std::fs::read_to_string(root.join("scripts/warn.ts")).unwrap();
+            assert!(warn_file.contains("from 'vite-plus/pack'"), "{warn_file}");
+            assert!(warn_file.contains("skipNodeModulesBundle: true"), "{warn_file}");
+            assert!(rewrite_imports_in_directory(root).unwrap().modified_files.is_empty());
+        }
     }
 
     #[test]

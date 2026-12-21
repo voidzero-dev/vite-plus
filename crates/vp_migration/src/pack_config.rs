@@ -8,7 +8,8 @@ pub use native_preview::{
 };
 
 use crate::vite_config::{
-    is_direct_recognized_config_object, pair_key_matches, rewrite_pack_dts_generators,
+    is_direct_recognized_config_object, is_shadowed_before_module_scope, outermost_wrapper,
+    pair_key_matches, rewrite_pack_dts_generators_matching,
 };
 
 type Edit = (Range<usize>, String);
@@ -33,13 +34,34 @@ pub(crate) fn rewrite_pack_config(
     standalone: bool,
     preserve_legacy_defaults: bool,
 ) -> String {
+    rewrite_pack_options(content, preserve_legacy_defaults, |object| {
+        is_pack_object(object, standalone)
+    })
+}
+
+/// Upgrade the same options in object literals passed to the `build()` that a
+/// file imports from `vite-plus/pack`.
+pub(crate) fn rewrite_pack_build_options(
+    content: &str,
+    preserve_legacy_defaults: bool,
+) -> (String, Vec<String>) {
+    let rewritten = rewrite_pack_options(content, preserve_legacy_defaults, is_pack_build_object);
+    let warnings = pack_options_warnings(&rewritten, is_pack_build_object);
+    (rewritten, warnings)
+}
+
+fn rewrite_pack_options(
+    content: &str,
+    preserve_legacy_defaults: bool,
+    matches_options: impl Fn(&Node<'_, StrDoc<SupportLang>>) -> bool,
+) -> String {
     let grep = SupportLang::TypeScript.ast_grep(content);
-    let mut edits = Vec::new();
+    let mut edits: Vec<Edit> = Vec::new();
     for object in grep.root().dfs().filter(|node| node.kind() == "object") {
-        if !is_pack_object(&object, standalone) {
-            continue;
-        }
-        if external_skip_needs_manual_migration(&object) {
+        if edits.last().is_some_and(|(range, _)| object.range().start < range.end)
+            || !matches_options(&object)
+            || external_skip_needs_manual_migration(&object)
+        {
             continue;
         }
         let source = object.text();
@@ -52,7 +74,7 @@ pub(crate) fn rewrite_pack_config(
         }
     }
     // Select the declaration generator after the other option edits.
-    rewrite_pack_dts_generators(&apply_edits(content, edits, 0), standalone)
+    rewrite_pack_dts_generators_matching(&apply_edits(content, edits, 0), matches_options)
 }
 
 /// Read the source toolchain before the migration's final install. Restrict
@@ -61,14 +83,14 @@ pub(crate) fn rewrite_pack_config(
 pub(crate) fn preserve_legacy_defaults(
     file: &Path,
     root: &Path,
-    is_tsdown_config: bool,
+    prefer_standalone: bool,
     original_content: &str,
 ) -> bool {
     let Some(directory) = file.parent() else { return true };
     // Migration retains tsdown.config.* files imported by vite.config.pack.
     // Their original vite-plus/pack import identifies the bundled toolchain;
     // newly rewritten tsdown imports must not affect this decision.
-    let legacy = if is_tsdown_config && !imports_bundled_pack(original_content) {
+    let legacy = if prefer_standalone && !imports_bundled_pack(original_content) {
         standalone_legacy_defaults(directory, root)
             .or_else(|| bundled_legacy_defaults(directory, root))
     } else {
@@ -195,6 +217,37 @@ pub(crate) fn is_pack_object<D: Doc>(object: &Node<'_, D>, standalone: bool) -> 
         pair.kind() == "pair"
             && pair.field("key").is_some_and(|key| pair_key_matches(&key, "pack"))
             && pair.parent().is_some_and(|object| is_top_config_value(&object))
+    })
+}
+
+fn is_pack_build_object<D: Doc>(object: &Node<'_, D>) -> bool {
+    let Some(callee) = outermost_wrapper(object)
+        .parent()
+        .filter(|parent| parent.kind() == "arguments")
+        .and_then(|args| args.parent())
+        .filter(|call| call.kind() == "call_expression")
+        .and_then(|call| call.field("function"))
+        .filter(|callee| callee.kind() == "identifier")
+    else {
+        return false;
+    };
+    let name = callee.text();
+    if is_shadowed_before_module_scope(&callee, &name) {
+        return false;
+    }
+    callee.root().root().children().any(|stmt| {
+        stmt.kind() == "import_statement"
+            && stmt.field("source").is_some_and(|source| {
+                matches!(source.text().as_ref(), "'vite-plus/pack'" | "\"vite-plus/pack\"")
+            })
+            && stmt.dfs().any(|node| {
+                node.kind() == "import_specifier"
+                    && node.field("name").is_some_and(|imported| imported.text() == "build")
+                    && node
+                        .field("alias")
+                        .or_else(|| node.field("name"))
+                        .is_some_and(|local| local.text() == name)
+            })
     })
 }
 
@@ -343,10 +396,17 @@ const EXTERNAL_SKIP_WARNING: &str = concat!(
 );
 
 pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<String> {
+    pack_options_warnings(content, |object| is_pack_object(object, standalone))
+}
+
+fn pack_options_warnings(
+    content: &str,
+    matches_options: impl Fn(&Node<'_, StrDoc<SupportLang>>) -> bool,
+) -> Vec<String> {
     let grep = SupportLang::TypeScript.ast_grep(content);
     if grep.root().dfs().any(|node| {
         node.kind() == "object"
-            && is_pack_object(&node, standalone)
+            && matches_options(&node)
             && external_skip_needs_manual_migration(&node)
     }) {
         vec![EXTERNAL_SKIP_WARNING.to_owned()]
@@ -611,20 +671,20 @@ fn move_option(
                 _ => return,
             }
         }
-        let replacement = if let Some(value) = value {
-            format!("{new}: {}", value.text())
-        } else if property.kind() == "method_definition"
-            && !property.children().any(|child| matches!(child.kind().as_ref(), "get" | "set"))
-        {
-            let Some(name) = property.field("name") else { return };
-            apply_edits(
-                &property.text(),
-                vec![(name.range(), new.to_owned())],
-                property.range().start,
-            )
-        } else {
+        if property.children().any(|child| matches!(child.kind().as_ref(), "get" | "set")) {
             return;
-        };
+        }
+        // Replace only the key so comments before the value stay.
+        let replacement =
+            if let Some(key) = property.field("key").or_else(|| property.field("name")) {
+                apply_edits(
+                    &property.text(),
+                    vec![(key.range(), new.to_owned())],
+                    property.range().start,
+                )
+            } else {
+                format!("{new}: {}", property.text())
+            };
         if let Some(namespace) = config.value(group) {
             if namespace.kind() != "object" {
                 return;
@@ -1230,5 +1290,72 @@ mod tests {
         let actual = rewrite_pack_config(input, false, true);
         assert!(actual.contains("\n        // tsdown <0.23 compatibility:"), "{actual}");
         assert_eq!(rewrite_pack_config(&actual, false, true), actual);
+    }
+
+    #[test]
+    fn migrates_pack_build_call_options() {
+        let direct = "import { build } from 'vite-plus/pack';\nawait build({ skipNodeModulesBundle: true });";
+        let expected = "import { build } from 'vite-plus/pack';\nawait build({ deps: { neverBundle: true } });";
+        assert_eq!(rewrite_pack_build_options(direct, false), (expected.to_owned(), vec![]));
+
+        let alias = r#"import { build as tsdownBuild } from "vite-plus/pack";
+await tsdownBuild(({ skipNodeModulesBundle: true, external: ['cloudflare:workers'], dts: { tsgo: true, cjsReexport: false } }) as InlineConfig);"#;
+        let (actual, warnings) = rewrite_pack_build_options(alias, false);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(actual.contains("neverBundle: true"), "{actual}");
+        assert!(actual.contains("inputOptions: { external: ['cloudflare:workers'] }"), "{actual}");
+        assert!(actual.contains("dts: { generator: 'tsgo'"), "{actual}");
+        assert!(!actual.contains("cjsReexport"), "{actual}");
+    }
+
+    #[test]
+    fn keeps_comments_before_moved_values() {
+        let options = "{ skipNodeModulesBundle: /* no Node deps */ true, external: /* Worker runtime */ ['cloudflare:workers'], injectStyle: /* consumers need it */ true }";
+        let build = format!("import {{ build }} from 'vite-plus/pack';\nawait build({options});");
+        let (script, _) = rewrite_pack_build_options(&build, false);
+        let config = rewrite_pack_config(&format!("export default {options};"), true, false);
+        for actual in [script, config] {
+            assert!(actual.contains("neverBundle: /* no Node deps */ true"), "{actual}");
+            assert!(
+                actual.contains("external: /* Worker runtime */ ['cloudflare:workers']"),
+                "{actual}"
+            );
+            assert!(actual.contains("inject: /* consumers need it */ true"), "{actual}");
+        }
+    }
+
+    #[test]
+    fn nested_pack_build_call_remains_valid_code() {
+        let input = "import { build } from 'vite-plus/pack';\nawait build({ skipNodeModulesBundle: true, hooks: { 'build:done': async () => { await build({ publicDir: 'extra' }); } } });";
+        let (actual, _) = rewrite_pack_build_options(input, true);
+        assert!(actual.contains("neverBundle: true"), "{actual}");
+        let grep = SupportLang::TypeScript.ast_grep(&actual);
+        assert!(!grep.root().dfs().any(|node| node.kind() == "ERROR"), "{actual}");
+    }
+
+    #[test]
+    fn leaves_non_pack_and_ambiguous_build_calls_unchanged() {
+        for input in [
+            "import * as tsdown from 'vite-plus/pack';\nawait tsdown.build({ skipNodeModulesBundle: true });",
+            "import { build } from 'vite';\nawait build({ skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus';\nawait build({ skipNodeModulesBundle: true });",
+            "import { build } from 'esbuild';\nawait build({ skipNodeModulesBundle: true });",
+            "import { build } from 'tsup';\nawait build({ skipNodeModulesBundle: true });",
+            "import { build } from 'rolldown';\nawait build({ skipNodeModulesBundle: true });",
+            "function build(options: unknown) { return options; }\nbuild({ skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus/pack';\nconst run = (build: Runner) => build({ skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus/pack';\nfunction run() { function build(options: unknown) { return options; } build({ skipNodeModulesBundle: true }); }",
+            "import { build as tsdownBuild } from 'vite-plus/pack';\nbuild({ skipNodeModulesBundle: true });",
+            "import { defineConfig as build } from 'vite-plus/pack';\nbuild({ skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus/pack';\nawait build({ ...shared, skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus/pack';\nawait build({ [key]: true, skipNodeModulesBundle: true });",
+            "import { build } from 'vite-plus/pack';\nconst options = { skipNodeModulesBundle: true };\nawait build(options);",
+        ] {
+            assert_eq!(
+                rewrite_pack_build_options(input, true),
+                (input.to_owned(), vec![]),
+                "{input}"
+            );
+        }
     }
 }
