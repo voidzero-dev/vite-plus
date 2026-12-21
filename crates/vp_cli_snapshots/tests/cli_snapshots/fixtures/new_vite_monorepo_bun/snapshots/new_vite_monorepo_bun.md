@@ -40,7 +40,7 @@ check package.json with catalog
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.2.0",
+    "@cloudflare/oxlint-config": "^0.3.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

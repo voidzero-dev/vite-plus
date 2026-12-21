@@ -156,12 +156,8 @@ pub async fn download_file(
 
         Ok(bytes_written)
     })
-    .retry(
-        ExponentialBuilder::default()
-            .with_jitter()
-            .with_min_delay(Duration::from_millis(500))
-            .with_max_times(3),
-    )
+    .retry(download_backoff())
+    .when(is_retryable_download_error)
     .notify(|_, delay| {
         tracing::warn!("Retrying {archive_filename} in {:.1}s", delay.as_secs_f64());
     })
@@ -269,12 +265,7 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     tracing::debug!("Downloading {}", vp_shared::RedactedUrl::new(url));
 
     let content = (|| async { client.get(url).send().await?.error_for_status()?.bytes().await })
-        .retry(
-            ExponentialBuilder::default()
-                .with_jitter()
-                .with_min_delay(Duration::from_millis(500))
-                .with_max_times(3),
-        )
+        .retry(download_backoff())
         .when(is_retryable_request_error)
         .await
         .map_err(|e| Error::DownloadFailed {
@@ -283,6 +274,13 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
         })?;
 
     Ok(content.into())
+}
+
+fn download_backoff() -> ExponentialBuilder {
+    ExponentialBuilder::default()
+        .with_jitter()
+        .with_min_delay(Duration::from_millis(500))
+        .with_max_times(3)
 }
 
 /// Whether a failed request can succeed on a retry.
@@ -296,6 +294,13 @@ fn is_retryable_request_error(error: &reqwest::Error) -> bool {
             || status == reqwest::StatusCode::REQUEST_TIMEOUT
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
     })
+}
+
+fn is_retryable_download_error(error: &Error) -> bool {
+    match error {
+        Error::Reqwest(error) => is_retryable_request_error(error),
+        _ => true,
+    }
 }
 
 /// Fetch JSON with conditional request support.
@@ -346,12 +351,8 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
             not_modified: false,
         })
     })
-    .retry(
-        ExponentialBuilder::default()
-            .with_jitter()
-            .with_min_delay(Duration::from_millis(500))
-            .with_max_times(3),
-    )
+    .retry(download_backoff())
+    .when(is_retryable_download_error)
     .await
     .map_err(|e| Error::DownloadFailed {
         url: vp_shared::RedactedUrl::new(url),
@@ -800,6 +801,43 @@ mod tests {
         download_bytes(&server.url("/SHASUMS256.txt.asc")).await.unwrap_err();
 
         blocked.assert_hits_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn missing_version_index_is_not_retried() {
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(404);
+            })
+            .await;
+
+        let result =
+            fetch_json_with_cache_headers::<serde_json::Value>(&server.url("/index.json"), None)
+                .await;
+
+        assert!(matches!(result, Err(Error::DownloadFailed { .. })));
+        index.assert_hits_async(1).await;
+    }
+
+    #[tokio::test]
+    async fn missing_archive_is_not_retried() {
+        let server = MockServer::start_async().await;
+        let archive = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/archive.tar.gz");
+                then.status(404);
+            })
+            .await;
+        let dir = TempDir::new().unwrap();
+
+        let result =
+            download_file(&server.url("/archive.tar.gz"), &temp_target(&dir), "Downloading test")
+                .await;
+
+        assert!(matches!(result, Err(Error::DownloadFailed { .. })));
+        archive.assert_hits_async(1).await;
     }
 
     #[tokio::test]
