@@ -1,0 +1,13 @@
+{
+  "description": "Move a Vite 7 + Vitest 4 project with V8 coverage, jest-dom, and custom matcher augmentations to Vite+ (Vitest 5) while keeping tests, coverage thresholds, matcher types, and scripts passing.",
+  "reference": false,
+  "baseline": [
+    ["npm", "test"],
+    ["npm", "run", "test:cov"],
+    ["npm", "run", "typecheck"],
+    ["npm", "run", "build"],
+    ["npm", "run", "lint"],
+    ["npm", "run", "fmt:check"]
+  ],
+  "timeoutMinutes": 15
+}

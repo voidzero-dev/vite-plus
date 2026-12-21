@@ -10,6 +10,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { IsolationPolicy } from './isolation.ts';
 import { createIsolatedSpawner } from './isolation.ts';
+import { splitShellCommands } from './shell.ts';
 
 export interface AgentRunOptions {
   prompt: string;
@@ -54,30 +55,198 @@ export interface AgentRunResult {
   migrateCommands: Array<MigrateCommand>;
 }
 
-// `vp migrate`, `npx vp migrate`, `npx --package=vite-plus vp migrate`,
-// `npx vite-plus migrate`, `./node_modules/.bin/vp migrate`, and so on.
-// Reading the migration docs (`cat .../vite-plus/docs/guide/migrate.md`) stays
-// allowed.
-const VP_MIGRATE =
-  /(?:^|[\s;&|(`'"/])(?:vp|vite-plus)(?:@\S*)?\s+(?:\S+\s+)*?migrate(?=$|[\s;&|)`'"])/;
-const NODE_MIGRATOR = /\bnode\s+(?:\S+\s+)*?\S*vite-plus\/dist\/migration\//;
-const HELP = /\s--help\b|\s-h\b|\bhelp\s+migrate\b/;
-const SHELL_SEPARATOR = /;|&&|\|\||\||\n/;
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// Prefix programs that run another command from their arguments.
+const EXEC_WRAPPERS = new Set([
+  'bunx',
+  'command',
+  'cross-env',
+  'env',
+  'exec',
+  'nohup',
+  'npx',
+  'sudo',
+  'timeout',
+  'vpx',
+  'xargs',
+]);
+
+// Options of exec wrappers that consume the following word.
+const WRAPPER_VALUE_FLAGS = new Set([
+  '-c',
+  '--call',
+  '-p',
+  '--package',
+  '--prefix',
+  '--registry',
+  '--userconfig',
+  '-w',
+  '--workspace',
+]);
+
+const SHELL_PROGRAMS = new Set(['bash', 'dash', 'sh', 'zsh']);
+
+function baseName(word: string): string {
+  return word.slice(word.lastIndexOf('/') + 1);
+}
+
+function isVpProgram(word: string): boolean {
+  const base = baseName(word);
+  return base === 'vp' || base === 'vite-plus' || base.startsWith('vite-plus@');
+}
+
+// Options before the subcommand can take a value, as in pnpm --filter web exec.
+function packageManagerSubcommandIndex(words: ReadonlyArray<string>, index: number): number {
+  while (words[index]?.startsWith('-')) {
+    const flag = words[index++];
+    if (
+      ['-w', '--workspace', '-C', '--prefix', '--filter', '-F', '--dir'].includes(flag) &&
+      index < words.length &&
+      !['exec', 'run', 'dlx', 'x'].includes(words[index])
+    ) {
+      index++;
+    }
+  }
+  return index;
+}
+
+// Return argv for direct commands and the shell source for npx/npm exec --call.
+function skipCommandPrefix(words: ReadonlyArray<string>): Array<string> | string | undefined {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (ENV_ASSIGNMENT.test(word) || word === '--') {
+      i++;
+      continue;
+    }
+    const base = baseName(word);
+    if (base === 'npm' || base === 'pnpm' || base === 'bun' || base === 'yarn') {
+      i = packageManagerSubcommandIndex(words, i + 1);
+      const subcommand = words[i];
+      if (!subcommand) {
+        return undefined;
+      }
+      // pnpm and Yarn also resolve local binaries without an explicit exec.
+      if ((base === 'pnpm' || base === 'yarn') && isVpProgram(subcommand)) {
+        return words.slice(i);
+      }
+      const runsBinary = base !== 'npm' && (subcommand === 'dlx' || subcommand === 'x');
+      if (subcommand !== 'exec' && !runsBinary) {
+        return undefined;
+      }
+      i++;
+    } else if (EXEC_WRAPPERS.has(base)) {
+      i++;
+    } else {
+      return words.slice(i);
+    }
+
+    while (i < words.length && words[i].startsWith('-') && words[i] !== '-') {
+      const flag = words[i++];
+      if (flag === '--') {
+        break;
+      }
+      if (base === 'npx' || base === 'npm') {
+        if (flag === '-c' || flag === '--call') {
+          return words[i];
+        }
+        if (flag.startsWith('--call=') || flag.startsWith('-c=')) {
+          return flag.slice(flag.indexOf('=') + 1);
+        }
+      }
+      if (WRAPPER_VALUE_FLAGS.has(flag) && i < words.length) {
+        i++;
+      }
+    }
+    // `timeout [flags] DURATION command ...` consumes one duration argument.
+    if (base === 'timeout') {
+      i++;
+    }
+  }
+  return undefined;
+}
+
+function isVpMigrate(args: ReadonlyArray<string>): boolean {
+  // `vp [-C dir] migrate ...` runs the migrator. `vp run migrate` runs a task.
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-C' || arg === '--cwd') {
+      i++;
+    } else if (!arg.startsWith('-')) {
+      return arg === 'migrate';
+    }
+  }
+  return false;
+}
+
+function matchesMigration(command: string, includeHelp: boolean, depth = 0): boolean {
+  if (depth > 8) {
+    return false;
+  }
+  const nested = (source: string | undefined) =>
+    source !== undefined && matchesMigration(source, includeHelp, depth + 1);
+  return splitShellCommands(command, 'agent').some((words) => {
+    const rest = skipCommandPrefix(words);
+    if (typeof rest === 'string') {
+      return nested(rest);
+    }
+    if (!rest?.length) {
+      return false;
+    }
+    const [program, ...args] = rest;
+    const base = baseName(program);
+    if (SHELL_PROGRAMS.has(base)) {
+      const index = args.findIndex((arg) => /^-[a-zA-Z]*c$/.test(arg));
+      return index !== -1 && nested(args[index + 1]);
+    }
+    if (base === 'eval') {
+      return nested(args.join(' '));
+    }
+    // Check help flags on the actual invocation, including inside shell strings.
+    if (!includeHelp && (args.includes('--help') || args.includes('-h'))) {
+      return false;
+    }
+    if (isVpProgram(program)) {
+      return isVpMigrate(args);
+    }
+    if (base !== 'node') {
+      return false;
+    }
+    for (const [i, arg] of args.entries()) {
+      if (['-e', '--eval', '-p', '--print'].includes(arg)) {
+        return nested(args[i + 1]);
+      }
+      if (arg.startsWith('-')) {
+        continue;
+      }
+      if (/(?:^|\/)vite-plus\/dist\/migration\/bin\.js$/.test(arg)) {
+        return true;
+      }
+      const isVpScript = /(?:^|\/)bin\/vp(?:\.js)?$/.test(arg) || /(?:^|\/)vite-plus$/.test(arg);
+      return isVpScript && isVpMigrate(args.slice(i + 1));
+    }
+    return false;
+  });
+}
 
 const MIGRATE_UNAVAILABLE =
   '`vp migrate` and other automated migration commands are not available in this task. ' +
   'Migrate the project by editing its files yourself.';
 
-/** Whether a Bash command line mentions a `vp migrate` run, help included. */
+/**
+ * Whether a Bash command line runs `vp migrate` (including `--help`).
+ * `vp run migrate`, `npm run migrate`, and text that merely mentions `vp migrate`
+ * (`grep`, `git commit -m`, `echo`) do not count. Seatbelt still blocks reading
+ * `vite-plus/dist/migration/` for indirect runs.
+ */
 export function mentionsMigrate(command: string): boolean {
-  return VP_MIGRATE.test(command) || NODE_MIGRATOR.test(command);
+  return matchesMigration(command, true);
 }
 
 /** Whether a Bash command line runs `vp migrate` (help requests do not count). */
 export function isMigrateCommand(command: string): boolean {
-  return command
-    .split(SHELL_SEPARATOR)
-    .some((segment) => mentionsMigrate(segment) && !HELP.test(segment));
+  return matchesMigration(command, false);
 }
 
 function bashCommand(toolInput: unknown): string | undefined {

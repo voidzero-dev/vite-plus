@@ -79,6 +79,7 @@ export default defineConfig({
       "local/no-foo": "error",
       "no-alert": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
     },
     options: {},
   },

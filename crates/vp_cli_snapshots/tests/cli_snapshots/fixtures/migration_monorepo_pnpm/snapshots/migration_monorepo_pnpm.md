@@ -38,7 +38,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -230,7 +231,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "warn",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,

@@ -97,6 +97,7 @@ export default {
     rules: {
       "no-console": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
     },
     options: {
       typeAware: false,
@@ -121,6 +122,7 @@ export default {
     rules: {
       "no-console": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
     },
     options: {
       typeAware: false,

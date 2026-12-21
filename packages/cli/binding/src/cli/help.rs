@@ -7,6 +7,7 @@ use vp_cli_help::error::{
     has_pass_as_value_suggestion, move_flags_after_command, print_subcommand_suggestion,
     print_unknown_argument_error,
 };
+use vp_cli_help::{MIGRATION_GUIDANCE, MIGRATION_ROW, MIGRATION_SCOPE};
 use vp_error::Error;
 use vp_shared::output;
 use vt::ExitStatus;
@@ -195,9 +196,19 @@ pub(super) fn print_help() {
         String::new()
     };
     let docs_url = vp_shared::documentation_url("/guide/");
-    let local_docs_suffix = find_local_docs_path()
-        .map(|local_docs| format!(" (local: {local_docs})"))
-        .unwrap_or_default();
+    let (local_docs_suffix, migration_guide) = match find_local_docs_path() {
+        Some(dir) => (
+            format!(" (local: {dir})"),
+            format!(
+                "  Migration guide: {dir}/guide/migrate.md\n  Vitest 5 guide: {dir}/guide/vitest-v5.md"
+            ),
+        ),
+        None => (
+            String::new(),
+            format!("  Manual migration guide: {}", vp_shared::documentation_url("/guide/migrate")),
+        ),
+    };
+    let migration_guidance = MIGRATION_GUIDANCE.join("\n");
     let bold = "\x1b[1m";
     let bold_underline = "\x1b[1;4m";
     let reset = "\x1b[0m";
@@ -206,7 +217,7 @@ pub(super) fn print_help() {
 
 {bold_underline}Core Commands:{reset}
   {bold}create{reset}         Create a new project from a template
-  {bold}migrate{reset}        Migrate an existing project to Vite+
+  {bold}migrate{reset}        {MIGRATION_ROW}
   {bold}dev{reset}            Run the development server
   {bold}build{reset}          Build for production
   {bold}test{reset}           Run tests
@@ -222,6 +233,11 @@ pub(super) fn print_help() {
   {bold}hooks{reset}          Manage the Git hook dispatcher
   {bold}staged{reset}         Run linters on staged files
   {bold}toolchain{reset}      Show Vite+ tool versions and relationships
+
+{bold_underline}Migration:{reset}
+{migration_guidance}
+{MIGRATION_SCOPE}
+{migration_guide}
 
 {bold_underline}Package Manager Commands:{reset}
   {bold}install{reset}    Install all dependencies, or add packages if package names are provided
@@ -432,5 +448,10 @@ mod tests {
             find_local_docs_path_from(&nested_dir).as_deref(),
             Some("../../node_modules/vite-plus/docs")
         );
+    }
+
+    #[test]
+    fn top_level_migrate_row_names_the_full_toolchain() {
+        assert_eq!(MIGRATION_ROW, "Migrate all tools to Vite+");
     }
 }
