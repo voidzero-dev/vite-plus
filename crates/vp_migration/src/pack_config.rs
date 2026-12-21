@@ -1,18 +1,46 @@
+mod loaded_config;
 mod native_preview;
-use std::{ops::Range, path::Path};
+mod workspace_imports;
+use std::{
+    collections::HashSet,
+    ops::Range,
+    path::{Component, Path, PathBuf},
+};
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
+use loaded_config::conflicts_with_loaded_config;
 pub use native_preview::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
+use workspace_imports::bundled_workspace_imports;
 
 use crate::vite_config::{
     is_direct_recognized_config_object, is_shadowed_before_module_scope, outermost_wrapper,
-    pair_key_matches, rewrite_pack_dts_generators_matching,
+    pair_key_matches, rewrite_pack_dts_generators, rewrite_pack_dts_generators_matching,
 };
 
 type Edit = (Range<usize>, String);
+
+/// The file that is being migrated, for the rules that depend on its project.
+#[derive(Clone, Copy)]
+pub(crate) struct PackFile<'a> {
+    pub path: &'a Path,
+    pub root: &'a Path,
+    pub project_dirs: Option<&'a HashSet<PathBuf>>,
+    pub preserve_legacy_defaults: bool,
+}
+
+impl<'a> PackFile<'a> {
+    /// The directory of the package that owns the file, where its scripts run.
+    fn package(self) -> Option<&'a Path> {
+        self.path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| directory.starts_with(self.root))
+            .find(|directory| directory.join("package.json").is_file())
+    }
+}
 
 const RESOLVE_DEP_SUBPATH_DEFAULT: &str = concat!(
     "\n// tsdown <0.23 compatibility: resolve external dependency subpaths.\n",
@@ -29,43 +57,68 @@ const ATTW_PROFILE_DEFAULT: &str = concat!(
 
 /// Upgrade the configuration options removed in tsdown 0.23 without evaluating
 /// user code. Only direct pack objects and standalone tsdown configs qualify.
-pub(crate) fn rewrite_pack_config(
-    content: &str,
-    standalone: bool,
-    preserve_legacy_defaults: bool,
-) -> String {
-    rewrite_pack_options(content, preserve_legacy_defaults, |object| {
-        is_pack_object(object, standalone)
-    })
+pub(crate) fn rewrite_pack_config(content: &str, standalone: bool, file: PackFile<'_>) -> String {
+    let rewritten = rewrite_pack_options(content, file, |object| {
+        is_pack_object(object, standalone) && !external_skip_needs_manual_migration(object)
+    });
+    // Select the declaration generator after the other option edits.
+    rewrite_pack_dts_generators(&rewritten, standalone)
 }
 
 /// Upgrade the same options in object literals passed to the `build()` that a
 /// file imports from `vite-plus/pack`.
 pub(crate) fn rewrite_pack_build_options(
     content: &str,
-    preserve_legacy_defaults: bool,
+    file: PackFile<'_>,
 ) -> (String, Vec<String>) {
-    let rewritten = rewrite_pack_options(content, preserve_legacy_defaults, is_pack_build_object);
-    let warnings = pack_options_warnings(&rewritten, is_pack_build_object);
+    let mut warnings = Vec::new();
+    let rewritten = rewrite_pack_options(content, file, |object| {
+        if !is_pack_build_object(object) {
+            return false;
+        }
+        let warning = if external_skip_needs_manual_migration(object) {
+            EXTERNAL_SKIP_WARNING
+        } else if conflicts_with_loaded_config(object, file) {
+            LOADED_CONFIG_WARNING
+        } else {
+            return true;
+        };
+        if !warnings.iter().any(|existing| existing == warning) {
+            warnings.push(warning.to_owned());
+        }
+        false
+    });
+    // tsdown infers a generator that the installed TypeScript supports. Unlike a config, a script
+    // gets no compiler check later, so only select one that does not depend on that version.
+    let rewritten = rewrite_pack_dts_generators_matching(
+        &rewritten,
+        is_pack_build_object,
+        |generator, value| {
+            if value.kind() != "object" {
+                return generator == "oxc";
+            }
+            let names_compiler = || find_property(value, "moduleUrl").is_some();
+            file.preserve_legacy_defaults && (generator == "oxc" || names_compiler())
+        },
+    );
     (rewritten, warnings)
 }
 
 fn rewrite_pack_options(
     content: &str,
-    preserve_legacy_defaults: bool,
-    matches_options: impl Fn(&Node<'_, StrDoc<SupportLang>>) -> bool,
+    file: PackFile<'_>,
+    mut matches_options: impl FnMut(&Node<'_, StrDoc<SupportLang>>) -> bool,
 ) -> String {
     let grep = SupportLang::TypeScript.ast_grep(content);
     let mut edits: Vec<Edit> = Vec::new();
     for object in grep.root().dfs().filter(|node| node.kind() == "object") {
         if edits.last().is_some_and(|(range, _)| object.range().start < range.end)
             || !matches_options(&object)
-            || external_skip_needs_manual_migration(&object)
         {
             continue;
         }
         let source = object.text();
-        let rewritten = rewrite_options(&object, preserve_legacy_defaults);
+        let rewritten = rewrite_options(&object, file);
         if rewritten != source {
             let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
             let indentation: String =
@@ -73,8 +126,7 @@ fn rewrite_pack_options(
             edits.push((object.range(), indent_compatibility_defaults(&rewritten, &indentation)));
         }
     }
-    // Select the declaration generator after the other option edits.
-    rewrite_pack_dts_generators_matching(&apply_edits(content, edits, 0), matches_options)
+    apply_edits(content, edits, 0)
 }
 
 /// Read the source toolchain before the migration's final install. Restrict
@@ -220,17 +272,19 @@ pub(crate) fn is_pack_object<D: Doc>(object: &Node<'_, D>, standalone: bool) -> 
     })
 }
 
-fn is_pack_build_object<D: Doc>(object: &Node<'_, D>) -> bool {
-    let Some(callee) = outermost_wrapper(object)
+/// The function name in a call that has `object` as an argument.
+fn argument_callee<'a, D: Doc>(object: &Node<'a, D>) -> Option<Node<'a, D>> {
+    outermost_wrapper(object)
         .parent()
         .filter(|parent| parent.kind() == "arguments")
         .and_then(|args| args.parent())
         .filter(|call| call.kind() == "call_expression")
         .and_then(|call| call.field("function"))
         .filter(|callee| callee.kind() == "identifier")
-    else {
-        return false;
-    };
+}
+
+fn is_pack_build_object<D: Doc>(object: &Node<'_, D>) -> bool {
+    let Some(callee) = argument_callee(object) else { return false };
     let name = callee.text();
     if is_shadowed_before_module_scope(&callee, &name) {
         return false;
@@ -289,6 +343,29 @@ fn property_value<'a, D: Doc>(node: &Node<'a, D>, name: &str) -> Option<Node<'a,
     property
         .field("value")
         .or_else(|| (property.kind() == "shorthand_property_identifier").then_some(property))
+}
+
+/// Resolve a path that `options` set as a string literal against `base`.
+fn path_option<D: Doc>(options: &Node<'_, D>, name: &str, base: &Path) -> Option<PathBuf> {
+    let value = property_value(options, name).filter(|value| value.kind() == "string")?.text();
+    let mut path = base.to_path_buf();
+    for part in Path::new(value.trim_matches(['\'', '"'])).components() {
+        if part == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    Some(path)
+}
+
+/// The directory that the options build in. None if they set a `cwd` that is not a string literal.
+fn build_directory<D: Doc>(options: &Node<'_, D>, file: PackFile<'_>) -> Option<PathBuf> {
+    let package = file.package()?;
+    if find_property(options, "cwd").is_none() {
+        return Some(package.to_path_buf());
+    }
+    path_option(options, "cwd", package)
 }
 
 /// Edits only direct properties. Spreads, duplicate keys and computed keys make
@@ -369,7 +446,7 @@ fn edit_object(
 }
 
 pub(crate) fn can_edit_object<D: Doc>(node: &Node<'_, D>) -> bool {
-    let mut names = std::collections::HashSet::new();
+    let mut names = HashSet::new();
     for child in node.children() {
         if child.kind() == "spread_element" {
             return false;
@@ -389,6 +466,12 @@ pub(crate) fn can_edit_object<D: Doc>(node: &Node<'_, D>) -> bool {
     true
 }
 
+const LOADED_CONFIG_WARNING: &str = concat!(
+    "Cannot safely upgrade the options of a build() call, because the tsdown config that it also ",
+    "loads sets external, noExternal or neverBundle. Migrate both manually; apart from dts, the ",
+    "options of the call were left unchanged. ",
+    "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
+);
 const EXTERNAL_SKIP_WARNING: &str = concat!(
     "Cannot safely combine external with skipNodeModulesBundle. ",
     "Migrate this pack config manually; its options were left unchanged. ",
@@ -396,17 +479,10 @@ const EXTERNAL_SKIP_WARNING: &str = concat!(
 );
 
 pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<String> {
-    pack_options_warnings(content, |object| is_pack_object(object, standalone))
-}
-
-fn pack_options_warnings(
-    content: &str,
-    matches_options: impl Fn(&Node<'_, StrDoc<SupportLang>>) -> bool,
-) -> Vec<String> {
     let grep = SupportLang::TypeScript.ast_grep(content);
     if grep.root().dfs().any(|node| {
         node.kind() == "object"
-            && matches_options(&node)
+            && is_pack_object(&node, standalone)
             && external_skip_needs_manual_migration(&node)
     }) {
         vec![EXTERNAL_SKIP_WARNING.to_owned()]
@@ -416,9 +492,10 @@ fn pack_options_warnings(
 }
 
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {
-    if find_property(config, "external").is_none() {
-        return false;
-    }
+    find_property(config, "external").is_some() && skips_node_modules(config)
+}
+
+fn skips_node_modules<D: Doc>(config: &Node<'_, D>) -> bool {
     property_value(config, "skipNodeModulesBundle").is_some_and(|value| value.kind() == "true")
         || property_value(config, "deps").is_some_and(|deps| {
             deps.kind() == "object"
@@ -550,7 +627,8 @@ pub(crate) fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Optio
     None
 }
 
-fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool) -> String {
+fn rewrite_options<D: Doc>(object: &Node<'_, D>, file: PackFile<'_>) -> String {
+    let preserve_legacy_defaults = file.preserve_legacy_defaults;
     // Rolldown can retain the original static matcher while tsdown's deps
     // plugin handles neverBundle: true. Avoid overriding DTS-specific matchers
     // or user inputOptions; those combinations are reported for manual review.
@@ -640,6 +718,9 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
     ] {
         source = move_option(&source, old, group, new, boolean_only, preserve_legacy_defaults);
     }
+    if skips_node_modules(object) {
+        source = keep_workspace_packages_bundled(&source, object, file);
+    }
     if preserve_legacy_defaults {
         edit_object(&source, |config| {
             config.set_default("deps", &format!("deps: {{ {RESOLVE_DEP_SUBPATH_DEFAULT} }}"));
@@ -647,6 +728,47 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
     } else {
         source
     }
+}
+
+/// `skipNodeModulesBundle` only kept packages in `node_modules` external.
+/// `neverBundle: true` also keeps workspace packages external, so bundle them explicitly.
+/// A config with `workspace` builds several packages, which can need different lists.
+fn keep_workspace_packages_bundled<D: Doc>(
+    source: &str,
+    options: &Node<'_, D>,
+    file: PackFile<'_>,
+) -> String {
+    let Some(directory) = build_directory(options, file) else { return source.to_owned() };
+    edit_object(source, |config| {
+        if config.property("workspace").is_some() {
+            return;
+        }
+        let Some(deps) = config.value("deps").filter(|deps| deps.kind() == "object") else {
+            return;
+        };
+        let updated = edit_object(&deps.text(), |deps| {
+            if deps.value("neverBundle").is_none_or(|value| value.kind() != "true") {
+                return;
+            }
+            let patterns = bundled_workspace_imports(&directory, file.root, file.project_dirs);
+            if !patterns.is_empty() {
+                let patterns: Vec<_> =
+                    patterns.iter().map(|pattern| format!("'{pattern}'")).collect();
+                deps.set_default(
+                    "alwaysBundle",
+                    &format!("alwaysBundle: [{}]", patterns.join(", ")),
+                );
+                // `deps.dts` falls back to the `alwaysBundle` of `deps`.
+                if let Some(dts) = deps.value("dts").filter(|dts| dts.kind() == "object") {
+                    let dts = edit_object(&dts.text(), |dts| {
+                        dts.set_default("alwaysBundle", "alwaysBundle: []");
+                    });
+                    deps.replace_value("dts", dts);
+                }
+            }
+        });
+        config.replace_value("deps", updated);
+    })
 }
 
 fn move_option(
@@ -717,6 +839,23 @@ fn move_option(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack_file(preserve_legacy_defaults: bool) -> PackFile<'static> {
+        PackFile {
+            path: Path::new("missing/x.ts"),
+            root: Path::new("missing"),
+            project_dirs: None,
+            preserve_legacy_defaults,
+        }
+    }
+
+    fn rewrite_pack_config(content: &str, standalone: bool, legacy: bool) -> String {
+        super::rewrite_pack_config(content, standalone, pack_file(legacy))
+    }
+
+    fn rewrite_pack_build_options(content: &str, legacy: bool) -> (String, Vec<String>) {
+        super::rewrite_pack_build_options(content, pack_file(legacy))
+    }
 
     #[test]
     fn modern_toolchains_rename_options_without_inserting_legacy_defaults() {
@@ -1304,8 +1443,33 @@ await tsdownBuild(({ skipNodeModulesBundle: true, external: ['cloudflare:workers
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(actual.contains("neverBundle: true"), "{actual}");
         assert!(actual.contains("inputOptions: { external: ['cloudflare:workers'] }"), "{actual}");
-        assert!(actual.contains("dts: { generator: 'tsgo'"), "{actual}");
         assert!(!actual.contains("cjsReexport"), "{actual}");
+    }
+
+    #[test]
+    fn selects_only_generators_that_work_with_every_typescript_in_build_calls() {
+        for (dts, modern, legacy) in [
+            ("{ tsgo: {} }", "{ tsgo: {} }", "{ tsgo: {} }"),
+            (
+                "{ tsgo: { moduleUrl } }",
+                "{ tsgo: { moduleUrl } }",
+                "{ generator: 'tsgo', tsgo: { moduleUrl } }",
+            ),
+            ("{ tsgo: true }", "{  }", "{  }"),
+            ("{ oxc: {} }", "{ oxc: {} }", "{ generator: 'oxc', oxc: {} }"),
+            ("{ oxc: true }", "{ generator: 'oxc' }", "{ generator: 'oxc' }"),
+            ("{ generator: 'tsgo' }", "{ generator: 'tsgo' }", "{ generator: 'tsgo' }"),
+        ] {
+            for (is_legacy, expected) in [(false, modern), (true, legacy)] {
+                let input = format!(
+                    "import {{ build }} from 'vite-plus/pack';\nawait build({{ deps: {{ resolveDepSubpath: true }}, dts: {dts} }});"
+                );
+                assert_eq!(
+                    rewrite_pack_build_options(&input, is_legacy).0,
+                    input.replace(&format!("dts: {dts}"), &format!("dts: {expected}")),
+                );
+            }
+        }
     }
 
     #[test]

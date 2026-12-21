@@ -2574,7 +2574,7 @@ pub fn rewrite_imports_in_directory_with_options(
         .collect();
 
     // Process files in parallel using rayon
-    let results: Vec<(PathBuf, FileResult, bool)> = files_with_context
+    let results: Vec<(PathBuf, FileResult, bool, Option<String>)> = files_with_context
         .into_par_iter()
         .map(|(file_path, package_context)| {
             let mut skip_packages = package_context.skip_packages;
@@ -2586,35 +2586,44 @@ pub fn rewrite_imports_in_directory_with_options(
                 skip_packages.skip_oxlint = true;
             }
             if skip_packages.all_skipped() && !is_vite_config_file(&file_path) {
-                return (file_path, FileResult::Unchanged(Vec::new()), false);
+                return (file_path, FileResult::Unchanged(Vec::new()), false, None);
             }
 
             match rewrite_import(
                 &file_path,
                 root,
+                project_dirs.as_ref(),
                 &skip_packages,
                 options.preserve_vitest_in_nuxt_packages && package_context.uses_nuxt_test_utils,
             ) {
                 Ok(rewrite_result) => {
                     if rewrite_result.updated {
-                        if let Err(e) = std::fs::write(&file_path, &rewrite_result.content) {
-                            (file_path, FileResult::Error(e.to_string()), false)
-                        } else {
-                            (
-                                file_path,
-                                FileResult::Modified(rewrite_result.warnings),
-                                rewrite_result.preserved_vitest,
-                            )
-                        }
+                        (
+                            file_path,
+                            FileResult::Modified(rewrite_result.warnings),
+                            rewrite_result.preserved_vitest,
+                            Some(rewrite_result.content),
+                        )
                     } else {
                         (
                             file_path,
                             FileResult::Unchanged(rewrite_result.warnings),
                             rewrite_result.preserved_vitest,
+                            None,
                         )
                     }
                 }
-                Err(e) => (file_path, FileResult::Error(e.to_string()), false),
+                Err(e) => (file_path, FileResult::Error(e.to_string()), false, None),
+            }
+        })
+        .collect();
+    // Write after every file is rewritten, because a pack config also reads other files.
+    let results: Vec<(PathBuf, FileResult, bool)> = results
+        .into_par_iter()
+        .map(|(file_path, result, preserved_vitest, content)| {
+            match content.map(|content| std::fs::write(&file_path, content)) {
+                Some(Err(e)) => (file_path, FileResult::Error(e.to_string()), false),
+                _ => (file_path, result, preserved_vitest),
             }
         })
         .collect();
@@ -2656,6 +2665,7 @@ pub fn rewrite_imports_in_directory_with_options(
 /// # Arguments
 ///
 /// * `file_path` - Path to the TypeScript/JavaScript file
+/// * `project_dirs` - Directories of the workspace packages
 /// * `skip_packages` - Which packages to skip based on peerDependencies or dependencies
 ///
 /// # Returns
@@ -2666,6 +2676,7 @@ pub fn rewrite_imports_in_directory_with_options(
 fn rewrite_import(
     file_path: &Path,
     root: &Path,
+    project_dirs: Option<&HashSet<PathBuf>>,
     skip_packages: &SkipPackages,
     preserve_vitest_in_nuxt_package: bool,
 ) -> Result<RewriteResult, Error> {
@@ -2691,20 +2702,36 @@ fn rewrite_import(
     // `vp pack` reads the pack options in a Vite config even when the package keeps
     // its tsdown imports. A kept tsdown still owns its standalone config.
     if is_vite_config || (!skip_packages.skip_tsdown && is_tsdown_config) {
-        let preserve_defaults =
-            pack_config::preserve_legacy_defaults(file_path, root, is_tsdown_config, &content);
-        let rewritten =
-            pack_config::rewrite_pack_config(&result.content, is_tsdown_config, preserve_defaults);
+        let file = pack_config::PackFile {
+            path: file_path,
+            root,
+            project_dirs,
+            preserve_legacy_defaults: pack_config::preserve_legacy_defaults(
+                file_path,
+                root,
+                is_tsdown_config,
+                &content,
+            ),
+        };
+        let rewritten = pack_config::rewrite_pack_config(&result.content, is_tsdown_config, file);
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
     }
     // Any file can call the `build()` it imports from `vite-plus/pack`.
     if result.content.contains("vite-plus/pack") {
-        let preserve_defaults =
-            pack_config::preserve_legacy_defaults(file_path, root, !is_vite_config, &content);
-        let (rewritten, warnings) =
-            pack_config::rewrite_pack_build_options(&result.content, preserve_defaults);
+        let file = pack_config::PackFile {
+            path: file_path,
+            root,
+            project_dirs,
+            preserve_legacy_defaults: pack_config::preserve_legacy_defaults(
+                file_path,
+                root,
+                !is_vite_config,
+                &content,
+            ),
+        };
+        let (rewritten, warnings) = pack_config::rewrite_pack_build_options(&result.content, file);
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings.extend(warnings);
@@ -3475,6 +3502,263 @@ import { defineConfig as pack } from 'tsdown';
     }
 
     #[test]
+    fn migrate_tsdown_build_call_that_loads_a_config() {
+        let skip = "{ skipNodeModulesBundle: true }";
+        let no_external = "{ noExternal: ['a'] }";
+        let upgraded = "{ deps: { neverBundle: true } }";
+        let default_kept =
+            "{ deps: { alwaysBundle: ['a'], resolveDepSubpath: true }, external: ['b'] }";
+        for (config_file, config, options, expected) in [
+            ("tsdown.config.ts", "export default { external: ['b'] };", skip, None),
+            ("tsdown.config.ts", "export default { external(id) { return true } };", skip, None),
+            ("tsdown.config.json", r#"{ "external": ["b"] }"#, skip, None),
+            ("package.json", r#"{ "tsdown": { "external": ["b"] } }"#, skip, None),
+            ("tsdown.config.ts", "export default { deps: { neverBundle: ['b'] } };", skip, None),
+            // Migration moves `external` to `inputOptions` in this config, so both can be merged.
+            (
+                "tsdown.config.ts",
+                "export default { external: ['b'], skipNodeModulesBundle: true };",
+                skip,
+                Some(upgraded),
+            ),
+            (
+                "tsdown.config.ts",
+                "const base = { external: ['b'] };\nexport default { ...base };",
+                skip,
+                None,
+            ),
+            // These do not set `external` or `neverBundle` for the call.
+            ("tsdown.config.ts", "export default { entry: 'a.ts' };", skip, Some(upgraded)),
+            ("tsdown.config.ts", "export default { external: undefined };", skip, Some(upgraded)),
+            (
+                "tsdown.config.ts",
+                "export default { deps: { dts: { neverBundle: ['b'] } } };",
+                skip,
+                Some(upgraded),
+            ),
+            (
+                "tsdown.config.ts",
+                "import { build } from 'tsdown';\nexport const other = () => build({ external: ['b'] });\nexport default {};",
+                skip,
+                Some(upgraded),
+            ),
+            // tsdown searches from the package directory, unless `cwd` or `config` name another.
+            (
+                "scripts/tsdown.config.ts",
+                "export default { external: ['b'] };",
+                skip,
+                Some(upgraded),
+            ),
+            (
+                "inputs/tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ cwd: './inputs', skipNodeModulesBundle: true }",
+                None,
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ cwd: '..', skipNodeModulesBundle: true }",
+                Some("{ cwd: '..', deps: { neverBundle: true } }"),
+            ),
+            (
+                "inputs/tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ config: './inputs', skipNodeModulesBundle: true }",
+                None,
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ config: './missing.ts', skipNodeModulesBundle: true }",
+                None,
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ config: file, skipNodeModulesBundle: true }",
+                Some("{ config: file, deps: { neverBundle: true } }"),
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { skipNodeModulesBundle: true };",
+                "{ external: ['b'] }",
+                None,
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { skipNodeModulesBundle: true };",
+                "{ external: ['b'], skipNodeModulesBundle: true }",
+                Some("{ inputOptions: { external: ['b'] }, deps: { neverBundle: true } }"),
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ config: false, skipNodeModulesBundle: true }",
+                Some("{ config: false, deps: { neverBundle: true } }"),
+            ),
+            (
+                "scripts/pack.ts",
+                "export default { external: ['b'] };",
+                "{ config: './scripts/pack.ts', skipNodeModulesBundle: true }",
+                None,
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { noExternal: ['b'] };",
+                no_external,
+                Some("{ deps: { alwaysBundle: ['a'] } }"),
+            ),
+            (
+                "tsdown.config.ts",
+                "export default { ...base, noExternal: ['b'] };",
+                no_external,
+                None,
+            ),
+            ("tsdown.config.ts", "export default { external: ['b'] };", default_kept, None),
+        ] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            write_pack_fixture(root, "package.json", "{}");
+            write_pack_fixture(root, ".gitignore", "node_modules/\n");
+            write_tsdown_fixture(root, "0.23.0");
+            write_pack_fixture(root, config_file, config);
+            let script = |options| {
+                format!("import {{ build }} from 'vite-plus/pack';\nawait build({options});\n")
+            };
+            write_pack_fixture(root, "scripts/build.ts", &script(options));
+            let result = rewrite_imports_in_directory(root).unwrap();
+            let warnings: Vec<_> = result.warnings.iter().map(|(file, _)| file.clone()).collect();
+            let conflicts = expected.is_none() && options != default_kept;
+            assert_eq!(!warnings.is_empty(), conflicts, "{config} {options}: {warnings:?}");
+            assert_eq!(
+                std::fs::read_to_string(root.join("scripts/build.ts")).unwrap(),
+                script(expected.unwrap_or(options)),
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migrate_skip_node_modules_keeps_workspace_packages_bundled() {
+        let temp = tempdir().unwrap();
+        let root = &temp.path().canonicalize().unwrap();
+        write_pack_fixture(root, ".gitignore", "node_modules/\ndist/\n");
+        write_pack_fixture(
+            root,
+            "packages/lib/package.json",
+            r#"{
+              "dependencies": { "@repo/production": "*" },
+              "devDependencies": { "@repo/shared": "*", "@repo/tsconfig": "*", "is-number": "*" }
+            }"#,
+        );
+        write_pack_fixture(
+            root,
+            "packages/lib/src/index.ts",
+            "export * from '@repo/shared';\nexport * from \"@repo/shared/sub\";\nexport * from '@repo/production';\nexport * from 'is-number';\n",
+        );
+        write_pack_fixture(
+            root,
+            "packages/shared/package.json",
+            r#"{ "dependencies": { "@repo/utils": "*", "is-odd": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            "packages/shared/index.ts",
+            "export * from '@repo/utils';\nexport * from 'is-odd';\n",
+        );
+        for name in ["utils", "production", "tsconfig"] {
+            write_pack_fixture(root, &format!("packages/{name}/package.json"), "{}");
+        }
+        write_pack_fixture(root, "node_modules/is-number/package.json", "{}");
+        write_pack_fixture(root, "node_modules/is-odd/package.json", "{}");
+        write_tsdown_fixture(root, "0.23.0");
+        std::fs::create_dir(root.join("node_modules/@repo")).unwrap();
+        for name in ["shared", "utils", "production", "tsconfig"] {
+            std::os::unix::fs::symlink(
+                root.join("packages").join(name),
+                root.join("node_modules/@repo").join(name),
+            )
+            .unwrap();
+        }
+        write_pack_fixture(
+            root,
+            "packages/lib/scripts/build.ts",
+            "import { build } from 'tsdown';\nawait build({ skipNodeModulesBundle: true });\n",
+        );
+        write_pack_fixture(
+            root,
+            "packages/lib/vite.config.ts",
+            "export default { pack: { deps: { skipNodeModulesBundle: true } } };",
+        );
+        // A script at the root can build each package through `cwd`.
+        write_pack_fixture(
+            root,
+            "package.json",
+            r#"{ "devDependencies": { "@repo/shared": "*", "@repo/production": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            "scripts/build.ts",
+            "import { build } from 'tsdown';\nawait build({ cwd: './packages/lib', skipNodeModulesBundle: true });\nawait build({ cwd: './packages/production', skipNodeModulesBundle: true });\nawait build({ cwd, skipNodeModulesBundle: true });\n",
+        );
+        assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
+        let deps = "deps: { alwaysBundle: ['@repo/shared', '@repo/shared/**', '@repo/utils'], neverBundle: true }";
+        for file in ["scripts/build.ts", "vite.config.ts"] {
+            let actual = std::fs::read_to_string(root.join("packages/lib").join(file)).unwrap();
+            assert!(actual.contains(deps), "{actual}");
+        }
+        let actual = std::fs::read_to_string(root.join("scripts/build.ts")).unwrap();
+        for expected in [
+            &format!("build({{ cwd: './packages/lib', {deps} }})"),
+            "build({ cwd: './packages/production', deps: { neverBundle: true } })",
+            "build({ cwd, deps: { neverBundle: true } })",
+        ] {
+            assert!(actual.contains(expected), "{actual}");
+        }
+        assert!(rewrite_imports_in_directory(root).unwrap().modified_files.is_empty());
+    }
+
+    #[test]
+    fn migrate_skip_node_modules_recognizes_uninstalled_workspace_packages() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        for (file, content) in [
+            (
+                "packages/lib/package.json",
+                r#"{ "devDependencies": { "@repo/shared": "*", "react": "^19.0.0" } }"#,
+            ),
+            ("packages/lib/index.ts", "export * from '@repo/shared';\nexport * from 'react';\n"),
+            (
+                "packages/lib/tsdown.config.ts",
+                "export default { deps: { skipNodeModulesBundle: true, dts: { neverBundle: true } } };",
+            ),
+            (
+                "packages/shared/package.json",
+                r#"{ "name": "@repo/shared", "dependencies": { "@repo/utils": "workspace:*" } }"#,
+            ),
+            ("packages/shared/index.ts", "export * from '@repo/utils';\n"),
+            ("packages/utils/package.json", r#"{ "name": "@repo/utils" }"#),
+        ] {
+            write_pack_fixture(root, file, content);
+        }
+        let result = rewrite_imports_in_directory_with_options(
+            root,
+            RewriteImportsOptions {
+                project_dirs: Some(
+                    ["lib", "shared", "utils"].map(|name| root.join("packages").join(name)).into(),
+                ),
+                ..RewriteImportsOptions::default()
+            },
+        );
+        assert!(result.unwrap().errors.is_empty());
+        let actual = std::fs::read_to_string(root.join("packages/lib/tsdown.config.ts")).unwrap();
+        assert!(actual.contains("alwaysBundle: ['@repo/shared', '@repo/utils']"), "{actual}");
+        // The declarations keep their own setting.
+        assert!(actual.contains("dts: { alwaysBundle: [], neverBundle: true }"), "{actual}");
+    }
+
+    #[test]
     fn migrate_tsdown_build_script_options() {
         for (version, legacy) in [("0.22.3", true), ("0.23.0", false)] {
             let temp = tempdir().unwrap();
@@ -3674,9 +3958,14 @@ export default defineConfig({{
         .unwrap();
 
         // Run the rewrite
-        let result =
-            rewrite_import(&vite_config_path, temp_dir.path(), &SkipPackages::default(), false)
-                .unwrap();
+        let result = rewrite_import(
+            &vite_config_path,
+            temp_dir.path(),
+            None,
+            &SkipPackages::default(),
+            false,
+        )
+        .unwrap();
 
         assert!(result.updated);
         assert_eq!(

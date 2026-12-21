@@ -26,7 +26,7 @@ import { build } from 'vite-plus/pack';
 await build({
   entry: 'src/index.ts',
   format: ['esm'],
-  dts: { generator: 'tsgo' },
+  dts: {  },
   deps: { neverBundle: true,
     // tsdown <0.23 compatibility: resolve external dependency subpaths.
     // Remove to preserve subpath imports as written (the new default).
@@ -53,7 +53,7 @@ import { build } from 'vite-plus/pack';
 await build({
   entry: 'src/index.ts',
   format: ['esm'],
-  dts: { generator: 'tsgo' },
+  dts: {  },
   deps: { neverBundle: true,
     // tsdown <0.23 compatibility: resolve external dependency subpaths.
     // Remove to preserve subpath imports as written (the new default).

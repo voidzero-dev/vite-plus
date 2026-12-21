@@ -1,0 +1,6 @@
+{
+  "name": "migration-tsdown-build-script-output",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0"
+}
