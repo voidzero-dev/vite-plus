@@ -7097,6 +7097,8 @@ export function rewriteAllImports(
     // Capture package owners before migration removes oxlint from their manifests.
     oxlintOwnerDirs?: Array<string>;
     importRuleConfig?: string;
+    // Packages that migration covers. Others keep their `oxfmt` dependency and imports.
+    projectPaths?: Array<string>;
   } = {},
 ): boolean {
   const result = rewriteImportsInDirectory(
@@ -7104,6 +7106,7 @@ export function rewriteAllImports(
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
+    options.projectPaths,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
