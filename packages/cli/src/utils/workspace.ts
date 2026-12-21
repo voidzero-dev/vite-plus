@@ -281,9 +281,14 @@ export function updatePackageJsonWithDeps(
 export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
   // Check if project path matches any workspace pattern
   const packageJsonPath = `${projectPath}/package.json`;
+  const negatedPrefix = workspaceInfo.packageManager === PackageManager.npm ? /^!\.?\/+/ : /^!\.\//;
   for (const pattern of workspaceInfo.workspacePatterns) {
-    const packageJsonPattern = `${pattern.replace(/^(!?)\.\//, '$1')}/package.json`;
-    if (minimatch(packageJsonPath, packageJsonPattern, { flipNegate: true })) {
+    const matched = pattern.startsWith('!')
+      ? minimatch(packageJsonPath, `${pattern.replace(negatedPrefix, '!')}/package.json`, {
+          flipNegate: true,
+        })
+      : minimatch(projectPath, pattern);
+    if (matched) {
       return;
     }
   }

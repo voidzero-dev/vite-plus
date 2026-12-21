@@ -97,19 +97,47 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     },
   );
 
-  it.each([[['./packages/**', '!./packages/private/*']], [['./apps/*', '!./packages/private/*']]])(
-    'skips update when %j covers the project path (npm)',
-    (workspaces) => {
+  it.each([
+    [['./packages/**', '!./packages/private/*']],
+    [['./apps/*', '!./packages/private/*']],
+    [['/packages/**', '!/packages/private/*']],
+  ])('skips update when %j covers the project path (npm)', (workspaces) => {
+    writeJson(path.join(tmpDir, 'package.json'), { name: 'root', workspaces });
+    updateWorkspaceConfig(
+      'packages/private/foo',
+      makeWorkspaceInfo(tmpDir, {
+        packageManager: PackageManager.npm,
+        workspacePatterns: workspaces,
+      }),
+    );
+    const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'));
+    expect(pkg.workspaces).toEqual(workspaces);
+  });
+
+  it('adds a pattern when a negated pattern starts with a slash (pnpm)', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'pnpm-workspace.yaml'),
+      "packages:\n  - 'packages/*'\n  - '!/tools/test'\n",
+    );
+    updateWorkspaceConfig(
+      'tools/test',
+      makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!/tools/test'] }),
+    );
+    const parsed = readYamlFile(path.join(tmpDir, 'pnpm-workspace.yaml'));
+    expect(parsed?.packages).toEqual(['packages/*', '!/tools/test', 'tools/*']);
+  });
+
+  it.each([PackageManager.npm, PackageManager.yarn])(
+    'adds the directory that a recursive pattern names (%s)',
+    (packageManager) => {
+      const workspaces = ['packages/**', 'tools/**'];
       writeJson(path.join(tmpDir, 'package.json'), { name: 'root', workspaces });
       updateWorkspaceConfig(
-        'packages/private/foo',
-        makeWorkspaceInfo(tmpDir, {
-          packageManager: PackageManager.npm,
-          workspacePatterns: workspaces,
-        }),
+        'tools',
+        makeWorkspaceInfo(tmpDir, { packageManager, workspacePatterns: workspaces }),
       );
       const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'));
-      expect(pkg.workspaces).toEqual(workspaces);
+      expect(pkg.workspaces).toEqual(['packages/**', 'tools/**', 'tools']);
     },
   );
 
