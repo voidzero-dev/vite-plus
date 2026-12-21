@@ -316,6 +316,7 @@ A binding built by `pnpm build` contains:
 | Component          | Source                             | Purpose                                     |
 | ------------------ | ---------------------------------- | ------------------------------------------- |
 | `vt`               | `packages/cli/binding/src/lib.rs`  | Task runner session management              |
+| `staged`           | `packages/cli/binding/src/staged/` | Native `staged-core` runner for `vp staged` |
 | `rolldown_binding` | `rolldown/crates/rolldown_binding` | Rolldown bundler NAPI bindings              |
 | `oxc_node`         | `oxc-node/src/lib.rs`              | `vpx <script>` loader hooks, as `oxcNode.*` |
 
