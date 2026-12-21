@@ -36,7 +36,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.2.0",
+    "@cloudflare/oxlint-config": "^0.3.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {
@@ -432,7 +432,7 @@ check vite-plus-generator package.json
     "dev": "node bin/index.ts"
   },
   "dependencies": {
-    "bingo": "^0.17.0",
+    "bingo": "^0.18.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -481,7 +481,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.2.0",
+    "@cloudflare/oxlint-config": "^0.3.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {

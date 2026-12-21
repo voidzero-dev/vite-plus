@@ -85,7 +85,6 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@babel/*'
-  - '@cloudflare/oxlint-config@0.2.0'
   - '@devframes/*'
   - '@napi-rs/*'
   - '@nkzw/*'
