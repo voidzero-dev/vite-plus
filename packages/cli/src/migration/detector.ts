@@ -44,7 +44,7 @@ export const TSUP_CONFIG_FILES = [
 export const PRETTIER_CONFIG_FILES = [
   '.prettierrc',
   '.prettierrc.json',
-  '.prettierrc.jsonc',
+  '.prettierrc.json5',
   '.prettierrc.yaml',
   '.prettierrc.yml',
   '.prettierrc.toml',

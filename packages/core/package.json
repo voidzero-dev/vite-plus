@@ -1,6 +1,6 @@
 {
   "name": "@voidzero-dev/vite-plus-core",
-  "version": "8.4.4001",
+  "version": "8.4.5000",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -229,7 +229,7 @@
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
   },
   "bundledVersions": {
-    "vite": "8.4.4",
+    "vite": "8.4.5",
     "rolldown": "1.5.1",
     "tsdown": "0.23.11"
   },

@@ -2209,6 +2209,8 @@ struct SkipPackages {
 struct PackageRewriteContext {
     skip_packages: SkipPackages,
     uses_nuxt_test_utils: bool,
+    /// The package has its own dependencies, and migration does not edit them.
+    installed_separately: bool,
 }
 
 /// Options controlling directory-wide import rewriting.
@@ -2451,6 +2453,10 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
         uses_nuxt_test_utils: ["dependencies", "devDependencies", "optionalDependencies"]
             .into_iter()
             .any(|key| has_package(key, "@nuxt/test-utils")),
+        installed_separately: !covered
+            && ["dependencies", "devDependencies"]
+                .into_iter()
+                .any(|key| pkg.get(key).and_then(|v| v.as_object()).is_some_and(|d| !d.is_empty())),
     }
 }
 
@@ -2542,7 +2548,7 @@ pub fn rewrite_imports_in_directory_with_options(
     let files_with_context: Vec<(PathBuf, PackageRewriteContext)> = walk_result
         .files
         .into_iter()
-        .map(|file_path| {
+        .filter_map(|file_path| {
             let package_context =
                 if let Some(package_json_path) = find_nearest_package_json(&file_path, root) {
                     *package_context_cache.entry(package_json_path.clone()).or_insert_with(|| {
@@ -2559,7 +2565,11 @@ pub fn rewrite_imports_in_directory_with_options(
                 } else {
                     PackageRewriteContext::default()
                 };
-            (file_path, package_context)
+            // Scripts such as `.github/scripts/release/` can bring their own lockfile. They
+            // do not get the `vite-plus` that the rewritten imports would need.
+            let skipped = package_context.installed_separately
+                && file_walker::is_in_source_dot_dir(root, &file_path);
+            (!skipped).then_some((file_path, package_context))
         })
         .collect();
 
@@ -3078,6 +3088,41 @@ import { defineConfig as pack } from 'tsdown';
         assert_eq!(read("packages/fixtures/format.ts"), source);
         assert_eq!(read("packages/app/format.ts"), rewritten);
         assert_eq!(read("scripts/format.ts"), rewritten);
+    }
+
+    #[test]
+    fn separately_installed_packages_in_dot_directories_keep_their_imports() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let source = "import { test } from 'vitest';\n";
+        let manifest = r#"{"devDependencies":{"vitest":"*"}}"#;
+        for (dir, package_json) in [
+            (".github/actions/member", manifest),
+            (".github/scripts/board", manifest),
+            // These scripts use the packages of the root.
+            (".github/scripts/release", r#"{"type":"module"}"#),
+        ] {
+            write_pack_fixture(root, &format!("{dir}/package.json"), package_json);
+            write_pack_fixture(root, &format!("{dir}/index.test.ts"), source);
+        }
+        write_pack_fixture(root, "package.json", manifest);
+
+        rewrite_imports_in_directory_with_options(
+            root,
+            RewriteImportsOptions {
+                project_dirs: Some(vec![root.to_path_buf(), root.join(".github/actions/member")]),
+                ..RewriteImportsOptions::default()
+            },
+        )
+        .unwrap();
+
+        let read = |dir: &str| {
+            std::fs::read_to_string(root.join(".github").join(dir).join("index.test.ts")).unwrap()
+        };
+        let rewritten = source.replace("vitest", "vite-plus/test");
+        assert_eq!(read("scripts/board"), source);
+        assert_eq!(read("actions/member"), rewritten);
+        assert_eq!(read("scripts/release"), rewritten);
     }
 
     fn write_tsdown_fixture(root: &Path, version: &str) {

@@ -19,7 +19,13 @@ import { widenTsconfigInclude } from '../../utils/tsconfig.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
-import { copyDir, formatDisplayTargetDir, renameFiles, setPackageName } from '../utils.ts';
+import {
+  copyDir,
+  ensureGitignoreFolder,
+  formatDisplayTargetDir,
+  renameFiles,
+  setPackageName,
+} from '../utils.ts';
 import { runRemoteTemplateCommand } from './remote.ts';
 import type { BuiltinTemplateInfo } from './types.ts';
 import { LibraryTemplateRepo } from './types.ts';
@@ -132,6 +138,7 @@ export async function executeMonorepoTemplate(
     : 'website';
   const appProjectPath = path.join(fullPath, InitialMonorepoAppDir);
   setPackageName(appProjectPath, appPackageName);
+  ensureGitignoreFolder(appProjectPath, 'coverage');
   const migrationOptions = {
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     silent: options?.silent,
@@ -165,6 +172,7 @@ export async function executeMonorepoTemplate(
     : 'utils';
   const libraryProjectPath = path.join(fullPath, libraryDir);
   setPackageName(libraryProjectPath, libraryPackageName);
+  ensureGitignoreFolder(libraryProjectPath, 'coverage');
   removeNestedLibraryToolConfig(libraryProjectPath);
   rewriteMonorepoProject(libraryProjectPath, workspaceInfo.packageManager, migrationOptions);
 
