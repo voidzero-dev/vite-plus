@@ -18,16 +18,17 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import type { Expression, Node, ObjectLiteralExpression } from 'typescript/unstable/ast';
+import type { Expression, Node, ObjectLiteralExpression } from 'typescript/ast';
 import {
   isExportAssignment,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isStringLiteral,
-} from 'typescript/unstable/ast';
-import type { Checker, Project } from 'typescript/unstable/sync';
-import { API } from 'typescript/unstable/sync';
+} from 'typescript/ast';
+import { serverFS } from 'typescript/fs';
+import type { Checker, Project } from 'typescript/sync';
+import { API } from 'typescript/sync';
 import { assert, describe, expect, it } from 'vitest';
 
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
@@ -81,12 +82,18 @@ function withTypeProject<T>(
   };
   const api = new API({
     fs: {
-      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')],
-      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : undefined),
+      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')] ?? serverFS.useOS,
+      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : serverFS.useOS),
+      directoryExists: serverFS.useOS,
+      getAccessibleEntries: serverFS.useOS,
+      realpath: serverFS.useOS,
+      stat: serverFS.useOS,
+      writeFile: serverFS.useOS,
+      removeFile: serverFS.useOS,
     },
   });
   try {
-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    const project = api.createSnapshot({ openProjects: [config] }).getConfiguredProject(config);
     expect(project).toBeDefined();
     return check(project!);
   } finally {
