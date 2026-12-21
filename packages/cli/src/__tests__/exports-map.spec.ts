@@ -599,6 +599,11 @@ const invalidClick: UserEventClickOptions = { force: 'yes' };
     expect(requireFromHere('vite-plus/test/config')).toBe(requireFromHere('vitest/config'));
   });
 
+  it('serves vite-plus/pack to CommonJS configs too', () => {
+    // By default, Vite loads a CommonJS `vite.config.ts`, and the tsdown config it imports, through `require()`.
+    expect(requireFromHere('vite-plus/pack').defineConfig).toBeTypeOf('function');
+  });
+
   it('browser-playwright declaration uses NodeNext-compatible relative specifiers', () => {
     // Matches quoted relative module specifiers such as './node' and '../browser.js'.
     const relativeModuleSpecifier = /(['"])(\.\.?\/[^'"]+)\1/g;
