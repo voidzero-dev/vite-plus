@@ -396,6 +396,18 @@ export function checkVitestVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vitest', '4.0.0');
 }
 
+// electron-vite 6.0.0 is the first stable release that supports Vite 8. On Vite 8,
+// electron-vite 5 can bundle Electron's npm package when main or preload sets
+// `build.rollupOptions`.
+export function checkElectronViteVersion(projectPaths: ReadonlyArray<string>): boolean {
+  return projectPaths.every((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    const declared =
+      pkg?.dependencies?.['electron-vite'] ?? pkg?.devDependencies?.['electron-vite'];
+    return declared === undefined || checkPackageVersion(dir, 'electron-vite', '6.0.0');
+  });
+}
+
 /**
  * Check the package version is supported by auto migration
  * @param projectPath - The path to the project
