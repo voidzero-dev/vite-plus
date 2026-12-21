@@ -20,6 +20,8 @@ A change that also works with the released versions belongs in the source on `ma
 
 4. Open a pull request with the patch file. The workflow builds and tests the pull request with all patches, so its `Build and test` job shows whether the fix works.
 
+The workflow applies each patch to each run. A manual run that selects versions from before the upstream change can therefore fail.
+
 ## Remove a patch
 
 Delete the file in the pull request that brings the change to `main`. That is the upgrade to the Rolldown or Vite release in most cases: apply the patch there with `git apply`, then delete it.

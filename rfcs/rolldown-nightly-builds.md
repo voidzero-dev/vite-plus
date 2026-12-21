@@ -243,6 +243,7 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
   - pkg.pr.new has a build for about one in three Rolldown commits, so a bisect ends at a range of commits.
   - Each run resolves the lockfile again, so a transitive dependency can differ from an earlier nightly.
   - A new label cancels the preview build in progress, so wait for each preview before the next manual run.
+  - The source and the patch files of `main` support the newest versions only. A manual run with an earlier Vite or Rolldown commit can fail on a change that `main` already adapted to, and then it publishes no preview. A Vite commit from before TypeScript 7.1 is an example: the TypeScript range follows Vite, and the unit test of the `exports` map calls the 7.1 API.
 
 ## Alternatives
 
