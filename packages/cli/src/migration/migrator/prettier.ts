@@ -135,13 +135,22 @@ async function runPrettierMigrateStep(
         stderr.includes('Failed to load Prettier config at:') &&
         (stderr.includes('YAML, JSON5 and TOML formats are not supported.') ||
           stderr.includes('Only JSON format is supported for `.prettierrc`.'));
-      spinner.stop(unsupportedConfig ? 'Prettier migration skipped' : failMessage);
+      const existingOxfmtConfig = stderr.includes('Oxfmt config file already exists.');
+      spinner.stop(
+        unsupportedConfig || existingOxfmtConfig ? 'Prettier migration skipped' : failMessage,
+      );
       if (stderr) {
         promptLog.warn(`⚠ ${stderr}`);
       }
       if (unsupportedConfig) {
         promptLog.info(
           'Keeping Prettier. Convert its config to JSON or JS and run `vp migrate --full` to migrate it later.',
+        );
+        return { status: 'skipped' };
+      }
+      if (existingOxfmtConfig) {
+        promptLog.info(
+          'Keeping Prettier. Move its options into the existing Oxfmt config manually, then remove Prettier.',
         );
         return { status: 'skipped' };
       }
