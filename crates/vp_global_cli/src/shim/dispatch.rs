@@ -26,6 +26,7 @@ use crate::{
             bin_lock,
             install::{extract_binaries, is_protected_shim},
         },
+        shell::abbreviate_home_path,
     },
     error::Error,
 };
@@ -416,8 +417,14 @@ fn check_npm_global_install_result(
         let bin_display = bin_list.join(", ");
 
         output::raw(&vt_str::format!("'{bin_display}' is not available on your PATH."));
-        output::raw_inline("Create a link in ~/.vite-plus/bin/ to make it available? [Y/n] ");
+        output::raw_inline(&vt_str::format!(
+            "Create a link in {} to make it available? [Y/n] ",
+            abbreviate_home_path(&bin_dir, &vp_shared::EnvConfig::get().user_home)
+        ));
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        if std::env::var(env_vars::VP_EMIT_MILESTONES).as_deref() == Ok("1") {
+            vt_pty_terminal_test_client::mark_milestone("confirm:npm-link:ready");
+        }
 
         let mut input = String::new();
         let confirmed = std::io::stdin().read_line(&mut input).is_ok();
@@ -1053,9 +1060,11 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             // A dry run changes no files in the npm prefix, so the links stay as they are.
             // When npm cannot report the setting, do not guess that the install was real.
             let Some(dry_run) = npm_dry_run_enabled(args, &tool_path, &child_env) else {
-                output::note(
-                    "Could not read npm's dry-run setting, so links in ~/.vite-plus/bin/ were not changed.",
-                );
+                let config = vp_shared::EnvConfig::get();
+                output::note(&vt_str::format!(
+                    "Could not read npm's dry-run setting, so links in {} were not changed.",
+                    abbreviate_home_path(&config.dirs.bin, &config.user_home)
+                ));
                 return exit_code;
             };
             if !dry_run {

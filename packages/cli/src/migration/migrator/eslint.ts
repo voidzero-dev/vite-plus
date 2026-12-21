@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
+import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
@@ -17,6 +18,13 @@ import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
+import {
+  isString,
+  lookupProperty,
+  memberName,
+  parseSource,
+  unwrapTypeExpression,
+} from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -648,6 +656,72 @@ function filterRulesAgainstNamespaces(
   return out;
 }
 
+function isLocalJsPluginPath(entry: string): boolean {
+  return entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/');
+}
+
+function readLocalJsPluginNamespace(configDir: string, specifier: string): string | undefined {
+  try {
+    const file = path.resolve(configDir, specifier);
+    const { program, bindings } = parseSource(file, fs.readFileSync(file, 'utf8'));
+    const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
+    const constants = new Map<string, Node>();
+    let defaultExport: Node | undefined;
+    let commonJsExport: Node | undefined;
+    for (const statement of program.body) {
+      const declaration =
+        statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+        for (const declarator of declaration.declarations) {
+          if (declarator.id.type === 'Identifier' && declarator.init) {
+            const binding = bindingsByStart.get(declarator.id.start);
+            const initializer = unwrapTypeExpression(declarator.init);
+            // Another reference to an object can modify its metadata.
+            if (binding?.constant && (binding.references.length === 1 || isString(initializer))) {
+              constants.set(declarator.id.name, initializer);
+            }
+          }
+        }
+      } else if (statement.type === 'ExportDefaultDeclaration') {
+        defaultExport = statement.declaration;
+      } else if (statement.type === 'ExpressionStatement') {
+        const expression = statement.expression;
+        if (
+          expression.type === 'AssignmentExpression' &&
+          expression.operator === '=' &&
+          expression.left.type === 'MemberExpression' &&
+          expression.left.object.type === 'Identifier' &&
+          expression.left.object.name === 'module' &&
+          memberName(expression.left) === 'exports'
+        ) {
+          commonJsExport = expression.right;
+        }
+      }
+    }
+
+    function resolve(node: Node | undefined): Node | undefined {
+      const value = node && unwrapTypeExpression(node);
+      return value?.type === 'Identifier' ? constants.get(value.name) : value;
+    }
+
+    let plugin = resolve(defaultExport ?? commonJsExport);
+    if (plugin?.type === 'CallExpression') {
+      plugin = resolve(plugin.arguments[0]);
+    }
+    if (plugin?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const meta = resolve(lookupProperty(plugin, 'meta').property?.value);
+    if (meta?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const name = resolve(lookupProperty(meta, 'name').property?.value);
+    return isString(name) && name.value ? deriveJsPluginNamespace(name.value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Sort a jsPlugins array into installed entries (kept) and string
  * entries for packages that aren't present in the workspace. Object-form
@@ -669,7 +743,7 @@ function partitionJsPlugins(
     // Local-path specifiers don't go through `package.json`; preserve
     // them so users with hand-authored local plugin imports survive
     // a `vp migrate` re-run.
-    if (entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/')) {
+    if (isLocalJsPluginPath(entry)) {
       kept.push(entry);
       continue;
     }
@@ -683,11 +757,21 @@ function partitionJsPlugins(
 }
 
 /** Build the set of rule-key namespaces backed by a given jsPlugins set. */
-function jsPluginsToNamespaces(entries: NonNullable<OxlintConfig['jsPlugins']>): Set<string> {
+function jsPluginsToNamespaces(
+  entries: NonNullable<OxlintConfig['jsPlugins']>,
+  configDir?: string,
+): Set<string> {
   const ns = new Set<string>();
   for (const entry of entries) {
     if (typeof entry === 'string') {
-      ns.add(deriveJsPluginNamespace(entry));
+      if (configDir && isLocalJsPluginPath(entry)) {
+        const name = readLocalJsPluginNamespace(configDir, entry);
+        if (name) {
+          ns.add(name);
+        }
+      } else {
+        ns.add(deriveJsPluginNamespace(entry));
+      }
     } else if (entry && typeof entry === 'object' && 'name' in entry && entry.name) {
       ns.add(entry.name);
     }
@@ -796,6 +880,7 @@ export function sanitizeInheritedJsPlugins(
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
   availablePackages: ReadonlySetLike<string>,
+  configDir: string,
   report?: MigrationReport,
 ): void {
   // Track everything we strip so we can warn the user.
@@ -818,6 +903,7 @@ export function sanitizeMigratedOxlintConfig(
   for (const ns of jsPluginNamespaces) {
     baseNamespaces.add(ns);
   }
+  const baseRuleNamespaces = jsPluginsToNamespaces(baseSplit.kept, configDir);
 
   // 3. Sanitize base-level plugins[] against base namespaces.
   if (config.plugins) {
@@ -841,7 +927,7 @@ export function sanitizeMigratedOxlintConfig(
   if (config.rules) {
     const filtered = filterRulesAgainstNamespaces(
       config.rules,
-      jsPluginNamespaces,
+      baseRuleNamespaces,
       allDroppedRules,
     );
     if (Object.keys(filtered).length !== Object.keys(config.rules).length) {
@@ -897,9 +983,13 @@ export function sanitizeMigratedOxlintConfig(
 
       // Override rules.
       if (override.rules) {
+        const overrideRuleNamespaces = new Set<string>([
+          ...baseRuleNamespaces,
+          ...jsPluginsToNamespaces(overrideSurvivors, configDir),
+        ]);
         const filtered = filterRulesAgainstNamespaces(
           override.rules,
-          overrideJsPluginNamespaces,
+          overrideRuleNamespaces,
           allDroppedRules,
         );
         if (Object.keys(filtered).length !== Object.keys(override.rules).length) {
