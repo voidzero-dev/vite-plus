@@ -1116,6 +1116,48 @@ describe('runtime tools keep their standalone configs', () => {
     expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
   });
 
+  it.each<[string, string, Array<string>, (workspaceInfo: WorkspaceInfo) => void]>([
+    [
+      'a standalone project',
+      'vite',
+      [],
+      (workspaceInfo) => rewriteStandaloneProject(tmpDir, workspaceInfo, true, true),
+    ],
+    [
+      'a workspace',
+      'vite',
+      ['packages/app'],
+      (workspaceInfo) => rewriteMonorepo(workspaceInfo, true, true),
+    ],
+    [
+      'an existing Vite+ workspace',
+      'vite-plus',
+      ['packages/app'],
+      (workspaceInfo) => finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true),
+    ],
+  ])('leaves a package outside %s unchanged', (_name, tool, packages, migrate) => {
+    const source = "import { format } from 'oxfmt';\n";
+    const covered = ['.', ...packages];
+    for (const dir of [...covered, 'fixtures']) {
+      writePkgAt(path.join(tmpDir, dir), { devDependencies: { [tool]: '*', oxfmt: '*' } });
+      fs.writeFileSync(path.join(tmpDir, dir, 'format.ts'), source);
+    }
+    const manifest = fs.readFileSync(path.join(tmpDir, 'fixtures/package.json'), 'utf8');
+
+    migrate({
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      packages: packages.map((dir) => ({ name: path.basename(dir), path: dir })),
+    });
+
+    expect(fs.readFileSync(path.join(tmpDir, 'fixtures/package.json'), 'utf8')).toBe(manifest);
+    expect(fs.readFileSync(path.join(tmpDir, 'fixtures/format.ts'), 'utf8')).toBe(source);
+    for (const dir of covered) {
+      expect(fs.readFileSync(path.join(tmpDir, dir, 'format.ts'), 'utf8')).toBe(
+        source.replace('oxfmt', 'vite-plus/fmt'),
+      );
+    }
+  });
+
   it('keeps a runtime oxfmt command in a standalone lint-staged config', () => {
     writePkgAt(tmpDir, {
       name: 'library',

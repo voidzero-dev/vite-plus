@@ -2195,7 +2195,8 @@ struct SkipPackages {
     skip_vitest_browser_preview: bool,
     /// Skip rewriting tsdown imports (tsdown is in dependencies, optionalDependencies, or peerDependencies)
     skip_tsdown: bool,
-    /// Skip rewriting oxfmt imports (oxfmt is in dependencies, optionalDependencies, or peerDependencies)
+    /// Skip rewriting oxfmt imports (oxfmt is in dependencies, optionalDependencies, or peerDependencies,
+    /// or in the devDependencies of a package that migration does not cover)
     skip_oxfmt: bool,
     /// Skip rewriting Oxlint JS-plugin API imports (`oxlint` or `@oxlint/plugins`
     /// is in dependencies, optionalDependencies, or peerDependencies).
@@ -2223,6 +2224,10 @@ pub struct RewriteImportsOptions {
     /// migration. Capture these before manifest edits so ownership does not
     /// depend on which dependency declarations survive those edits.
     pub oxlint_owner_dirs: Vec<PathBuf>,
+    /// Directories of the packages that migration covers, or `None` for all of
+    /// them. Migration leaves the manifests of other packages alone, such as
+    /// those excluded from the workspace, so they keep their `oxfmt`.
+    pub project_dirs: Option<Vec<PathBuf>>,
 }
 
 impl SkipPackages {
@@ -2389,7 +2394,8 @@ fn package_name_is_plugin(pkg: &serde_json::Value) -> bool {
 
 /// Parse package.json and check which packages are in peerDependencies or dependencies.
 /// Returns default (no skipping) if package.json doesn't exist or can't be parsed.
-fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContext {
+/// `covered` tells whether migration also edits this package.json.
+fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> PackageRewriteContext {
     let content = match std::fs::read_to_string(package_json_path) {
         Ok(c) => c,
         Err(_) => return PackageRewriteContext::default(),
@@ -2438,7 +2444,8 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
             skip_vitest_browser: declares_runtime("@vitest/browser"),
             skip_vitest_browser_preview: declares_runtime("@vitest/browser-preview"),
             skip_tsdown: declares_runtime("tsdown"),
-            skip_oxfmt: declares_runtime("oxfmt"),
+            skip_oxfmt: declares_runtime("oxfmt")
+                || (!covered && has_package("devDependencies", "oxfmt")),
             skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
         },
         uses_nuxt_test_utils: ["dependencies", "devDependencies", "optionalDependencies"]
@@ -2449,7 +2456,7 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
 
 #[cfg(test)]
 fn get_skip_packages_from_package_json(package_json_path: &Path) -> SkipPackages {
-    get_package_rewrite_context(package_json_path).skip_packages
+    get_package_rewrite_context(package_json_path, true).skip_packages
 }
 
 /// Result of rewriting imports in a file
@@ -2529,6 +2536,8 @@ pub fn rewrite_imports_in_directory_with_options(
     // Pre-compute package context for each file (requires mutable cache, done sequentially).
     let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
     let oxlint_owner_dirs: HashSet<PathBuf> = options.oxlint_owner_dirs.into_iter().collect();
+    let project_dirs: Option<HashSet<PathBuf>> =
+        options.project_dirs.map(|dirs| dirs.into_iter().collect());
 
     let files_with_context: Vec<(PathBuf, PackageRewriteContext)> = walk_result
         .files
@@ -2537,10 +2546,12 @@ pub fn rewrite_imports_in_directory_with_options(
             let package_context =
                 if let Some(package_json_path) = find_nearest_package_json(&file_path, root) {
                     *package_context_cache.entry(package_json_path.clone()).or_insert_with(|| {
-                        let mut context = get_package_rewrite_context(&package_json_path);
-                        if let Some(package_dir) = package_json_path.parent()
-                            && oxlint_owner_dirs.contains(package_dir)
-                        {
+                        let package_dir = package_json_path.parent();
+                        let covered = project_dirs.as_ref().is_none_or(|dirs| {
+                            package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
+                        });
+                        let mut context = get_package_rewrite_context(&package_json_path, covered);
+                        if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
                             context.skip_packages.skip_oxlint = true;
                         }
                         context
@@ -2785,7 +2796,7 @@ fn rewrite_import_content_full(
     }
 
     // Apply oxfmt rules if not skipped (using pre-parsed rules)
-    if !skip_packages.skip_oxfmt {
+    if !skip_packages.skip_oxfmt && new_content.contains("oxfmt") {
         let oxfmt_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXFMT_RULES);
         if oxfmt_content != new_content {
             new_content = oxfmt_content;
@@ -3033,6 +3044,40 @@ import { defineConfig as pack } from 'tsdown';
                 kept_source.replace("tsdown", "vite-plus/pack")
             );
         }
+    }
+
+    #[test]
+    fn packages_outside_the_migration_keep_the_oxfmt_they_declare() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let source = "import { format } from 'oxfmt';\n";
+        let manifest = r#"{"devDependencies":{"oxfmt":"*"}}"#;
+        for (dir, package_json) in [
+            ("packages/app", manifest),
+            ("packages/fixtures", manifest),
+            // Migration removes the root `oxfmt` that these scripts use.
+            ("scripts", r#"{"type":"commonjs"}"#),
+        ] {
+            write_pack_fixture(root, &format!("{dir}/package.json"), package_json);
+            write_pack_fixture(root, &format!("{dir}/format.ts"), source);
+        }
+        write_pack_fixture(root, "package.json", manifest);
+
+        let result = rewrite_imports_in_directory_with_options(
+            root,
+            RewriteImportsOptions {
+                project_dirs: Some(vec![root.to_path_buf(), root.join("packages/app")]),
+                ..RewriteImportsOptions::default()
+            },
+        )
+        .unwrap();
+
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        let rewritten = source.replace("oxfmt", "vite-plus/fmt");
+        assert!(result.errors.is_empty());
+        assert_eq!(read("packages/fixtures/format.ts"), source);
+        assert_eq!(read("packages/app/format.ts"), rewritten);
+        assert_eq!(read("scripts/format.ts"), rewritten);
     }
 
     fn write_tsdown_fixture(root: &Path, version: &str) {

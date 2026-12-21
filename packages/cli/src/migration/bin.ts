@@ -1891,6 +1891,7 @@ async function main() {
         rewriteAllImports(workspaceInfoOptional.rootDir, true, report, {
           oxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
+          projectPaths: getWorkspaceProjectPaths(workspaceInfoOptional),
         }) || didMigrate;
     }
 
