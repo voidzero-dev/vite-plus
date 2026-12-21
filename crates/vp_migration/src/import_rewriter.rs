@@ -1192,6 +1192,7 @@ fix: $NEW_IMPORT
 ///
 /// This rewrites:
 /// - `import { ... } from 'tsdown'` → `import { ... } from 'vite-plus/pack'`
+/// - `import { ... } from 'tsdown/config'` → `import { ... } from 'vite-plus/pack'`
 /// - `declare module 'tsdown' { ... }` → `declare module 'vite-plus/pack' { ... }`
 const REWRITE_TSDOWN_RULES: &str = r#"---
 id: rewrite-tsdown-import
@@ -1199,14 +1200,14 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: import_statement
 transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1215,7 +1216,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: export_statement
     field: source
@@ -1223,7 +1224,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1232,7 +1233,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: arguments
     inside:
@@ -1244,7 +1245,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1253,7 +1254,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: arguments
     inside:
@@ -1265,7 +1266,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1274,14 +1275,14 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: module
 transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -4777,6 +4778,27 @@ export default defineConfig({
   entry: 'src/index.ts',
 });"#
         );
+    }
+
+    #[test]
+    fn test_rewrite_import_content_tsdown_config() {
+        let source = r#"import { defineConfig, type UserConfig } from "tsdown/config";
+export { mergeConfig } from 'tsdown/config';
+const { defineConfig: fromRequire } = require('tsdown/config');
+const { defineConfig: fromImport } = await import('tsdown/config');
+declare module 'tsdown/config' {}
+const name = 'tsdown/config';"#;
+        let expected = r#"import { defineConfig, type UserConfig } from "vite-plus/pack";
+export { mergeConfig } from 'vite-plus/pack';
+const { defineConfig: fromRequire } = require('vite-plus/pack');
+const { defineConfig: fromImport } = await import('vite-plus/pack');
+declare module 'vite-plus/pack' {}
+const name = 'tsdown/config';"#;
+        let result = rewrite_import_content(source, &SkipPackages::default()).unwrap();
+        assert_eq!(result.content, expected);
+
+        let skip = SkipPackages { skip_tsdown: true, ..Default::default() };
+        assert!(!rewrite_import_content(source, &skip).unwrap().updated);
     }
 
     #[test]
