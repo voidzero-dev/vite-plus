@@ -96,6 +96,34 @@ test('clock', () => { vi.setSystemTime(0); });`,
     },
   );
 
+  it.each([
+    ['4.1.12', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    ['4.1.12', 'vitest-pool-workers', 'vitest-plugin', '1.13.0', false],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.2', true],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.3', false],
+    [undefined, 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    [undefined, 'vitest-plugin', 'vitest-plugin', '1.4.2', false],
+    ['5.1.2', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', false],
+  ])(
+    'checks Vitest 5 support on Vitest %s with @cloudflare/%s resolved to %s %s',
+    (vitest, declared, name, version, blocks) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          devDependencies: { vitest, [`@cloudflare/${declared}`]: '*' },
+        }),
+        [`node_modules/@cloudflare/${declared}/package.json`]: JSON.stringify({
+          name: `@cloudflare/${name}`,
+          version,
+        }),
+      });
+      expect(
+        planProject(root).findings.some(
+          ({ code, severity }) => code === 'cloudflare-vitest-plugin' && severity === 'block',
+        ),
+      ).toBe(blocks);
+    },
+  );
+
   it.each(['export default { plugins: [] };', 'export default { test: { clearMocks: false } };'])(
     'resolves Vue-style globals with base %s',
     (baseConfig) => {

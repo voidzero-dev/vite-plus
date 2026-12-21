@@ -155,6 +155,26 @@ Legacy Vite+ WebDriverIO `/context` imports move to `vite-plus/test/browser/cont
 
 The optional peer declaration still follows Vitest's dependency metadata. It does not provide a Vite+ export or synchronize provider releases.
 
+## Cloudflare Workers tests
+
+`@cloudflare/vitest-pool-workers` does not support Vitest 5. Cloudflare renamed it to `@cloudflare/vitest-plugin`, which works with the Vitest version in Vite+ from `1.4.3`.
+
+`vp migrate` stops while a Vitest 4 project has the old package in its `dependencies` or `devDependencies`, or has an older plugin installed. To replace the old package, run Cloudflare's codemod once from the workspace root on a clean working tree, install dependencies, then run the migration again:
+
+```bash
+npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin
+vp install
+vp migrate
+```
+
+The codemod does not rename catalog entries. If the version comes from a catalog, rename the entry and set it to `^1.4.3` before installing.
+
+To update an older plugin, set its version to `^1.4.3`, install dependencies, and run the migration again.
+
+See Cloudflare's guides for [the new package](https://developers.cloudflare.com/workers/testing/vitest-integration/migration-guides/migrate-to-vitest-plugin/) and, for projects older than Vitest 4, [Vitest 3 to 4](https://developers.cloudflare.com/workers/testing/vitest-integration/migration-guides/migrate-from-vitest-3-to-vitest-4/).
+
+If your tests use MSW, also read the [MSW notes in Cloudflare's changelog](https://github.com/cloudflare/workers-sdk/blob/main/packages/vitest-plugin/CHANGELOG.md#0220). If tests that use `msw/node` from MSW 2 still fail, import `setupServer` from `msw/native` instead.
+
 ## Reports and screenshots
 
 The migration does not edit or report changes that affect only title formatting, report output, artifact paths, or dependency deprecation. It leaves regular reporter settings unchanged and does not add `stdout: true`. Removed benchmark APIs and flags still need migration so commands can run.

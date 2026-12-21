@@ -707,6 +707,32 @@ function scanAndRewriteFile(
   return { content: migrateNode(file, content, findings), findings };
 }
 
+/** Explain how to replace a Cloudflare package whose tests cannot start on Vitest 5. */
+function cloudflareVitest5Blocker(
+  directory: string,
+  pkg: JsonObject,
+  vitestVersion: string | undefined,
+): string | undefined {
+  if (vitestVersion && getMajor(vitestVersion) !== 4) {
+    return undefined;
+  }
+  const declared = ['@cloudflare/vitest-pool-workers', '@cloudflare/vitest-plugin'].find((name) =>
+    dependency(pkg, name, OWN_DEPENDENCY_FIELDS),
+  );
+  if (!declared) {
+    return undefined;
+  }
+  // The old name can be an alias of the new package.
+  const { name, version } = detectPackageMetadata(directory, declared) ?? { name: declared };
+  if (name === '@cloudflare/vitest-pool-workers') {
+    return '`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `@cloudflare/vitest-plugin: ^1.4.3`, install dependencies, then re-run migration.';
+  }
+  // 1.4.0 accepts Vitest 5, but its tests fail with Vitest's default module cache.
+  return vitestVersion && version && !isGreaterThanOrEqual(version, '1.4.3')
+    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, and ${version} is installed. Update it, install dependencies, then re-run migration.`
+    : undefined;
+}
+
 /** Read-only preflight. Call before package-manager conversion, installs,
  * catalog updates, or generic import rewrites can erase the source version. */
 export function planVitestV5Migration(
@@ -796,6 +822,17 @@ export function planVitestV5Migration(
           path.join(directory, 'package.json'),
           'source-version',
           'Upgrade the original project to Vitest 4 before running this migration.',
+          'block',
+        ),
+      );
+    }
+    const cloudflareBlocker = cloudflareVitest5Blocker(directory, pkg, version);
+    if (cloudflareBlocker) {
+      findings.push(
+        finding(
+          path.join(directory, 'package.json'),
+          'cloudflare-vitest-plugin',
+          cloudflareBlocker,
           'block',
         ),
       );
