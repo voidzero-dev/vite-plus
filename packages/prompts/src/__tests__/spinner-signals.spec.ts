@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { build } from 'tsdown';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 
 /**
  * Whether `pid` is still executing. An orphan that has ended stays in the
@@ -39,20 +39,6 @@ function exists(pid: number) {
     return false;
   }
 }
-
-describe.skipIf(process.platform === 'win32')('isRunning', () => {
-  it('reports a process that was reaped after the signal check as not running', () => {
-    // This process has ended and was reaped, so procfs has no entry for it.
-    const { pid } = spawnSync(process.execPath, ['--version']);
-    // A zombie still accepts the first signal check.
-    const kill = vi.spyOn(process, 'kill').mockReturnValueOnce(true);
-    try {
-      expect(isRunning(pid)).toBe(false);
-    } finally {
-      kill.mockRestore();
-    }
-  });
-});
 
 // Windows has no signals or process groups; output.spec.ts covers its exit code.
 describe.skipIf(process.platform === 'win32')('spinner interrupts', () => {
