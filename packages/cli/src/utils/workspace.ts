@@ -280,8 +280,10 @@ export function updatePackageJsonWithDeps(
 // Update workspace configuration to include new project
 export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
   // Check if project path matches any workspace pattern
+  const packageJsonPath = `${projectPath}/package.json`;
   for (const pattern of workspaceInfo.workspacePatterns) {
-    if (minimatch(projectPath, pattern, { flipNegate: true })) {
+    const packageJsonPattern = `${pattern.replace(/^(!?)\.\//, '$1')}/package.json`;
+    if (minimatch(packageJsonPath, packageJsonPattern, { flipNegate: true })) {
       return;
     }
   }

@@ -84,15 +84,34 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     expect(parsed?.packages).toEqual(['packages/*', '!**/test/**', 'tools/*']);
   });
 
-  it('skips update when a negated pattern excludes the project path (pnpm)', () => {
-    const workspaceYaml = "packages:\n  - 'packages/*'\n  - '!**/test/**'\n";
-    fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), workspaceYaml);
-    updateWorkspaceConfig(
-      'tools/test/foo',
-      makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!**/test/**'] }),
-    );
-    expect(fs.readFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
-  });
+  it.each(['tools/test', 'tools/test/foo'])(
+    'skips update when a negated pattern excludes %s (pnpm)',
+    (projectPath) => {
+      const workspaceYaml = "packages:\n  - 'packages/*'\n  - '!**/test/**'\n";
+      fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), workspaceYaml);
+      updateWorkspaceConfig(
+        projectPath,
+        makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!**/test/**'] }),
+      );
+      expect(fs.readFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
+    },
+  );
+
+  it.each([[['./packages/**', '!./packages/private/*']], [['./apps/*', '!./packages/private/*']]])(
+    'skips update when %j covers the project path (npm)',
+    (workspaces) => {
+      writeJson(path.join(tmpDir, 'package.json'), { name: 'root', workspaces });
+      updateWorkspaceConfig(
+        'packages/private/foo',
+        makeWorkspaceInfo(tmpDir, {
+          packageManager: PackageManager.npm,
+          workspacePatterns: workspaces,
+        }),
+      );
+      const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'));
+      expect(pkg.workspaces).toEqual(workspaces);
+    },
+  );
 
   it('skips update when the project path already matches an existing pattern', () => {
     fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
