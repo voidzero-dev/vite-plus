@@ -7,7 +7,7 @@ import colors from 'picocolors';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
-import { setPackageName } from '../utils.ts';
+import { ensureGitignoreFolder, setPackageName } from '../utils.ts';
 import { executeGeneratorScaffold } from './generator.ts';
 import { removeNestedLibraryToolConfig } from './monorepo.ts';
 import { runRemoteTemplateCommand } from './remote.ts';
@@ -51,6 +51,7 @@ export async function executeBuiltinTemplate(
     }
     const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
     setPackageName(fullPath, templateInfo.packageName);
+    ensureGitignoreFolder(fullPath, 'coverage');
     if (workspaceInfo.isMonorepo) {
       removeNestedLibraryToolConfig(fullPath);
     }
@@ -81,6 +82,7 @@ export async function executeBuiltinTemplate(
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
   // set package name in the project directory
   setPackageName(fullPath, templateInfo.packageName);
+  ensureGitignoreFolder(fullPath, 'coverage');
 
   return {
     ...result,
