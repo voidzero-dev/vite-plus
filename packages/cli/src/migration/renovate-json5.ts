@@ -163,7 +163,7 @@ function appendEntry(
   } else {
     const between = previous && last && source.slice(previous.end, last.start);
     const separatorSpace = between && /,([ \t]*)$/.exec(between)?.[1];
-    spacing = separatorSpace ?? (afterComments > afterLast ? ' ' : padding);
+    spacing = separatorSpace ?? (afterComments > afterLast || (last && !padding) ? ' ' : padding);
   }
 
   // Place a necessary comma before any comment attached to the old last item.

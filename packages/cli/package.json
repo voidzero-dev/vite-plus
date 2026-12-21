@@ -68,7 +68,7 @@
     },
     "./fmt": {
       "types": "./dist/fmt.d.ts",
-      "import": "./dist/fmt.js"
+      "default": "./dist/fmt.js"
     },
     "./lint": {
       "types": "./dist/lint.d.ts",
@@ -97,7 +97,7 @@
     },
     "./pack": {
       "types": "./dist/pack.d.ts",
-      "import": "./dist/pack.js"
+      "default": "./dist/pack.js"
     },
     "./pack/client": {
       "types": "./dist/pack-client.d.ts"

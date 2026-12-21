@@ -182,7 +182,7 @@ Operation cancelled
     "dev": "node bin/index.ts"
   },
   "dependencies": {
-    "bingo": "^0.17.0",
+    "bingo": "^0.18.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

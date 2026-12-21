@@ -9,7 +9,7 @@ catalogPrune: true
 catalog:
   '@anthropic-ai/claude-agent-sdk': ^0.3.346
   '@clack/core': ^1.5.1
-  '@cloudflare/oxlint-config': ^0.2.0
+  '@cloudflare/oxlint-config': ^0.3.0
   '@e18e/eslint-plugin': ^0.8.1
   '@emnapi/core': 2.0.0-beta.6
   '@emnapi/runtime': 2.0.0-beta.6
@@ -38,7 +38,7 @@ catalog:
   '@vitest/snapshot': 5.1.2
   '@vitest/spy': 5.1.2
   '@vitest/utils': 5.1.2
-  bingo: ^0.17.0
+  bingo: ^0.18.0
   cac: ^7.1.0
   cross-spawn: ^7.0.5
   detect-indent: ^7.0.2
@@ -50,7 +50,7 @@ catalog:
   jsonc-parser: ^3.3.1
   # Kept in lockstep with the bundled @tsdown/css by .github/scripts/upgrade-deps.ts
   lightningcss: ^1.33.0
-  lint-staged: ^17.7.0
+  lint-staged: ^17.7.1
   minimatch: ^11.0.0
   nanotar: ^0.3.0
   oxc-parser: =0.163.0
@@ -85,7 +85,6 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@babel/*'
-  - '@cloudflare/oxlint-config@0.2.0'
   - '@devframes/*'
   - '@napi-rs/*'
   - '@nkzw/*'
