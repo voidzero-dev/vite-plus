@@ -186,14 +186,9 @@ if (maybePrintCommandHelp(args)) {
   // All other commands — delegate to Rust core via NAPI binding
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
-    if (
-      initInspection.handled &&
-      initInspection.configKey &&
-      initInspection.hasExistingConfigKey &&
-      initInspection.existingViteConfigPath
-    ) {
+    if (initInspection.handled && initInspection.viteConfigPathWithExistingKey) {
       log(
-        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.existingViteConfigPath))}'.`,
+        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.viteConfigPathWithExistingKey))}'.`,
       );
       process.exit(0);
     }
@@ -222,23 +217,13 @@ if (maybePrintCommandHelp(args)) {
     let finalExitCode = exitCode;
     if (exitCode === 0) {
       try {
-        const result = await applyToolInitConfigToViteConfig(command, args.slice(1));
-        if (
-          result.handled &&
-          result.action === 'added' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        const result = await applyToolInitConfigToViteConfig(initInspection);
+        if (result.action === 'added') {
           log(
             `Added '${accent(result.configKey)}' to '${accent(path.basename(result.viteConfigPath))}'.`,
           );
         }
-        if (
-          result.handled &&
-          result.action === 'skipped-existing' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        if (result.action === 'skipped-existing') {
           log(
             `Skipped initialization: '${accent(result.configKey)}' already exists in '${accent(path.basename(result.viteConfigPath))}'.`,
           );
