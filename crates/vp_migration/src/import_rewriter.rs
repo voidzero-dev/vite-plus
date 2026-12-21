@@ -1901,6 +1901,19 @@ static RE_REF_TSDOWN_CLIENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^(\s*///\s*<reference\s+types\s*=\s*["'])tsdown/client(["']\s*/>)"#).unwrap()
 });
 
+static RE_REF_VITE_PLUS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*///\s*<reference\s+types\s*=\s*["']vite-plus["']\s*/>\s*$"#).unwrap()
+});
+
+fn imports_vite_plus(source: &str) -> bool {
+    SupportLang::TypeScript.ast_grep(source).root().children().any(|node| {
+        node.kind() == "import_statement"
+            && node
+                .field("source")
+                .is_some_and(|source| source.text().trim_matches(['"', '\'']) == "vite-plus")
+    })
+}
+
 /// Apply a single regex replacement, updating `content` in place if matched.
 /// Uses `Cow::Owned` variant check to avoid O(n) string comparison on no-match.
 /// Uses `replace` (not `replace_all`) since each line contains at most one reference directive.
@@ -2170,9 +2183,19 @@ fn rewrite_reference_types(
 
     if changed {
         let suffix = &content[preamble_end..];
+        // `typescript/triple-slash-reference` rejects a reference to a module that the file
+        // imports. `vite` and `vitest/config` are two modules, but both become `vite-plus`.
+        if imports_vite_plus(suffix) {
+            let at_top = preamble_lines.first().is_some_and(|line| RE_REF_VITE_PLUS.is_match(line));
+            preamble_lines.retain(|line| !RE_REF_VITE_PLUS.is_match(line));
+            if at_top && preamble_lines.first().is_some_and(String::is_empty) {
+                preamble_lines.remove(0);
+            }
+        }
         let mut result = preamble_lines.join(line_ending);
         // Re-add the line ending between preamble and suffix if the original had one
-        if preamble_end < content.len() || preamble.ends_with('\n') {
+        if !preamble_lines.is_empty() && (preamble_end < content.len() || preamble.ends_with('\n'))
+        {
             result.push_str(line_ending);
         }
         result.push_str(suffix);
@@ -6759,6 +6782,40 @@ import { defineConfig } from 'vite-plus';
 
 export default defineConfig({});"#
         );
+    }
+
+    #[test]
+    fn test_rewrite_reference_types_drops_reference_to_imported_module() {
+        let import = "import { defineConfig } from 'vite-plus';\n";
+        for (before, after) in [
+            (
+                "/// <reference types=\"vitest/config\" />\nimport { defineConfig } from 'vite';\n",
+                import.to_string(),
+            ),
+            (
+                "\n// Docs\n/// <reference types='vitest/config' />\n/// <reference types='vitest' />\n\nimport { defineConfig } from 'vite';\n",
+                format!("\n// Docs\n/// <reference types='vite-plus/test' />\n\n{import}"),
+            ),
+            (
+                "/// <reference types='vite' />\n\nimport {\n  defineConfig,\n} from 'vitest/config';\n",
+                "import {\n  defineConfig,\n} from 'vite-plus';\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\nimport /* Vite's */ 'vite';\n",
+                "import /* Vite's */ 'vite-plus';\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\n/*\nimport { defineConfig } from 'vite-plus';\n*/\nexport default {};\n",
+                "/// <reference types='vite-plus' />\n/*\nimport { defineConfig } from 'vite-plus';\n*/\nexport default {};\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\nexport default { test: {} };\n",
+                "/// <reference types='vite-plus' />\nexport default { test: {} };\n".to_string(),
+            ),
+        ] {
+            let result = rewrite_import_content(before, &SkipPackages::default()).unwrap();
+            assert_eq!(result.content, after);
+        }
     }
 
     #[test]
