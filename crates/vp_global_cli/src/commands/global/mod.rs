@@ -91,6 +91,7 @@ impl NpmRegistry {
         let mut env = ToolPathEnv::from_env();
         env.prepend(&self.node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
         let mut command = Command::new(self.npm_path.as_path());
+        vp_command::apply_child_user_agent(command.as_std_mut());
         command
             .envs(env.into_envs())
             // The spinner's raw stdin would be restored by Node when npm exits.

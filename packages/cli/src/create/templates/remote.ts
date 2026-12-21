@@ -14,6 +14,7 @@ import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
+import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
@@ -227,7 +228,7 @@ export async function runRemoteTemplateCommand(
       `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`,
   };
   // The global `vp` may be an older release and would pick its own Node.js outside a project.
-  const { command, args } = getLocalVpCommand(dlxArgs);
+  const { command, args } = getLocalVpCommand([CREATE_DLX, ...dlxArgs]);
   if (!silent) {
     log.info(`Running: ${gray(`vp ${dlxArgs.join(' ')}`)}`);
   }

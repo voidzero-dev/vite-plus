@@ -4,10 +4,13 @@ const { version } = require('vite-plus/package.json');
 
 const [expected, packageManager] = process.argv.slice(2);
 const agent = process.env.VP_USER_AGENT;
-assert.equal(
-  agent,
-  expected === 'current' ? `vp/${version}` : expected === 'unset' ? undefined : expected,
-);
+if (expected === 'unset') {
+  assert.equal(agent, undefined);
+} else if (expected.startsWith('vp/')) {
+  assert.equal(agent, expected);
+} else {
+  assert.equal(agent, `vp/${version} command/${expected}`);
+}
 if (packageManager) {
   assert.equal(process.env.npm_config_user_agent?.split('/')[0], packageManager);
 }

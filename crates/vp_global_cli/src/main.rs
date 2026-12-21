@@ -390,12 +390,19 @@ fn main() -> ExitCode {
     //
     // SAFETY: `set_var` must run while the process is still single-threaded.
     // This runs before the async runtime (and its worker threads) are created.
-    if matches!(shim_tool.as_deref(), None | Some("vpr" | "vpx")) {
+    let agent = match shim_tool.as_deref() {
+        Some("vpr") => Some(concat!("vp/", env!("CARGO_PKG_VERSION"), " command/run")),
+        Some("vpx") => Some(concat!("vp/", env!("CARGO_PKG_VERSION"), " command/vpx")),
+        // The command can still change in the picker or after a typo correction.
+        // The dispatcher adds the canonical command to the child environment.
+        None if env::var_os(vp_shared::env_vars::VP_SHIM_WRAPPER).is_none() => {
+            Some(concat!("vp/", env!("CARGO_PKG_VERSION")))
+        }
+        _ => None,
+    };
+    if let Some(agent) = agent {
         unsafe {
-            std::env::set_var(
-                vp_shared::env_vars::VP_USER_AGENT,
-                concat!("vp/", env!("CARGO_PKG_VERSION")),
-            );
+            std::env::set_var(vp_shared::env_vars::VP_USER_AGENT, agent);
         }
     }
 

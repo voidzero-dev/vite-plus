@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
+process.stdout.write(`VP_USER_AGENT=${process.env.VP_USER_AGENT}\n`);
 const directoryIndex = args.indexOf('--directory');
 const directory = directoryIndex === -1 ? 'output' : args[directoryIndex + 1];
 

@@ -244,9 +244,10 @@ pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 
-/// Advertises that the process tree is running under Vite+ (value: `vp/<version>`).
+/// Advertises the CLI and its public command: `vp/<version> command/<name>`.
 ///
-/// Each global or local `vp`, `vpr`, or `vpx` invocation sets its own version.
+/// Each global or local `vp`, `vpr`, or `vpx` invocation sets its own version
+/// and omits the command field if no command is known.
 /// Ordinary tool shims preserve an inherited value without creating one.
 /// Tools we invoke (e.g. `vp dlx create-vite`) use this instead of
 /// `npm_config_user_agent`, which the underlying package manager overwrites.

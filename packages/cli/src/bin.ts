@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
 import type { DevCommand } from '../binding/index.js';
-import { ensureBlockingStdio, run } from '../binding/index.js';
+import { canonicalCliCommand, ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
 import { doc } from './resolve-doc.ts';
@@ -26,9 +26,7 @@ import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
-import { setUserAgent } from './utils/user-agent.ts';
-
-setUserAgent();
+import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
 
 // A nested vp command starts its own invocation.
 delete process.env.VP_CONFIG_SNAPSHOT_FILE;
@@ -145,9 +143,22 @@ if (args[0]?.startsWith('-C')) {
 // unchanged (argv0 tells them apart, like the Rust shim dispatch), and the
 // rewrite happens here, after -C consumption, so `vpr -C <dir> <task>`
 // orders itself correctly by construction.
-if (path.basename(process.argv[1] ?? '') === 'vpr') {
+const executable = path.basename(process.argv[1] ?? '');
+if (executable === 'vpr') {
   args = ['run', ...args];
   process.argv = process.argv.slice(0, 2).concat(args);
+}
+
+// Both create and vpx use this package's dlx implementation. Keep the
+// calling command for the tool, and pass only normal dlx arguments to Rust.
+if (args[0] === CREATE_DLX && args[1] === 'dlx') {
+  args.shift();
+  process.argv.splice(2, 1);
+  setUserAgent('create');
+} else if (executable === 'vpx') {
+  setUserAgent('vpx');
+} else {
+  setUserAgent(args[0] ? canonicalCliCommand(args[0]) : null);
 }
 
 // The list the Rust CLI parses: after the -C and vpr rewrites above (both

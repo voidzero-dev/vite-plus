@@ -1,17 +1,25 @@
 [[case]]
 name = "entrypoints"
 vp = ["local", "global"]
-env = { VP_USER_AGENT = "vp/0.0.0-parent" }
-comment = "Each explicit vp, vpr, or vpx invocation replaces an inherited user agent with its own version."
+env = { VP_USER_AGENT = "vp/0.0.0-parent command/create" }
+comment = "Each explicit vp, vpr, or vpx invocation reports its own version and command."
 steps = [
-  ["vp", "exec", "node", "check-agent.cjs", "current"],
+  ["vp", "-C", ".", "exec", "node", "check-agent.cjs", "exec"],
   ["vp", "run", "check-agent"],
   ["vpr", "check-agent"],
-  ["vpx", "./check-agent.cjs", "current"],
-  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs current pnpm"], comment = "The package manager replaces its own user agent but preserves VP_USER_AGENT." },
-  ["vpx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs current pnpm"],
+  ["vpx", "./check-agent.cjs", "vpx"],
+  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs dlx pnpm"], comment = "The package manager replaces its own user agent but preserves VP_USER_AGENT." },
+  ["vpx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs vpx pnpm"],
   { argv = ["vpt", "rm", "package.json"], snapshot = false },
-  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs current pnpm"], comment = "The marker also reaches dlx children outside a project." },
+  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs dlx pnpm"], comment = "The marker also reaches dlx children outside a project." },
+]
+
+[[case]]
+name = "templates"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "create", "vp-test-agent", "--no-interactive"], comment = "The remote initializer sees create through the internal dlx invocation." },
+  { argv = ["vp", "run", "nested-dlx"], comment = "The same initializer sees dlx when the script starts a new command." },
 ]
 
 [[case]]
@@ -27,13 +35,19 @@ vp = "global"
 comment = "Ordinary tool shims do not create a user agent and do not erase an inherited one."
 steps = [
   ["node", "check-agent.cjs", "unset"],
+  { argv = ["vp", "node", "check-agent.cjs", "env"], comment = "The vp node shortcut runs vp env exec node." },
+  { argv = ["vp", "env", "exec", "node", "--", "check-agent.cjs", "vp/0.0.0-parent command/create"], envs = [["VP_SHIM_WRAPPER", "1"], ["VP_USER_AGENT", "vp/0.0.0-parent command/create"]], comment = "A Windows node wrapper keeps the caller's user agent." },
   ["pnpm", "--package", "vp-test-echo", "dlx", "--silent", "-c", "node check-agent.cjs unset pnpm"],
   ["npm", "exec", "--yes", "--package", "vp-test-echo", "--", "node", "check-agent.cjs", "unset", "npm"],
   ["npx", "--yes", "--package", "vp-test-echo", "node", "check-agent.cjs", "unset", "npm"],
-  { argv = ["node", "check-agent.cjs", "vp/0.0.0-parent"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
+  { argv = ["node", "check-agent.cjs", "vp/0.0.0-parent command/create"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent command/create"]] },
   { argv = ["pnpm", "--package", "vp-test-echo", "dlx", "--silent", "-c", "node check-agent.cjs vp/0.0.0-parent pnpm"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
   { argv = ["npx", "--yes", "--package", "vp-test-echo", "node", "check-agent.cjs", "vp/0.0.0-parent", "npm"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
   { argv = ["vp", "check-agent.cjs", "unset"], envs = [["VP_SHIM_TOOL", "node"]], comment = "Windows trampoline-style shim dispatch must also leave the marker unset." },
   { argv = ["vp", "check-agent"], envs = [["VP_SHIM_TOOL", "vpr"]] },
-  { argv = ["vp", "./check-agent.cjs", "current"], envs = [["VP_SHIM_TOOL", "vpx"]] },
+  { argv = ["vp", "./check-agent.cjs", "vpx"], envs = [["VP_SHIM_TOOL", "vpx"]] },
+  { argv = ["vp", "dlxx", "-s", "create-vp-test-agent"], comment = "After an interactive correction the child sees the accepted command.", interactions = [
+    { "expect-milestone" = "text:suggested-command:ready" },
+    { "write-line" = "y" },
+  ] },
 ]

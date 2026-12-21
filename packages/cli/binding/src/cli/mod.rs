@@ -13,7 +13,7 @@ mod types;
 
 use std::{borrow::Cow, env, ffi::OsStr, sync::Arc};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand};
 use cow_utils::CowUtils;
 pub(crate) use execution::resolve_and_capture_output;
 // Re-exports for lib.rs and check/mod.rs
@@ -42,6 +42,20 @@ use self::{
     },
     types::CLIArgs,
 };
+
+/// Resolve the public command name before loading user configuration.
+#[napi_derive::napi]
+pub fn canonical_cli_command(name: String) -> Option<String> {
+    match name.as_str() {
+        // bin.ts dispatches these directly, before the native parser runs.
+        "create" | "migrate" | "sync-versions" | "config" | "hooks" | "staged" => Some(name),
+        // Clap generates a fast check for canonical names, including flattened
+        // commands. Only aliases and unknown names need the full metadata.
+        _ if CLIArgs::has_subcommand(&name) => Some(name),
+        _ if name.starts_with('-') => None,
+        _ => CLIArgs::command().find_subcommand(&name).map(|cmd| cmd.get_name().to_owned()),
+    }
+}
 
 /// Execute a synthesizable subcommand directly (not through vite-task Session).
 /// No caching, no task graph, no dependency resolution.
@@ -598,7 +612,24 @@ mod tests {
     use vt_casefold::EnvName;
     use vt_path::AbsolutePathBuf;
 
-    use super::{EnvMap, Error, envs_with_explicit_package_manager_path, prepend_to_env_path};
+    use super::{
+        EnvMap, Error, canonical_cli_command, envs_with_explicit_package_manager_path,
+        prepend_to_env_path,
+    };
+
+    #[test]
+    fn identifies_js_commands_and_native_aliases_without_leaking_task_names() {
+        for (input, expected) in [
+            ("create", "create"),
+            ("migrate", "migrate"),
+            ("format", "fmt"),
+            ("i", "install"),
+            ("run", "run"),
+        ] {
+            assert_eq!(canonical_cli_command(input.into()).as_deref(), Some(expected));
+        }
+        assert_eq!(canonical_cli_command("private-task".into()), None);
+    }
 
     fn envs_with_path(path: &std::ffi::OsStr) -> Arc<EnvMap> {
         Arc::new(EnvMap::from_iter([(

@@ -4173,6 +4173,9 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/** Resolve the public command name before loading user configuration. */
+export declare function canonicalCliCommand(name: string): string | null;
+
 /** Classify the declaration compiler used by a Vite or standalone tsdown config. */
 export declare function classifyNativePreviewPackConfig(
   source: string,

@@ -327,7 +327,14 @@ describe('runRemoteTemplateCommand', () => {
 
     expect(runCommandSilently).toHaveBeenLastCalledWith({
       command: process.execPath,
-      args: [fileURLToPath(import.meta.resolve('vite-plus/bin')), 'dlx', '--', 'create-foo', 'app'],
+      args: [
+        fileURLToPath(import.meta.resolve('vite-plus/bin')),
+        '--internal-create-dlx',
+        'dlx',
+        '--',
+        'create-foo',
+        'app',
+      ],
       cwd: '/workspace',
       envs: { VP_PACKAGE_MANAGER: 'pnpm@10.32.0' },
     });

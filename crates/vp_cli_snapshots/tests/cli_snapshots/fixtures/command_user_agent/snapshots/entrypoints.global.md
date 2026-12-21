@@ -1,13 +1,13 @@
 # entrypoints
 
-Each explicit vp, vpr, or vpx invocation replaces an inherited user agent with its own version.
+Each explicit vp, vpr, or vpx invocation reports its own version and command.
 
-## `vp exec node check-agent.cjs current`
+## `vp -C . exec node check-agent.cjs exec`
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/exec
 Node descendants preserve the marker.
 ```
 
@@ -16,40 +16,40 @@ Node descendants preserve the marker.
 ```
 VITE+ - The Unified Toolchain for the Web
 
-$ node check-agent.cjs current ⊘ cache disabled
-VP_USER_AGENT=vp/<version>
+$ node check-agent.cjs run ⊘ cache disabled
+VP_USER_AGENT=vp/<version> command/run
 Node descendants preserve the marker.
 ```
 
 ## `vpr check-agent`
 
 ```
-$ node check-agent.cjs current ⊘ cache disabled
-VP_USER_AGENT=vp/<version>
+$ node check-agent.cjs run ⊘ cache disabled
+VP_USER_AGENT=vp/<version> command/run
 Node descendants preserve the marker.
 ```
 
-## `vpx ./check-agent.cjs current`
+## `vpx ./check-agent.cjs vpx`
 
 ```
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/vpx
 Node descendants preserve the marker.
 ```
 
-## `vp dlx -s -p vp-test-echo -c 'node check-agent.cjs current pnpm'`
+## `vp dlx -s -p vp-test-echo -c 'node check-agent.cjs dlx pnpm'`
 
 The package manager replaces its own user agent but preserves VP_USER_AGENT.
 
 ```
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/dlx
 Node descendants preserve the marker.
 npm_config_user_agent identifies pnpm.
 ```
 
-## `vpx -s -p vp-test-echo -c 'node check-agent.cjs current pnpm'`
+## `vpx -s -p vp-test-echo -c 'node check-agent.cjs vpx pnpm'`
 
 ```
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/vpx
 Node descendants preserve the marker.
 npm_config_user_agent identifies pnpm.
 ```
@@ -57,12 +57,12 @@ npm_config_user_agent identifies pnpm.
 ## `vpt rm package.json`
 
 
-## `vp dlx -s -p vp-test-echo -c 'node check-agent.cjs current pnpm'`
+## `vp dlx -s -p vp-test-echo -c 'node check-agent.cjs dlx pnpm'`
 
 The marker also reaches dlx children outside a project.
 
 ```
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/dlx
 Node descendants preserve the marker.
 npm_config_user_agent identifies pnpm.
 ```

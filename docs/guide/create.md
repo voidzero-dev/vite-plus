@@ -82,6 +82,12 @@ Run `vp create --list` to see the built-in templates and the common shorthand te
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
 
+Template and generator authors can check [`VP_USER_AGENT`](/guide/global-cli#vp-user-agent) to avoid duplicate setup prompts. The check below returns `false` for a direct `vp dlx` invocation and for older versions that omit the command field.
+
+```js
+const fromCreate = process.env.VP_USER_AGENT?.split(' ').includes('command/create') ?? false;
+```
+
 ::: tip Svelte without SvelteKit
 The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
 :::
