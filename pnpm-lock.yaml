@@ -171,8 +171,8 @@ catalogs:
       specifier: ^1.5.1
       version: 1.6.0
     '@cloudflare/oxlint-config':
-      specifier: ^0.2.0
-      version: 0.2.0
+      specifier: ^0.3.0
+      version: 0.3.0
     '@e18e/eslint-plugin':
       specifier: ^0.8.1
       version: 0.8.1
@@ -255,8 +255,8 @@ catalogs:
       specifier: 5.1.2
       version: 5.1.2
     bingo:
-      specifier: ^0.17.0
-      version: 0.17.2
+      specifier: ^0.18.0
+      version: 0.18.0
     cac:
       specifier: ^7.1.0
       version: 7.1.1
@@ -395,7 +395,7 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
+        version: 0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
       '@e18e/eslint-plugin':
         specifier: 'catalog:'
         version: 0.8.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))
@@ -510,7 +510,7 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
+        version: 0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
       '@emnapi/core':
         specifier: 'catalog:'
         version: 2.0.0-beta.6
@@ -543,7 +543,7 @@ importers:
         version: 0.2.0
       bingo:
         specifier: 'catalog:'
-        version: 0.17.2(zod@4.6.7)
+        version: 0.18.0(zod@4.6.7)
       cac:
         specifier: 'catalog:'
         version: 7.1.1
@@ -1397,8 +1397,8 @@ packages:
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@cloudflare/oxlint-config@0.2.0':
-    resolution: {integrity: sha512-HENc8yIzCuIPvUyQbX47UKv2kgA26iZt1XRsrlQXayJG6cWmBNlnHXfPy7oNCghqWpTBcbFRdGwsHd1Ahe3zhw==}
+  '@cloudflare/oxlint-config@0.3.0':
+    resolution: {integrity: sha512-Lvfa85b0LU0RSGxsQRBKRJT4OKsYbpyrvbDjebBRlEzZHzm6BlOnCYplUD9Pj9baA10XhKbrzFCkdJaFK8E3Ww==}
     engines: {node: ^22.18.0 || >=24.0.0}
     peerDependencies:
       oxlint: ^1.94.0
@@ -2425,8 +2425,8 @@ packages:
       eslint:
         optional: true
 
-  '@nkzw/oxlint-config@4.1.0':
-    resolution: {integrity: sha512-uFJxSqD8LPGe+uYVh+EC9BwndUGr3h7+aHQhKcdUANNSV4c1vvRoOqqHUTlML5RnHtvABtapW1ZyY4gkz6sKOA==}
+  '@nkzw/oxlint-config@4.2.1':
+    resolution: {integrity: sha512-I3AV7Bq8Ix4VoOj/u4BdBQOVcpEaKQe/jl/8djZXG5KYLG6/P9/eSQADKinj5NyAL6Eo9DRvU7frJi8jx47t6w==}
     peerDependencies:
       eslint-plugin-perfectionist: ^5.14.0
       oxlint: '>=1.94.0'
@@ -2502,6 +2502,9 @@ packages:
 
   '@octokit/openapi-types@29.0.1':
     resolution: {integrity: sha512-9qWOMFNxxLokERcms42rU0PTLqQmVs7g5E41TI4mCOxmpFayD1rfC7XxOL55cG9MBZLFlC31BrR37myMKardwg==}
+
+  '@octokit/openapi-types@30.0.0':
+    resolution: {integrity: sha512-VZOY0h/vR5bE5HBQbZihSshZBYDIaVKhnUqd+4mBpi/1QM/lMdpKf/NU2uX8PnHdRWtUW6LEzOXGJQw37J4KuA==}
 
   '@octokit/openapi-webhooks-types@12.1.0':
     resolution: {integrity: sha512-WiuzhOsiOvb7W3Pvmhf8d2C6qaLHXrWiLBP4nJ/4kydu+wpagV5Fkz9RfQwV2afYzv3PB+3xYgp4mAdNGjDprA==}
@@ -3976,10 +3979,6 @@ packages:
   '@types/normalize-package-data@2.4.4':
     resolution: {integrity: sha512-37i+OaWTh9qeK4LSHPsyRC7NahnGotNuZvjLSgcPzblpHB3rrCJxAOgI5gCdKm7coonsaX1Of0ILiTcnZjbfxA==}
 
-  '@types/parse-path@7.1.0':
-    resolution: {integrity: sha512-EULJ8LApcVEPbrfND0cRQqutIOdiIgJ1Mgrhpy755r14xMohPTEpkV/k28SJvuOs9bHRFW8x+KeDAEPiGQPB9Q==}
-    deprecated: This is a stub types definition. parse-path provides its own type definitions, so you do not need this installed.
-
   '@types/picomatch@4.0.3':
     resolution: {integrity: sha512-iG0T6+nYJ9FAPmx9SsUlnwcq1ZVRuCXcVEvWnntoPlrOpwtSTKNDC9uVAxTsC3PUvJ+99n4RpAcNgBbHX3JSnQ==}
 
@@ -4544,12 +4543,12 @@ packages:
     resolution: {integrity: sha512-p0Y6WPRUdSrNAYPhdF+hr7FgaP4EbIhllA36uh1azHylzMVsPg9Ae+5FubjfSKbIL8ngJs1BL9irC3cMGigBzQ==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo-systems@0.10.1:
-    resolution: {integrity: sha512-ZOJWjn9Eu8lFd4mf1926IxTnuv/JKSp/zVOXt9Q3mlaq2nCnUrj7i+mmIJ4kW5AHw748/TiDbU3N0LaF9gb6XA==}
+  bingo-systems@0.10.2:
+    resolution: {integrity: sha512-D7h4TDhpp2hHeyE5bfpec1YezXbIV5+ZxCvfwxoSdv9pQsWLTAWB2cwVvoeht2JxGpik1uTG2mociHxevN9Cfw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  bingo@0.17.2:
-    resolution: {integrity: sha512-pEq/hlgUl3WFId7Z1ifNGyuUbDz8pUREVek2fDUZoFN4qnDBjG0wn857JvatchA6bSfKG/+e32uyU8/nko0qvw==}
+  bingo@0.18.0:
+    resolution: {integrity: sha512-/gBz+ksYS09dWr6a9+fFHYut3gtPscMfB6NBBtjv8MuG684oCo4H/dVAAUlPyih7Kam7fdj3VPHgu8WVT3y/5w==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
@@ -5412,11 +5411,11 @@ packages:
     resolution: {integrity: sha512-b1O07XYq8eRuVzBNgJLstU6FYc1tS6wnMtF1I1D9lE8LxZSOGZ7LhxN54yPP6mGw5f2CkXY2BQUL9Fx41qvcIg==}
     engines: {node: '>= 14'}
 
-  git-up@8.1.1:
-    resolution: {integrity: sha512-FDenSF3fVqBYSaJoYy1KSc2wosx0gCvKP+c+PRBht7cAaiCeQlBtfBDX9vgnNOHmdePlSFITVcn4pFfcgNvx3g==}
+  git-up@9.0.0:
+    resolution: {integrity: sha512-fWZCHJLfTUT27z8R3Sz4eBiD91oIqHjUIRdH4I+Rl7SyN6Wt3r2Q2SvUQVsueLwjJFBe47J5u0ndnYqYtl/VxQ==}
 
-  git-url-parse@16.1.0:
-    resolution: {integrity: sha512-cPLz4HuK86wClEW7iDdeAKcCVlWXmrLpb2L+G9goW0Z1dtpNS6BXXSOckUTlJT/LDQViE1QZKstNORzHsLnobw==}
+  git-url-parse@17.0.0:
+    resolution: {integrity: sha512-S14YxdqBBTngZy0tQUMYqncr+l+OE3Y48KTvXHaxjB4Pha2FtH4Z5Aux/QeoWTqm4zj9JX6Qn46R4eZiLB+McA==}
 
   glob-parent@5.1.2:
     resolution: {integrity: sha512-AOIgSQCepiJYwP3ARnGx+5VnTu2HBYdzbGP45eLw1vr3zB3vZLeyed1sC9hnbcOc9/SrMyM5RPQrkGz4aS9Zow==}
@@ -6047,8 +6046,8 @@ packages:
     resolution: {integrity: sha512-dBpDMdxv9Irdq66304OLfEmQ9tbNRFnFTuZiLo+bD+r332bBmMJ8GBLXklIXXgxd3+v9+KUnZaUR5PJMa75Gsg==}
     engines: {node: '>= 0.4.0'}
 
-  new-github-repository@0.3.1:
-    resolution: {integrity: sha512-LLJ5xlxSIZfLbLAtJDFuHL5gN3UkQf2ILsLsg8KNRDCyPWNHsOLny0EDv+ySreBlZ3lBK7kL15zUVQ8P2chlCg==}
+  new-github-repository@0.4.1:
+    resolution: {integrity: sha512-KVaj4QFrLqG+SaCfQPaKmyMo8D3aB7suJVLbMpB3x/RgmRS3cx4grz3lAoIDSRc/+rBhqJcMOsf+EEC6XoDZ/w==}
     engines: {node: '>=22.0.0'}
 
   node-addon-api@7.1.1:
@@ -6245,8 +6244,8 @@ packages:
       '@clack/prompts':
         optional: true
 
-  parse-url@9.2.0:
-    resolution: {integrity: sha512-bCgsFI+GeGWPAvAiUv63ZorMeif3/U0zaXABGJbOWt5OH2KCaPHF6S+0ok4aqM9RuIPGyZdx9tR9l13PsW4AYQ==}
+  parse-url@11.2.1:
+    resolution: {integrity: sha512-q0EmJAKknPTDYvkJ9rW2cD/Y03YdKp6xrQnZlwPQp84h0q7DRT2JTT7lP3mGSzt3v4sUpag6/4yyEMImk5uxuw==}
     engines: {node: '>=14.13.0'}
 
   parse5-htmlparser2-tree-adapter@7.1.0:
@@ -7754,9 +7753,9 @@ snapshots:
       fast-wrap-ansi: 0.2.0
       sisteransi: 2.0.0
 
-  '@cloudflare/oxlint-config@0.2.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
+  '@cloudflare/oxlint-config@0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
     dependencies:
-      '@nkzw/oxlint-config': 4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
+      '@nkzw/oxlint-config': 4.2.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
     optionalDependencies:
       oxlint: 1.98.0(vite-plus@packages+cli)
       tsrs: 7.1.0
@@ -8724,7 +8723,7 @@ snapshots:
     optionalDependencies:
       eslint: 9.39.5(jiti@2.7.0)(supports-color@8.1.1)
 
-  '@nkzw/oxlint-config@4.1.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
+  '@nkzw/oxlint-config@4.2.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.98.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
     dependencies:
       '@nkzw/eslint-plugin': 3.0.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))
       eslint-plugin-no-only-tests: 3.4.0
@@ -8832,6 +8831,8 @@ snapshots:
   '@octokit/openapi-types@27.0.0': {}
 
   '@octokit/openapi-types@29.0.1': {}
+
+  '@octokit/openapi-types@30.0.0': {}
 
   '@octokit/openapi-webhooks-types@12.1.0': {}
 
@@ -9759,10 +9760,6 @@ snapshots:
 
   '@types/normalize-package-data@2.4.4': {}
 
-  '@types/parse-path@7.1.0':
-    dependencies:
-      parse-path: 7.1.0
-
   '@types/picomatch@4.0.3': {}
 
   '@types/pnpapi@0.0.5': {}
@@ -10341,27 +10338,27 @@ snapshots:
     dependencies:
       '@octokit/types': 18.0.0
 
-  bingo-systems@0.10.1:
+  bingo-systems@0.10.2:
     dependencies:
       bingo-fs: 0.9.0
       execa: 10.2.1
       get-github-auth-token: 0.2.0
       octokit: 5.0.5
 
-  bingo@0.17.2(zod@4.6.7):
+  bingo@0.18.0(zod@4.6.7):
     dependencies:
       '@clack/prompts': 1.9.0
       all-properties-lazy: 0.1.0
       bingo-fs: 0.9.0
       bingo-requests: 0.8.0
-      bingo-systems: 0.10.1
+      bingo-systems: 0.10.2
       cached-factory: 0.3.0
       call-id: 0.1.0
       get-github-auth-token: 0.2.0
-      git-url-parse: 16.1.0
+      git-url-parse: 17.0.0
       hash-object: 5.1.0
       hosted-git-info: 10.1.1
-      new-github-repository: 0.3.1
+      new-github-repository: 0.4.1
       read-package-up: 12.0.0
       read-pkg: 10.1.0
       slugify: 1.6.9
@@ -11306,14 +11303,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  git-up@8.1.1:
+  git-up@9.0.0:
     dependencies:
       is-ssh: 1.4.1
-      parse-url: 9.2.0
+      parse-url: 11.2.1
 
-  git-url-parse@16.1.0:
+  git-url-parse@17.0.0:
     dependencies:
-      git-up: 8.1.1
+      git-up: 9.0.0
 
   glob-parent@5.1.2:
     dependencies:
@@ -11883,9 +11880,9 @@ snapshots:
 
   netmask@2.0.2: {}
 
-  new-github-repository@0.3.1:
+  new-github-repository@0.4.1:
     dependencies:
-      '@octokit/openapi-types': 29.0.1
+      '@octokit/openapi-types': 30.0.0
       octokit: 5.0.5
       octokit-from-auth: 0.3.2
 
@@ -12185,9 +12182,8 @@ snapshots:
     optionalDependencies:
       '@clack/prompts': 1.9.0
 
-  parse-url@9.2.0:
+  parse-url@11.2.1:
     dependencies:
-      '@types/parse-path': 7.1.0
       parse-path: 7.1.0
 
   parse5-htmlparser2-tree-adapter@7.1.0:

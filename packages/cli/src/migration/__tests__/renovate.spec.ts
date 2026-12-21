@@ -44,7 +44,7 @@ describe('Renovate configuration', () => {
     expect(await findRenovateConfigToUpdate(root)).toBe(active);
     expect(await addVitePlusRenovatePreset(active)).toBe(true);
     expect(await fs.readFile(active, 'utf8')).toBe(
-      source.replace('"local>org/shared"', '"local>org/shared","group:vitePlus"'),
+      source.replace('"local>org/shared"', '"local>org/shared", "group:vitePlus"'),
     );
     expect(await fs.readFile(ignored, 'utf8')).toBe('{}\n');
     expect(await findRenovateConfigToUpdate(root)).toBeUndefined();
@@ -93,6 +93,23 @@ describe('Renovate configuration', () => {
     expect(await addVitePlusRenovatePreset(file)).toBe(true);
     expect(await fs.readFile(file, 'utf8')).toBe(expected);
     expect(await findRenovateConfigToUpdate(root)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'renovate.json',
+      '{"extends": ["config:recommended"]}\n',
+      '{"extends": ["config:recommended", "group:vitePlus"]}\n',
+    ],
+    [
+      'renovate.json5',
+      "{extends: ['config:recommended']}\n",
+      "{extends: ['config:recommended', 'group:vitePlus']}\n",
+    ],
+  ])('adds the preset after a space in a one-line list in %s', async (name, source, expected) => {
+    const file = await config(name, source);
+    expect(await addVitePlusRenovatePreset(file)).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe(expected);
   });
 
   it.each([
