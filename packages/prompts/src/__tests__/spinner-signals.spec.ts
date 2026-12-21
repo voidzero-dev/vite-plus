@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,27 +7,52 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { build } from 'tsdown';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 
 /**
  * Whether `pid` is still executing. An orphan that has ended stays in the
  * process table as a zombie where nothing reaps it, as in some containers.
  */
 function isRunning(pid: number) {
-  try {
-    process.kill(pid, 0);
-  } catch {
+  if (!exists(pid)) {
     return false;
   }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     // The state follows the command name, which can contain spaces and parentheses.
-    return stat[stat.lastIndexOf(')') + 2] !== 'Z';
+    const state = stat[stat.lastIndexOf(')') + 2];
+    // The kernel reports `X` while it removes a reaped zombie.
+    return state !== 'Z' && state !== 'X';
   } catch {
-    // No procfs, as on macOS, where launchd reaps orphans.
-    return true;
+    // No procfs, as on macOS, where launchd reaps orphans. With procfs, the
+    // zombie was reaped after the signal check, so the second check fails.
+    return exists(pid);
   }
 }
+
+/** Whether `pid` is in the process table, where a zombie stays until it is reaped. */
+function exists(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('isRunning', () => {
+  it('reports a process that was reaped after the signal check as not running', () => {
+    // This process has ended and was reaped, so procfs has no entry for it.
+    const { pid } = spawnSync(process.execPath, ['--version']);
+    // A zombie still accepts the first signal check.
+    const kill = vi.spyOn(process, 'kill').mockReturnValueOnce(true);
+    try {
+      expect(isRunning(pid)).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
 
 // Windows has no signals or process groups; output.spec.ts covers its exit code.
 describe.skipIf(process.platform === 'win32')('spinner interrupts', () => {
@@ -116,7 +141,11 @@ describe.skipIf(process.platform === 'win32')('spinner interrupts', () => {
       await expect.poll(() => isRunning(worker), { timeout: 2000 }).toBe(false);
     } finally {
       if (worker && isRunning(worker)) {
-        process.kill(worker, 'SIGKILL');
+        try {
+          process.kill(worker, 'SIGKILL');
+        } catch {
+          // The worker ended after the check. An error here would replace a failed assertion.
+        }
       }
     }
   });
