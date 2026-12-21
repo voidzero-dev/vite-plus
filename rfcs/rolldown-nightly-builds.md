@@ -267,6 +267,8 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 
 **Store the merged Vite changes in the nightly commit.** Each checkout would apply one file instead of fetching two commits. That file would hold upstream code, and the `publish` job would have to accept it in addition to the eight files.
 
+**Gate the preview on the ecosystem tests.** A consumer would then get only a nightly that passes them. But to find the cause of a failed project, somebody must install that same nightly, and the preview is its only installable form. The issue lists each failed project with the versions of that nightly.
+
 **Notify consumers with `repository_dispatch`.** This gives a faster start than polling, but needs a token for each consumer. A consumer that runs once per day gains nothing from it.
 
 ## Rollout
@@ -274,7 +276,3 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 1. Merge the workflow. GitHub runs `schedule` and `workflow_dispatch` only for workflows on the default branch. A pull request that changes the workflow runs the `resolve` and `build` jobs, so a reviewer can check the patch before the merge.
 2. Start a manual run without inputs and check the pull request, the preview, the ecosystem tests, and the issue handling.
 3. Point the first external suite at the `pr-<n>` tag.
-
-## Open question
-
-Should the ecosystem tests gate the preview? They finish after the workflow requests it.
