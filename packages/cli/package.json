@@ -68,7 +68,7 @@
     },
     "./fmt": {
       "types": "./dist/fmt.d.ts",
-      "import": "./dist/fmt.js"
+      "default": "./dist/fmt.js"
     },
     "./lint": {
       "types": "./dist/lint.d.ts",

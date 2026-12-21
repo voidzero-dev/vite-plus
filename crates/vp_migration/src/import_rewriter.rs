@@ -1377,6 +1377,75 @@ transform:
 fix: $NEW_IMPORT
 "#;
 
+/// ast-grep rules for rewriting bare oxfmt package specifiers.
+/// `vite-plus/fmt` re-exports only `format` and the types, so imports of the
+/// other values, namespace and default imports, and `export *` keep `oxfmt`.
+const REWRITE_OXFMT_RULES: &str = r#"---
+id: rewrite-oxfmt-import
+language: TypeScript
+rule:
+  pattern: $STR
+  kind: string
+  regex: ^['"]oxfmt['"]$
+  inside:
+    kind: import_statement
+    all:
+      - has:
+          kind: import_specifier
+          stopBy: end
+      - not:
+          has:
+            kind: import_specifier
+            stopBy: end
+            has:
+              field: name
+              regex: ^['"]?(defineConfig|jsTextToDoc)['"]?$
+      - not:
+          has:
+            kind: namespace_import
+            stopBy: end
+      - not:
+          has:
+            kind: import_clause
+            has:
+              kind: identifier
+transform:
+  NEW_IMPORT:
+    replace:
+      source: $STR
+      replace: oxfmt
+      by: "vite-plus/fmt"
+fix: $NEW_IMPORT
+---
+id: rewrite-oxfmt-export
+language: TypeScript
+rule:
+  pattern: $STR
+  kind: string
+  regex: ^['"]oxfmt['"]$
+  inside:
+    kind: export_statement
+    field: source
+    all:
+      - has:
+          kind: export_specifier
+          stopBy: end
+      - not:
+          has:
+            kind: export_specifier
+            stopBy: end
+            has:
+              field: name
+              regex: ^['"]?(defineConfig|jsTextToDoc)['"]?$
+transform:
+  NEW_IMPORT:
+    replace:
+      source: $STR
+      replace: oxfmt
+      by: "vite-plus/fmt"
+fix: $NEW_IMPORT
+"#;
+
 /// ast-grep rules for rewriting Oxlint JS-plugin authoring imports.
 ///
 /// - `@oxlint/plugins` → `vite-plus/lint/plugins`
@@ -1720,6 +1789,10 @@ static PARSED_VITEST_RULES_WITHOUT_UNSCOPED: LazyLock<Vec<RuleConfig<SupportLang
 
 static PARSED_TSDOWN_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = LazyLock::new(|| {
     ast_grep::load_rules(REWRITE_TSDOWN_RULES).expect("failed to parse tsdown rewrite rules")
+});
+
+static PARSED_OXFMT_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = LazyLock::new(|| {
+    ast_grep::load_rules(REWRITE_OXFMT_RULES).expect("failed to parse oxfmt rewrite rules")
 });
 
 static PARSED_OXLINT_PLUGIN_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = LazyLock::new(|| {
@@ -2089,6 +2162,7 @@ fn rewrite_reference_types(
             }
             if apply_regex_replace(line, &RE_REF_TSDOWN, "${1}vite-plus/pack${2}") {
                 changed = true;
+                continue;
             }
         }
     }
@@ -2121,6 +2195,9 @@ struct SkipPackages {
     skip_vitest_browser_preview: bool,
     /// Skip rewriting tsdown imports (tsdown is in dependencies, optionalDependencies, or peerDependencies)
     skip_tsdown: bool,
+    /// Skip rewriting oxfmt imports (oxfmt is in dependencies, optionalDependencies, or peerDependencies,
+    /// or in the devDependencies of a package that migration does not cover)
+    skip_oxfmt: bool,
     /// Skip rewriting Oxlint JS-plugin API imports (`oxlint` or `@oxlint/plugins`
     /// is in dependencies, optionalDependencies, or peerDependencies).
     /// Published plugin consumers may not have Vite+. DevDependencies alone
@@ -2147,12 +2224,20 @@ pub struct RewriteImportsOptions {
     /// migration. Capture these before manifest edits so ownership does not
     /// depend on which dependency declarations survive those edits.
     pub oxlint_owner_dirs: Vec<PathBuf>,
+    /// Directories of the packages that migration covers, or `None` for all of
+    /// them. Migration leaves the manifests of other packages alone, such as
+    /// those excluded from the workspace, so they keep their `oxfmt`.
+    pub project_dirs: Option<Vec<PathBuf>>,
 }
 
 impl SkipPackages {
     /// Check if all packages should be skipped (file can be skipped entirely)
     const fn all_skipped(&self) -> bool {
-        self.skip_vite && self.skip_vitest && self.skip_tsdown && self.skip_oxlint
+        self.skip_vite
+            && self.skip_vitest
+            && self.skip_tsdown
+            && self.skip_oxfmt
+            && self.skip_oxlint
     }
 
     /// Whether `package` is a bundled browser package that this package keeps.
@@ -2309,7 +2394,8 @@ fn package_name_is_plugin(pkg: &serde_json::Value) -> bool {
 
 /// Parse package.json and check which packages are in peerDependencies or dependencies.
 /// Returns default (no skipping) if package.json doesn't exist or can't be parsed.
-fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContext {
+/// `covered` tells whether migration also edits this package.json.
+fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> PackageRewriteContext {
     let content = match std::fs::read_to_string(package_json_path) {
         Ok(c) => c,
         Err(_) => return PackageRewriteContext::default(),
@@ -2347,8 +2433,7 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
     // `vite` imports to `vite-plus` would break plain-vite consumers; many
     // declare `vite` only in devDependencies and would otherwise be missed by
     // the dependency checks above. Only the name is used (not `keywords`, which
-    // is too broad), and this convention skip is scoped to `vite` (never
-    // vitest/tsdown).
+    // is too broad), and this convention skip is scoped to `vite`.
     PackageRewriteContext {
         skip_packages: SkipPackages {
             skip_vite: has_package("peerDependencies", "vite")
@@ -2359,6 +2444,8 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
             skip_vitest_browser: declares_runtime("@vitest/browser"),
             skip_vitest_browser_preview: declares_runtime("@vitest/browser-preview"),
             skip_tsdown: declares_runtime("tsdown"),
+            skip_oxfmt: declares_runtime("oxfmt")
+                || (!covered && has_package("devDependencies", "oxfmt")),
             skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
         },
         uses_nuxt_test_utils: ["dependencies", "devDependencies", "optionalDependencies"]
@@ -2369,7 +2456,7 @@ fn get_package_rewrite_context(package_json_path: &Path) -> PackageRewriteContex
 
 #[cfg(test)]
 fn get_skip_packages_from_package_json(package_json_path: &Path) -> SkipPackages {
-    get_package_rewrite_context(package_json_path).skip_packages
+    get_package_rewrite_context(package_json_path, true).skip_packages
 }
 
 /// Result of rewriting imports in a file
@@ -2449,6 +2536,8 @@ pub fn rewrite_imports_in_directory_with_options(
     // Pre-compute package context for each file (requires mutable cache, done sequentially).
     let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
     let oxlint_owner_dirs: HashSet<PathBuf> = options.oxlint_owner_dirs.into_iter().collect();
+    let project_dirs: Option<HashSet<PathBuf>> =
+        options.project_dirs.map(|dirs| dirs.into_iter().collect());
 
     let files_with_context: Vec<(PathBuf, PackageRewriteContext)> = walk_result
         .files
@@ -2457,10 +2546,12 @@ pub fn rewrite_imports_in_directory_with_options(
             let package_context =
                 if let Some(package_json_path) = find_nearest_package_json(&file_path, root) {
                     *package_context_cache.entry(package_json_path.clone()).or_insert_with(|| {
-                        let mut context = get_package_rewrite_context(&package_json_path);
-                        if let Some(package_dir) = package_json_path.parent()
-                            && oxlint_owner_dirs.contains(package_dir)
-                        {
+                        let package_dir = package_json_path.parent();
+                        let covered = project_dirs.as_ref().is_none_or(|dirs| {
+                            package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
+                        });
+                        let mut context = get_package_rewrite_context(&package_json_path, covered);
+                        if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
                             context.skip_packages.skip_oxlint = true;
                         }
                         context
@@ -2478,7 +2569,7 @@ pub fn rewrite_imports_in_directory_with_options(
         .map(|(file_path, package_context)| {
             let mut skip_packages = package_context.skip_packages;
             // The lint rule covers Vite, Vitest, and Oxlint plugin imports.
-            // Migration handles tsdown independently when it moves projects to vp pack.
+            // Migration handles tsdown and oxfmt independently of this rule.
             if !options.import_rule.is_enabled_for(root, &file_path) {
                 skip_packages.skip_vite = true;
                 skip_packages.skip_vitest = true;
@@ -2617,6 +2708,9 @@ fn content_may_need_rewriting(content: &str, skip_packages: &SkipPackages) -> bo
     if !skip_packages.skip_tsdown && content.contains("tsdown") {
         return true;
     }
+    if !skip_packages.skip_oxfmt && content.contains("oxfmt") {
+        return true;
+    }
     // Covers the bare `oxlint` specifier plus `@oxlint/plugins` and
     // `oxlint/plugins-dev`, which all contain it as a substring.
     if !skip_packages.skip_oxlint && content.contains("oxlint") {
@@ -2697,6 +2791,15 @@ fn rewrite_import_content_full(
         let tsdown_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_TSDOWN_RULES);
         if tsdown_content != new_content {
             new_content = tsdown_content;
+            updated = true;
+        }
+    }
+
+    // Apply oxfmt rules if not skipped (using pre-parsed rules)
+    if !skip_packages.skip_oxfmt && new_content.contains("oxfmt") {
+        let oxfmt_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXFMT_RULES);
+        if oxfmt_content != new_content {
+            new_content = oxfmt_content;
             updated = true;
         }
     }
@@ -2894,6 +2997,87 @@ import { defineConfig as pack } from 'tsdown';
             source.replace("tsdown", "vite-plus/pack")
         );
         assert_eq!(std::fs::read_to_string(root.join("plugin/vite.config.mjs")).unwrap(), source);
+    }
+
+    #[test]
+    fn disabled_import_rule_keeps_the_independent_oxfmt_rewrites() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let source = r#"import { format } from 'oxfmt';
+"#;
+        write_pack_fixture(
+            root,
+            "package.json",
+            r#"{"dependencies":{"tsdown":"*"},"devDependencies":{"oxfmt":"*"}}"#,
+        );
+        write_pack_fixture(root, "format.ts", source);
+        let kept_source = format!("{source}import {{ build }} from 'tsdown';\n");
+        for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            write_pack_fixture(
+                root,
+                &format!("{field}/package.json"),
+                &format!(
+                    r#"{{"{field}":{{"oxfmt":"*"}},"devDependencies":{{"oxfmt":"*","tsdown":"*"}}}}"#
+                ),
+            );
+            write_pack_fixture(root, &format!("{field}/format.ts"), &kept_source);
+        }
+
+        let result = rewrite_imports_in_directory_with_options(
+            root,
+            RewriteImportsOptions {
+                import_rule: ImportRuleConfig::from_json(r#"{"enabled":false,"overrides":[]}"#)
+                    .unwrap(),
+                ..RewriteImportsOptions::default()
+            },
+        )
+        .unwrap();
+
+        assert!(result.errors.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(root.join("format.ts")).unwrap(),
+            source.replace("oxfmt", "vite-plus/fmt")
+        );
+        for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            assert_eq!(
+                std::fs::read_to_string(root.join(field).join("format.ts")).unwrap(),
+                kept_source.replace("tsdown", "vite-plus/pack")
+            );
+        }
+    }
+
+    #[test]
+    fn packages_outside_the_migration_keep_the_oxfmt_they_declare() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let source = "import { format } from 'oxfmt';\n";
+        let manifest = r#"{"devDependencies":{"oxfmt":"*"}}"#;
+        for (dir, package_json) in [
+            ("packages/app", manifest),
+            ("packages/fixtures", manifest),
+            // Migration removes the root `oxfmt` that these scripts use.
+            ("scripts", r#"{"type":"commonjs"}"#),
+        ] {
+            write_pack_fixture(root, &format!("{dir}/package.json"), package_json);
+            write_pack_fixture(root, &format!("{dir}/format.ts"), source);
+        }
+        write_pack_fixture(root, "package.json", manifest);
+
+        let result = rewrite_imports_in_directory_with_options(
+            root,
+            RewriteImportsOptions {
+                project_dirs: Some(vec![root.to_path_buf(), root.join("packages/app")]),
+                ..RewriteImportsOptions::default()
+            },
+        )
+        .unwrap();
+
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        let rewritten = source.replace("oxfmt", "vite-plus/fmt");
+        assert!(result.errors.is_empty());
+        assert_eq!(read("packages/fixtures/format.ts"), source);
+        assert_eq!(read("packages/app/format.ts"), rewritten);
+        assert_eq!(read("scripts/format.ts"), rewritten);
     }
 
     fn write_tsdown_fixture(root: &Path, version: &str) {
@@ -4571,6 +4755,40 @@ export default defineConfig({
     }
 
     #[test]
+    fn test_rewrite_import_content_oxfmt() {
+        for content in [
+            r#"import { format } from "oxfmt";"#,
+            "import { format as formatSource, type FormatOptions } from 'oxfmt';",
+            "import type { FormatOptions } from 'oxfmt';",
+            "export { format } from 'oxfmt';",
+            r#"export type { FormatOptions } from "oxfmt";"#,
+        ] {
+            let result = rewrite_import_content(content, &SkipPackages::default()).unwrap();
+            assert_eq!(result.content, content.replace("oxfmt", "vite-plus/fmt"), "{content}");
+            assert!(result.updated, "{content}");
+        }
+    }
+
+    #[test]
+    fn test_rewrite_import_content_oxfmt_keeps_what_vite_plus_fmt_lacks() {
+        let content = r#"import 'oxfmt';
+import { defineConfig } from 'oxfmt';
+import { format, jsTextToDoc } from 'oxfmt';
+import * as oxfmt from 'oxfmt';
+export * from 'oxfmt';
+export { defineConfig } from 'oxfmt';
+const { format } = require('oxfmt');
+const formatter = await import('oxfmt');
+import { format } from 'oxfmt/package.json';
+export const name = 'oxfmt';
+import { format } from 'vite-plus/fmt';"#;
+
+        let result = rewrite_import_content(content, &SkipPackages::default()).unwrap();
+        assert!(!result.updated);
+        assert_eq!(result.content, content);
+    }
+
+    #[test]
     fn test_rewrite_import_content_oxlint_plugins_scoped() {
         let plugin = r#"import { definePlugin, defineRule } from "@oxlint/plugins";
 import type { Context, ESTree } from '@oxlint/plugins';"#;
@@ -4944,6 +5162,7 @@ export default defineConfig({});"#;
             skip_vitest_browser: false,
             skip_vitest_browser_preview: false,
             skip_tsdown: false,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
 
@@ -4973,6 +5192,7 @@ export default defineConfig({});"#;
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: false,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
 
@@ -4994,6 +5214,7 @@ export default defineConfig({});"#
         let content = r#"import { defineConfig } from 'vite';
 import { describe } from 'vitest';
 import { build } from 'tsdown';
+import { format } from 'oxfmt';
 
 export default defineConfig({});"#;
 
@@ -5003,6 +5224,7 @@ export default defineConfig({});"#;
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: true,
+            skip_oxfmt: true,
             skip_oxlint: true,
         };
 
@@ -5019,6 +5241,7 @@ export default defineConfig({});"#;
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: true,
+            skip_oxfmt: true,
             skip_oxlint: true,
         };
         assert!(skip_all.all_skipped());
@@ -5029,6 +5252,7 @@ export default defineConfig({});"#;
             skip_vitest_browser: false,
             skip_vitest_browser_preview: false,
             skip_tsdown: true,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
         assert!(!skip_some.all_skipped());
@@ -5071,6 +5295,7 @@ export default defineConfig({});"#;
     "vite": "^5.0.0",
     "vitest": "^1.0.0",
     "tsdown": "^1.0.0",
+    "oxfmt": "*",
     "oxlint": "^1.0.0"
   }
 }"#;
@@ -5081,6 +5306,7 @@ export default defineConfig({});"#;
         assert!(skip.skip_vite);
         assert!(skip.skip_vitest);
         assert!(skip.skip_tsdown);
+        assert!(skip.skip_oxfmt);
         assert!(skip.skip_oxlint);
         assert!(skip.all_skipped());
     }
@@ -6048,6 +6274,7 @@ const { defineConfig } = require('vite');"#;
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: false,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
         let result = rewrite_import_content(content, &skip_packages).unwrap();
@@ -6478,6 +6705,7 @@ export default defineConfig({});"#
             skip_vitest_browser: false,
             skip_vitest_browser_preview: false,
             skip_tsdown: false,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
         let result = rewrite_import_content(content, &skip_packages).unwrap();
@@ -6501,6 +6729,7 @@ export default defineConfig({});"#
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: false,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
         let result = rewrite_import_content(content, &skip_packages).unwrap();
@@ -6524,6 +6753,7 @@ export default defineConfig({});"#
             skip_vitest_browser: false,
             skip_vitest_browser_preview: false,
             skip_tsdown: true,
+            skip_oxfmt: false,
             skip_oxlint: false,
         };
         let result = rewrite_import_content(content, &skip_packages).unwrap();
@@ -6547,6 +6777,7 @@ export default defineConfig({});"#
             skip_vitest_browser: true,
             skip_vitest_browser_preview: true,
             skip_tsdown: true,
+            skip_oxfmt: true,
             skip_oxlint: true,
         };
         let result = rewrite_import_content(content, &skip_packages).unwrap();

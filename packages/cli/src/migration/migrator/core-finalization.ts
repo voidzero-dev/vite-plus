@@ -288,7 +288,10 @@ export function finalizeCoreMigrationForExistingVitePlus(
   }
 
   if (importRuleConfig !== null) {
-    result.imports = rewriteAllImports(workspaceInfo.rootDir, silent, report, { importRuleConfig });
+    result.imports = rewriteAllImports(workspaceInfo.rootDir, silent, report, {
+      importRuleConfig,
+      projectPaths,
+    });
   }
   result.dependencies = dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
@@ -5568,6 +5571,7 @@ export function finalizeExistingVitePlusFullConfigs(
         rewriteAllImports(rootDir, silent, report, {
           oxlintOwnerDirs: resolvedOxlintOwnerDirs,
           importRuleConfig,
+          projectPaths,
         });
       } else {
         rewriteConnectedTsdownConfigFiles(
