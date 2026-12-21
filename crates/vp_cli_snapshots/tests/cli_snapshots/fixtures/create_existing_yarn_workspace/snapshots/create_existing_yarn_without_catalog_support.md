@@ -33,7 +33,7 @@ yarn.lock: file
     "preview": "vp preview"
   },
   "devDependencies": {
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>",
     "vite-plus": "<version>"
   }
