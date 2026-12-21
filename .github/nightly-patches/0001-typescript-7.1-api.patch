@@ -1,0 +1,60 @@
+Vite `main` uses TypeScript 7.1, and `sync-remote` sets the TypeScript range of the catalog
+to the range of Vite. TypeScript 7.1 changes the API that this spec uses:
+
+- `typescript/unstable/*` is now `typescript/*`.
+- `API` requires each file system callback. `serverFS.useOS` sends a request to the disk.
+- `createSnapshot()` opens the project. `getConfiguredProject()` finds it by its config file.
+
+Delete this file in the pull request that upgrades Vite to a release with TypeScript 7.1.
+
+diff --git a/packages/cli/src/__tests__/exports-map.spec.ts b/packages/cli/src/__tests__/exports-map.spec.ts
+index 7151189b0..213988577 100644
+--- a/packages/cli/src/__tests__/exports-map.spec.ts
++++ b/packages/cli/src/__tests__/exports-map.spec.ts
+@@ -18,16 +18,17 @@ import os from 'node:os';
+ import path from 'node:path';
+ import url from 'node:url';
+
+-import type { Expression, Node, ObjectLiteralExpression } from 'typescript/unstable/ast';
++import type { Expression, Node, ObjectLiteralExpression } from 'typescript/ast';
+ import {
+   isExportAssignment,
+   isIdentifier,
+   isObjectLiteralExpression,
+   isPropertyAssignment,
+   isStringLiteral,
+-} from 'typescript/unstable/ast';
+-import type { Checker, Project } from 'typescript/unstable/sync';
+-import { API } from 'typescript/unstable/sync';
++} from 'typescript/ast';
++import { serverFS } from 'typescript/fs';
++import type { Checker, Project } from 'typescript/sync';
++import { API } from 'typescript/sync';
+ import { assert, describe, expect, it } from 'vitest';
+
+ import type { JsonObject, JsonValue } from '../utils/json-value.ts';
+@@ -79,14 +80,21 @@ function withTypeProject<T>(
+       },
+     }),
+   };
++  // The server reads from the disk each file that is not a virtual file.
+   const api = new API({
+     fs: {
+-      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')],
+-      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : undefined),
++      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')] ?? serverFS.useOS,
++      fileExists: (file) => file.replaceAll('\\', '/') in virtualFiles || serverFS.useOS,
++      directoryExists: serverFS.useOS,
++      getAccessibleEntries: serverFS.useOS,
++      realpath: serverFS.useOS,
++      stat: serverFS.useOS,
++      writeFile: serverFS.useOS,
++      removeFile: serverFS.useOS,
+     },
+   });
+   try {
+-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
++    const project = api.createSnapshot({ openProjects: [config] }).getConfiguredProject(config);
+     expect(project).toBeDefined();
+     return check(project!);
+   } finally {
