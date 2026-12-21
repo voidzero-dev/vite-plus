@@ -41,7 +41,6 @@ export async function runCommandAndDetectProjectDir(
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
   let projectDir: string | undefined;
-  let currentDirPackageJsonWritten = false;
   let minDepth = Infinity;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
@@ -49,9 +48,8 @@ export async function runCommandAndDetectProjectDir(
     if (pathAccess.write && path.posix.basename(filePath) === 'package.json') {
       const dir = path.posix.dirname(filePath);
 
-      // Defer current directory until after checking for a generated child directory.
       if (dir === '.' || dir === '') {
-        currentDirPackageJsonWritten = true;
+        projectDir ??= '.';
         continue;
       }
       const segments = dir.split('/');
@@ -59,16 +57,11 @@ export async function runCommandAndDetectProjectDir(
         continue;
       }
 
-      // Keep the closest (shallowest) directory
       if (segments.length < minDepth) {
         minDepth = segments.length;
         projectDir = dir;
       }
     }
-  }
-
-  if (!projectDir && currentDirPackageJsonWritten) {
-    projectDir = '.';
   }
 
   // If parentDir is provided, join it with the project directory
