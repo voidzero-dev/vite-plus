@@ -8,6 +8,8 @@ on:
   schedule:
     # Before the daily upgrade (00:00 UTC), so the two builds do not compete for runners.
     - cron: '17 22 * * *'
+  # Without inputs, a run does the work of the scheduled run: it moves nightly/rolldown and
+  # updates the issue. With one input or more, it moves nightly/rolldown-manual only.
   workflow_dispatch:
     inputs:
       rolldown-commit:
@@ -539,7 +541,7 @@ jobs:
             // run ends, so the next run reports their results.
             let previousTests;
             if (previousHead) {
-              // A manual start can come before the preview of the previous nightly is complete.
+              // A workflow_dispatch run can come before the preview of the previous nightly is complete.
               if (previousPublished === 'false' && context.eventName === 'schedule') {
                 problems.push(
                   `The registry bridge has no complete preview of the previous nightly ${previousHead}. ` +

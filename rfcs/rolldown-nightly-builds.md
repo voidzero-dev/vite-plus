@@ -74,7 +74,7 @@ The build links Vite to the pinned Rolldown source, so the Rolldown range in Vit
 
 A scheduled run stops here if nothing changed: `nightly/rolldown` has the same versions on top of the same commit of Vite+ `main`, and the registry bridge serves its complete preview.
 
-A manual run can choose each version, for example to bisect a regression or to test a fix:
+A manual run is a `workflow_dispatch` run with one input or more. It can choose each version, for example to bisect a regression or to test a fix:
 
 | Input             | Value                                                                                                             |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -84,6 +84,8 @@ A manual run can choose each version, for example to bisect a regression or to t
 | `from-nightly`    | The commit of an earlier nightly. Its versions, oxc-node and tsdown included, replace the defaults of this table. |
 
 A manual run publishes from a second pull request, `nightly/rolldown-manual`, and does not touch the issue from [step 4](#4-report). `nightly/rolldown` therefore only moves to the latest versions.
+
+A `workflow_dispatch` run without inputs is not a manual run. It does the work of a scheduled run: it moves `nightly/rolldown`, replaces the preview that consumers install, and updates the issue. It also builds when no version changed.
 
 ### 2. Patch, pin, and build
 
@@ -230,9 +232,9 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 
 - **Changes in Vite+.** An Oxc upgrade in Rolldown can change the AST that Vite+ Rust code uses. A fix that does not compile with the current Rolldown release needs a patch file, and the nightly fails until somebody adds one. Of 27 Rolldown upgrades since June 2026, up to 9 needed a change in Vite+ Rust code or build scripts.
 - **tsdown and oxc-node.** Both move with each run, so a failure can come from them. tsdown 0.23.11 changed a TypeScript peer range, and a unit test of Vite+ failed on the day of that release. The report lists each version that moved.
+- **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed until a patch file changed the test. The nightly pull request lists each range that moved.
 - **oxc-node lag.** The nightly fails between an Oxc upgrade in Rolldown and the matching upgrade in oxc-node, which took about 7 hours for Oxc 0.163.
 - **Cargo features.** `sync-remote` does not change the features of a dependency that the root manifest already declares. A crate that needs a new feature fails to compile until a patch file adds the feature.
-- **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed until a patch file changed the test. The nightly pull request lists each range that moved.
 - **Rust toolchain.** The nightly keeps the toolchain of Vite+. It fails if Rolldown needs a newer one.
 - **Vite patches.** `brand-vite` fails when Vite changes a patched line. The daily upgrade has the same limit.
 - **Conflicts with `rolldown-canary`.** The nightly fails when the changes on that branch conflict with Vite `main`, until somebody rebases the branch. This applied to 1 of the 88 nights above.
@@ -277,5 +279,5 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 ## Rollout
 
 1. Merge the workflow. GitHub runs `schedule` and `workflow_dispatch` only for workflows on the default branch. A pull request that changes the workflow runs the `resolve` and `build` jobs, so a reviewer can check the patch before the merge.
-2. Start a manual run without inputs and check the pull request, the preview, the ecosystem tests, and the issue handling.
+2. Start the workflow from `workflow_dispatch` without inputs. This run does the work of a scheduled run, so it moves `nightly/rolldown` and updates the issue. Check the pull request, the preview, the ecosystem tests, and the issue handling.
 3. Point the first external suite at the `pr-<n>` tag.
