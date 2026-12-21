@@ -38,6 +38,8 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  1 transformed · saved to ../../node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -57,6 +59,8 @@ VITE+ - The Unified Toolchain for the Web
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  1 transformed · saved to ../../node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 

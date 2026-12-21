@@ -687,12 +687,13 @@ export function mergePnpmWorkspaces(
         // Keep the first declaration; the Rolldown pin replaces it after this loop.
         catalog[pkg] ??= version;
       } else if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
+        // An exact v5 prerelease is accepted, so a branch can test a Vitest beta.
         if (
           !vitestVersion ||
-          !/^5\.\d+\.\d+$/.test(vitestVersion) ||
+          !/^5\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(vitestVersion) ||
           verkit.normalize(vitestVersion) !== vitestVersion
         ) {
-          throw new Error('The root Vitest catalog entry must be an exact stable v5 version');
+          throw new Error('The root Vitest catalog entry must be an exact v5 version');
         }
         catalog[pkg] = vitestVersion;
       } else if (pkg === '@vitest/browser-webdriverio' && main.catalog?.[pkg]) {

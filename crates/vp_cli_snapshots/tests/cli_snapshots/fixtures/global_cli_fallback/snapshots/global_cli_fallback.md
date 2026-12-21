@@ -141,9 +141,12 @@ Options:
   --dangerouslyIgnoreUnhandledErrors  Ignore any unhandled errors that occur
   --shard <shards>                    Test suite shard to execute in a format of <index>/<count>
   --changed [since]                   Run tests that are affected by the changed files (default: false)
-  --sinceLastRun                      Run tests with dependencies modified since their last run, plus tests that failed (default: false)
+  --sinceLastRun                      Run only the tests whose recorded dependencies were modified since the last run of the test, and the tests that failed in their last run. Enables --changed, --experimental.recordDependencies and the mtime provider (default: false)
   --lastFailed                        Run only the tests that failed in the last run (default: false)
   --sequence <options>                Options for how tests should be sorted. Use '--help --sequence' for more info.
+  --seed <seed>                       Seed for the order of shuffled files and tests, and for context.random. Accepts any string. random generates a new seed (default: a new random seed on every run)
+  --replaySeed <seed>                 Runs the selected tests once with this seed of context.random. Vitest prints the seed of a failed test. With a tape (<seed>:<tape>), the test runs the shrunk input of a failed test
+  --shrink [time]                     Shrinks the random values of a failed test to a simpler input that fails in the same way. The value is the time limit of shrinking for each failed test, in milliseconds, or 10000 without a value. Use --no-shrink to turn shrinking off also for tests that turn it on (default: false)
   --inspect [[host:]port]             Enable Node.js inspector (default: 127.0.0.1:9229)
   --inspectBrk [[host:]port]          Enable Node.js inspector and break before the test starts
   --testTimeout <timeout>             Default timeout of a test in milliseconds (default: 5000). Use 0 to disable timeout completely.
@@ -167,6 +170,7 @@ Options:
   --printConsoleTrace                 Always print console stack traces
   --includeTaskLocation               Collect test and suite locations in the location property
   --attachmentsDir <dir>              The directory where attachments from context.annotate are stored in (default: .vitest/attachments)
+  --openTelemetry                     Collect OpenTelemetry traces (default: false). Use '--help --openTelemetry' for more info.
   --run                               Disable watch mode
   --no-color                          Removes colors from the console output (default: true)
   --clearScreen                       Clear terminal screen when re-running tests during watch mode (default: true)

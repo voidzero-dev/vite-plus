@@ -15,6 +15,8 @@ $ vp test run
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
@@ -39,6 +41,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -66,6 +70,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -93,6 +99,8 @@ $ vp test run ◉ cache hit, replaying
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed · saved to node_modules/.vitest-cache
    Start at  <time>
    Duration  <duration> (<timing>)
 
@@ -124,6 +132,8 @@ $ vp test run ○ cache miss: 'src/value.ts' modified, executing
 
  Test Files  1 passed (1)
       Tests  1 passed (1)
+       Seed  <seed>
+      Cache  2 transformed
    Start at  <time>
    Duration  <duration> (<timing>)
 ```
