@@ -362,7 +362,14 @@ export function rewriteStandaloneProject(
   injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-  rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });
+  rewriteAllImports(projectPath, silent, report, {
+    oxlintOwnerDirs,
+    importRuleConfig,
+    projectPaths: getWorkspaceProjectPaths({
+      rootDir: projectPath,
+      packages: workspaceInfo.packages,
+    }),
+  });
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
@@ -556,7 +563,11 @@ export function rewriteMonorepo(
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-  rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });
+  rewriteAllImports(workspaceInfo.rootDir, silent, report, {
+    oxlintOwnerDirs,
+    importRuleConfig,
+    projectPaths: getWorkspaceProjectPaths(workspaceInfo),
+  });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -706,7 +717,7 @@ export function rewriteMonorepoProject(
 
   if (!deferLazyPluginWrapping) {
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-    rewriteAllImports(projectPath, silent, report);
+    rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }

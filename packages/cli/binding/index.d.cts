@@ -4635,6 +4635,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  * * `root` - The root directory to search for files
  * * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
  *   specifiers throughout packages that declare `@nuxt/test-utils`
+ * * `project_dirs` - Directories of the packages that migration covers; all of
+ *   them when omitted
  *
  * # Returns
  *
@@ -4657,6 +4659,7 @@ export declare function rewriteImportsInDirectory(
   preserveVitestInNuxtPackages?: boolean | undefined | null,
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**
