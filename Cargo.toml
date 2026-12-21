@@ -286,8 +286,7 @@ shell-escape = "0.1.5"
 simd-utf16-len = "0.4.0"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.0", features = ["union"] }
-# Local checkout while the engine is evaluated; publish to crates.io before merging.
-staged-core = { path = "../staged-rs/crates/staged-core" }
+staged-core = "0.1.0"
 string_cache = "0.11.0"
 sugar_path = { version = "3", features = ["cached_current_dir"] }
 supports-color = "3"

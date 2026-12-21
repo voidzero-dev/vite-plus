@@ -7248,6 +7248,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "staged-core"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c804a6f7d6bbf216048badc17964d42fdfaaabefff4f2b8fadba74ee0d0d3553"
 dependencies = [
  "thiserror 2.0.21",
 ]
