@@ -5711,6 +5711,32 @@ function exportedConfigGuaranteesPack(
   return exprGuaranteesPack(rootExport, false, new Set());
 }
 
+// Named exports may be helpers shared by package configs. Files without ESM exports may use CommonJS.
+export function hasOnlyNamedTsdownExports(filePath: string): boolean {
+  if (filePath.endsWith('.json')) {
+    return false;
+  }
+  try {
+    const { program } = parseSource(filePath, fs.readFileSync(filePath, 'utf8'));
+    const exportStatements = program.body.filter(
+      (stmt) =>
+        stmt.type === 'ExportDefaultDeclaration' ||
+        stmt.type === 'ExportNamedDeclaration' ||
+        stmt.type === 'ExportAllDeclaration',
+    );
+    return (
+      exportStatements.length > 0 &&
+      exportStatements.every((stmt) =>
+        stmt.type === 'ExportNamedDeclaration'
+          ? stmt.specifiers.every((spec) => propertyName(spec.exported) !== 'default')
+          : stmt.type === 'ExportAllDeclaration' && propertyName(stmt.exported) !== 'default',
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -5727,6 +5753,12 @@ export function mergeTsdownConfigFile(
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
+    return false;
+  }
+  if (
+    !options?.preserveExisting &&
+    hasOnlyNamedTsdownExports(path.join(projectPath, configs.tsdownConfig))
+  ) {
     return false;
   }
   const preserveExisting = options?.preserveExisting === true;

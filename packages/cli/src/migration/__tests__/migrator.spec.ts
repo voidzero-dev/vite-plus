@@ -10425,6 +10425,37 @@ export default defineConfig({
   });
 
   it.each([
+    ['ts', "export const externals = ['vue', 'export default'];"],
+    ['js', '// export default {};\nexport function createConfig() { return {}; }'],
+    ['mts', "export * from './shared.js';"],
+    ['ts', "export { default as helper } from './shared.js';"],
+  ])('keeps a .%s tsdown config with only named ESM exports (%s)', (extension, tsdownConfig) => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const tsdownConfigPath = path.join(tmpDir, `tsdown.config.${extension}`);
+    const viteConfig =
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n";
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    fs.writeFileSync(tsdownConfigPath, tsdownConfig);
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toBe(tsdownConfig);
+    expect(report.tsdownImportCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
+  });
+
+  it('skips a named-exports-only tsdown config without creating vite.config.ts', () => {
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), "export const externals = ['vue'];\n");
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(report.createdViteConfigCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
+  });
+
+  it.each([
     [
       'a comment',
       "// import config from './.oxlintrc.json';\nconst config = { rules: { 'no-console': 'error' } };",
