@@ -11512,6 +11512,39 @@ export default { define: { RULES: JSON.stringify(rules) } };
       '"*": "vp check --fix"',
     );
   });
+
+  it.each([
+    ['a config', true, {}, '{ fmt: {} }', true],
+    ['a script', false, { format: 'npx prettier --write .' }, '{}', true],
+    ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
+    ['neither', false, null, '{}', false],
+    ['Oxfmt formats the project', true, { format: 'vp fmt src' }, '{}', false],
+    ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
+    ['check settings', true, {}, '{ "check": { lint: false } }', false],
+    ['spread check settings', true, {}, '{ ...{ check: { lint: false } } }', false],
+  ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
+    writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, `export default ${config};\n`);
+    if (hasFile) {
+      fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
+    }
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(
+      `"*": "vp check --fix${noFmt ? ' --no-fmt' : ''}"`,
+    );
+  });
+
+  it('keeps formatting in the hook for a Prettier config without the package', () => {
+    writePkgAt(tmpDir, {});
+    fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      '"*": "vp check --fix"',
+    );
+  });
 });
 
 describe('collectMigrationSetupPlan ESLint gating', () => {

@@ -7,7 +7,12 @@ import { globSync } from 'tinyglobby';
 import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
-import { parseConfigArgs, parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
+import {
+  hasConfigKey,
+  parseConfigArgs,
+  parseLiteralCommands,
+  rewriteScripts,
+} from '../../../binding/index.js';
 import {
   findUnsafeHookInstallPath,
   HOOK_STUB_SCRIPT,
@@ -22,9 +27,11 @@ import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
+  readInjectedDefaults,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
@@ -429,7 +436,9 @@ export function installGitHooks(
         return false;
       }
     } else {
-      const stagedConfig = pkg['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
+      const stagedConfig =
+        pkg['lint-staged'] ??
+        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
@@ -706,6 +715,33 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 }
 
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
+const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
+
+/** Whether Prettier still formats the root project, and `vite.config.ts` has no settings of its own for `vp check`. */
+function formatsWithPrettier(
+  projectPath: string,
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(projectPath);
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    /\bvp (fmt|check)\b/.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  return (
+    !hasConfigKey(viteConfigPath, 'check') &&
+    // Also find `check` in an object that the config spreads.
+    !/\bcheck\s*:/.test(fs.readFileSync(viteConfigPath, 'utf8')) &&
+    (!hasConfigKey(viteConfigPath, 'fmt') || !!readInjectedDefaults(viteConfigPath, 'fmt'))
+  );
+}
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
   const huskyDir = path.join(projectPath, dir);
