@@ -21,6 +21,13 @@ const TS_JS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs
 /// as `.output/` and `.vercel/`, so those stay hidden.
 const SOURCE_DOT_DIRS: &[&str] = &[".changeset", ".config", ".github", ".storybook", ".vitepress"];
 
+/// Whether `path` lies in one of the [`SOURCE_DOT_DIRS`] below `root`.
+pub fn is_in_source_dot_dir(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|path| {
+        path.iter().any(|name| SOURCE_DOT_DIRS.iter().any(|source_dir| name == *source_dir))
+    })
+}
+
 /// Result of walking TypeScript/JavaScript files
 #[derive(Debug)]
 pub struct WalkResult {
