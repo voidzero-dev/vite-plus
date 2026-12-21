@@ -95,6 +95,34 @@ describe('Prettier migration', () => {
     expect(report.removedConfigCount).toBe(0);
   });
 
+  it('keeps Prettier when an Oxfmt config already exists', async () => {
+    const config = '{ semi: false }\n';
+    const oxfmtConfig = '{}\n';
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json5'), config);
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), oxfmtConfig);
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 1,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from('Oxfmt config file already exists.\nRemove it and re-run.'),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json5', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(fs.readFileSync(path.join(projectPath, '.prettierrc.json5'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, '.oxfmtrc.json'), 'utf8')).toBe(oxfmtConfig);
+    expect(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')).toBe(
+      JSON.stringify(packageJson),
+    );
+    expect(report.prettierMigrated).toBe(false);
+    expect(report.removedConfigCount).toBe(0);
+  });
+
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {
     const config = '{ invalid json }';
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);
