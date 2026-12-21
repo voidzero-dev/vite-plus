@@ -50,7 +50,7 @@ runs:
         SYSROOT_VERSION: '2026-09-15'
         SYSROOT_SHA256: 6aeecd2d25bcc90c72af09dc525dfdf7143c374d476dc4296692d42efb27a9b9
 
-    - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+    - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: ${{ steps.versions.outputs.tools }}
 
