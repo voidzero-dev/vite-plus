@@ -312,6 +312,7 @@ impl JsRulesResolver {
             return Some(TaskAction::Callback {
                 title: action.title.unwrap_or_default(),
                 callback: Arc::new(JsTask { id, run_task: Arc::clone(&self.run_task) }),
+                cwd: None,
             });
         }
         let mut spec = CommandSpec::parse_command_string(&action.command?)?;

@@ -2,8 +2,8 @@
 //! one `✔`/`✖` line per command as it finishes, then a summary when something failed, then
 //! the collected task output. Successful runs print task output only with `--verbose`.
 //!
-//! Like lint-staged, regular lines go to stdout and failures to stderr, task output prints
-//! last, and `--quiet` keeps failures, the final explanations, and task output.
+//! Like lint-staged, regular lines go to stdout and warnings/failures go to stderr, task output
+//! prints last, and `--quiet` keeps failures, the final explanations, and task output.
 
 use std::{
     io::Write,
