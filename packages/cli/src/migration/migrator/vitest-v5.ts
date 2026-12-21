@@ -39,7 +39,8 @@ import { vitestV5Documentation } from '../vitest-v5/documentation.ts';
 import type { LockfileReader } from '../vitest-v5/lockfile.ts';
 import {
   createLockfileReader,
-  lockedVitestVersion,
+  lockedDependencyVersion,
+  lockedPnpmVersion,
   lockedYarnWorkspaceVitestVersion,
   parsePnpmLockfile,
 } from '../vitest-v5/lockfile.ts';
@@ -196,7 +197,7 @@ function lockedSourceVersion(
   if (manager !== undefined && manager !== PackageManager.pnpm) {
     const spec = dependency(pkg, 'vitest');
     return spec && !expectedRunnerPackage
-      ? lockedVitestVersion(root, directory, manager, spec, readLockfile)
+      ? lockedDependencyVersion(root, directory, manager, 'vitest', spec, readLockfile)
       : undefined;
   }
   try {
@@ -710,8 +711,11 @@ function scanAndRewriteFile(
 /** Explain how to replace a Cloudflare package whose tests cannot start on Vitest 5. */
 function cloudflareVitest5Blocker(
   directory: string,
+  root: string,
   pkg: JsonObject,
   vitestVersion: string | undefined,
+  readLockfile: LockfileReader,
+  manager: PackageManager = PackageManager.pnpm,
 ): string | undefined {
   if (vitestVersion && getMajor(vitestVersion) !== 4) {
     return undefined;
@@ -719,17 +723,37 @@ function cloudflareVitest5Blocker(
   const declared = ['@cloudflare/vitest-pool-workers', '@cloudflare/vitest-plugin'].find((name) =>
     dependency(pkg, name, OWN_DEPENDENCY_FIELDS),
   );
-  if (!declared) {
+  const spec = declared && dependency(pkg, declared, OWN_DEPENDENCY_FIELDS);
+  if (!declared || !spec) {
     return undefined;
   }
+  const resolvedSpec = spec.startsWith('catalog:')
+    ? createCatalogDependencyResolver(root, manager)?.(spec, declared)
+    : spec;
   // The old name can be an alias of the new package.
-  const { name, version } = detectPackageMetadata(directory, declared) ?? { name: declared };
+  const alias = /^npm:(@?[^@]+)(?:@(.+))?$/.exec(resolvedSpec ?? '');
+  const installed = detectPackageMetadata(directory, declared);
+  const name = installed?.name ?? alias?.[1] ?? declared;
   if (name === '@cloudflare/vitest-pool-workers') {
-    return '`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `@cloudflare/vitest-plugin: ^1.4.3`, install dependencies, then re-run migration.';
+    return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `'@cloudflare/vitest-plugin': ^1.4.3`, install dependencies, then re-run migration.";
   }
+  if (!vitestVersion) {
+    return undefined;
+  }
+  // Without an install, use the version the migration would install.
+  const locked =
+    manager === PackageManager.pnpm
+      ? lockedPnpmVersion(root, directory, declared, spec, readLockfile)
+      : resolvedSpec &&
+        lockedDependencyVersion(root, directory, manager, declared, resolvedSpec, readLockfile);
+  const version = locked ?? installed?.version;
+  const range = alias ? alias[2] : resolvedSpec;
   // 1.4.0 accepts Vitest 5, but its tests fail with Vitest's default module cache.
-  return vitestVersion && version && !isGreaterThanOrEqual(version, '1.4.3')
-    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, and ${version} is installed. Update it, install dependencies, then re-run migration.`
+  const tooOld = version
+    ? !isGreaterThanOrEqual(version, '1.4.3')
+    : range && normalizeRange(range) && isRangeSubset(range, '<1.4.3', { includePrerelease: true });
+  return tooOld
+    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, and this project uses ${version ?? range}. Update it, install dependencies, then re-run migration.`
     : undefined;
 }
 
@@ -826,7 +850,14 @@ export function planVitestV5Migration(
         ),
       );
     }
-    const cloudflareBlocker = cloudflareVitest5Blocker(directory, pkg, version);
+    const cloudflareBlocker = cloudflareVitest5Blocker(
+      directory,
+      workspace.rootDir,
+      pkg,
+      version,
+      readLockfile,
+      workspace.packageManager,
+    );
     if (cloudflareBlocker) {
       findings.push(
         finding(

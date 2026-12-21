@@ -124,6 +124,46 @@ test('clock', () => { vi.setSystemTime(0); });`,
     },
   );
 
+  it.each([
+    ['vitest-plugin', '1.4.2', undefined, true],
+    ['vitest-plugin', '1.4.3', undefined, false],
+    ['vitest-plugin', '^1.4.0', undefined, false],
+    ['vitest-plugin', '^1.4.0', '1.4.2(vitest@4.1.12)', true],
+    ['vitest-plugin', '^1.4.0', '1.4.3(vitest@4.1.12)', false],
+    ['vitest-pool-workers', '^0.18.0', undefined, true],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.8', undefined, false],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.2', undefined, true],
+    [
+      'vitest-pool-workers',
+      'npm:@cloudflare/vitest-plugin@^1.4.0',
+      '@cloudflare/vitest-plugin@1.4.2(vitest@4.1.12)',
+      true,
+    ],
+  ])(
+    'checks Vitest 5 support of @cloudflare/%s %s without node_modules, locked to %s',
+    (name, spec, locked, blocks) => {
+      const dependency = `@cloudflare/${name}`;
+      for (const specifier of [spec, 'catalog:']) {
+        const root = project({
+          'package.json': JSON.stringify({
+            devDependencies: { vitest: '4.1.12', [dependency]: specifier },
+          }),
+          'pnpm-workspace.yaml': JSON.stringify({ catalog: { [dependency]: spec } }),
+          ...(locked && {
+            'pnpm-lock.yaml': JSON.stringify({
+              importers: {
+                '.': { devDependencies: { [dependency]: { specifier, version: locked } } },
+              },
+            }),
+          }),
+        });
+        expect(planProject(root).findings.some(({ severity }) => severity === 'block')).toBe(
+          blocks,
+        );
+      }
+    },
+  );
+
   it.each(['export default { plugins: [] };', 'export default { test: { clearMocks: false } };'])(
     'resolves Vue-style globals with base %s',
     (baseConfig) => {

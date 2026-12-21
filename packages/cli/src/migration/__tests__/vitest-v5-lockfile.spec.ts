@@ -181,6 +181,22 @@ describe('Vitest source versions from lockfiles', () => {
     },
   );
 
+  it.each(
+    formats.flatMap((format) => [
+      [format, '1.4.2', true] as const,
+      [format, '1.4.3', false] as const,
+    ]),
+  )('reads the Cloudflare plugin version from %s locks: %s', (format, version, blocks) => {
+    const plugin = '@cloudflare/vitest-plugin';
+    const { root, file, lock, plan } = project(format, '^1.4.0', version);
+    fs.writeFileSync(file, lock.replaceAll('vitest', plugin));
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({ devDependencies: { vitest: '4.1.11', [plugin]: '^1.4.0' } }),
+    );
+    expect(plan().findings.some(({ severity }) => severity === 'block')).toBe(blocks);
+  });
+
   it('resolves a pnpm importer alongside unrelated YAML aliases', () => {
     const fixture = project('pnpm');
     fs.writeFileSync(

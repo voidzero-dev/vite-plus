@@ -167,7 +167,7 @@ vp install
 vp migrate
 ```
 
-The codemod does not rename catalog entries. If the version comes from a catalog, rename the entry and set it to `^1.4.3` before installing.
+The codemod does not rename catalog entries. If the version comes from a catalog, change its entry to `'@cloudflare/vitest-plugin': ^1.4.3` before installing.
 
 To update an older plugin, set its version to `^1.4.3`, install dependencies, and run the migration again.
 

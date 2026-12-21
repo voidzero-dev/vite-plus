@@ -39,6 +39,9 @@ export function createLockfileReader() {
 }
 export type LockfileReader = ReturnType<typeof createLockfileReader>;
 
+// The packages whose modern Yarn entries a preflight looks up.
+const YARN_PACKAGES = ['vite-plus', 'vitest', '@cloudflare/vitest-plugin'];
+
 function parseYarnLockfile(text: string) {
   if (/^__metadata:/m.test(text)) {
     const document = parseDocument(text);
@@ -55,7 +58,7 @@ function parseYarnLockfile(text: string) {
         if (key === entry?.resolution && key.includes('@workspace:')) {
           const relative = key.slice(key.indexOf('@workspace:') + '@workspace:'.length);
           workspaces.set(relative, workspaces.has(relative) ? undefined : entry);
-        } else if (key.startsWith('vite-plus@') || key.startsWith('vitest@')) {
+        } else if (YARN_PACKAGES.some((name) => key.startsWith(`${name}@`))) {
           entries.set(key, entries.has(key) ? undefined : entry);
         }
       }
@@ -81,7 +84,7 @@ function parseYarnLockfile(text: string) {
 
 function resolveYarnNpmEntry(
   entries: Map<string, YamlMapping | undefined>,
-  name: 'vite-plus' | 'vitest',
+  name: string,
   range: string,
   spec = range,
 ): { version: string; dependencies: YamlMapping | undefined } | undefined {
@@ -124,7 +127,7 @@ export function parsePnpmLockfile(source: string): YamlMapping | undefined {
   return record(documents.at(-1)?.toJS());
 }
 
-function declaredVitest(pkg: unknown): string | undefined {
+function declaredDependency(pkg: unknown, name: string): string | undefined {
   const manifest = record(pkg);
   for (const field of [
     'dependencies',
@@ -132,7 +135,7 @@ function declaredVitest(pkg: unknown): string | undefined {
     'optionalDependencies',
     'peerDependencies',
   ]) {
-    const spec = record(manifest?.[field])?.vitest;
+    const spec = record(manifest?.[field])?.[name];
     if (typeof spec === 'string') {
       return spec;
     }
@@ -174,17 +177,41 @@ export function lockedYarnWorkspaceVitestVersion(
     : undefined;
 }
 
-/** Read a direct upstream Vitest edge without installing or changing a lockfile.
- * Unsupported protocols, ambiguous layouts and stale entries remain unknown.
- * In particular, never infer a runner from an unrelated transitive package. */
-export function lockedVitestVersion(
+/** Read the version a pnpm lockfile records for a direct dependency. */
+export function lockedPnpmVersion(
   root: string,
   directory: string,
-  manager: PackageManager,
+  name: string,
   spec: string,
   readLockfile: LockfileReader,
 ): string | undefined {
-  const range = spec.replace(/^npm:vitest@/, '');
+  const lock = readLockfile.manifest(path.join(root, 'pnpm-lock.yaml'), parsePnpmLockfile);
+  const relative = path.relative(root, directory).replaceAll('\\', '/') || '.';
+  const importer = record(record(lock?.importers)?.[relative]);
+  const entry = ['dependencies', 'devDependencies', 'optionalDependencies']
+    .map((field) => record(record(importer?.[field])?.[name]))
+    .find((value) => value?.specifier === spec);
+  if (typeof entry?.version !== 'string') {
+    return undefined;
+  }
+  // `1.4.2(vitest@4.1.12)`, or `@cloudflare/vitest-plugin@1.4.2(...)` for an alias.
+  const reference = entry.version.split('(')[0];
+  return normalize(reference.slice(reference.lastIndexOf('@') + 1)) ?? undefined;
+}
+
+/** Read the locked version of a direct dependency without installing or changing a lockfile.
+ * Unsupported protocols, ambiguous layouts and stale entries remain unknown.
+ * In particular, never infer a version from an unrelated transitive package. */
+export function lockedDependencyVersion(
+  root: string,
+  directory: string,
+  manager: PackageManager,
+  name: string,
+  spec: string,
+  readLockfile: LockfileReader,
+): string | undefined {
+  const alias = `npm:${name}@`;
+  const range = spec.startsWith(alias) ? spec.slice(alias.length) : spec;
   const validRange = normalizeRange(range);
   if (!validRange && !/^[\w.-]+$/.test(range)) {
     return undefined;
@@ -214,14 +241,14 @@ export function lockedVitestVersion(
         // npm v1 locks have no importer specifiers to prove this direct edge.
         return undefined;
       }
-      if (declaredVitest(packages[relative]) !== spec) {
+      if (declaredDependency(packages[relative], name) !== spec) {
         return undefined;
       }
       let owner = relative;
       while (true) {
-        const entry = record(packages[path.posix.join(owner, 'node_modules/vitest')]);
+        const entry = record(packages[path.posix.join(owner, 'node_modules', name)]);
         if (entry) {
-          return !entry.link && (!entry.name || entry.name === 'vitest')
+          return !entry.link && (!entry.name || entry.name === name)
             ? valid(entry.version)
             : undefined;
         }
@@ -238,11 +265,11 @@ export function lockedVitestVersion(
         return undefined;
       }
       if (lock.modern) {
-        return resolveYarnNpmEntry(lock.entries, 'vitest', range, spec)?.version;
+        return resolveYarnNpmEntry(lock.entries, name, range, spec)?.version;
       }
       const matches: Array<string> = [];
       for (const { keys, version } of lock.entries) {
-        if (keys.includes(`vitest@${spec}`)) {
+        if (keys.includes(`${name}@${spec}`)) {
           if (!version) {
             return undefined;
           }
@@ -257,19 +284,19 @@ export function lockedVitestVersion(
         const parsed = record(parseJsonc(source, errors, { allowTrailingComma: true }));
         return errors.length ? undefined : parsed;
       });
-      if (declaredVitest(record(lock?.workspaces)?.[relative]) !== spec) {
+      if (declaredDependency(record(lock?.workspaces)?.[relative], name) !== spec) {
         return undefined;
       }
       const packages = record(lock?.packages);
-      const direct = packages?.vitest;
+      const direct = packages?.[name];
       if (
         !Array.isArray(direct) ||
         typeof direct[0] !== 'string' ||
-        !direct[0].startsWith('vitest@')
+        !direct[0].startsWith(`${name}@`)
       ) {
         return undefined;
       }
-      const directVersion = valid(direct[0].slice('vitest@'.length));
+      const directVersion = valid(direct[0].slice(name.length + 1));
       if (!directVersion) {
         return undefined;
       }
@@ -281,11 +308,11 @@ export function lockedVitestVersion(
         if (
           !Array.isArray(entry) ||
           typeof entry[0] !== 'string' ||
-          !entry[0].startsWith('vitest@')
+          !entry[0].startsWith(`${name}@`)
         ) {
           continue;
         }
-        const version = valid(entry[0].slice('vitest@'.length));
+        const version = valid(entry[0].slice(name.length + 1));
         if (version) {
           versions.add(version);
         }
@@ -293,7 +320,7 @@ export function lockedVitestVersion(
       return versions.size === 1 ? directVersion : undefined;
     }
   } catch {
-    // Missing, malformed or unsupported locks are not proof of a runner version.
+    // Missing, malformed or unsupported locks are not proof of a version.
   }
   return undefined;
 }
