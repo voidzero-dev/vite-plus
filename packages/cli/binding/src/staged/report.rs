@@ -31,6 +31,7 @@ struct ReportState {
     outputs: Vec<String>,
     /// Commands killed without output; the message depends on why the run stopped.
     killed: Vec<String>,
+    applied_changes: bool,
     rolled_back: bool,
 }
 
@@ -57,6 +58,14 @@ impl StagedReporter {
         self.warn(
             &self.paint(&Style::new().yellow(), &format!("⚠ Skipping backup because {reason}.\n")),
         );
+    }
+
+    /// lint-staged warns when hiding partially-staged unstaged changes is disabled.
+    pub(super) fn warn_skipping_hide_partial(&self) {
+        self.warn(&self.paint(
+            &Style::new().yellow(),
+            "⚠ Skipping hiding unstaged changes from partially staged files because `--no-hide-partially-staged` was used.\n",
+        ));
     }
 
     fn paint(&self, style: &Style, text: &str) -> String {
@@ -98,11 +107,12 @@ impl StagedReporter {
 
     /// Print the summary and collected output, and return the exit code.
     pub(super) fn finish(&self, result: &Result<RunOutcome, EngineError>) -> u32 {
-        let (outputs, killed, rolled_back) = {
+        let (outputs, killed, applied_changes, rolled_back) = {
             let mut state = self.state();
             (
                 std::mem::take(&mut state.outputs),
                 std::mem::take(&mut state.killed),
+                state.applied_changes,
                 state.rolled_back,
             )
         };
@@ -150,7 +160,11 @@ impl StagedReporter {
                     "{} Failed to run tasks for {what} files!",
                     self.paint(&red, "✖")
                 ));
-                self.log(&self.paint(&Style::new().dim(), "↓ Skipped staging changes from tasks…"));
+                if !applied_changes {
+                    self.log(
+                        &self.paint(&Style::new().dim(), "↓ Skipped staging changes from tasks…"),
+                    );
+                }
                 reverted();
                 let mut outputs = outputs;
                 if !self.quiet {
@@ -268,6 +282,7 @@ impl StagedReporter {
             Event::CommandSpawnFailed { command, error, .. } => {
                 format!("`{command}` failed to start: {error}")
             }
+            Event::CommandSkipped { command, .. } => format!("skipped `{command}`"),
             Event::TaskFinished { label, success, .. } => {
                 format!("finished `{label}` (success: {success})")
             }
@@ -336,6 +351,10 @@ impl EventSink for StagedReporter {
                     ));
                 }
             }
+            Event::CommandSkipped { command, .. } => {
+                self.warn(&format!("{} {command}", self.paint(&Style::new().dim(), "↓")));
+            }
+            Event::ApplyingChanges { .. } => self.state().applied_changes = true,
             Event::RollbackFinished { .. } => self.state().rolled_back = true,
             _ => {}
         }

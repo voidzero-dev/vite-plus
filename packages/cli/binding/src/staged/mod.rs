@@ -151,6 +151,12 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
     } else if !run_options.stash {
         reporter.warn_skipping_backup("`--no-stash` was used. This might result in data loss");
     }
+    if run_options.diff.is_none()
+        && !run_options.hide_partially_staged
+        && !run_options.hide_unstaged
+    {
+        reporter.warn_skipping_hide_partial();
+    }
 
     let resolver = JsRulesResolver {
         rules: options.rules,
