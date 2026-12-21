@@ -286,10 +286,10 @@ async fn install_platform_and_main(
     system_tools: Option<&install::SystemInstallTools>,
 ) -> Result<ExitStatus, Error> {
     let new_version = &resolved.version;
-    extract_binary(platform_data, version_dir).await?;
-
-    // Generate wrapper package.json that declares vite-plus as a dependency
+    // Generate wrapper package.json that declares vite-plus as a dependency.
+    // It comes first: it lets a retry reuse this directory when extraction is interrupted.
     install::generate_wrapper_package_json(version_dir, new_version).await?;
+    extract_binary(platform_data, version_dir).await?;
 
     // Install production dependencies (pnpm installs vite-plus + all transitive deps)
     let node_version = system_tools
@@ -558,6 +558,33 @@ mod tests {
             archive.append_data(&mut header, path, data.as_bytes()).unwrap();
         }
         archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn interrupted_extraction_can_be_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let version_dir = install_dir.join("1.2.3");
+        assert!(install::create_version_dir(&version_dir).await.unwrap());
+
+        // Stop at extraction, then leave the temporary file of a killed process.
+        Box::pin(install_platform_and_main(
+            b"not a tarball",
+            &version_dir,
+            &install_dir,
+            "1.2.3",
+            &resolved("1.2.3"),
+            "1.0.0",
+            true,
+            None,
+            None,
+        ))
+        .await
+        .unwrap_err();
+        std::fs::create_dir_all(version_dir.join("bin")).unwrap();
+        std::fs::write(version_dir.join("bin/.tmpAbCdEf"), "partial").unwrap();
+
+        assert!(!install::create_version_dir(&version_dir).await.unwrap());
     }
 
     #[tokio::test]
