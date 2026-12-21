@@ -498,6 +498,79 @@ describe('tree snapshots', () => {
     }
   });
 
+  it('restores a new file the generator also adds to .gitignore without storing its contents', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-new-file-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      const ignore = path.join(dir, '.gitignore');
+      fs.writeFileSync(ignore, 'node_modules/\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        const generated = path.join(dir, 'generated.txt');
+        fs.writeFileSync(generated, 'private output\n');
+        fs.appendFileSync(ignore, 'generated.txt\n');
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'M', path: '.gitignore' },
+          { status: 'A', path: 'generated.txt', newlyIgnored: true },
+        ]);
+        const secondComparison = await snapshot.compare();
+        expect(secondComparison.changes).toEqual(changes);
+        const hash = gitIn(dir, ['hash-object', 'generated.txt']).trim();
+        expect(
+          gitIn(dir, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)']),
+        ).not.toContain(hash);
+        await restoreChanges(dir, snapshot.before, secondComparison.changes);
+        expect(fs.existsSync(generated)).toBe(false);
+        expect(fs.readFileSync(ignore, 'utf8')).toBe('node_modules/\n');
+        expect(gitIn(dir, ['status', '--porcelain'])).toBe('');
+      } finally {
+        snapshot.dispose();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses uncommitted nested ignore rules and exceptions from before the run', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-nested-ignore-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      const app = path.join(dir, 'app');
+      fs.mkdirSync(app);
+      fs.writeFileSync(path.join(dir, '.gitignore'), '/.gitignore\n*.txt\n');
+      const ignore = path.join(app, '.gitignore');
+      fs.writeFileSync(ignore, '!generated.txt\ncache/\n');
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.writeFileSync(ignore, '*.txt\n');
+        fs.writeFileSync(path.join(app, 'generated.txt'), 'generated\n');
+        fs.writeFileSync(path.join(app, 'private.txt'), 'private\n');
+        fs.mkdirSync(path.join(app, 'cache'));
+        fs.writeFileSync(path.join(app, 'cache/data'), 'cached\n');
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'M', path: 'app/.gitignore' },
+          { status: 'A', path: 'app/generated.txt', newlyIgnored: true },
+        ]);
+        await restoreChanges(dir, snapshot.before, changes);
+        expect(fs.existsSync(path.join(app, 'generated.txt'))).toBe(false);
+        expect(fs.readFileSync(path.join(app, 'private.txt'), 'utf8')).toBe('private\n');
+        expect(fs.readFileSync(path.join(app, 'cache/data'), 'utf8')).toBe('cached\n');
+        expect(fs.readFileSync(ignore, 'utf8')).toBe('!generated.txt\ncache/\n');
+      } finally {
+        snapshot.dispose();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('compare a new file in a directory that holds only ignored files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-ignored-dir-'));
     try {

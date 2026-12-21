@@ -53,11 +53,12 @@ export interface GitStatusEntry {
   path: string;
 }
 
-/** One file that differs between two tree snapshots, with a path relative to the git root. */
+/** One changed file, with a path relative to the git root. */
 export interface TreeChange {
   /** `A` added, `M` modified, `D` deleted, or `T` type changed. */
   status: string;
   path: string;
+  newlyIgnored?: boolean;
 }
 
 // Arguments that `vp create --transition` sets for the generator itself, and
@@ -156,21 +157,25 @@ async function gitOrFail(
 ) {
   const result = await git(gitRoot, args, envs);
   if (result.exitCode !== 0) {
-    if (before === undefined) {
-      fail(message, [result.stderr]);
-    }
-    fail(
-      message,
-      [
-        result.stderr,
-        `The generator may have changed files. Put back the changed and deleted files with ${accent(
-          `git restore --source=${before} --worktree -- :/`,
-        )}`,
-      ],
-      'Transition failed',
-    );
+    failGitCommand(message, result.stderr, before);
   }
   return result.stdout;
+}
+
+function failGitCommand(message: string, stderr: string, before?: string): never {
+  if (before === undefined) {
+    fail(message, [stderr]);
+  }
+  fail(
+    message,
+    [
+      stderr,
+      `The generator may have changed files. Put back the changed and deleted files with ${accent(
+        `git restore --source=${before} --worktree -- :/`,
+      )}`,
+    ],
+    'Transition failed',
+  );
 }
 
 async function gitStatus(gitRoot: string) {
@@ -232,20 +237,44 @@ function dropUnignoredDirectories(gitRoot: string, entries: Array<string>) {
   }
   // Without the trailing slash, git checks the path as it is on disk, so a
   // rule such as `build/` still matches the directory.
-  const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+  const ignoredDirectories = checkIgnoredPaths(
+    gitRoot,
+    directories.map((entry) => entry.slice(0, -1)),
+  );
+  return entries.filter(
+    (entry) => !entry.endsWith('/') || ignoredDirectories.has(entry.slice(0, -1)),
+  );
+}
+
+function checkIgnoredPaths(
+  gitRoot: string,
+  files: Array<string>,
+  { before, workTree }: { before?: string; workTree?: string } = {},
+) {
+  if (files.length === 0) {
+    return new Set<string>();
+  }
+  const args = workTree ? [`--work-tree=${workTree}`] : [];
+  const result = spawnSync('git', [...args, 'check-ignore', '--no-index', '--stdin', '-z'], {
     cwd: gitRoot,
-    input: directories.map((entry) => `${entry.slice(0, -1)}\0`).join(''),
+    encoding: 'utf8',
+    // A leading colon would otherwise be interpreted as pathspec magic.
+    input: files.map((file) => `./${file}\0`).join(''),
     maxBuffer: 64 * 1024 * 1024,
   });
   // Exit code 1 means that no path is ignored.
   if (result.error || (result.status !== 0 && result.status !== 1)) {
-    fail('Could not record the files before the transition', [
-      result.error ? errorMessage(result.error) : result.stderr.toString().trim(),
-    ]);
+    failGitCommand(
+      'Could not check which files are ignored',
+      result.error ? errorMessage(result.error) : result.stderr.trim(),
+      before,
+    );
   }
-  const ignoredDirectories = new Set(result.stdout.toString().split('\0').filter(Boolean));
-  return entries.filter(
-    (entry) => !entry.endsWith('/') || ignoredDirectories.has(entry.slice(0, -1)),
+  return new Set(
+    result.stdout
+      .split('\0')
+      .filter(Boolean)
+      .map((file) => file.slice(2)),
   );
 }
 
@@ -294,13 +323,33 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
     const ignored = dropUnignoredDirectories(gitRoot, ignoredOutput.split('\0').filter(Boolean));
     const isIgnoredBefore = (file: string) =>
       ignored.some((entry) => (entry.endsWith('/') ? file.startsWith(entry) : file === entry));
-    // Patterns from --exclude-from take precedence over .gitignore files, and
-    // git does not read the files in an excluded directory.
+    // Prune existing ignored directories such as node_modules before listing new files.
     const excludeFile = path.join(tempDir, 'exclude');
     fs.writeFileSync(
       excludeFile,
       ignored.map((entry) => `${exactIgnorePattern(entry)}\n`).join(''),
     );
+    // Give check-ignore a work tree with the original rules, including uncommitted edits.
+    const ignoreRoot = path.join(tempDir, 'ignore');
+    fs.mkdirSync(ignoreRoot);
+    const ignoreFiles = await gitOrFail(
+      gitRoot,
+      ['ls-files', '-z', '--', ':(glob)**/.gitignore'],
+      recordFailed,
+      { envs },
+    );
+    // An ignored .gitignore still controls the files beside it.
+    for (const file of [...ignoreFiles.split('\0'), ...ignored]) {
+      if (path.posix.basename(file) !== '.gitignore') {
+        continue;
+      }
+      const source = path.join(gitRoot, file);
+      if (fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
+        const dest = path.join(ignoreRoot, file);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(source, dest);
+      }
+    }
     const newFilesFile = path.join(tempDir, 'new-files');
     const before = await writeTree(gitRoot, envs);
     const afterRun = { envs, before };
@@ -312,11 +361,19 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         await gitOrFail(gitRoot, ['add', '--update', '--', ':/'], compareFailed, afterRun);
         const untracked = await gitOrFail(
           gitRoot,
-          ['ls-files', '-z', '--others', '--exclude-standard', `--exclude-from=${excludeFile}`],
+          ['ls-files', '-z', '--others', `--exclude-from=${excludeFile}`],
           compareFailed,
           afterRun,
         );
-        const newFiles = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
+        const candidates = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
+        const ignoredBefore = checkIgnoredPaths(gitRoot, candidates, {
+          before,
+          workTree: ignoreRoot,
+        });
+        const additions = candidates.filter((file) => !ignoredBefore.has(file));
+        // Never force-add newly ignored files. Their contents would remain in the object database.
+        const ignoredNow = checkIgnoredPaths(gitRoot, additions, { before });
+        const newFiles = additions.filter((file) => !ignoredNow.has(file));
         if (newFiles.length > 0) {
           fs.writeFileSync(newFilesFile, newFiles.map(literalPathspec).join('\0'));
           await gitOrFail(
@@ -327,7 +384,11 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
           );
         }
         const after = await writeTree(gitRoot, envs, before);
-        return { after, changes: await treeChanges(gitRoot, before, after) };
+        const changes = await treeChanges(gitRoot, before, after);
+        for (const file of ignoredNow) {
+          changes.push({ status: 'A', path: file, newlyIgnored: true });
+        }
+        return { after, changes };
       },
       restoreIndex() {
         if (!realIndex) {
@@ -523,7 +584,12 @@ async function showDiff(gitRoot: string, before: string, after: string) {
 }
 
 function formatChanges(changes: Array<TreeChange>) {
-  return changes.map((change) => `${change.status} ${change.path}`).join('\n');
+  return changes
+    .map(
+      ({ status, path, newlyIgnored }) =>
+        `${status} ${path}${newlyIgnored ? ' (ignored, not shown in diff)' : ''}`,
+    )
+    .join('\n');
 }
 
 /** The `git diff-tree --name-status --no-renames` statuses between two trees. */
@@ -602,7 +668,10 @@ async function reviewChanges(
  */
 function undoCommand(dirty: boolean, before: string, changes: Array<TreeChange>) {
   if (!dirty) {
-    return accent('git stash --include-untracked');
+    const stash = accent('git stash --include-untracked');
+    return changes.some((change) => change.newlyIgnored)
+      ? `${stash}, then delete the newly ignored files`
+      : stash;
   }
   const restore = accent(`git restore --source=${before} --worktree -- :/`);
   return changes.some((change) => change.status === 'A')
@@ -1343,7 +1412,10 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   // reports no changes on the next run.
   const formatPaths = comparison.changes.flatMap((change) => {
     const filePath = path.join(gitRoot, change.path);
-    return change.status !== 'D' && isInside(rootDir, filePath) && fs.existsSync(filePath)
+    return !change.newlyIgnored &&
+      change.status !== 'D' &&
+      isInside(rootDir, filePath) &&
+      fs.existsSync(filePath)
       ? [displayRelative(filePath, rootDir)]
       : [];
   });
@@ -1375,7 +1447,9 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   }
 
   let installSummary: CommandRunSummary | undefined;
-  if (changes.some((change) => path.basename(change.path) === 'package.json')) {
+  if (
+    changes.some((change) => !change.newlyIgnored && path.basename(change.path) === 'package.json')
+  ) {
     installSummary = await runViteInstall(
       rootDir,
       options.interactive,
