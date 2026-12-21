@@ -93,16 +93,18 @@ A pull request that adds a patch runs the `resolve` and `build` jobs with it, so
 
 **Pins.** `upgrade-deps.ts --rolldown-commit <sha> --vite-commit <sha> --oxc-node-commit <sha> --tsdown-version <version>` takes each version as an option and changes the versions that must move together:
 
-| Dependency                       | Nightly version                           | Reason                                                                                              |
-| -------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Rolldown                         | the resolved commit                       | Subject of the test                                                                                 |
-| Vite                             | `main` with the `rolldown-canary` changes | Subject of the test                                                                                 |
-| tsdown, `@tsdown/*`              | latest release                            | Bundles `rolldown-plugin-dts`, which depends on Rolldown's API                                      |
-| oxc-node                         | `main`                                    | Compiles against the Oxc version that Rolldown selects; its releases can be weeks behind Rolldown's |
-| Oxc crates and `@oxc-project/*`  | Rolldown's versions                       | `sync-remote` already copies them                                                                   |
-| Vitest, Oxlint, Oxfmt, all other | the pin of `main`                         | Keep a failure attributable to the versions above                                                   |
+| Dependency                                                                       | Nightly version                              | Reason                                                                                              |
+| -------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Rolldown                                                                         | the resolved commit                          | Subject of the test                                                                                 |
+| Vite                                                                             | `main` with the `rolldown-canary` changes    | Subject of the test                                                                                 |
+| tsdown, `@tsdown/*`                                                              | latest release                               | Bundles `rolldown-plugin-dts`, which depends on Rolldown's API                                      |
+| oxc-node                                                                         | `main`                                       | Compiles against the Oxc version that Rolldown selects; its releases can be weeks behind Rolldown's |
+| Oxc crates and `@oxc-project/*`                                                  | Rolldown's versions                          | `sync-remote` already copies them                                                                   |
+| TypeScript                                                                       | the range in the root `package.json` of Vite | `sync-remote` already copies it                                                                     |
+| Other catalog entries that Rolldown or Vite also declare, such as `fresh-import` | the range of Rolldown or Vite                | `sync-remote` already copies them                                                                   |
+| Vitest, Oxlint, Oxfmt, all other                                                 | the pin of `main`                            | Keep a failure attributable to the versions above                                                   |
 
-The script then runs the steps of a normal upgrade: install, `tool sync-remote`, dedupe, and the sync of bundled dependencies. These steps resolve the lockfile again, so a transitive dependency can move too. `build-upstream` compiles the Linux x64 target with the `ci` profile, and the job runs the unit tests.
+The script then runs the steps of a normal upgrade: install, `tool sync-remote`, dedupe, and the sync of bundled dependencies. These steps resolve the lockfile again, so a transitive dependency can move too. The nightly pull request lists each of these versions and each catalog range that moved. A run that fails after this step has the same list as `pr-body.md` in its `rolldown-nightly` artifact. `build-upstream` compiles the Linux x64 target with the `ci` profile, and the job runs the unit tests.
 
 No AI step repairs a failed build. The nightly measures whether `main` of Vite+ builds with the next Rolldown and Vite, and a repair would hide the answer. Fixes come from two reviewed places: `rolldown-canary` for Vite, and the patch directory for Vite+.
 
@@ -230,6 +232,7 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 - **tsdown and oxc-node.** Both move with each run, so a failure can come from them. tsdown 0.23.11 changed a TypeScript peer range, and a unit test of Vite+ failed on the day of that release. The report lists each version that moved.
 - **oxc-node lag.** The nightly fails between an Oxc upgrade in Rolldown and the matching upgrade in oxc-node, which took about 7 hours for Oxc 0.163.
 - **Cargo features.** `sync-remote` does not change the features of a dependency that the root manifest already declares. A crate that needs a new feature fails to compile until a patch file adds the feature.
+- **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed until a patch file changed the test. The nightly pull request lists each range that moved.
 - **Rust toolchain.** The nightly keeps the toolchain of Vite+. It fails if Rolldown needs a newer one.
 - **Vite patches.** `brand-vite` fails when Vite changes a patched line. The daily upgrade has the same limit.
 - **Conflicts with `rolldown-canary`.** The nightly fails when the changes on that branch conflict with Vite `main`, until somebody rebases the branch. This applied to 1 of the 88 nights above.

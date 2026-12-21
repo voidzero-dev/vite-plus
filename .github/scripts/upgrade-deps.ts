@@ -748,7 +748,8 @@ function installAndSync(typescriptDistTags?: Readonly<Record<string, string>>): 
 // ============ Rolldown nightly ============
 // Pins unreleased Rolldown and Vite commits for .github/workflows/rolldown-nightly.yml. Only
 // the packages that must move with them change, so a failure points at one of the inputs.
-// Every other dependency keeps its version from main.
+// Every other dependency keeps its version from main, but sync-remote replaces the range of
+// each catalog entry that Rolldown or Vite also declare.
 type NightlyPins = {
   rolldown: string;
   vite: string;
@@ -778,10 +779,37 @@ async function pinUpstreamCommits(pins: NightlyPins): Promise<void> {
   writeUpstreamVersions(data);
   updatePnpmWorkspace({ tsdown: pins.tsdown, lightningcss: lightningcssVersion });
 
+  const catalog = readCatalog();
   installAndSync();
+  // sync-remote takes these ranges from Rolldown and Vite, for example the TypeScript range
+  // of Vite. One of them can be the cause of a failure, so the table lists each one.
+  for (const [name, range] of readCatalog()) {
+    if (!changes.has(name) && catalog.get(name) !== range) {
+      recordChange(name, catalog.get(name), range);
+    }
+  }
   writeNightlyPullRequestBody(pins.rolldown, pins.vite, pins.viteCanary);
 
   console.log('Done!');
+}
+
+function readCatalog(): Map<string, string> {
+  const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
+  const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+  const catalog = new Map<string, string>();
+  for (const line of lines.slice(lines.indexOf('catalog:') + 1)) {
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const entry = /^ {2}(['"]?)([^'"\s#:]+)\1: (['"]?)(.+)\3$/.exec(line);
+    if (entry) {
+      catalog.set(entry[2], entry[4]);
+    }
+  }
+  if (catalog.size === 0) {
+    throw new Error(`Failed to read the catalog of ${filePath}`);
+  }
+  return catalog;
 }
 
 // The source of an unreleased commit still has the version of the last release.
