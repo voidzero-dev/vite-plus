@@ -11,6 +11,7 @@ import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
+  replaceNode10ModuleResolution,
   collectCatalogAdditions,
   collectOxlintOwnerDirs,
   collectProjectDependencyNames,
@@ -355,6 +356,7 @@ export function rewriteStandaloneProject(
     rewriteLintStagedConfigFile(projectPath, report);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
+  replaceNode10ModuleResolution(workspaceInfo, report);
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
@@ -548,6 +550,7 @@ export function rewriteMonorepo(
     rewriteLintStagedConfigFile(workspaceInfo.rootDir, report);
   }
   cleanupDeprecatedTsconfigOptions(workspaceInfo.rootDir, silent, report);
+  replaceNode10ModuleResolution(workspaceInfo, report);
   rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report, workspaceInfo);
   mergeViteConfigFiles(
     workspaceInfo.rootDir,
