@@ -31,7 +31,7 @@ pub async fn execute(
 
     let mut command = Command::new("node");
     command.arg(sidecar).args(args).current_dir(cwd.as_path()).env(env_vars::VP_BYPASS, "1");
-    vp_command::sync_child_env(&mut command, &cwd);
+    vp_command::sync_child_pwd(&mut command, &cwd);
     Ok(command.status().await?)
 }
 

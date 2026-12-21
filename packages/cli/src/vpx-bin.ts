@@ -34,7 +34,7 @@ import {
   ScriptError,
 } from './vpx-script.ts';
 
-setUserAgent('vpx');
+setUserAgent();
 
 function errorMsg(message: string) {
   console.error(styleText(['red', 'bold'], 'error:'), message);

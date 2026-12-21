@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, iter, path::Path, sync::Arc};
+use std::{ffi::OsStr, iter, path::Path};
 
 use clap::{Parser, error::ErrorKind};
 use vp_shared::env_vars;
@@ -129,17 +129,7 @@ impl CommandHandler for VitePlusCommandHandler {
                 {
                     args.insert(0, "--".into());
                 }
-                let mut resolved =
-                    self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
-                // Synthesis skips the CLI entry point. Give this explicit `vp`
-                // invocation its own command without changing sibling tasks.
-                if let Some(name) = super::canonical_cli_command(command.args[0].to_string()) {
-                    let agent = format!("vp/{} command/{name}", env!("CARGO_PKG_VERSION"));
-                    Arc::make_mut(&mut resolved.envs).insert(
-                        EnvName::new(Arc::from(OsStr::new(env_vars::VP_USER_AGENT))),
-                        Arc::from(OsStr::new(&agent)),
-                    );
-                }
+                let resolved = self.resolver.resolve(subcmd, &command.envs, &command.cwd).await?;
                 Ok(HandledCommand::Synthesized(resolved.into_synthetic_plan_request()))
             }
             CLIArgs::ViteTask(cmd) => Ok(HandledCommand::ViteTaskCommand(cmd)),
@@ -469,21 +459,6 @@ mod tests {
             CLIArgs::Synthesizable(subcmd) => subcmd,
             _ => panic!("`vp {}` is not a built-in", args.join(" ")),
         }
-    }
-
-    #[tokio::test]
-    async fn synthesized_commands_replace_the_task_user_agent() {
-        let (_temp, root, resolver) = resolver_in_workspace();
-        let task = Task::new(&root, &[&package_bin(&root)])
-            .with_env(env_vars::VP_USER_AGENT, "vp/0.0.0 command/run");
-        let mut handler = VitePlusCommandHandler::new(resolver);
-        let key = EnvName::from_ref(OsStr::new(env_vars::VP_USER_AGENT));
-        for (command, name) in [("build", "build"), ("format", "fmt")] {
-            let plan = task.plan(&mut handler, &[command, "src"]).await;
-            let expected = format!("vp/{} command/{name}", env!("CARGO_PKG_VERSION"));
-            assert_eq!(plan.envs[key].as_ref(), OsStr::new(&expected));
-        }
-        assert_eq!(task.envs[key].as_ref(), OsStr::new("vp/0.0.0 command/run"));
     }
 
     #[tokio::test]

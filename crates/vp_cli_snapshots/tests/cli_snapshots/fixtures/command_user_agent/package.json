@@ -2,7 +2,7 @@
   "name": "user-agent-fixture",
   "private": true,
   "scripts": {
-    "check-agent": "node check-agent.cjs run",
+    "check-agent": "node check-agent.cjs current",
     "nested-dlx": "vp dlx -s create-vp-test-agent"
   },
   "packageManager": "pnpm@11.20.0"

@@ -86,21 +86,7 @@ fn resolve_program(
     })
 }
 
-tokio::task_local! {
-    /// The global CLI resolves the command after Tokio starts. Scope its user
-    /// agent to children of that invocation without changing the process environment.
-    pub static CHILD_USER_AGENT: String;
-}
-
-/// Ordinary tool shims run outside the CLI command scope and inherit the
-/// caller's environment unchanged.
-pub fn apply_child_user_agent(cmd: &mut std::process::Command) {
-    let _ = CHILD_USER_AGENT.try_with(|agent| {
-        cmd.env(vp_shared::env_vars::VP_USER_AGENT, agent);
-    });
-}
-
-/// Apply the CLI user agent and keep the child's `PWD` consistent with its spawn cwd.
+/// Keep the child's `PWD` environment variable consistent with its spawn cwd.
 ///
 /// `current_dir` changes where the child runs but leaves the inherited `PWD`
 /// pointing wherever this process started, and the global `-C <dir>` flag
@@ -110,8 +96,7 @@ pub fn apply_child_user_agent(cmd: &mut std::process::Command) {
 /// working directory; setting it at spawn time keeps `vp -C <dir>` children
 /// equivalent to the `cd <dir> && vp` form. Callers' later `envs()` overlays
 /// still win for an explicit `PWD`.
-pub fn sync_child_env(cmd: &mut Command, cwd: &AbsolutePath) {
-    apply_child_user_agent(cmd.as_std_mut());
+pub fn sync_child_pwd(cmd: &mut Command, cwd: &AbsolutePath) {
     if cfg!(unix) {
         cmd.env("PWD", cwd.as_path());
     }
@@ -124,7 +109,7 @@ pub fn sync_child_env(cmd: &mut Command, cwd: &AbsolutePath) {
 pub fn build_command(bin_path: &AbsolutePath, cwd: &AbsolutePath) -> Command {
     let mut cmd = Command::new(bin_path.as_path());
     cmd.current_dir(cwd).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    sync_child_env(&mut cmd, cwd);
+    sync_child_pwd(&mut cmd, cwd);
 
     #[cfg(unix)]
     unsafe {
@@ -175,7 +160,7 @@ pub fn build_shell_command(shell_cmd: &str, cwd: &AbsolutePath) -> Command {
     };
 
     cmd.current_dir(cwd).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    sync_child_env(&mut cmd, cwd);
+    sync_child_pwd(&mut cmd, cwd);
 
     #[cfg(unix)]
     unsafe {
@@ -266,10 +251,9 @@ where
     cmd.args(&args)
         // set system environment variables first
         .envs(std::env::vars_os());
-    // Mirror sync_child_env for fspy's own Command type. Explicit envs win.
-    let _ = CHILD_USER_AGENT.try_with(|agent| {
-        cmd.env(vp_shared::env_vars::VP_USER_AGENT, agent);
-    });
+    // Same PWD/cwd alignment as `sync_child_pwd` (fspy has its own Command
+    // type); writing before the `envs` overlay keeps last-write-wins for a
+    // caller's explicit `PWD`.
     if cfg!(unix) {
         cmd.env("PWD", cwd.as_path());
     }

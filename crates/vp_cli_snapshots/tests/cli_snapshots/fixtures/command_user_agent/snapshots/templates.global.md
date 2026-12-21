@@ -2,7 +2,7 @@
 
 ## `vp create vp-test-agent --no-interactive`
 
-The remote initializer sees create through the internal dlx invocation.
+The remote initializer sees command/create through the internal dlx invocation.
 
 ```
 ● pnpm@11.20.0 installing...
@@ -14,11 +14,11 @@ VP_USER_AGENT=vp/<version> command/create
 
 ## `vp run nested-dlx`
 
-The same initializer sees dlx when the script starts a new command.
+The same initializer sees only the version when the script runs vp dlx.
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
 $ vp dlx -s create-vp-test-agent ⊘ cache disabled
-VP_USER_AGENT=vp/<version> command/dlx
+VP_USER_AGENT=vp/<version>
 ```

@@ -58,10 +58,6 @@ pub struct Args {
 
     #[clap(subcommand)]
     pub command: Option<Commands>,
-
-    /// Canonical top-level name, including flattened package manager commands.
-    #[arg(skip)]
-    command_name: Option<String>,
 }
 
 impl Args {
@@ -1176,25 +1172,6 @@ pub async fn run_command(
         return Ok(std::process::ExitStatus::default());
     };
 
-    let execution = dispatch(cwd, command, render_options, raw_subcommand, invocation_dir);
-    // Windows tool wrappers use `vp env exec` as a shim. Like Unix symlinks,
-    // they must preserve the caller's user agent.
-    if let Some(name) = args.command_name
-        && std::env::var_os(vp_shared::env_vars::VP_SHIM_WRAPPER).is_none()
-    {
-        let agent = format!("vp/{} command/{name}", env!("CARGO_PKG_VERSION"));
-        return vp_command::CHILD_USER_AGENT.scope(agent, execution).await;
-    }
-    execution.await
-}
-
-async fn dispatch(
-    cwd: AbsolutePathBuf,
-    command: Commands,
-    render_options: RenderOptions,
-    raw_subcommand: Option<&str>,
-    invocation_dir: Option<AbsolutePathBuf>,
-) -> Result<ExitStatus, Error> {
     match command {
         // Category A: Package Manager Commands
         // Print the runtime header for `vp install` (when not silent).
@@ -1433,7 +1410,6 @@ pub fn try_parse_args_from_with_options(
     let argv: Vec<_> = args.into_iter().collect();
     let matches = cmd.try_get_matches_from(&argv)?;
     let mut parsed = Args::from_arg_matches(&matches)?;
-    parsed.command_name = matches.subcommand_name().map(str::to_owned);
     if let Some(Commands::Dev { args } | Commands::Build { args }) = &mut parsed.command {
         vp_shared::restore_leading_arg_separator(&argv, args);
     }
@@ -1447,19 +1423,6 @@ mod tests {
         raw_subcommand, should_force_global_delegate, should_suppress_header_for_subcommand,
         try_parse_args_from,
     };
-
-    #[test]
-    fn user_agent_uses_the_parsed_top_level_name() {
-        for (input, expected) in [
-            (&["vp", "-C", "build", "i", "private-package"][..], "install"),
-            (&["vp", "format", "src"], "fmt"),
-            (&["vp", "pm", "list"], "pm"),
-            (&["vp", "run", "build"], "run"),
-        ] {
-            let args = try_parse_args_from(argv(input)).unwrap();
-            assert_eq!(args.command_name.as_deref(), Some(expected));
-        }
-    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_string()).collect()

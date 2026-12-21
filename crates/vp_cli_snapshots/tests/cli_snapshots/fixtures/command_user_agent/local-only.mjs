@@ -13,16 +13,16 @@ const pathsWithoutVp = env[pathKey]
   .filter((dir) => !vpExecutables.some((bin) => existsSync(path.join(dir, bin))));
 env[pathKey] = [path.dirname(process.execPath), ...pathsWithoutVp].join(path.delimiter);
 delete env.VP_CLI_BIN;
-// A local invocation must replace the parent's version and command.
+// A new invocation must drop the inherited create field and use its own version.
 env.VP_USER_AGENT = 'vp/0.0.0-parent command/create';
 env.VP_GLOBAL_VERSION = '0.0.0-parent';
 assert.equal(spawnSync('vp', ['--version'], { env }).error?.code, 'ENOENT');
 
 for (const [bin, args] of [
-  ['vp', ['exec', 'node', 'check-agent.cjs', 'exec']],
+  ['vp', ['exec', 'node', 'check-agent.cjs', 'current']],
   ['vpr', ['check-agent']],
-  ['vpx', ['./check-agent.cjs', 'vpx']],
-  ['vp', ['dlx', '-s', '-p', 'vp-test-echo', '-c', 'node check-agent.cjs dlx pnpm']],
+  ['vpx', ['./check-agent.cjs', 'current']],
+  ['vp', ['dlx', '-s', '-p', 'vp-test-echo', '-c', 'node check-agent.cjs current pnpm']],
 ]) {
   const result = spawnSync(process.execPath, [path.join(binDir, bin), ...args], {
     env,

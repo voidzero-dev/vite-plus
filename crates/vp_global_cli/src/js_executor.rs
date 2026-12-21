@@ -330,7 +330,7 @@ impl JsExecutor {
 
         let mut cmd = Self::create_js_command(&node_binary, &bin_prefix)?;
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
-        vp_command::sync_child_env(&mut cmd, project_path);
+        vp_command::sync_child_pwd(&mut cmd, project_path);
 
         Ok(vp_command::execute_with_terminal_guard(cmd).await?)
     }
@@ -397,7 +397,7 @@ impl JsExecutor {
                 cmd.env(vp_shared::env_vars::VP_DEV_INVOCATION_DIR, origin.as_path());
             }
         }
-        vp_command::sync_child_env(&mut cmd, project_path);
+        vp_command::sync_child_pwd(&mut cmd, project_path);
         Ok(cmd)
     }
 

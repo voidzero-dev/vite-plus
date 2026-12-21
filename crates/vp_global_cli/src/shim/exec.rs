@@ -6,12 +6,12 @@
 use vp_shared::{ToolPathEnv, exit_code_from_status, output};
 use vt_path::AbsolutePath;
 
-/// The std::process counterpart of [`vp_command::sync_child_env`]. Shim
+/// Keep the child's `PWD` consistent with the process cwd; the std-Command
+/// sibling of [`vp_command::sync_child_pwd`] (rationale there). Shim
 /// children run in the inherited cwd, which a leading `-C <dir>` changes
 /// without touching our own environment, so the inherited `PWD` would
 /// otherwise point at the original directory.
-fn sync_child_env(cmd: &mut std::process::Command) {
-    vp_command::apply_child_user_agent(cmd);
+fn sync_child_pwd(cmd: &mut std::process::Command) {
     if cfg!(unix)
         && let Ok(cwd) = std::env::current_dir()
     {
@@ -36,7 +36,7 @@ pub fn spawn_tool(path: &AbsolutePath, args: &[String], env: ToolPathEnv) -> i32
         None => std::process::Command::new(path.as_path()),
     };
     cmd.args(args).envs(env.into_envs());
-    sync_child_env(&mut cmd);
+    sync_child_pwd(&mut cmd);
     // Ctrl+C reaches the child too; wait for its cleanup instead of dying first, so the
     // caller sees the child's exit.
     #[cfg(windows)]
@@ -72,7 +72,7 @@ fn exec_unix(path: &AbsolutePath, args: &[String], env: ToolPathEnv) -> i32 {
 
     let mut cmd = std::process::Command::new(path.as_path());
     cmd.args(args).envs(env.into_envs());
-    sync_child_env(&mut cmd);
+    sync_child_pwd(&mut cmd);
 
     // exec replaces the current process - this only returns on error
     let err = cmd.exec();

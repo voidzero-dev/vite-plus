@@ -357,11 +357,11 @@ These variables are set by Vite+ for tools it starts.
 
 #### `VP_USER_AGENT`
 
-`vp`, `vpr`, and `vpx` set `VP_USER_AGENT` for their child processes. It identifies Vite+ even when a package manager replaces `npm_config_user_agent`. For example, a template started by `vp create vue` receives `vp/1.11.1 command/create`.
+`vp`, `vpr`, and `vpx` set `VP_USER_AGENT` for their child processes. It identifies Vite+ even when a package manager replaces `npm_config_user_agent`. When the global CLI delegates to a project-local `vite-plus`, the local CLI reports its own version.
 
-Read the first space-separated field (`vp/<version>`) for the CLI version. When the global CLI delegates to a project-local `vite-plus`, the local version takes over. The optional `command/<name>` field gives the canonical top-level command without arguments. For example, `vp format` reports `command/fmt`, `vpr build` reports `command/run`, and `vpx` reports `command/vpx`. Older versions can omit the command field. Ignore fields you don't recognize.
+`vp create` adds `command/create` for the templates and generators it runs, including remote templates it starts through `dlx`. Other commands report only `vp/<version>`. For example, `vp create vue` passes `vp/1.11.1 command/create` to the initializer, while `vp dlx create-vue` passes `vp/1.11.1`.
 
-An internal handoff from `vp create` to `vp dlx` preserves `command/create`. If a project script starts `vp dlx` itself, the tool receives `command/dlx`. Ordinary tool shims such as `node`, `npm`, and `npx` preserve an inherited value without creating one.
+Split the value on spaces. Read the first field for the CLI version, match `command/create` as a whole field, and ignore unknown fields. Ordinary tool shims such as `node`, `npm`, and `npx` preserve an inherited value without creating one.
 
 ### TLS/CA Configuration
 

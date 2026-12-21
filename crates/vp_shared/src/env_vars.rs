@@ -244,13 +244,12 @@ pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 
-/// Advertises the CLI and its public command: `vp/<version> command/<name>`.
+/// Identifies Vite+ to child processes even when a package manager replaces
+/// `npm_config_user_agent`.
 ///
-/// Each global or local `vp`, `vpr`, or `vpx` invocation sets its own version
-/// and omits the command field if no command is known.
+/// Each global or local `vp`, `vpr`, or `vpx` invocation sets `vp/<version>`.
+/// Only `vp create` appends `command/create` for its templates and generators.
 /// Ordinary tool shims preserve an inherited value without creating one.
-/// Tools we invoke (e.g. `vp dlx create-vite`) use this instead of
-/// `npm_config_user_agent`, which the underlying package manager overwrites.
 pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 
 // ── HTTP client configuration ───────────────────────────────────────────
