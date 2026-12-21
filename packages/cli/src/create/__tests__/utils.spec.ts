@@ -209,6 +209,26 @@ describe('ensureDefaultGitignoreEntries', () => {
     expect(gitignore()).toBe(existing);
   });
 
+  it('treats `**/node_modules` as a match', () => {
+    const existing = '**/node_modules\ndist\n';
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+  });
+
+  it('treats `**/node_modules/` (with trailing slash) as a match', () => {
+    const existing = '**/node_modules/\ndist\n';
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+  });
+
+  it('does not consider a root-anchored `/node_modules` as already excluded', () => {
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), '/node_modules\n');
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`/node_modules\nnode_modules\n\n${dotenvBlock}`);
+  });
+
   it('does not consider a `node_modules/sub` subpath as already excluded', () => {
     fs.writeFileSync(path.join(projectDir, '.gitignore'), 'node_modules/sub\n');
     ensureDefaultGitignoreEntries(projectDir);
@@ -501,6 +521,23 @@ describe('appendMissingGitignorePatterns', () => {
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
       'node_modules/\r\n.env\n\n# Added by vp create\ndist\n',
     );
+  });
+
+  it('treats node_modules with a leading globstar as present', () => {
+    fs.writeFileSync(gitignorePath, '**/node_modules\n');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n')).toEqual(['dist']);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      '**/node_modules\n\n# Added by vp create\ndist\n',
+    );
+  });
+
+  it('treats a template node_modules with a leading globstar as present', () => {
+    fs.writeFileSync(gitignorePath, 'node_modules\n');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, '**/node_modules\ndist\n')).toEqual([
+      'dist',
+    ]);
   });
 
   it('adds no blank separator to an empty file', () => {

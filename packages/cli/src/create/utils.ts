@@ -334,7 +334,7 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
 }
 
 function hasNodeModulesGitignoreLine(content: string): boolean {
-  return /^\s*node_modules\/?\s*$/m.test(content);
+  return /^\s*(?:\*\*\/)?node_modules\/?\s*$/m.test(content);
 }
 
 function hasGitignoreLine(content: string, line: string): boolean {
@@ -373,7 +373,7 @@ export function appendMissingGitignorePatterns(
     if (line === '' || line.startsWith('#') || missing.has(line)) {
       continue;
     }
-    const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
+    const present = hasNodeModulesGitignoreLine(line) ? hasNodeModules : existing.has(line);
     // A new .env.* rule takes precedence over an earlier example exception.
     if (
       !present ||
