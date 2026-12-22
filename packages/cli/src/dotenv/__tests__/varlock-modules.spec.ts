@@ -49,7 +49,7 @@ describe('importVarlock', () => {
     vi.doMock('varlock/env', () => {
       delete process.env.NODE_ENV;
       process.env.TITLE = 'of the schema';
-      return { getPreInjectionProcessEnv: () => ({ A: '1' }) };
+      return { getPreInjectionProcessEnv: () => ({ A: '1' }), initVarlockEnv() {} };
     });
     let seen: string | undefined;
     // The integration applies the env of `varlock/auto-load` again.
@@ -78,13 +78,19 @@ describe('importVarlock', () => {
     await expect(importVarlock('/app', '/env')).rejects.toThrow(
       `Could not load varlock ${version} from ${VARLOCK}`,
     );
-    vi.doMock('varlock/env', () => ({ getPreInjectionProcessEnv: () => ({}) }));
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => ({}),
+      initVarlockEnv() {},
+    }));
     expect((await importVarlock('/app', '/env')).userEnv()).toEqual({});
   });
 
   it('warns once about a version that Vite+ does not support', async () => {
     version = '0.1.0';
-    vi.doMock('varlock/env', () => ({ getPreInjectionProcessEnv: () => ({}) }));
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => ({}),
+      initVarlockEnv() {},
+    }));
     const warn = vi.spyOn(console, 'warn').mockReturnValue();
     await importVarlock('/app', '/env');
     await importVarlock('/app', '/env');

@@ -19,6 +19,12 @@ export interface VarlockModules {
   integration: VarlockIntegration;
   /** The environment of this process before varlock added resolved values. */
   userEnv: () => NodeJS.ProcessEnv;
+  /**
+   * Let varlock forget the loaded env: the values of `ENV`, and the secrets that
+   * it masks in the console and that stop a response of `vp dev`. The next load
+   * gives it new ones.
+   */
+  forgetEnv: () => void;
   /** The directory from which the project reaches varlock. */
   directory: string;
 }
@@ -61,7 +67,7 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
   try {
     // varlock's runtime copies `process.env` when `varlock/env` first loads,
     // which must be before `loadSchema`.
-    const { getPreInjectionProcessEnv } = await import('varlock/env');
+    const { getPreInjectionProcessEnv, initVarlockEnv } = await import('varlock/env');
     // The integration copies `process.env` too, for its loads.
     Object.assign(process.env, environment);
     const integration = await import('@varlock/vite-integration');
@@ -69,7 +75,19 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
     if (integration.varlockLoadedEnv !== undefined) {
       recordAppliedGraph(integration.varlockLoadedEnv);
     }
-    return { integration, userEnv: getPreInjectionProcessEnv, directory };
+    return {
+      integration,
+      userEnv: getPreInjectionProcessEnv,
+      forgetEnv() {
+        // Server code of `vp dev` has the env here with `'resolved-env'`, and
+        // `initVarlockEnv` takes it first.
+        Reflect.deleteProperty(globalThis, '__varlockLoadedEnv');
+        const graph = { config: {}, sources: [], settings: {} };
+        Object.assign(process.env, { __VARLOCK_ENV: JSON.stringify(graph) });
+        initVarlockEnv();
+      },
+      directory,
+    };
   } finally {
     hooks?.deregister();
   }

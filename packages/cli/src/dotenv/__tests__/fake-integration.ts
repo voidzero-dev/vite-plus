@@ -4,8 +4,13 @@ import type { Plugin } from 'vite';
 import { vi } from 'vitest';
 
 import type { LoadedEnvGraph, VarlockIntegration, VarlockPluginOptions } from '../integration.ts';
-import { loadedText, loadFailed } from '../integration.ts';
-import { currentLoadRequest, recordAppliedGraph } from '../load-request.ts';
+import { BUILD_PHASE, loadedText, loadFailed } from '../integration.ts';
+import {
+  currentLoadRequest,
+  recordAppliedGraph,
+  recordFailedGraph,
+  requestLoad,
+} from '../load-request.ts';
 
 const INIT_MODULES = new Map([
   ['\0varlock-ssr-init', 'the resolved env'],
@@ -21,7 +26,7 @@ export interface FakeLoad {
   /** Set when the load prints no errors, because its test project can be left out. */
   isProvisional?: true;
   /** The variables that a config set after an earlier load, if any. */
-  variables?: Readonly<Record<string, string>>;
+  variables?: Readonly<NodeJS.ProcessEnv>;
   /** The variables of `test.env`, if any. */
   testEnv?: Readonly<NodeJS.ProcessEnv>;
 }
@@ -76,6 +81,7 @@ export function createFakeVarlock(): FakeVarlock {
     fake.hasChangedFile = false;
     const request = currentLoadRequest();
     if (request?.knownGraph !== undefined) {
+      requestLoad({ ...request, knownGraph: undefined });
       fake.restored.push(request.environment);
       fake.integration.varlockLoadedEnv = { ...request.knownGraph };
       fake.integration.varlockLastError = undefined;
@@ -97,6 +103,8 @@ export function createFakeVarlock(): FakeVarlock {
     if (fake.error === undefined) {
       recordAppliedGraph(graph);
       inject(graph);
+    } else {
+      recordFailedGraph(graph);
     }
   };
   const varlockVitePlugin = (options?: VarlockPluginOptions) => {
@@ -104,8 +112,9 @@ export function createFakeVarlock(): FakeVarlock {
     const main: Plugin = {
       name: 'inject-varlock-config',
       enforce: 'post',
-      config() {
+      config(_, { command }) {
         fake.configured.push(fake.loads.length);
+        vi.stubEnv(BUILD_PHASE, command === 'build' ? 'build' : undefined);
         if (!fake.keepsHtmlHook) {
           delete main.transformIndexHtml;
         }
@@ -154,5 +163,5 @@ export function createFakeVarlock(): FakeVarlock {
 /** Forget the schema of the process. It is on `globalThis`, for several copies of vite-plus. */
 export function resetProcessState(): void {
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-process-state'));
-  Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-ensure-test-env'));
+  Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-test-env'));
 }

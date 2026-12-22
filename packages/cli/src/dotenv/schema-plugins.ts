@@ -17,7 +17,7 @@ import {
 } from './dev-server.ts';
 import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
-import { loadFailed } from './integration.ts';
+import { BUILD_PHASE, loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
 import { keepLoadedEnv, keepOtherVariables, loadSchema } from './load-schema.ts';
 import {
@@ -31,6 +31,7 @@ import {
   ownSchemaRoot,
 } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
+import { hasTestEnv } from './test-env-setup.ts';
 import { schemaForProject, testHooks } from './test-run.ts';
 import {
   checkLoadedEnv,
@@ -104,13 +105,22 @@ async function applyNow(
   };
   loadSchema(varlock, schemaRoot, loadOptions);
   options.rootDir = schemaRoot;
-  let ensureOwnEnv: (() => void) | undefined;
   if (isBuild) {
     const envFiles = { root, envDir: config.envDir, mode: env.mode };
     const unloaded = unloadedEnvDir(envFiles, integration.varlockLoadedEnv);
     stopInvalidBuild(integration, { outputHasSecrets, unloaded });
-    ensureOwnEnv = keepLoadedEnv(varlock, schemaRoot);
   }
+  // The tests of a run have their own way (`test-run.ts`). A dev server that a
+  // global setup keeps open must not take their env away.
+  const hasOtherOwner = isVitest || env.isPreview || (!isBuild && hasTestEnv());
+  let keepEnv =
+    hasOtherOwner || loadFailed(integration) ? undefined : keepLoadedEnv(varlock, schemaRoot);
+  const ensureOwnEnv = () => {
+    keepEnv?.();
+    if (!isBuild) {
+      delete process.env[BUILD_PHASE];
+    }
+  };
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
   const integrationPlugins = createIntegration();
@@ -128,7 +138,7 @@ async function applyNow(
   const { transformIndexHtml } = hooks;
   // Another config can replace the env of the process, such as the one of a dev
   // server that a plugin starts in a build.
-  ensureOwnEnv?.();
+  ensureOwnEnv();
   const { varlockLoadedEnv, varlockLastError } = integration;
   const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
 
@@ -168,7 +178,7 @@ async function applyNow(
       // Before a plugin that copies `config.env`.
       order: 'pre',
       handler(resolved) {
-        ensureOwnEnv?.();
+        ensureOwnEnv();
         checkFinalRoot(resolved);
         applyEnv(resolved, ownState);
         if (vpCommand(resolved, env) === 'dev') {
@@ -177,22 +187,34 @@ async function applyNow(
         }
       },
     };
-    if (ensureOwnEnv !== undefined) {
-      const ensure = ensureOwnEnv;
+    if (keepEnv !== undefined) {
       // The last hook before Vite reads `process.env` for the client env.
-      plugins.main.configEnvironment = { order: 'post', handler: () => ensure() };
+      plugins.main.configEnvironment = { order: 'post', handler: () => ensureOwnEnv() };
       // After a plugin that starts a server here, for those that read
       // `process.env` later.
-      plugins.main.buildStart = { order: 'post', sequential: true, handler: ensure };
-    } else if (!env.isPreview) {
-      plugins.main.configureServer = (server) =>
-        refreshBeforeRestart(server, () => {
-          allowOtherSchema();
-          // A load of a directory without a schema would give an empty env.
-          if (hasDotenvSchema(schemaRoot)) {
-            keepOtherVariables(() => void integration.ensureVarlockEnvFresh(schemaRoot));
-          }
-        });
+      plugins.main.buildStart = { order: 'post', sequential: true, handler: ensureOwnEnv };
+    }
+    if (!isBuild && !env.isPreview) {
+      plugins.main.configureServer = {
+        // Before a plugin that answers requests itself.
+        order: 'pre',
+        handler(server) {
+          // For server code that reads `ENV` when it handles a request.
+          server.middlewares.use((_request, _response, next) => {
+            ensureOwnEnv();
+            next();
+          });
+          refreshBeforeRestart(server, () => {
+            // The hooks of this server run on while the next config loads its env.
+            keepEnv = undefined;
+            allowOtherSchema();
+            // A load of a directory without a schema would give an empty env.
+            if (hasDotenvSchema(schemaRoot)) {
+              keepOtherVariables(() => void integration.ensureVarlockEnvFresh(schemaRoot));
+            }
+          });
+        },
+      };
     }
     // The integration removes its own hook for SvelteKit, which warns about
     // every plugin that has one.

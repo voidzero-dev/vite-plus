@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   appliedGraph as AppliedGraph,
+  hasLoadedText as HasLoadedText,
   LoadRequest,
   requestLoad as RequestLoad,
 } from '../load-request.ts';
@@ -34,6 +35,7 @@ class VarlockExecError extends Error {
 let execSyncVarlock: typeof ExecSyncVarlock;
 let requestLoad: typeof RequestLoad;
 let appliedGraph: typeof AppliedGraph;
+let hasLoadedText: typeof HasLoadedText;
 
 beforeEach(async () => {
   Object.assign(cli, { runs: [], results: [], hidden: {} });
@@ -53,7 +55,7 @@ beforeEach(async () => {
     getEnv: (name: string) => cli.hidden[name],
     getEnvs: () => ({}),
   }));
-  ({ appliedGraph, requestLoad } = await import('../load-request.ts'));
+  ({ appliedGraph, hasLoadedText, requestLoad } = await import('../load-request.ts'));
   ({ execSyncVarlock } = await import('../varlock-exec.ts'));
 });
 
@@ -124,6 +126,8 @@ describe('execSyncVarlock', () => {
     cli.results = [new VarlockExecError('invalid', '{"config":{"A":{"value":"2"}}}', '', 1)];
     expect(() => load()).toThrow('invalid');
     expect(appliedGraph()).toEqual({ config: { A: { value: '1' } } });
+    // Server code of `vp dev` can write the values of the failed one.
+    expect(['1', '2', '3'].map((text) => hasLoadedText('A', text))).toEqual([true, true, false]);
   });
 
   it('gives a known graph once, without a run of varlock', () => {

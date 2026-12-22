@@ -1,4 +1,6 @@
+import { once } from 'node:events';
 import fs from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -8,6 +10,10 @@ import { build, createLogger, createServer, loadEnv, mergeConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
+import { BUILD_PHASE } from '../integration.ts';
+import { recordAutoLoad } from '../process-schema.ts';
+import { recordTestEnv } from '../test-env-setup.ts';
+import type { DotenvOptions } from '../vite-plugin.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 import type { TestConfig } from './test-config.ts';
@@ -21,6 +27,8 @@ let imports: Array<string>;
 let userEnv: NodeJS.ProcessEnv;
 let defineConfig: (config: UserConfig) => InlineConfig;
 let defineProject: (config: UserConfig) => InlineConfig;
+/** Gives `ENV` the values of `process.env.__VARLOCK_ENV`. */
+const initVarlockEnv = vi.fn<() => void>();
 /** The dev servers that a test started. */
 const servers: Array<ViteDevServer> = [];
 
@@ -36,7 +44,7 @@ beforeEach(async () => {
   vi.doMock('varlock/env', () => {
     imports.push('varlock/env');
     userEnv = { ...process.env };
-    return { getPreInjectionProcessEnv: () => userEnv };
+    return { getPreInjectionProcessEnv: () => userEnv, initVarlockEnv };
   });
   vi.doMock('@varlock/vite-integration', () => {
     imports.push('@varlock/vite-integration');
@@ -48,6 +56,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  initVarlockEnv.mockReset();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -83,6 +92,16 @@ async function resolve(
       return [plugin.name, set.map(([key]) => key).filter((key) => !/^(name|enforce)$/.test(key))];
     });
   return { ...test, hooks: Object.fromEntries(hooks) };
+}
+
+/** Send a request to `server`. */
+async function request(server: ViteDevServer, url: string): Promise<void> {
+  const http = createHttpServer(server.middlewares).listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const address = http.address();
+  const port = typeof address === 'object' ? address?.port : undefined;
+  await fetch(`http://127.0.0.1:${port}${url}`);
+  http.close();
 }
 
 async function startServer(config: InlineConfig): Promise<ViteDevServer> {
@@ -452,6 +471,22 @@ describe('a config with a schema', () => {
   });
 });
 
+/** Start a server with a schema. Its next config has the returned options. */
+async function startWithSchema(): Promise<{ server: ViteDevServer; dotenv: DotenvOptions }> {
+  write('.env.schema');
+  varlock.injectsEnv = true;
+  varlock.graph = { config: { VITE_STAGE: { value: 'schema' } } };
+  vi.stubEnv('VITE_STAGE', undefined);
+  const dotenv: DotenvOptions = {};
+  const switcher: Plugin = {
+    name: 'switcher',
+    enforce: 'pre',
+    config: { order: 'pre', handler: () => ({ dotenv }) },
+  };
+  const server = await startServer(defineConfig({ root, plugins: [switcher] }));
+  return { server, dotenv };
+}
+
 describe('`vp dev`', () => {
   it('loads a changed env before a restart runs the config', async () => {
     write('.env.schema');
@@ -483,6 +518,109 @@ describe('`vp dev`', () => {
     fs.rmSync(path.join(directories[0], '.env.schema'));
     await server.restart();
     expect(varlock.loads.map((load) => load.root)).toEqual(directories);
+  });
+
+  it.each(['turns it off', 'deletes it'])('forgets the schema when the user %s', async (name) => {
+    const { server, dotenv } = await startWithSchema();
+    expect(process.env.VITE_STAGE).toBe('schema');
+    let graph: string | undefined;
+    initVarlockEnv.mockImplementation(() => {
+      ({ __VARLOCK_ENV: graph } = process.env);
+    });
+    if (name === 'turns it off') {
+      dotenv.schema = false;
+    } else {
+      fs.rmSync(path.join(root, '.env.schema'));
+    }
+    await server.restart();
+    expect(process.env.VITE_STAGE).toBeUndefined();
+    expect(JSON.parse(graph ?? '')).toMatchObject({ config: {} });
+    expect(process.env).not.toHaveProperty('__VARLOCK_ENV');
+  });
+
+  it('keeps the env that vite.config.ts loads itself without a schema', async () => {
+    const { server, dotenv } = await startWithSchema();
+    // As for a config that imports `varlock/auto-load`.
+    recordAutoLoad();
+    dotenv.schema = false;
+    await server.restart();
+    expect(process.env.VITE_STAGE).toBe('schema');
+    expect(initVarlockEnv).not.toHaveBeenCalled();
+  });
+
+  it('keeps its own env when a plugin builds something else', async () => {
+    write('.env.schema');
+    write('main.js', 'console.log(ENV.STAGE);');
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { STAGE: { value: 'development' } } },
+      production: { config: { STAGE: { value: 'production' } } },
+    };
+    vi.stubEnv('STAGE', undefined);
+    const states: Array<{ stage?: string; phase?: string }> = [];
+    const recordState = () => {
+      states.push({ stage: process.env.STAGE, phase: process.env[BUILD_PHASE] });
+    };
+    const builder: Plugin = {
+      name: 'builder',
+      enforce: 'pre',
+      async configureServer({ middlewares }) {
+        await resolve(defineConfig({ root }), 'build');
+        recordState();
+        // For example the handler of an API.
+        middlewares.use((_request, response) => {
+          recordState();
+          response.end();
+        });
+      },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [builder] }));
+    expect((await server.transformRequest('/main.js'))?.code).toContain('log("development")');
+    await resolve(defineConfig({ root }), 'build');
+    await request(server, '/api');
+    // In a build, `ENV` refuses the values that only a server has.
+    expect(states).toEqual([{ stage: 'production', phase: 'build' }, { stage: 'development' }]);
+  });
+
+  it('leaves the env of a test run, when a global setup keeps the server open', async () => {
+    write('.env.schema');
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { STAGE: { value: 'development' } } },
+      test: { config: { STAGE: { value: 'test' } } },
+    };
+    vi.stubEnv('STAGE', undefined);
+    recordTestEnv({ afterSetups() {}, ensure() {} });
+    const server = await startServer(defineConfig({ root }));
+    await resolveTestConfig(defineConfig({ root }), { command: 'serve', mode: 'test' });
+    // The next run of `vp test --watch` gives `process.env` to its workers.
+    await request(server, '/api');
+    expect(process.env.STAGE).toBe('test');
+  });
+
+  it('does not bring the old env back when it answers in a restart', async () => {
+    write('.env.schema');
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { STAGE: { value: 'old' } } };
+    vi.stubEnv('STAGE', undefined);
+    const stages: Array<string | undefined> = [];
+    const reader: Plugin = {
+      name: 'reader',
+      enforce: 'pre',
+      config: {
+        order: 'pre',
+        async handler() {
+          // No server runs yet at the start.
+          await Promise.all(servers.map((server) => request(server, '/')));
+          stages.push(process.env.STAGE);
+        },
+      },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [reader] }));
+    varlock.graph = { config: { STAGE: { value: 'new' } } };
+    varlock.hasChangedFile = true;
+    await server.restart();
+    expect(stages).toEqual([undefined, 'new']);
   });
 
   it.each(['/', '/app/'])('sets up `ENV` first in a page, with the base %s', async (base) => {

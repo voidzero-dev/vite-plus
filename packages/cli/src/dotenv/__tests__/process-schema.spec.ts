@@ -22,6 +22,7 @@ import { resolveTestConfig } from './test-config.ts';
 const varlock = {
   integration: createFakeVarlock().integration,
   userEnv: () => ({}),
+  forgetEnv() {},
   directory: '/app',
 };
 

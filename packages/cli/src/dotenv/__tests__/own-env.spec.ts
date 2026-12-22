@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { InlineConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { requestLoad } from '../load-request.ts';
+import { recordAppliedGraph, recordFailedGraph, requestLoad } from '../load-request.ts';
 import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
 import { loadedSchemaRoot, recordAutoLoad, recordLoadedSchema } from '../process-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
@@ -14,11 +14,13 @@ import { resolveTestConfig } from './test-config.ts';
 
 let root: string;
 let varlock: FakeVarlock;
+const forgetEnv = vi.fn<() => void>();
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-own-env-')));
   resetProcessState();
   varlock = createFakeVarlock();
+  forgetEnv.mockReset();
 });
 
 afterEach(() => {
@@ -31,12 +33,14 @@ afterEach(() => {
 function loadSchemaWith(values: Record<string, string>, userEnv: NodeJS.ProcessEnv = {}): void {
   const config = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value }]));
   varlock.integration.varlockLoadedEnv = { config };
+  recordAppliedGraph({ config });
   for (const [key, value] of Object.entries({ ...values, __VARLOCK_ENV: 'the graph' })) {
     vi.stubEnv(key, value);
   }
   recordLoadedSchema(root, {
     integration: varlock.integration,
     userEnv: () => userEnv,
+    forgetEnv,
     directory: root,
   });
 }
@@ -93,9 +97,19 @@ describe('unloadUnusedSchema', () => {
     expect(process.env).not.toHaveProperty('SCHEMA_VALUE');
     expect(process.env).not.toHaveProperty('__VARLOCK_ENV');
     expect(loadedSchemaRoot()).toBeUndefined();
+    // Without this, `vp dev` stops each response with one of the values.
+    expect(forgetEnv).toHaveBeenCalledOnce();
     vi.stubEnv('SHELL_VALUE', 'new');
     unloadUnusedSchema([]);
     expect(process.env.SHELL_VALUE).toBe('new');
+  });
+
+  it('keeps `ENV` for a config that loaded the env itself', () => {
+    loadSchemaWith({ SCHEMA_VALUE: 'schema' });
+    recordAutoLoad();
+    unloadUnusedSchema([]);
+    expect(process.env).not.toHaveProperty('SCHEMA_VALUE');
+    expect(forgetEnv).not.toHaveBeenCalled();
   });
 });
 
@@ -111,6 +125,17 @@ describe('loadEnv', () => {
     loadSchemaWith(values, { VITE_KEY: 'shell' });
     expect(loadEnv('staging', root)).toEqual(own);
     expect(process.env).toMatchObject(values);
+  });
+
+  it('has no value of an earlier config after a load that failed', () => {
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nVITE_KEY=own\n');
+    loadSchemaWith({ VITE_API: 'schema', VITE_KEY: 'schema' });
+    const failed = { config: { VITE_API: { value: 'invalid' }, VITE_KEY: { value: 'other' } } };
+    varlock.integration.varlockLoadedEnv = failed;
+    recordFailedGraph(failed);
+    // Server code of `vp dev` wrote it.
+    vi.stubEnv('VITE_KEY', 'other');
+    expect(loadEnv('production', root)).toEqual({ VITE_API: 'own', VITE_KEY: 'own' });
   });
 
   it('has the variables that the earlier config set', () => {

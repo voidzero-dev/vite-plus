@@ -7,10 +7,12 @@ import { createServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
+import { pkgRoot } from '../../utils/path.ts';
 import { LEAK_ERROR } from '../dev-server.ts';
 import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
 import type { VarlockIntegration } from '../integration.ts';
 import { configRoot, flattenPlugins, isTestProject, isVitestConfig } from '../process-schema.ts';
+import { importVarlock } from '../varlock-modules.ts';
 import { resolveTestConfig } from './test-config.ts';
 
 // The other specs replace the integration. These cases use the real packages,
@@ -35,6 +37,7 @@ describe('@varlock/vite-integration', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it('has one plugin with other hooks than `config`', () => {
@@ -112,6 +115,22 @@ describe('@varlock/vite-integration', () => {
       await server.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // The last case, because the others need the env.
+  it('forgets the values of `ENV` and the secrets', async () => {
+    const { ENV, redactSensitiveConfig } = await import('varlock/env');
+    const { forgetEnv } = await importVarlock(pkgRoot, pkgRoot);
+    const env: { DB_HOST?: string } = ENV;
+    const value = 'db.internal.example.com';
+    expect(env.DB_HOST).toBe(value);
+    expect(redactSensitiveConfig(value)).not.toBe(value);
+    vi.stubEnv('__VARLOCK_ENV', undefined);
+    // The init module for server code sets it.
+    vi.stubGlobal('__varlockThrowOnMissingKeys', true);
+    forgetEnv();
+    expect(() => env.DB_HOST).toThrow('`ENV.DB_HOST` does not exist');
+    expect(redactSensitiveConfig(value)).toBe(value);
   });
 });
 

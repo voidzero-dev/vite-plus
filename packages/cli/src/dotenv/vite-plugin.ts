@@ -12,11 +12,12 @@ import type {
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
-import { restoreClientEnv, unloadUnusedSchema } from './own-env.ts';
+import { restoreClientEnv, unloadSchema, unloadUnusedSchema } from './own-env.ts';
 import {
   checkFinalRoot,
   claimResolution,
   configRoot,
+  isAutoLoaded,
   isSchemaOff,
   isTestProject,
   isVitestConfig,
@@ -143,6 +144,10 @@ function createDotenvPlugins(): Array<Plugin> {
       try {
         const schemaRoot = findSchema(this, config, env);
         if (schemaRoot === undefined) {
+          if (loadedSchema()?.isReplaceable && !isAutoLoaded()) {
+            // The user deleted the schema or turned it off, and `vp dev` restarts.
+            unloadSchema();
+          }
           const isOff = isSchemaOff(config);
           let ownConfig: ResolvedConfig | undefined;
           main.configResolved = {
