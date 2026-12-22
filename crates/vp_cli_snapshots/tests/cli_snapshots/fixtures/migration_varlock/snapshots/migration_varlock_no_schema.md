@@ -18,7 +18,7 @@ VITE+ - The Unified Toolchain for the Web
 • 1 config update applied, 1 file had imports rewritten
 • Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
 ! Warnings:
-  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only when the root of the config has .env.schema or a package.json with `varlock.loadPath`, and the project directory has neither. The call stays the only integration. To move it to Vite+, run `vp dotenv init` in that directory, then `vp migrate` again.
+  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only when the root or the `envDir` of the config has .env.schema, or a package.json with `varlock.loadPath`, and the project directory has neither. The call stays the only integration. To move it to Vite+, run `vp dotenv init` in that directory, then `vp migrate` again.
   - Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.
 ```
 

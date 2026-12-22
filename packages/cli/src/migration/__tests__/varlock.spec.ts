@@ -42,7 +42,7 @@ const KEPT_DEPENDENCY =
 
 /** The warning for a config whose `root` has no schema. */
 function noSchemaWarning(root: string): string {
-  return `Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only when the root of the config has .env.schema or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`;
+  return `Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only when the root or the \`envDir\` of the config has .env.schema, or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`;
 }
 
 /** The warning for a config whose `option` the migration cannot read. */
@@ -557,12 +557,7 @@ export default { plugins: [varlockVitePlugin()] };
       // The import rewrite keeps `vite` imports of a package that runs vite.
       [VITE_CONFIG, { dependencies: { varlock: supportedVarlockRange(), vite: '^7.0.0' } }],
       [VITE_CONFIG, { name: 'vite-plugin-env' }],
-      [
-        VITE_CONFIG.replace('export default defineConfig(', 'const config = defineConfig(').concat(
-          'export default config;\n',
-        ),
-        {},
-      ],
+      [VITE_CONFIG.replace('export default defineConfig(', 'export default withBase('), {}],
     ] as const) {
       packageJson(extra);
       write('vite.config.ts', config);
@@ -578,12 +573,21 @@ export default { plugins: [varlockVitePlugin()] };
   });
 
   it('removes the plugin from a config that exports defineConfig from vite-plus or vitest/config', () => {
-    for (const module of ['vite-plus', 'vitest/config']) {
-      write('vite.config.ts', VITE_CONFIG.replace("from 'vite'", `from '${module}'`));
+    const assigned = VITE_CONFIG.replace(
+      'export default defineConfig(',
+      'const config = defineConfig(',
+    );
+    for (const config of [
+      VITE_CONFIG.replace("from 'vite'", "from 'vite-plus'"),
+      VITE_CONFIG.replace("from 'vite'", "from 'vitest/config'"),
+      `${assigned}export default config;\n`,
+      `${assigned}export { config as default };\n`,
+    ]) {
+      write('vite.config.ts', config);
 
       migrateVarlockToVitePlus(dir);
 
-      expect(read('vite.config.ts')).not.toContain('varlock');
+      expect(read('vite.config.ts'), config).not.toContain('varlock');
     }
   });
 

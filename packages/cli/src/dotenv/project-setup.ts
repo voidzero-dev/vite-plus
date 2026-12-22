@@ -2,9 +2,6 @@
 // generates: TypeScript must see it, and the formatter must skip it, because
 // varlock rewrites it in its own style on every load. The edits follow the
 // quotes, indentation, and line breaks of each file.
-//
-// `init` also reads the default export of the Vite config, to tell the user
-// when the Vite commands do not load the schema.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,20 +10,18 @@ import type { Node, ObjectProperty } from '@oxc-project/types';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
-import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
-import { VITE_CONFIG_FILES } from '../utils/constants.ts';
-import {
-  appendMissingJsoncArrayItems,
-  detectFormattingOptions,
-  readJsonFile,
-} from '../utils/json.ts';
-import { includePatternCoversDotFiles } from '../utils/tsconfig.ts';
+import { isString, propertyName } from '../migration/ast-utils.ts';
+import { errorCode } from '../utils/error.ts';
+import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
+import { displayRelative } from '../utils/path.ts';
+import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
+import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { ConfigSource } from './config-edit.ts';
 import {
   afterTrailingComment,
   insertFirstElement,
   insertFirstProperty,
-  lineIndent,
+  newLineAt,
   parseConfig,
   propertyValues,
   stringLiteral,
@@ -43,6 +38,33 @@ export function isUserFile(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Write `text` to `file`. Returns `false` when this user must not write it. */
+function writeIfAllowed(file: string, text: string): boolean {
+  try {
+    fs.writeFileSync(file, text);
+    return true;
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'EROFS'].includes(errorCode(error) ?? '')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/**
+ * The code file for which TypeScript skips the types in `typesFile`: it reads
+ * `env.d.ts` as the declarations of an `env.ts` next to it.
+ */
+export function sourceOfTypesFile(cwd: string, typesFile: string): string | undefined {
+  if (!typesFile.endsWith('.d.ts')) {
+    return undefined;
+  }
+  const stem = typesFile.slice(0, -'.d.ts'.length);
+  return ['.ts', '.tsx', '.js', '.jsx']
+    .map((extension) => `${stem}${extension}`)
+    .find((file) => fs.existsSync(path.resolve(cwd, file)));
 }
 
 /**
@@ -162,53 +184,77 @@ export type TsconfigIncludeResult =
   | { status: 'added'; tsconfig: string }
   /** The tsconfig already includes the file. */
   | { status: 'covered' }
-  /** The tsconfig may not include the file, and Vite+ cannot tell. */
-  | { status: 'unknown'; tsconfig: string }
+  /**
+   * The user adds `file` to `key` of `tsconfig`, or, without a `key`, makes sure
+   * that it includes the file: Vite+ cannot read its `extends`.
+   */
+  | { status: 'manual'; tsconfig: string; key?: 'files' | 'include'; file: string }
   /** The project has no tsconfig. */
   | { status: 'none' };
 
 /**
- * Add `typesFile` to the `include` of the tsconfig that type-checks the app:
- * `tsconfig.app.json`, which Vite's templates reference from `tsconfig.json`,
- * or else `tsconfig.json`. A tsconfig without `include`, `files`, or `extends`
- * covers every file outside hidden directories. One that inherits `include`
- * or lists its files in `files` cannot be checked here.
+ * Add `typesFile` to the `include` of the tsconfig that type-checks the app in
+ * `projectDir`: `tsconfig.app.json`, which Vite's templates reference from
+ * `tsconfig.json`, or else `tsconfig.json`.
+ *
+ * A tsconfig without `include` and `files`, also in its `extends`, covers every
+ * file outside hidden directories. An `include` that it inherits stays: its own
+ * `files` adds a file to that one, and an `include` would replace it.
  */
-export function includeInTsconfig(cwd: string, typesFile: string): TsconfigIncludeResult {
+export function includeInTsconfig(
+  cwd: string,
+  typesFile: string,
+  projectDir: string = cwd,
+): TsconfigIncludeResult {
   const tsconfig = ['tsconfig.app.json', 'tsconfig.json']
-    .map((name) => path.join(cwd, name))
+    .map((name) => path.join(projectDir, name))
     .find((file) => fs.existsSync(file));
   if (tsconfig === undefined) {
     return { status: 'none' };
   }
-  const name = path.basename(tsconfig);
-  let json;
-  try {
-    json = readJsonFile(tsconfig, true);
-  } catch {
-    return { status: 'unknown', tsconfig: name };
+  const name = displayRelative(tsconfig, cwd);
+  const typesPath = path.resolve(cwd, typesFile);
+  const fileFrom = (config: string) =>
+    path.relative(path.dirname(config), typesPath).split(path.sep).join('/');
+  const file = fileFrom(tsconfig);
+  const include = findTsconfigSetting(tsconfig, 'include');
+  const files = findTsconfigSetting(tsconfig, 'files');
+  if (include === 'unreadable' || files === 'unreadable') {
+    return { status: 'manual', tsconfig: name, file };
   }
-  const file = path
-    .relative(path.dirname(tsconfig), path.resolve(cwd, typesFile))
-    .split(path.sep)
-    .join('/');
-  const include = json.include;
-  if (!Array.isArray(include)) {
-    // The default `include`, `**/*`, skips a file with a hidden segment.
-    return json.files === undefined &&
-      json.extends === undefined &&
-      !includePatternCoversDotFiles(file)
-      ? { status: 'covered' }
-      : { status: 'unknown', tsconfig: name };
-  }
-  if (include.some((entry) => typeof entry === 'string' && includeCovers(entry, file))) {
+  const lists = (setting: typeof include, covers: (entry: string, target: string) => boolean) =>
+    setting !== undefined &&
+    Array.isArray(setting.value) &&
+    setting.value.some(
+      (entry) => typeof entry === 'string' && covers(entry, fileFrom(setting.file)),
+    );
+  if (lists(include, includeCovers) || lists(files, isSamePath)) {
     return { status: 'covered' };
   }
-  fs.writeFileSync(
-    tsconfig,
-    appendToJsoncArray(fs.readFileSync(tsconfig, 'utf8'), 'include', include, file),
-  );
-  return { status: 'added', tsconfig: name };
+  if (include === undefined) {
+    // The default `include`, `**/*`, skips a file with a hidden segment.
+    if (files === undefined && !includePatternCoversDotFiles(file)) {
+      return { status: 'covered' };
+    }
+    return {
+      status: 'manual',
+      tsconfig: files === undefined ? name : displayRelative(files.file, cwd),
+      key: files === undefined ? 'include' : 'files',
+      file: files === undefined ? file : fileFrom(files.file),
+    };
+  }
+  if (include.file !== tsconfig || !Array.isArray(include.value)) {
+    return { status: 'manual', tsconfig: name, key: 'files', file };
+  }
+  const text = fs.readFileSync(tsconfig, 'utf8');
+  return writeIfAllowed(tsconfig, appendToJsoncArray(text, 'include', include.value, file))
+    ? { status: 'added', tsconfig: name }
+    : { status: 'manual', tsconfig: name, key: 'include', file };
+}
+
+/** Whether `entry` of `files` in a tsconfig names `file`. */
+function isSamePath(entry: string, file: string): boolean {
+  return path.posix.normalize(entry) === file;
 }
 
 /** The directories above `file`, such as `a` and `a/b` for `a/b/c.ts`. */
@@ -384,13 +430,13 @@ function withFmtIgnorePattern(
   if (source.slice(array.start, last.start).includes('\n')) {
     // The new line goes after a comment at the end of the last line, which
     // belongs to the last pattern.
-    const indent = lineIndent(source, last.start);
+    const newLine = newLineAt(source, last.start);
     if (trailingComma) {
       const end = afterTrailingComment(source, last.end + trailingComma[0].length, comments);
-      return insert(end, `\n${indent}${literal},`);
+      return insert(end, `${newLine}${literal},`);
     }
     const end = afterTrailingComment(source, last.end, comments);
-    return `${source.slice(0, last.end)},${source.slice(last.end, end)}\n${indent}${literal}${source.slice(end)}`;
+    return `${source.slice(0, last.end)},${source.slice(last.end, end)}${newLine}${literal}${source.slice(end)}`;
   }
   return insert(last.end, `, ${literal}`);
 }
@@ -405,6 +451,8 @@ export type FormatterIgnoreResult =
    * must not edit. With `reason`, the config has types that can reject `fmt`.
    */
   | { status: 'manual'; configFile: string; pattern: string; reason?: 'other-config-types' }
+  /** The workspace root has no Vite config, in which `pattern` would go. */
+  | { status: 'no-config'; configFile: string; pattern: string }
   /** Vite+ could not find the workspace root, whose config holds the setting. */
   | { status: 'unknown-root' }
   /** The file is outside the workspace root, where the formatter does not look. */
@@ -419,144 +467,9 @@ export function isOutsideRoot(pattern: string, platformPath: path.PlatformPath =
   return pattern === '..' || pattern.startsWith('../') || platformPath.isAbsolute(pattern);
 }
 
-function findViteConfig(dir: string): string | undefined {
-  return VITE_CONFIG_FILES.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
-}
-
 /**
- * What a Vite config exports by default. `defineConfig` from `vite-plus`
- * adds the varlock integration, so only a `vite-plus` export loads the
- * schema in `vp dev`, `vp build`, `vp preview`, and `vp test`.
- */
-export type ConfigExport =
-  | { kind: 'vite-plus' | 'plain' | 'unknown' }
-  | { kind: 'other-define-config'; module: string };
-
-/** `node` without the expressions that wrap a value and do not change it. */
-function unwrap(node: Node | null | undefined): Node | undefined {
-  let current = node ?? undefined;
-  while (
-    current?.type === 'ParenthesizedExpression' ||
-    current?.type === 'TSAsExpression' ||
-    current?.type === 'TSSatisfiesExpression'
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-/** The value of the top-level variable `name`. */
-function variableValue(body: ConfigSource['body'], name: string): Node | undefined {
-  for (const statement of body) {
-    if (statement.type !== 'VariableDeclaration') {
-      continue;
-    }
-    for (const { id, init } of statement.declarations) {
-      if (id.type === 'Identifier' && id.name === name) {
-        return init ?? undefined;
-      }
-    }
-  }
-  return undefined;
-}
-
-/** The module that the file imports `defineConfig` from under the name `local`. */
-function defineConfigModule(body: ConfigSource['body'], local: string): string | undefined {
-  for (const statement of body) {
-    if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') {
-      continue;
-    }
-    const imported = statement.specifiers.some(
-      (specifier) =>
-        specifier.type === 'ImportSpecifier' &&
-        specifier.importKind !== 'type' &&
-        specifier.imported.type === 'Identifier' &&
-        specifier.imported.name === 'defineConfig' &&
-        specifier.local.name === local,
-    );
-    if (imported) {
-      return statement.source.value;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The default export of the Vite config in `source`. `unknown` for a shape
- * that this function cannot read, such as `mergeConfig(...)`, a value from
- * another module, or a CommonJS config.
- */
-export function configExport(file: string, source: string): ConfigExport {
-  const { body } = parseSource(file, source).program;
-  let exported = unwrap(
-    body.find((statement) => statement.type === 'ExportDefaultDeclaration')?.declaration,
-  );
-  if (exported?.type === 'Identifier') {
-    exported = unwrap(variableValue(body, exported.name));
-  }
-  switch (exported?.type) {
-    case 'ObjectExpression':
-    case 'ArrowFunctionExpression':
-    case 'FunctionExpression':
-    case 'FunctionDeclaration':
-      return { kind: 'plain' };
-    case 'CallExpression': {
-      const module =
-        exported.callee.type === 'Identifier'
-          ? defineConfigModule(body, exported.callee.name)
-          : undefined;
-      if (module === undefined) {
-        return { kind: 'unknown' };
-      }
-      return module === 'vite-plus'
-        ? { kind: 'vite-plus' }
-        : { kind: 'other-define-config', module };
-    }
-    default:
-      return { kind: 'unknown' };
-  }
-}
-
-/**
- * The warning for a project in `cwd` whose Vite commands do not load the
- * schema: its Vite config does not export `defineConfig(...)` from
- * `vite-plus`, or it has no Vite config. `undefined` when the config loads
- * the schema, when this function cannot tell, and for a project that does
- * not serve or build a client app with Vite (`clientApp`), such as a server.
- */
-export function unloadedSchemaWarning(cwd: string, clientApp: boolean): string | undefined {
-  if (!clientApp) {
-    return undefined;
-  }
-  const configPath = findViteConfig(cwd);
-  let subject: string;
-  let fix: string;
-  if (configPath === undefined) {
-    subject = 'This project has no Vite config';
-    fix = 'Add a vite.config.ts that exports `defineConfig({})` from `vite-plus`.';
-  } else {
-    let exported: ConfigExport;
-    try {
-      exported = configExport(configPath, fs.readFileSync(configPath, 'utf8'));
-    } catch {
-      return undefined;
-    }
-    const file = path.basename(configPath);
-    if (exported.kind === 'other-define-config') {
-      subject = `${file} gets \`defineConfig\` from \`${exported.module}\``;
-      fix = 'Import it from `vite-plus` instead (`vp migrate` does that).';
-    } else if (exported.kind === 'plain') {
-      subject = `${file} exports its config without \`defineConfig\``;
-      fix = 'Pass the config to `defineConfig` from `vite-plus` and export the result.';
-    } else {
-      return undefined;
-    }
-  }
-  return `${subject}, so \`vp dev\`, \`vp build\`, \`vp preview\`, and \`vp test\` do not load the schema: Vite+ adds its varlock integration only to a config that exports \`defineConfig(...)\` from \`vite-plus\`. ${fix} \`vp dotenv check\` validates the values without it.`;
-}
-
-/**
- * Add `typesFile` to `fmt.ignorePatterns` in the Vite config of `cwd`.
+ * Add `typesFile`, a path from `cwd`, to `fmt.ignorePatterns` in the Vite
+ * config of `projectDir`.
  *
  * In a workspace package, the setting belongs to the root config: `vp check`
  * reads `fmt` from it, and a `fmt` block in the package would replace the
@@ -567,13 +480,14 @@ export function unloadedSchemaWarning(cwd: string, clientApp: boolean): string |
 export function ignoreInFormatter(
   cwd: string,
   typesFile: string,
-  workspaceRoot: string | null = cwd,
+  projectDir: string = cwd,
+  workspaceRoot: string | null = projectDir,
 ): FormatterIgnoreResult {
   if (workspaceRoot === null) {
     return { status: 'unknown-root' };
   }
   const root = path.resolve(workspaceRoot);
-  const inPackage = root !== path.resolve(cwd);
+  const inPackage = root !== path.resolve(projectDir);
   const configPath = findViteConfig(root);
   const configFile = path.relative(cwd, configPath ?? path.join(root, 'vite.config.ts'));
   const pattern = path.relative(root, path.resolve(cwd, typesFile)).split(path.sep).join('/');
@@ -582,7 +496,7 @@ export function ignoreInFormatter(
     return { status: 'outside-root' };
   }
   if (configPath === undefined) {
-    return { status: 'manual', configFile, pattern };
+    return { status: 'no-config', configFile, pattern };
   }
   const source = fs.readFileSync(configPath, 'utf8');
   let updated: string | undefined;
@@ -599,9 +513,7 @@ export function ignoreInFormatter(
   if (otherTypes) {
     return { status: 'manual', configFile, pattern, reason: 'other-config-types' };
   }
-  if (updated === undefined || inPackage) {
-    return { status: 'manual', configFile, pattern };
-  }
-  fs.writeFileSync(configPath, updated);
-  return { status: 'added', configFile };
+  return updated !== undefined && !inPackage && writeIfAllowed(configPath, updated)
+    ? { status: 'added', configFile }
+    : { status: 'manual', configFile, pattern };
 }

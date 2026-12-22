@@ -20,6 +20,8 @@ import {
   supportedVarlockRange,
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
+import type { VitePlusIntegration } from '../../dotenv/vite-config.ts';
+import { configExport, vitePlusIntegration } from '../../dotenv/vite-config.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { walk } from '../../utils/ast.ts';
 import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
@@ -31,8 +33,6 @@ import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import { configEnvUse } from '../varlock/env-reads.ts';
-import type { VitePlusIntegration } from '../varlock/integration-state.ts';
-import { vitePlusIntegration } from '../varlock/integration-state.ts';
 import type { DependencyBag } from './shared.ts';
 import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
@@ -515,35 +515,8 @@ function exportsVitePlusConfig(
   source: string,
   pkg: PackageManifest | undefined,
 ): boolean {
-  const { program } = parseSource(file, source);
-  let exported: Node | undefined = program.body.find(
-    (statement) => statement.type === 'ExportDefaultDeclaration',
-  )?.declaration;
-  while (
-    exported?.type === 'ParenthesizedExpression' ||
-    exported?.type === 'TSAsExpression' ||
-    exported?.type === 'TSSatisfiesExpression'
-  ) {
-    exported = exported.expression;
-  }
-  if (exported?.type !== 'CallExpression' || exported.callee.type !== 'Identifier') {
-    return false;
-  }
-  const { name } = exported.callee;
-  return program.body.some(
-    (statement) =>
-      statement.type === 'ImportDeclaration' &&
-      statement.importKind !== 'type' &&
-      importsVitePlus(statement.source.value, pkg) &&
-      statement.specifiers.some(
-        (specifier) =>
-          specifier.type === 'ImportSpecifier' &&
-          specifier.importKind !== 'type' &&
-          specifier.imported.type === 'Identifier' &&
-          specifier.imported.name === 'defineConfig' &&
-          specifier.local.name === name,
-      ),
-  );
+  const exported = configExport(file, source);
+  return exported.kind === 'define-config' && importsVitePlus(exported.module, pkg);
 }
 
 /**
@@ -729,10 +702,10 @@ export function migrateVarlockToVitePlus(
           `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only to \`export default defineConfig(...)\` from \`vite-plus\`, and this config exports something else. To switch, export the config through \`defineConfig\` and remove the call.`,
         );
       } else if (result.integration?.state === 'no-schema') {
-        const root = displayRelative(result.integration.root) || 'the project directory';
+        const root = displayRelative(result.integration.envDirectory) || 'the project directory';
         addMigrationWarning(
           report,
-          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only when the root of the config has .env.schema or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`,
+          `Kept ${VITE_PLUGIN_EXPORT}(...) in ${displayRelative(file)}: Vite+ adds its varlock integration only when the root or the \`envDir\` of the config has .env.schema, or a package.json with \`varlock.loadPath\`, and ${root} has neither. The call stays the only integration. To move it to Vite+, run \`vp dotenv init\` in that directory, then \`vp migrate\` again.`,
         );
       } else if (result.integration?.state === 'unknown') {
         addMigrationWarning(

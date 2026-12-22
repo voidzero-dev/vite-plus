@@ -12,7 +12,7 @@ import { getEnv, getEnvs } from '@voidzero-dev/vite-task-client';
 
 import type { LoadedEnvGraph } from './integration.ts';
 import { isInlined } from './integration.ts';
-import { itemNames } from './schema-header.ts';
+import { itemNames } from './schema-items.ts';
 import { schemaEntryFiles } from './varlock.ts';
 
 /** The variables that Vite+ added to this process. */
