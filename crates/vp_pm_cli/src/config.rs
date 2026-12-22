@@ -3,7 +3,7 @@ use std::{collections::HashMap, env, ffi::OsString, fs, path::PathBuf};
 use cow_utils::CowUtils;
 use reqwest::{RequestBuilder, Url};
 use sha2::{Digest, Sha256};
-use vp_shared::EnvConfig;
+use vp_shared::{EnvConfig, env_vars};
 use vt_path::AbsolutePath;
 use vt_workspace::find_workspace_root;
 
@@ -22,12 +22,57 @@ enum NpmAuth<'a> {
     UsernamePassword { username: &'a str, password: Vec<u8> },
 }
 
+#[derive(Clone, Copy)]
+enum ConfigSource {
+    Npm,
+    PackageManager,
+}
+
+impl ConfigSource {
+    fn file_selector(self, name: &str) -> Option<String> {
+        match self {
+            Self::Npm => env_value(name),
+            // npm exports project settings as lowercase npm_config_* variables.
+            // Match the original key, even on Windows where getenv ignores case.
+            Self::PackageManager => {
+                let key = vt_str::format!("NPM_CONFIG_{}", name.cow_to_ascii_uppercase());
+                npm_config_env()
+                    .find_map(|(k, v)| (k == key.as_str() && !v.is_empty()).then_some(v))
+            }
+        }
+    }
+
+    fn user_config_path(self, cwd: Option<&AbsolutePath>) -> Option<PathBuf> {
+        self.file_selector("userconfig").map(|path| config_path(&self.expand(&path), cwd))
+    }
+
+    fn expand(self, raw: &str) -> String {
+        expand_value_with(raw, |name| {
+            // A reference in a trusted file must not re-import npm's project settings.
+            if matches!(self, Self::PackageManager)
+                && name
+                    .get(.."npm_config_".len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("npm_config_"))
+            {
+                return None;
+            }
+            env::var(name).ok()
+        })
+    }
+}
+
 impl NpmConfig {
-    /// Projects can select a package manager version, but only user, global and
-    /// environment settings may select its registry, credentials or config files.
-    /// Explicit relative config paths resolve from the process working directory.
+    /// npm can forward a project's registry to child processes. Only
+    /// VP_PM_REGISTRY may override the default registry from trusted files.
     pub(crate) fn load_for_package_manager() -> Self {
-        Self::load_for_project(None)
+        let source = ConfigSource::PackageManager;
+        let mut config = Self::load_files(None, None, source);
+        if let Ok(registry) = env::var(env_vars::VP_PM_REGISTRY)
+            && !registry.is_empty()
+        {
+            config.values.insert("registry".into(), source.expand(&registry));
+        }
+        config
     }
 
     fn load_for_cwd(cwd: &AbsolutePath) -> Self {
@@ -43,23 +88,25 @@ impl NpmConfig {
         Self::load_for_project_with_cwd(project_root, None)
     }
 
-    fn load_for_project_with_cwd(
+    fn load_files(
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,
+        source: ConfigSource,
     ) -> Self {
         let mut project_values = HashMap::new();
         if let Some(root) = project_root {
-            load_npmrc(root.join(".npmrc"), &mut project_values);
+            load_npmrc(root.join(".npmrc"), &mut project_values, source);
         }
-        let user_config = npm_user_config_path(cwd)
+        let user_config = source
+            .user_config_path(cwd)
             .or_else(|| project_values.get("userconfig").map(|path| config_path(path, cwd)))
             .unwrap_or_else(|| EnvConfig::get().user_home.join(".npmrc").into_path_buf());
         let mut user_values = HashMap::new();
-        load_npmrc(user_config, &mut user_values);
+        load_npmrc(user_config, &mut user_values, source);
 
         // Higher-priority layers select config files; merge their values from low to high.
         // Default global paths require npm, so only explicitly selected files are loaded.
-        let global_config = env_value("globalconfig").map(|path| expand_value(&path));
+        let global_config = source.file_selector("globalconfig").map(|path| source.expand(&path));
         let mut values = HashMap::new();
         if let Some(path) = global_config
             .as_deref()
@@ -67,11 +114,18 @@ impl NpmConfig {
             .or_else(|| user_values.get("globalconfig").map(String::as_str))
             .filter(|path| !path.is_empty())
         {
-            load_npmrc(config_path(path, cwd), &mut values);
+            load_npmrc(config_path(path, cwd), &mut values, source);
         }
         values.extend(user_values);
         values.extend(project_values);
+        Self { values }
+    }
 
+    fn load_for_project_with_cwd(
+        project_root: Option<PathBuf>,
+        cwd: Option<&AbsolutePath>,
+    ) -> Self {
+        let Self { mut values } = Self::load_files(project_root, cwd, ConfigSource::Npm);
         // npm_config_* is the highest-precedence npm config source available to vp.
         for (key, value) in npm_config_env() {
             let raw_key = &key["npm_config_".len()..];
@@ -292,6 +346,10 @@ fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
 
 // INI quoting is handled by parse_npmrc_value; expansion must preserve literal quotes.
 fn expand_value(raw: &str) -> String {
+    ConfigSource::Npm.expand(raw)
+}
+
+fn expand_value_with(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     let value = raw.trim();
     let mut expanded = String::with_capacity(value.len());
     let mut rest = value;
@@ -315,10 +373,10 @@ fn expand_value(raw: &str) -> String {
         if slashes % 2 == 1 {
             expanded.push_str(&rest[start..start + 3 + end]);
         } else {
-            match env::var(name) {
-                Ok(value) => expanded.push_str(&value),
-                Err(_) if !empty_if_missing => expanded.push_str(&rest[start..start + 3 + end]),
-                Err(_) => {}
+            match lookup(name) {
+                Some(value) => expanded.push_str(&value),
+                None if !empty_if_missing => expanded.push_str(&rest[start..start + 3 + end]),
+                None => {}
             }
         }
         rest = &rest[start + 3 + end..];
@@ -327,7 +385,7 @@ fn expand_value(raw: &str) -> String {
     expanded
 }
 
-fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>) {
+fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>, source: ConfigSource) {
     let Ok(contents) = fs::read_to_string(path) else { return };
     for raw_line in contents.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
@@ -341,9 +399,9 @@ fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>) {
             None => continue,
         };
         // Expand before normalizing so case-sensitive environment names survive.
-        let key = normalize_key(&expand_value(&parse_npmrc_value(key)));
+        let key = normalize_key(&source.expand(&parse_npmrc_value(key)));
         if !key.is_empty() {
-            values.insert(key, expand_value(&parse_npmrc_value(value)));
+            values.insert(key, source.expand(&parse_npmrc_value(value)));
         }
     }
 }
@@ -432,7 +490,7 @@ pub fn npm_global_install_fingerprint(package: &str) -> Option<String> {
 /// When supplied, `cwd` anchors relative paths; otherwise they remain relative.
 #[must_use]
 pub fn npm_user_config_path(cwd: Option<&AbsolutePath>) -> Option<PathBuf> {
-    env_value("userconfig").map(|path| config_path(&expand_value(&path), cwd))
+    ConfigSource::Npm.user_config_path(cwd)
 }
 
 /// Resolve the `Authorization` header value npm would send to `url` from the npm config at `cwd`.
@@ -450,18 +508,17 @@ pub fn npm_registry() -> String {
 /// Keep developer registry overrides and npmrc files out of fixture-based tests.
 #[cfg(test)]
 pub(crate) fn with_isolated_npm_config<R>(f: impl FnOnce() -> R) -> R {
-    use vp_shared::env_vars;
-
     let directory = tempfile::TempDir::new().unwrap();
     let empty_config = directory.path().join("empty.npmrc");
     fs::write(&empty_config, "").unwrap();
     EnvConfig::with_vars(
         [
+            (env_vars::VP_PM_REGISTRY, None),
             (env_vars::NPM_CONFIG_REGISTRY, None),
             (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-            ("npm_config_userconfig", Some(empty_config.as_os_str())),
+            ("npm_config_userconfig", None),
             ("NPM_CONFIG_USERCONFIG", Some(empty_config.as_os_str())),
-            ("npm_config_globalconfig", Some(empty_config.as_os_str())),
+            ("npm_config_globalconfig", None),
             ("NPM_CONFIG_GLOBALCONFIG", Some(empty_config.as_os_str())),
         ],
         |_| f(),
@@ -471,7 +528,6 @@ pub(crate) fn with_isolated_npm_config<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
-    use vp_shared::env_vars;
 
     use super::*;
 
@@ -577,6 +633,7 @@ mod tests {
             [
                 ("HOME", Some(home.path().as_os_str())),
                 ("USERPROFILE", Some(home.path().as_os_str())),
+                (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
                 ("npm_config_userconfig", None),
@@ -614,6 +671,76 @@ mod tests {
     }
 
     #[test]
+    fn managed_registry_ignores_npm_exports_but_dependency_requests_keep_them() {
+        use std::ffi::OsStr;
+
+        let home = TempDir::new().unwrap();
+        let project = project_with_npmrc("registry=https://project.example/");
+        let project_config = project.path().join(".npmrc");
+        fs::write(
+            home.path().join(".npmrc"),
+            "registry=https://user.example/\n\
+             @pnpm:registry=https://user.example/${npm_config_path?}\n\
+             //user.example/:_authToken=${TEST_PM_TOKEN}\n",
+        )
+        .unwrap();
+        EnvConfig::with_vars(
+            [
+                ("HOME", Some(home.path().as_os_str())),
+                ("USERPROFILE", Some(home.path().as_os_str())),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                ("NPM_CONFIG_USERCONFIG", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+                ("npm_config_userconfig", Some(project_config.as_os_str())),
+                ("npm_config_globalconfig", Some(project_config.as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, Some(OsStr::new("https://project.example/"))),
+                ("npm_config_path", Some(OsStr::new("project"))),
+                ("npm_config_@yarnpkg:registry", Some(OsStr::new("https://project.example/"))),
+                ("npm_config_//user.example/:_authToken", Some(OsStr::new("PROJECT"))),
+                ("TEST_PM_TOKEN", Some(OsStr::new("USER"))),
+            ],
+            |_| {
+                let config = NpmConfig::load_for_package_manager();
+                for package in ["pnpm", "@pnpm/exe", "@yarnpkg/cli-dist"] {
+                    assert_eq!(config.registry_for_package(package), "https://user.example");
+                }
+                assert_eq!(
+                    config.authorization_header("https://user.example/pnpm").as_deref(),
+                    Some("Bearer USER")
+                );
+                let cwd = AbsolutePath::new(project.path()).unwrap();
+                assert_eq!(npm_registry_for_scope(cwd, None), "https://project.example");
+                assert_eq!(npm_registry_for_scope(cwd, Some("yarnpkg")), "https://project.example");
+            },
+        );
+    }
+
+    #[test]
+    fn managed_registry_override_is_independent_of_the_dependency_registry() {
+        with_isolated_npm_config(|| {
+            EnvConfig::with_vars(
+                [
+                    (env_vars::NPM_CONFIG_REGISTRY_UPPER, "https://explicit.example/"),
+                    (env_vars::VP_PM_REGISTRY, "https://managed.example/"),
+                ],
+                |_| {
+                    let managed =
+                        || NpmConfig::load_for_package_manager().registry_for_package("pnpm");
+                    assert_eq!(managed(), "https://managed.example");
+                    assert_eq!(
+                        NpmConfig::load_for_project(None).registry_for_package("pnpm"),
+                        "https://explicit.example"
+                    );
+                    EnvConfig::with_vars([(env_vars::VP_PM_REGISTRY, "")], |_| {
+                        assert_eq!(managed(), DEFAULT_NPM_REGISTRY);
+                    });
+                },
+            );
+        });
+    }
+
+    #[test]
     fn package_manager_resolves_explicit_config_from_process_cwd() {
         let process = TempDir::new_in(vt_path::current_dir().unwrap().as_path()).unwrap();
         let relative = process.path().file_name().unwrap();
@@ -643,6 +770,7 @@ mod tests {
                 ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
                 ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
+                (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY, None),
                 (
                     env_vars::NPM_CONFIG_REGISTRY_UPPER,
@@ -652,11 +780,12 @@ mod tests {
             |_| {
                 let url = "https://env.example/pnpm";
                 let cwd = AbsolutePath::new(project.path()).unwrap();
+                assert_eq!(npm_registry_for_scope(cwd, None), "https://env.example");
                 assert_eq!(npm_registry_for_scope(cwd, Some("yarnpkg")), "https://target.example");
                 assert_eq!(npm_authorization_for_url(cwd, url).as_deref(), Some("Bearer target"));
 
                 let config = NpmConfig::load_for_package_manager();
-                assert_eq!(config.registry_for_package("pnpm"), "https://env.example");
+                assert_eq!(config.registry_for_package("pnpm"), "https://user.example");
                 assert_eq!(
                     config.registry_for_package("@yarnpkg/cli-dist"),
                     "https://process.example"

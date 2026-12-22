@@ -314,8 +314,9 @@ A step is a bare argv array or a table:
 For paths that start with `$`, `vpt` expands a leading environment variable in
 each path component. Use `$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY`
 for a managed pnpm fixture. The runner sets `VPT_REGISTRY_KEY` to `r-` followed by the
-fingerprint of the step's default registry URL. It does not read project or scoped
-registry settings.
+fingerprint of the step's `VP_PM_REGISTRY` URL (default `https://registry.npmjs.org`).
+Use `VP_PM_REGISTRY` to redirect managed downloads and `NPM_CONFIG_REGISTRY`
+to redirect npm dependency requests.
 
 `argv[0]` may be `vpt`, a runner-approved shell (including system `cmd.exe`
 exposed as `cmd`), or any executable exposed by the case's Vite+ installation,

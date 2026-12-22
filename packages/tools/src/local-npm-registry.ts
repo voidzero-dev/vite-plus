@@ -837,7 +837,8 @@ const server = createServer((req, res) => {
 });
 
 // Registry env for every package manager, each of which reads its own
-// spelling: npm and bun honor NPM_CONFIG_REGISTRY, pnpm >= 10.6 only reads
+// spelling: Vite+ uses VP_PM_REGISTRY to download the managers themselves.
+// npm and bun honor NPM_CONFIG_REGISTRY, pnpm >= 10.6 only reads
 // PNPM_CONFIG_* (pnpm 11.0 requires lowercase pnpm_config_*; older pnpm
 // read the lowercase npm_config_* form), and Yarn
 // Berry only reads YARN_-prefixed settings and refuses plain-http registries
@@ -864,6 +865,7 @@ function buildRegistryEnv(registry: string) {
   const bunTempDir = path.join(bunCacheDir, '.tmp');
   mkdirSync(bunTempDir);
   return {
+    VP_PM_REGISTRY: registry,
     NPM_CONFIG_REGISTRY: registry,
     npm_config_registry: registry,
     PNPM_CONFIG_REGISTRY: registry,

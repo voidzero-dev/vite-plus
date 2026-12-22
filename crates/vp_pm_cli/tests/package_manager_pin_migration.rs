@@ -53,6 +53,7 @@ async fn default_registry_reuses_the_builtin_pnpm_pin_in_place_offline() {
             ("NPM_CONFIG_USERCONFIG", config.as_os_str()),
             ("npm_config_globalconfig", config.as_os_str()),
             ("NPM_CONFIG_GLOBALCONFIG", config.as_os_str()),
+            (env_vars::VP_PM_REGISTRY, OsStr::new("")),
             (env_vars::NPM_CONFIG_REGISTRY, OsStr::new("https://registry.npmjs.org/")),
             (env_vars::NPM_CONFIG_REGISTRY_UPPER, OsStr::new("https://registry.npmjs.org/")),
             ("HTTPS_PROXY", OsStr::new(&proxy_url)),
@@ -117,7 +118,7 @@ async fn default_registry_reuses_the_builtin_pnpm_pin_in_place_offline() {
                 then.status(404);
             });
             EnvConfig::with_vars_async(
-                [(env_vars::NPM_CONFIG_REGISTRY, mirror.base_url())],
+                [(env_vars::VP_PM_REGISTRY, mirror.base_url())],
                 |_| async {
                     assert_ne!(resolve(), legacy);
                     let result = download_package_manager(kind, version, pin).await;

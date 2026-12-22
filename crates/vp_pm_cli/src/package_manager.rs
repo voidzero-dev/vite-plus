@@ -2983,7 +2983,7 @@ mod tests {
             fs::write(cwd.join(lockfile), "").unwrap();
             let registry = empty_registry.base_url();
             EnvConfig::with_vars_async(
-                [(env_vars::NPM_CONFIG_REGISTRY, registry.as_str())],
+                [(env_vars::VP_PM_REGISTRY, registry.as_str())],
                 |_| async {
                     let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
                     assert_eq!(
@@ -3061,11 +3061,14 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
-                (env_vars::NPM_CONFIG_REGISTRY, None),
+                // npm exec exports the project registry even when vp skips its .npmrc.
+                (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-                ("npm_config_userconfig", Some(user.as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, Some(std::ffi::OsStr::new(&project_registry))),
+                ("npm_execpath", Some(std::ffi::OsStr::new("npm-cli.js"))),
+                ("npm_config_userconfig", None),
                 ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
-                ("npm_config_globalconfig", Some(global.as_os_str())),
+                ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
             ],
             |_| async {
@@ -3198,7 +3201,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
             ],
             |_| async { builder.build().await },
         )
@@ -3261,7 +3264,7 @@ mod tests {
         let user = project.vp_home.path().join("user.npmrc");
         fs::write(&user, format!("@pnpm:registry={scoped}/\n")).unwrap();
         fs::write(project.cwd.join(".npmrc"), format!("@pnpm:registry={TEST_REGISTRY}\n")).unwrap();
-        let env = project.env(Some(("npm_config_userconfig", user.to_str().unwrap())));
+        let env = project.env(Some(("NPM_CONFIG_USERCONFIG", user.to_str().unwrap())));
         EnvConfig::with_vars_async(env, |_| async {
             let resolve = || {
                 resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
@@ -3411,7 +3414,7 @@ mod tests {
         let vars = |forbidden: Option<&'static str>, pm: Option<&'static str>| {
             [
                 (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
-                (env_vars::NPM_CONFIG_REGISTRY, Some(std::ffi::OsStr::new(registry.as_str()))),
+                (env_vars::VP_PM_REGISTRY, Some(std::ffi::OsStr::new(registry.as_str()))),
                 (env_vars::VP_ENV_FORBIDDEN, forbidden.map(std::ffi::OsStr::new)),
                 (env_vars::VP_PM_MANAGER, pm.map(std::ffi::OsStr::new)),
             ]
@@ -3500,7 +3503,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.as_path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 assert_eq!(
@@ -3678,7 +3681,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 for _ in 0..2 {
@@ -3719,7 +3722,7 @@ mod tests {
             EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                    (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async {
                     let result =
@@ -3752,7 +3755,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 assert_eq!(
@@ -3829,7 +3832,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 let error = resolve_package_manager_version(PackageManagerType::Npm, "latest-10")
@@ -4431,9 +4434,9 @@ mod tests {
             pnpm_switch_env()
                 .chain([
                     (env_vars::VP_HOME, self.vp_home.path().to_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, Some(TEST_REGISTRY)),
-                    ("npm_config_userconfig", Some("./empty.npmrc")),
-                    ("npm_config_globalconfig", Some("./empty.npmrc")),
+                    (env_vars::VP_PM_REGISTRY, Some(TEST_REGISTRY)),
+                    ("NPM_CONFIG_USERCONFIG", Some("./empty.npmrc")),
+                    ("NPM_CONFIG_GLOBALCONFIG", Some("./empty.npmrc")),
                 ])
                 .chain(extra.map(|(name, value)| (name, Some(value))))
         }
@@ -5262,7 +5265,7 @@ mod tests {
         let result = EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async { PackageManager::builder(&temp_dir_path).build().await },
         )
@@ -5556,7 +5559,7 @@ mod tests {
             let result = EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                    (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
                 ],
                 |_| async { download_package_manager(kind, version, None).await },
             )
@@ -5641,7 +5644,7 @@ mod tests {
                 let (result, verified_entries) = EnvConfig::with_vars_async(
                     [
                         (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                        (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                        (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                     ],
                     |_| async {
                         let result = download_package_manager(kind, version, Some(&pin)).await;
@@ -5680,7 +5683,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
             ],
             |_| async {
                 for _ in 0..2 {
@@ -5739,7 +5742,7 @@ mod tests {
             EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                 ],
                 |_| async {
                     let install_dir =
@@ -5863,7 +5866,7 @@ mod tests {
             runtime.block_on(EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                 ],
                 |_| async {
                     let manager_dir = package_manager_dir(kind);
@@ -5917,7 +5920,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
             ],
             |_| async {
                 for _ in 0..2 {
@@ -5983,7 +5986,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
             ],
             |_| async {
                 download_package_manager(
@@ -6000,7 +6003,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
             ],
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
@@ -6040,7 +6043,7 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
             ],
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
@@ -6103,7 +6106,7 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
             ],
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
@@ -6171,7 +6174,7 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&format!("http://{addr}"))),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&format!("http://{addr}"))),
             ],
             |_| async {
                 let result = download_package_manager(
@@ -6541,7 +6544,7 @@ mod tests {
             EnvConfig::with_vars_async(
                 [
                     (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                    (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                 ],
                 |_| async {
                     let result =
@@ -6617,7 +6620,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
             ],
             |_| async {
                 // An unpinned install fills the cache under the no-pin key.
@@ -6683,7 +6686,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
             ],
             |_| async {
                 download_package_manager(PackageManagerType::Bun, "1.2.0", Some(main_pin.as_str()))
@@ -6697,7 +6700,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
             ],
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
@@ -6749,7 +6752,7 @@ mod tests {
         let install = EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry_with_credentials)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry_with_credentials)),
             ],
             |_| async {
                 let (install, _, _) = download_package_manager(
@@ -6953,7 +6956,7 @@ mod tests {
         let pnpm_dir = vp_home.path().join("package_manager").join("pnpm");
         EnvConfig::with_vars_async(
             [
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
             ],
             |_| async {
@@ -7120,7 +7123,7 @@ mod tests {
         let install_dir = EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
             ],
             |_| async {
                 download_package_manager(PackageManagerType::Pnpm, "10.34.7", Some(pin.as_str()))
@@ -7169,7 +7172,7 @@ mod tests {
         let (installed, _, _) = EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
             ],
             |_| async {
                 download_package_manager(PackageManagerType::Pnpm, "12.0.0-beta.0", None).await
@@ -7219,7 +7222,7 @@ mod tests {
         let (installed, _, _) = EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
             ],
             |_| async { download_package_manager(PackageManagerType::Pnpm, "10.99.0", None).await },
         )

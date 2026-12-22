@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const manager = process.argv[2];
-const registry = process.env.npm_config_registry ?? process.env.NPM_CONFIG_REGISTRY;
+const registry = process.env.VP_PM_REGISTRY;
 const count = async () => (await (await fetch(`${registry}/-/vp-test/requests`)).json()).requests;
 const before = await count();
 const actual = execFileSync(manager, ['--version'], { encoding: 'utf8' });
