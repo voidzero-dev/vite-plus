@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { findEnvFiles } from '../env-files.ts';
-import { hasClientApp, layoutProblem, otherFramework, readProject } from '../project.ts';
+import { clientPrefixes, layoutProblem, otherFramework, readProject } from '../project.ts';
 
 let dir: string;
 
@@ -40,10 +40,10 @@ describe('readProject', () => {
 
 function isClientApp(packageJson: object, variables: Array<string> = []): boolean {
   writePackageJson(packageJson);
-  return hasClientApp(readProject(dir), variables);
+  return clientPrefixes(readProject(dir), variables).length > 0;
 }
 
-describe('hasClientApp', () => {
+describe('clientPrefixes', () => {
   it('finds a client app in the Vite commands', () => {
     for (const command of [
       'vp dev',
@@ -84,6 +84,21 @@ describe('hasClientApp', () => {
     expect(isClientApp(express, ['PUBLIC_URL', 'PUBLIC_KEY'])).toBe(false);
     expect(isClientApp(express, ['NEXT_PUBLIC_URL'])).toBe(true);
   });
+
+  it('has the prefix of the framework, those of the Vite config, or the one of Vite', () => {
+    const prefixes = (packages: object) => {
+      writePackageJson({ scripts: { dev: 'vp dev' }, dependencies: packages });
+      return clientPrefixes(readProject(dir), []);
+    };
+    expect(prefixes({ vue: '^3.0.0' })).toEqual(['VITE_']);
+    const config = "export default { envPrefix: ['REACT_APP_', 'APP_'] };\n";
+    fs.writeFileSync(path.join(dir, 'vite.config.ts'), config);
+    expect(prefixes({ vue: '^3.0.0' })).toEqual(['REACT_APP_', 'APP_']);
+    // Nuxt does not read the Vite config.
+    expect(prefixes({ nuxt: '^4.0.0' })).toEqual(['NUXT_PUBLIC_']);
+    expect(prefixes({ next: '^16.0.0' })).toEqual(['NEXT_PUBLIC_']);
+    expect(prefixes({ astro: '^6.0.0' })).toEqual(['PUBLIC_']);
+  });
 });
 
 describe('otherFramework', () => {
@@ -93,6 +108,7 @@ describe('otherFramework', () => {
       name: 'Next.js',
       command: 'next dev',
       integration: '@varlock/nextjs-integration',
+      publicPrefix: 'NEXT_PUBLIC_',
     });
     writePackageJson({ dependencies: { react: '^19.0.0' }, devDependencies: { astro: '^6.0.0' } });
     expect(otherFramework(readProject(dir))?.name).toBe('Astro');

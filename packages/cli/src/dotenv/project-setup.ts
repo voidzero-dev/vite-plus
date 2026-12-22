@@ -24,6 +24,7 @@ import {
   afterTrailingComment,
   insertFirstElement,
   insertFirstProperty,
+  isOtherConfigModule,
   newLineAt,
   parseConfig,
   propertyValues,
@@ -153,10 +154,19 @@ export function typesFileState(cwd: string, schema: string): TypesFileState {
  * directories, which only a segment of the entry that starts with `.` reaches.
  */
 export function includeCovers(entry: string, file: string): boolean {
+  // Without `dot`, minimatch skips hidden segments for wildcards as TypeScript does.
+  return entryCovers(entry, file, { dot: false });
+}
+
+/** Whether a tsconfig `exclude` entry covers `file`. Its wildcards match hidden files too. */
+function excludeCovers(entry: string, file: string): boolean {
+  return entryCovers(entry, file, { dot: true });
+}
+
+function entryCovers(entry: string, file: string, options: { dot: boolean }): boolean {
   const pattern = entry.replace(/^\.\//, '').replace(/\/+$/, '');
   const glob = pattern === '' || pattern === '.' ? '**/*' : pattern;
-  // Without `dot`, minimatch skips hidden segments for wildcards as TypeScript does.
-  return minimatch(file, glob) || minimatch(file, `${glob}/**/*`);
+  return minimatch(file, glob, options) || minimatch(file, `${glob}/**/*`, options);
 }
 
 /** `text` with `item` appended to the JSONC array at `key`, on one line when the array is. */
@@ -192,6 +202,8 @@ export type TsconfigIncludeResult =
    * that it includes the file: Vite+ cannot read its `extends`.
    */
   | { status: 'manual'; tsconfig: string; key?: 'files' | 'include'; file: string }
+  /** `entry` in the `exclude` of `tsconfig` leaves the file out. */
+  | { status: 'excluded'; tsconfig: string; entry: string }
   /** The project has no tsconfig. */
   | { status: 'none' };
 
@@ -251,6 +263,8 @@ interface TsconfigFiles {
   files: TsconfigSetting | undefined;
   /** Whether the types file is one of them. */
   hasTypes: boolean;
+  /** The entry of `exclude` that leaves the types file out, with its tsconfig. */
+  excludedBy: { file: string; entry: string } | undefined;
 }
 
 /** The files of `tsconfig`, also from its `extends`, or `undefined` when Vite+ cannot read them. */
@@ -260,12 +274,21 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
   if (include === 'unreadable' || files === 'unreadable') {
     return undefined;
   }
-  const lists = (setting: typeof include, covers: (entry: string, target: string) => boolean) =>
-    setting !== undefined &&
-    Array.isArray(setting.value) &&
-    setting.value.some(
-      (entry) => typeof entry === 'string' && covers(entry, entryFor(setting.file, typesPath)),
-    );
+  const findEntry = (
+    setting: TsconfigSetting | undefined,
+    covers: (entry: string, target: string) => boolean,
+  ) =>
+    setting === undefined || !Array.isArray(setting.value)
+      ? undefined
+      : setting.value
+          .values()
+          .filter((entry) => typeof entry === 'string')
+          .find((entry) => covers(entry, entryFor(setting.file, typesPath)));
+  const setting = findTsconfigSetting(tsconfig, 'exclude');
+  const exclude = setting === 'unreadable' ? undefined : setting;
+  const entry = findEntry(exclude, excludeCovers);
+  const excludedBy =
+    exclude === undefined || entry === undefined ? undefined : { file: exclude.file, entry };
   // The default `include`, `**/*`, skips a file with a hidden segment.
   const isInDefault =
     include === undefined &&
@@ -274,7 +297,11 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
   return {
     include,
     files,
-    hasTypes: isInDefault || lists(include, includeCovers) || lists(files, isSamePath),
+    hasTypes:
+      findEntry(files, isSamePath) !== undefined ||
+      (excludedBy === undefined &&
+        (isInDefault || findEntry(include, includeCovers) !== undefined)),
+    excludedBy,
   };
 }
 
@@ -309,7 +336,14 @@ export function includeInTsconfig(
   if (settings === undefined) {
     return { status: 'manual', tsconfig: name, file };
   }
-  const { include, files } = settings;
+  const { include, files, excludedBy } = settings;
+  if (excludedBy !== undefined) {
+    return {
+      status: 'excluded',
+      tsconfig: displayRelative(excludedBy.file, cwd),
+      entry: excludedBy.entry,
+    };
+  }
   if (include === undefined) {
     return {
       status: 'manual',
@@ -374,15 +408,15 @@ export function ignoresFile(patterns: ReadonlyArray<string>, file: string): bool
   return ignored;
 }
 
-/**
- * Whether the file imports `defineConfig` from another module than
- * `vite-plus`, such as `vite`, whose config type has no `fmt`.
- */
-function importsOtherDefineConfig(body: ConfigSource['body']): boolean {
+/** Whether the file imports `defineConfig` from a module that `isModule` accepts. */
+function importsDefineConfig(
+  body: ConfigSource['body'],
+  isModule: (module: string) => boolean,
+): boolean {
   return body.some(
     (statement) =>
       statement.type === 'ImportDeclaration' &&
-      statement.source.value !== 'vite-plus' &&
+      isModule(statement.source.value) &&
       statement.specifiers.some(
         (specifier) =>
           specifier.type === 'ImportSpecifier' &&
@@ -428,13 +462,22 @@ function isVitePlusType(type: Node, body: ConfigSource['body']): boolean {
  */
 function hasOtherConfigTypes({ body, satisfiesTypes }: ConfigSource): boolean {
   return (
-    importsOtherDefineConfig(body) || satisfiesTypes.some((type) => !isVitePlusType(type, body))
+    importsDefineConfig(body, (module) => module !== 'vite-plus') ||
+    satisfiesTypes.some((type) => !isVitePlusType(type, body))
   );
 }
 
-/** `hasOtherConfigTypes` for the Vite config in `source`. */
-export function usesOtherConfigTypes(file: string, source: string): boolean {
-  return hasOtherConfigTypes(parseConfig(file, source));
+/**
+ * Whether the Vite config in `source` needs a `defineConfig` or a config type from
+ * `vite-plus` before it can have `fmt`. A `defineConfig` from a module of the
+ * user can accept `fmt` already.
+ */
+export function needsVitePlusTypes(file: string, source: string): boolean {
+  const { body, satisfiesTypes } = parseConfig(file, source);
+  return (
+    importsDefineConfig(body, isOtherConfigModule) ||
+    satisfiesTypes.some((type) => !isVitePlusType(type, body))
+  );
 }
 
 /**
@@ -578,7 +621,7 @@ export function ignoreInFormatter(
   let otherTypes = false;
   try {
     updated = addFmtIgnorePattern(configPath, source, pattern);
-    otherTypes = updated === undefined && usesOtherConfigTypes(configPath, source);
+    otherTypes = updated === undefined && needsVitePlusTypes(configPath, source);
   } catch {
     updated = undefined;
   }

@@ -146,6 +146,32 @@ describe('vitePlusIntegration', () => {
   });
 });
 
+/** The prefixes that `vp dotenv init` reads from `defineConfig(<source>)`. */
+function envPrefixes(source: string): ReadonlyArray<string> | undefined {
+  write('vite.config.ts', `${IMPORT}export default defineConfig(${source});\n`);
+  return readProjectConfig(dir)?.envPrefixes;
+}
+
+describe('readProjectConfig', () => {
+  it('finds the prefixes in `envPrefix`', () => {
+    expect(envPrefixes("{ envPrefix: 'REACT_APP_' }")).toEqual(['REACT_APP_']);
+    // Vite looks for the start of a name, so the pattern of the Tauri template matches none.
+    expect(envPrefixes("{ envPrefix: ['VITE_', 'TAURI_ENV_*'] }")).toEqual(['VITE_']);
+    expect(envPrefixes("() => ({ envPrefix: ['APP_', 'WEB_'] as Array<string> })")).toEqual([
+      'APP_',
+      'WEB_',
+    ]);
+  });
+
+  it('has none for a config without the option, or with another form of it', () => {
+    for (const source of ['{}', '{ envPrefix }', "{ envPrefix: '' }", '{ envPrefix: [prefix] }']) {
+      expect(envPrefixes(source), source).toEqual([]);
+    }
+    write('vite.config.ts', 'export default {\n');
+    expect(readProjectConfig(dir)?.envPrefixes).toEqual([]);
+  });
+});
+
 describe('unloadedSchema', () => {
   it('has nothing to say about a config that loads the schema', () => {
     write('.env.schema');
@@ -174,6 +200,19 @@ describe('unloadedSchema', () => {
       reason: 'vite.config.mjs exports its config without `defineConfig`',
       needsVitePlusConfig: true,
     });
+  });
+
+  it('says nothing about a module that can return the defineConfig of vite-plus', () => {
+    for (const module of ['vp', 'preset/vite-plus', './define-config.ts']) {
+      const source = `import { defineConfig } from '${module}';\nexport default defineConfig({});\n`;
+      expect(reasonFor('vite.config.ts', source), module).toBeUndefined();
+    }
+    for (const module of ['vitest/config', 'rolldown-vite', 'vite-plus/test/config']) {
+      const source = `import { defineConfig } from '${module}';\nexport default defineConfig({});\n`;
+      expect(reasonFor('vite.config.ts', source), module).toBe(
+        `vite.config.ts gets \`defineConfig\` from \`${module}\``,
+      );
+    }
   });
 
   it('tells which schema the config loads in place of this one', () => {

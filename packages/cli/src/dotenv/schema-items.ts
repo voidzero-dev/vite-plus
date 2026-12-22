@@ -102,8 +102,13 @@ export function itemNames(schema: string): Array<string> {
   return readLines(schema).items.map((item) => item.key);
 }
 
-/** The value that an item has in the schema. */
-export interface ItemDefault {
+/** The text behind the `=` of each item in `schema`, with its quotes. `''` for none. */
+export function itemValues(schema: string): ReadonlyMap<string, string> {
+  return new Map(readLines(schema).items.map(({ key, value }) => [key, value.trim()]));
+}
+
+/** What a text behind the `=` of an item means. */
+export interface ItemValue {
   /** The value without its quotes, `''` for none. */
   text: string;
   /** Whether varlock computes the value from references, commands, or calls in the text. */
@@ -119,9 +124,8 @@ export function isCall(text: string): boolean {
   return start !== undefined && closingBracket(text, start.length) === text.length - 1;
 }
 
-/** Read `value` as varlock does: without quotes, and without the `\` that keeps a character. */
-function readDefault(value: string): ItemDefault {
-  const raw = value.trim();
+/** Read a value of `itemValues` as varlock does: without the quotes, and without the `\` before a character. */
+export function readValue(raw: string): ItemValue {
   const quote = QUOTED.exec(raw)?.[1] ?? '';
   const inner = raw.slice(quote.length, raw.length - quote.length);
   const text = quote === '' ? inner : inner.replaceAll(`\\${quote[0]}`, quote[0]);
@@ -136,23 +140,17 @@ function readDefault(value: string): ItemDefault {
   };
 }
 
-/** The value of each item in `schema`, by key. */
-export function itemDefaults(schema: string): ReadonlyMap<string, ItemDefault> {
-  return new Map(readLines(schema).items.map(({ key, value }) => [key, readDefault(value)]));
-}
-
-/** The names that `value` refers to: `$NAME`, `${NAME}`, and `ref(NAME)`. */
+/**
+ * The names that `value` refers to: `$NAME`, `${NAME}`, and `ref(NAME)`. A text in
+ * single quotes has none.
+ */
 export function references(value: string): Array<string> {
+  if (value.startsWith("'")) {
+    return [];
+  }
   return Array.from(
-    value.matchAll(/\$\{?([A-Za-z_]\w*)|\bref\(\s*["']?([A-Za-z_]\w*)/g),
+    value.matchAll(/(?<!\\)\$\{?([A-Za-z_]\w*)|\bref\(\s*["']?([A-Za-z_]\w*)/g),
     ([, variable, argument]) => variable ?? argument,
-  );
-}
-
-/** The names that the value of `key` in `schema` refers to. */
-export function itemReferences(schema: string, key: string): Array<string> {
-  return readLines(schema).items.flatMap((item) =>
-    item.key === key ? references(item.value) : [],
   );
 }
 
@@ -169,19 +167,19 @@ function decoratorPattern(name: string): RegExp {
   );
 }
 
-/** The decorators in the comments above an item. */
+/** The decorators of an item: in the comments above it, or in the one behind its value. */
 export interface ItemDecorators {
   has: (name: string) => boolean;
   /** The value of a decorator, as the schema has it. */
   value: (name: string) => string | undefined;
 }
 
-/** The decorators above each item in `schema`, by key. */
+/** The decorators of each item in `schema`, by key. */
 export function itemDecorators(schema: string): ReadonlyMap<string, ItemDecorators> {
   const { lines, items } = readLines(schema);
   return new Map(
-    items.map(({ key, first, line }) => {
-      const comments = lines.slice(first, line).join('\n');
+    items.map(({ key, first, line, rest }) => {
+      const comments = [...lines.slice(first, line), rest].join('\n');
       return [
         key,
         {
@@ -199,10 +197,8 @@ export interface ItemEdit {
   remove?: ReadonlyArray<string>;
   /** The decorators to add on the line above the item, such as `@public`. */
   add?: ReadonlyArray<string>;
-  /** Whether the item loses its value. A comment behind it stays. */
-  clear?: boolean;
-  /** Whether a blank line goes above the item and its comments. */
-  separate?: boolean;
+  /** The new text behind the `=`, `''` for none. A comment behind the value stays. */
+  value?: string;
 }
 
 /** The comment lines `comments` without the decorators `names`, and without the lines that this empties. */
@@ -222,28 +218,19 @@ function withoutDecorators(
   });
 }
 
-/** `schema` with the `edits`, by key. `drop` removes an item with its comments. */
-export function editItems(schema: string, edits: ReadonlyMap<string, ItemEdit | 'drop'>): string {
+/** `schema` with the `edits`, by key. */
+export function editItems(schema: string, edits: ReadonlyMap<string, ItemEdit>): string {
   const { lines, items } = readLines(schema);
   const edited: Array<string> = [];
   let next = 0;
   for (const { key, first, line, last, rest } of items) {
     edited.push(...lines.slice(next, first));
     next = last + 1;
-    const edit = edits.get(key) ?? {};
-    if (edit === 'drop') {
-      // The blank lines above and below the item would become two.
-      next += edited.at(-1) === '' && lines[next] === '' ? 1 : 0;
-      continue;
-    }
-    const { remove = [], add = [] } = edit;
-    if (edit.separate && edited.length > 0 && edited.at(-1) !== '') {
-      edited.push('');
-    }
+    const { remove = [], add = [], value } = edits.get(key) ?? {};
     edited.push(
       ...withoutDecorators(lines.slice(first, line), remove),
       ...(add.length > 0 ? [`# ${add.join(' ')}`] : []),
-      ...(edit.clear ? [`${key}=${rest}`] : lines.slice(line, last + 1)),
+      ...(value === undefined ? lines.slice(line, last + 1) : [`${key}=${value}${rest}`]),
     );
   }
   return [...edited, ...lines.slice(next)].join('\n');

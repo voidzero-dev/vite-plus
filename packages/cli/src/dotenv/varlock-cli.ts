@@ -23,6 +23,12 @@ export async function installCommand(cwd: string): Promise<string> {
   return addVarlockCommand(cwd, await detectWorkspace(cwd).catch(() => undefined));
 }
 
+/** Whether Bun is the package manager of the project in `cwd`, and so runs its scripts. */
+export async function usesBun(cwd: string): Promise<boolean> {
+  const workspace = await detectWorkspace(cwd).catch(() => undefined);
+  return workspace?.packageManager === 'bun';
+}
+
 /** Warn when the version of `varlock` is not one that Vite+ supports. */
 export async function warnForVersion({ version }: VarlockPackage, cwd: string): Promise<void> {
   const warning = await varlockVersionWarning(version, async () => await installCommand(cwd));

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import type { ModeCheck } from '../schema-header.ts';
 import {
-  adoptViteSchemaHeader,
   currentEnvReferences,
   currentEnvVariable,
   generatedOutputs,
@@ -10,106 +9,77 @@ import {
   isPublicByDefault,
   modeMismatchWarning,
   setsCurrentEnv,
-  setTypesFilePath,
+  viteSchemaHeader,
   wholeImports,
+  withoutViteDecorators,
 } from '../schema-header.ts';
 
-// The header that `varlock init` writes in a project with a package.json.
-const INIT_SCHEMA = `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
+describe('viteSchemaHeader', () => {
+  it('makes only the variables with the prefix public by default, and turns off import.meta.env types', () => {
+    expect(viteSchemaHeader('env.d.ts', 'VITE_'))
+      .toBe(`# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
 #
-# @defaultRequired=infer @defaultSensitive=false
-# @generateTsTypes(path=env.d.ts)
+# @defaultRequired=infer @defaultSensitive=inferFromPrefix('VITE_')
+# @generateTsTypes(path=env.d.ts, importMetaEnv=none)
 # ----------
-
-# @type=url
-API_URL=
-`;
-
-// The schema that `varlock init` writes from a `.env.example` that starts with
-// a comment block: the header ends with a blank line and has no divider.
-const INIT_SCHEMA_FROM_EXAMPLE = `# Put local values in .env.local.
-# @defaultRequired=infer @defaultSensitive=false
-# @generateTsTypes(path=env.d.ts)
-
-# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
-# @required @sensitive @example="example value"
-EXAMPLE_ITEM="delete me!"
-# @sensitive
-DB_PASSWORD=
-`;
-// The section that `varlock init` adds for items that only other env files set.
-const INIT_ADDED_SECTION = `
-# items added to schema by \`varlock init\`
-# PLEASE REVIEW THESE!
-# ---
-REDIS_URL=
-`;
-
-describe('adoptViteSchemaHeader', () => {
-  it('turns off import.meta.env types and makes only VITE_ variables public by default', () => {
-    expect(adoptViteSchemaHeader(INIT_SCHEMA, true)).toBe(
-      INIT_SCHEMA.replace(
-        '@defaultSensitive=false',
-        "@defaultSensitive=inferFromPrefix('VITE_')",
-      ).replace(
-        '# @generateTsTypes(path=env.d.ts)',
-        '# @generateTsTypes(path=env.d.ts, importMetaEnv=none)',
-      ),
-    );
+`);
   });
 
   it('makes public items dynamic in a project without a client app', () => {
-    expect(adoptViteSchemaHeader(INIT_SCHEMA, false)).toBe(
-      INIT_SCHEMA.replace(
-        '@defaultSensitive=false',
-        '@defaultSensitive=false @defaultDynamic=true',
-      ).replace(
-        '# @generateTsTypes(path=env.d.ts)',
-        '# @generateTsTypes(path=env.d.ts, importMetaEnv=none)',
-      ),
+    const header = viteSchemaHeader('env.varlock.d.ts', undefined);
+    expect(header).toContain(
+      '\n# @defaultRequired=infer @defaultSensitive=false @defaultDynamic=true\n',
     );
+    expect(generatedOutputs(header)).toEqual([
+      { decorator: '@generateTsTypes', types: true, path: 'env.varlock.d.ts' },
+    ]);
+  });
+});
+
+describe('withoutViteDecorators', () => {
+  it('removes the decorators of the Vite+ header, and the lines that this empties', () => {
+    for (const prefix of ['VITE_', undefined]) {
+      const header = viteSchemaHeader('env.d.ts', prefix);
+      expect(withoutViteDecorators(`# Settings\n${header}\n# @type=url\nA=\n`)).toBe(
+        `# Settings
+# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
+#
+# ----------
+
+# @type=url
+A=
+`,
+      );
+    }
   });
 
-  it('finds a header that ends with a blank line instead of a divider', () => {
-    expect(adoptViteSchemaHeader(INIT_SCHEMA_FROM_EXAMPLE, true)).toBe(
-      INIT_SCHEMA_FROM_EXAMPLE.replace(
-        '@defaultSensitive=false',
-        "@defaultSensitive=inferFromPrefix('VITE_')",
-      ).replace(
-        '# @generateTsTypes(path=env.d.ts)',
-        '# @generateTsTypes(path=env.d.ts, importMetaEnv=none)',
-      ),
-    );
-  });
-
-  it('keeps an importMetaEnv option and fills empty options', () => {
-    const schema = '# @generateTsTypes(path=env.d.ts, importMetaEnv=loose)\n# ---\n';
-    expect(adoptViteSchemaHeader(schema, true)).toBe(schema);
-    expect(adoptViteSchemaHeader('# @generateTsTypes()\n# ---\n', true)).toBe(
-      '# @generateTsTypes(importMetaEnv=none)\n# ---\n',
-    );
-  });
-
-  it('changes only the header', () => {
-    const schema =
-      '# @defaultSensitive=true\n# ---\n# @generateTsTypes(path=env.d.ts)\n# @defaultSensitive=false\nAPI_URL=\n';
-
-    expect(adoptViteSchemaHeader(schema, true)).toBe(schema);
-    expect(adoptViteSchemaHeader('# @generateTsTypes(path=env.d.ts)\nAPI_URL=\n', true)).toBe(
-      '# @generateTsTypes(path=env.d.ts)\nAPI_URL=\n',
-    );
-    // A divider after the first item starts a section, not the end of the header.
+  it('keeps the other decorators, also on the same line', () => {
     expect(
-      adoptViteSchemaHeader(
-        '# @defaultSensitive=false\n\n# @generateTsTypes(path=env.d.ts)\nA=\n# ---\nB=\n',
-        true,
+      withoutViteDecorators(
+        `# @currentEnv=$APP_ENV @defaultRequired=infer @import(./shared/)
+# @defaultSensitive @defaultDynamic="maybe" @disable
+# @generateTypes(lang=ts, path='a (b).d.ts')
+# ---
+A=
+`,
       ),
-    ).toBe(
-      "# @defaultSensitive=inferFromPrefix('VITE_')\n\n# @generateTsTypes(path=env.d.ts)\nA=\n# ---\nB=\n",
+    ).toBe('# @currentEnv=$APP_ENV @import(./shared/)\n# @disable\n# ---\nA=\n');
+  });
+
+  it('changes only the header, and no text', () => {
+    const text = `# Add @defaultSensitive=false here, or @generateTsTypes(path=x)
+# @docs(https://example.com) # @defaultSensitive=false
+
+A=1
+# ---
+# @defaultSensitive=false
+B=
+`;
+    expect(withoutViteDecorators(text)).toBe(text);
+    expect(withoutViteDecorators('# @defaultRequired=infer\nA=\n')).toBe(
+      '# @defaultRequired=infer\nA=\n',
     );
-    expect(adoptViteSchemaHeader(`${INIT_SCHEMA}${INIT_ADDED_SECTION}`, true)).toBe(
-      `${adoptViteSchemaHeader(INIT_SCHEMA, true)}${INIT_ADDED_SECTION}`,
-    );
+    expect(withoutViteDecorators('')).toBe('');
   });
 });
 
@@ -163,29 +133,10 @@ describe('generatedOutputs', () => {
   });
 });
 
-describe('setTypesFilePath', () => {
-  it('replaces the path of @generateTsTypes in the header', () => {
-    const adopted = adoptViteSchemaHeader(INIT_SCHEMA, true);
-    const moved = setTypesFilePath(adopted, 'env.varlock.d.ts');
-    expect(moved).toContain('# @generateTsTypes(path=env.varlock.d.ts, importMetaEnv=none)');
-    expect(moved.slice(moved.indexOf('# @type=url'))).toBe(
-      adopted.slice(adopted.indexOf('# @type=url')),
-    );
-    expect(
-      setTypesFilePath('# @generateTsTypes(lang=ts, path="env.d.ts")\n# ---\n', 'x.d.ts'),
-    ).toBe('# @generateTsTypes(lang=ts, path=x.d.ts)\n# ---\n');
-    expect(
-      setTypesFilePath('# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n', 'env.varlock.d.ts'),
-    ).toBe('# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n');
-    expect(setTypesFilePath('A=1\n', 'x.d.ts')).toBe('A=1\n');
-  });
-});
-
 describe('isPublicByDefault', () => {
   it('reads @defaultSensitive=false from the header', () => {
-    expect(isPublicByDefault(INIT_SCHEMA)).toBe(true);
-    expect(isPublicByDefault(adoptViteSchemaHeader(INIT_SCHEMA, true))).toBe(false);
-    expect(isPublicByDefault(adoptViteSchemaHeader(INIT_SCHEMA, false))).toBe(true);
+    expect(isPublicByDefault(viteSchemaHeader('env.d.ts', undefined))).toBe(true);
+    expect(isPublicByDefault(viteSchemaHeader('env.d.ts', 'VITE_'))).toBe(false);
     expect(isPublicByDefault('# @defaultSensitive=true\n# ---\n')).toBe(false);
   });
 });
@@ -219,7 +170,10 @@ describe('currentEnvReferences', () => {
     expect(currentEnvReferences('# @currentEnv=$APP_ENV @defaultRequired=infer\n# ---\n')).toEqual([
       'APP_ENV',
     ]);
-    expect(currentEnvReferences('# @envFlag=ref("APP_ENV")\n# ---\n')).toEqual(['APP_ENV']);
+    // `@envFlag` takes the name of the item too.
+    for (const value of ['APP_ENV', '"APP_ENV"', '$APP_ENV', 'ref("APP_ENV")']) {
+      expect(currentEnvReferences(`# @envFlag=${value} @x=y\n# ---\n`)).toEqual(['APP_ENV']);
+    }
     const call =
       '# @currentEnv=if(eq(${CI_KIND}, "a)"), ref(A_ENV), $B_ENV) @public=$OTHER\n# ---\n';
     expect(currentEnvReferences(call)).toEqual(['CI_KIND', 'A_ENV', 'B_ENV', 'OTHER']);

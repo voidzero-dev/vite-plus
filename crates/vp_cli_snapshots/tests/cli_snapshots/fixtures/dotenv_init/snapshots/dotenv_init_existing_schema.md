@@ -85,7 +85,7 @@ varlock would replace env.d.ts, and items are public by default
 pass: Kept .env.schema
 The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
 warn: env.d.ts is your own file, but .env.schema writes the types to it, so each command that loads the schema replaces it. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.
-warn: Each item of .env.schema without `@sensitive` is public (`@defaultSensitive=false`), so client code can read it. To make only `VITE_*` items public, as Vite does, set `@defaultSensitive=inferFromPrefix('VITE_')`.
+warn: Each item of .env.schema without `@sensitive` is public (`@defaultSensitive=false`), so client code can read it. To make only `VITE_*` items public, set `@defaultSensitive=inferFromPrefix('VITE_')`.
 ```
 
 ## `vpt print-file env.d.ts`

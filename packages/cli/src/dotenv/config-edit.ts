@@ -29,6 +29,17 @@ export function isConfigHelper(name: string | undefined): boolean {
   return name !== undefined && CONFIG_HELPERS.has(name);
 }
 
+const OTHER_CONFIG_MODULE =
+  /^(?:vite|rolldown-vite|vitest|vite-plus\/test|@voidzero-dev\/vite-plus(?:-core|-test)?)(?:\/|$)/;
+
+/**
+ * Whether the `defineConfig` of `module` is not the one of `vite-plus`. A module
+ * of the user, or an alias of the package, can return the one of `vite-plus`.
+ */
+export function isOtherConfigModule(module: string): boolean {
+  return OTHER_CONFIG_MODULE.test(module);
+}
+
 /** Whether `node` is a call such as `defineConfig(...)` or `vite.defineConfig(...)`. */
 function isDefineConfigCall(node: Node | undefined): boolean {
   return (

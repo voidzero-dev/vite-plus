@@ -5,7 +5,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { RunCommandResult } from '../../utils/command.ts';
-import { environmentsOf, findEnvFiles, readEnvFiles, skippedFiles } from '../env-files.ts';
+import type { EnvFiles } from '../env-files.ts';
+import {
+  environmentsOf,
+  findEnvFiles,
+  localEnvFiles,
+  readEnvFiles,
+  withoutSourceLines,
+} from '../env-files.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
 
 let dir: string;
@@ -18,47 +25,92 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function write(...names: Array<string>) {
-  for (const name of names) {
-    fs.writeFileSync(path.join(dir, name), '');
+/** Write `files`, by name. */
+function write(files: Record<string, string>) {
+  for (const [name, text] of Object.entries(files)) {
+    fs.writeFileSync(path.join(dir, name), text);
   }
+}
+
+/** Write empty files with `names`. */
+function touch(...names: Array<string>) {
+  write(Object.fromEntries(names.map((name) => [name, ''])));
 }
 
 describe('findEnvFiles', () => {
   it('finds the files that varlock loads, and the example files', () => {
-    write('.env', '.env.local', '.env.schema', '.env.production', '.env.staging.local');
-    write('.env.sample', '.env.example-prod', '.env.example', '.env.example.local');
+    touch('.env', '.env.local', '.env.schema', '.env.production', '.env.staging.local');
+    touch('.env.template', '.env.sample', '.env.example-prod', '.env.example');
     fs.mkdirSync(path.join(dir, '.env.d'));
     const files = findEnvFiles(dir);
-    expect(files).toMatchObject({
+    expect(files).toEqual({
       loaded: ['.env', '.env.local', '.env.production', '.env.staging.local'],
-      // `varlock init` copies the first one.
-      examples: ['.env.example', '.env.example.local', '.env.sample', '.env.example-prod'],
+      examples: ['.env.example', '.env.sample', '.env.template', '.env.example-prod'],
       directories: ['.env.d'],
     });
     expect(environmentsOf(files)).toEqual(['production', 'staging']);
   });
 
-  it('finds the other files, whose names `varlock init` also reads', () => {
-    write('.env.template', '.env.vault', '.env.example', '.env', '.env.schema', '.env.md');
-    expect(findEnvFiles(dir).others).toEqual(['.env.template', '.env.vault']);
+  it('prefers the example file for each use of the project', () => {
+    touch('.env.docker.example', '.env.local.example', '.env.dist', '.env.defaults');
+    touch('.env.example.local', '.env.local.sample', '.env.test_example');
+    expect(findEnvFiles(dir)).toEqual({
+      loaded: [],
+      examples: [
+        '.env.dist',
+        '.env.defaults',
+        '.env.local.example',
+        '.env.local.sample',
+        '.env.docker.example',
+        '.env.example.local',
+        '.env.test_example',
+      ],
+      directories: [],
+    });
   });
 
-  it('leaves out templates, backups, encrypted files, and other formats', () => {
-    write('.env.template', '.env.dist', '.env.bak', '.env.production.bak', '.env.old');
-    write('.env.keys', '.env.vault', '.env.enc', '.env.sops', '.env.gpg', '.env.json');
-    write('.env.md', '.env.d.ts', '.envrc', '.environment', 'env');
-    expect(findEnvFiles(dir)).toMatchObject({ loaded: [], examples: [], directories: [] });
+  it('leaves out backups, encrypted files, and other formats', () => {
+    touch('.env.bak', '.env.production.bak', '.env.old', '.env.keys', '.env.vault', '.env.enc');
+    touch('.env.sops', '.env.gpg', '.env.json', '.env.md', '.env.example.md', '.env.d.ts');
+    touch('.envrc', '.environment', 'env');
+    expect(findEnvFiles(dir)).toEqual({ loaded: [], examples: [], directories: [] });
   });
 });
 
-describe('skippedFiles', () => {
-  it('finds the files that `varlock init` could not read, also in colored output', () => {
-    const file = path.join(dir, '.env.example.docker');
-    const output = `\nUnable to parse \u001B[36m📂 ${file}\u001B[39m\nThis file will be skipped.\n`;
-    const names = ['.env.example', '.env.example.docker'];
-    expect(skippedFiles(output, names)).toEqual(['.env.example.docker']);
-    expect(skippedFiles('Your .env.example has been used', names)).toEqual([]);
+describe('localEnvFiles', () => {
+  it('reads the plain values of the files for this machine, of each environment', () => {
+    write({
+      '.env': 'A=1\n',
+      '.env.local': 'B="two" # two\nC=exec("op read x")\nD=$B\n',
+      '.env.production.local': 'E=5\n',
+      '.env.test': 'F=6\n',
+    });
+    const files = localEnvFiles(dir).map(({ file, variables }) => [
+      path.basename(file),
+      Object.fromEntries(variables),
+    ]);
+    expect(files).toEqual([
+      ['.env.local', { B: 'two' }],
+      ['.env.production.local', { E: '5' }],
+    ]);
+  });
+});
+
+/** The output of varlock for a parse error in `file`, with the `source` lines below the position. */
+function parseErrorOutput(file: string, source: string): string {
+  return `Error(s) in ${file}\n\n- Parse error: Expected "="\n\n📂 ${file}:2:8\n${source}\nMore text\n`;
+}
+
+describe('withoutSourceLines', () => {
+  it('removes the lines of an env file, and keeps those of the schema', () => {
+    const local = path.join(dir, '.env.local');
+    expect(withoutSourceLines(parseErrorOutput(local, 'API_KEY sk_live_1\n-------^\n'))).toBe(
+      parseErrorOutput(local, ''),
+    );
+    const schema = parseErrorOutput(path.join(dir, '.env.schema'), 'API_KEY\n-------^\n');
+    expect(withoutSourceLines(schema)).toBe(schema);
+    // The last line can have no line break.
+    expect(withoutSourceLines('📂 .env:1:1\nsecret\n^')).toBe('📂 .env:1:1\n');
   });
 });
 
@@ -87,18 +139,45 @@ async function varlockWithShellValue(
   return await varlock({ '.env': graph, '.env.example': graph })(argv);
 }
 
+/** A varlock CLI that cannot parse a file, for `reason`, at `position` in `stderr`. */
+function varlockWithParseError(reason: string, position = '') {
+  return async (argv: ReadonlyArray<string>): Promise<RunCommandResult> => {
+    const file = argv[argv.indexOf('--path') + 1];
+    const root = [`../a/${file}: Parse error: ${reason}`];
+    const result = await varlock({ [file]: { errors: { root } } })(argv);
+    const stderr =
+      position === '' ? '' : `\n📂 ${path.join(dir, file)}:${position}\nhunter2\n--^\n`;
+    return { ...result, exitCode: 1, stderr: Buffer.from(stderr) };
+  };
+}
+
 describe('readEnvFiles', () => {
-  const NO_FILES = { loaded: [], examples: [], others: [], directories: [] };
+  const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [] };
 
   it('reads each file on its own, so no value hides another', async () => {
+    write({
+      '.env': "PORT=3000\nLIST=[1]\nQUOTED='[1]'\n",
+      '.env.production': 'PORT=0080\nEMPTY=""\n',
+      '.env.example': '# The port\nPORT=1\nKEY=\n',
+      '.env.sample': 'PORT=2\nOTHER=a\n',
+    });
     const env = await readEnvFiles(
+      dir,
       {
         ...NO_FILES,
         loaded: ['.env', '.env.production'],
         examples: ['.env.example', '.env.sample'],
       },
       varlock({
-        '.env': { config: { PORT: { value: 3000 }, LIST: { value: [1], envStr: '[1]' } } },
+        '.env': {
+          config: {
+            PORT: { value: 3000 },
+            LIST: { value: [1], envStr: '1' },
+            QUOTED: { value: '[1]' },
+            // A value refers to it.
+            VARLOCK_ENV: { value: 'development' },
+          },
+        },
         '.env.production': { config: { PORT: { value: '0080' }, EMPTY: {} } },
         '.env.example': { config: { PORT: { value: 1 }, KEY: {} } },
         '.env.sample': { config: { PORT: { value: 2 }, OTHER: { value: 'a' } } },
@@ -106,20 +185,31 @@ describe('readEnvFiles', () => {
     );
     expect(Object.fromEntries(env.values)).toEqual({
       PORT: ['3000', '0080'],
-      LIST: ['[1]'],
-      EMPTY: [''],
+      LIST: ['1'],
+      QUOTED: ['[1]'],
+      EMPTY: [],
     });
-    // The first example file wins, as in `varlock init`.
-    expect(Object.fromEntries(env.examples)).toEqual({ PORT: '1', KEY: '', OTHER: 'a' });
+    expect(Object.fromEntries(env.texts)).toEqual({
+      PORT: ['3000', '0080'],
+      LIST: ['[1]'],
+      QUOTED: ["'[1]'"],
+      EMPTY: ['""'],
+    });
+    expect(env.lists).toEqual(['LIST']);
     expect(Object.fromEntries(env.sources)).toEqual({
       PORT: ['.env', '.env.production'],
       LIST: ['.env'],
+      QUOTED: ['.env'],
     });
+    // The first example file wins, and gives the text of the schema.
+    expect(Object.fromEntries(env.examples)).toEqual({ PORT: '1', KEY: '', OTHER: 'a' });
+    expect(env.example).toBe('# The port\nPORT=1\nKEY=\n');
     expect(env.problems).toEqual([]);
   });
 
   it('reads the values of the files, and not those of the shell', async () => {
     const { values, examples } = await readEnvFiles(
+      dir,
       { ...NO_FILES, loaded: ['.env'], examples: ['.env.example'] },
       varlockWithShellValue,
     );
@@ -127,43 +217,71 @@ describe('readEnvFiles', () => {
     expect(Object.fromEntries(examples)).toEqual({ API_KEY: 'your-key', PORT: '1' });
   });
 
-  it('gives varlock only the example files that it can load', async () => {
-    const examples = ['.env.example.docker', '.env.example.local', '.env.sample.test.txt'];
-    const { examples: values, problems } = await readEnvFiles(
-      { ...NO_FILES, examples },
-      varlock({
-        '.env.example.docker': 'Unable to load',
-        '.env.example.local': { config: { PORT: { value: 1 } } },
-        '.env.sample.test.txt': 'Unable to load',
-      }),
+  it('gives varlock a copy of a file whose name it does not load', async () => {
+    write({ '.env.local.example': 'PORT=1\n', '.env.example.docker': 'PORT=2\nKEY=\n' });
+    const copies: Array<string> = [];
+    const env = await readEnvFiles(
+      dir,
+      { ...NO_FILES, examples: ['.env.local.example', '.env.example.docker'] },
+      async (argv) => {
+        const file = argv[argv.indexOf('--path') + 1];
+        copies.push(file);
+        const [, value] = /PORT=(\d)/.exec(fs.readFileSync(file, 'utf8')) ?? [];
+        return await varlock({ [file]: { config: { PORT: { value } } } })(argv);
+      },
     );
-    expect(Object.fromEntries(values)).toEqual({ PORT: '1' });
-    expect(problems).toEqual([]);
+    expect(copies.map((file) => path.basename(file))).toEqual(['.env.example', '.env.example']);
+    expect(copies.map((file) => path.dirname(file))).not.toContain(dir);
+    expect(copies.map((file) => fs.existsSync(file))).toEqual([false, false]);
+    expect(env.example).toBe('PORT=1\n');
+    expect(env.examples.get('PORT')).toBe('1');
   });
 
   it('gives the position of a parse error, and no line of the file', async () => {
-    const reason = '.env: Parse error: Expected "=" but "#" found.';
-    const errors = { errors: { root: [reason] } };
-    const load = async (argv: ReadonlyArray<string>) => {
-      const result = await varlock({ '.env': errors })(argv);
-      const stderr = `📂 ${path.join(dir, '.env')}:2:3\nPASSWORD hunter2\n--^\n`;
-      return { ...result, exitCode: 1, stderr: Buffer.from(stderr) };
-    };
-    const { problems } = await readEnvFiles({ ...NO_FILES, loaded: ['.env'] }, load);
-    expect(problems).toEqual(['.env:2:3: Expected "=" but "#" found.']);
+    write({ '.env': 'A=1\nPASSWORD hunter2\n' });
+    const { problems } = await readEnvFiles(
+      dir,
+      { ...NO_FILES, loaded: ['.env'] },
+      varlockWithParseError('Expected "=" but "#" found.', '2:9'),
+    );
+    expect(problems).toEqual(['.env:2:9: Expected "=" but "#" found.']);
+  });
+
+  it('says how to keep a text that varlock cannot read as a value', async () => {
+    write({ '.env.local.example': 'VITE_TITLE=[DEV] Shop\n' });
+    const { problems } = await readEnvFiles(
+      dir,
+      { ...NO_FILES, examples: ['.env.local.example'] },
+      varlockWithParseError('Expected end of input but "S" found.', '1:18'),
+    );
+    expect(problems).toEqual([
+      '.env.local.example:1:18: Expected end of input but "S" found. Put the value in single quotes to keep its text.',
+    ]);
+  });
+
+  it('gives no advice about quotes for a value that has some', async () => {
+    write({ '.env': "VITE_TITLE='it''s'\n" });
+    const { problems } = await readEnvFiles(
+      dir,
+      { ...NO_FILES, loaded: ['.env'] },
+      varlockWithParseError('Expected end of input but "\'" found.', '1:16'),
+    );
+    expect(problems).toEqual(['.env:1:16: Expected end of input but "\'" found.']);
   });
 
   it('names a byte order mark, which editors do not show', async () => {
-    const reason = String.raw`.env: Parse error: Expected "#" but "\u{FEFF}" found.`;
+    write({ '.env': '\uFEFFA=1\n' });
     const { problems } = await readEnvFiles(
+      dir,
       { ...NO_FILES, loaded: ['.env'] },
-      varlock({ '.env': { errors: { root: [reason] } } }),
+      varlockWithParseError(String.raw`Expected "#" but "\u{FEFF}" found.`, '1:1'),
     );
     expect(problems).toEqual(['.env starts with a byte order mark. Save it as UTF-8 without one.']);
   });
 
   it('reports a file for which varlock prints no graph', async () => {
     const { problems } = await readEnvFiles(
+      dir,
       { ...NO_FILES, examples: ['.env.example'] },
       varlock({ '.env.example': 'EACCES: permission denied' }),
     );

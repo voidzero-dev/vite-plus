@@ -15,7 +15,7 @@ import {
   isUserFile,
   sourceOfTypesFile,
   typesFileState,
-  usesOtherConfigTypes,
+  needsVitePlusTypes,
 } from '../project-setup.ts';
 
 let dir: string;
@@ -240,6 +240,27 @@ describe('includeInTsconfig', () => {
       key: 'include',
       file: '.varlock/env.d.ts',
     });
+  });
+
+  it('names the exclude that leaves the file out', () => {
+    write('tsconfig.json', '{ "include": ["src", "*.d.ts"], "exclude": ["dist", "**/*.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'excluded',
+      tsconfig: 'tsconfig.json',
+      entry: '**/*.d.ts',
+    });
+    // Below the default `include`, and in the file that the tsconfig extends.
+    write('tsconfig.base.json', '{ "exclude": ["./types"] }\n');
+    write('tsconfig.json', '{ "extends": "./tsconfig.base.json" }\n');
+    expect(includeInTsconfig(dir, 'types/.varlock.d.ts')).toMatchObject({
+      status: 'excluded',
+      tsconfig: 'tsconfig.base.json',
+      entry: './types',
+    });
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    // `files` has no `exclude`.
+    write('tsconfig.json', '{ "files": ["env.d.ts"], "exclude": ["*.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
   });
 
   it('asks the user to add the file to a list of files', () => {
@@ -510,7 +531,7 @@ describe('addFmtIgnorePattern', () => {
   });
 
   it('leaves a config whose defineConfig has no fmt option', () => {
-    for (const module of ['vite', 'vitest/config']) {
+    for (const module of ['vite', 'vitest/config', './define-config']) {
       expect(
         add(`import { defineConfig } from '${module}';\nexport default defineConfig({});\n`),
       ).toBeUndefined();
@@ -560,11 +581,11 @@ describe('addFmtIgnorePattern', () => {
   });
 
   it('tells a config whose types can reject fmt', () => {
-    expect(usesOtherConfigTypes('vite.config.ts', "import { defineConfig } from 'vite';\n")).toBe(
+    expect(needsVitePlusTypes('vite.config.ts', "import { defineConfig } from 'vite';\n")).toBe(
       true,
     );
     expect(
-      usesOtherConfigTypes(
+      needsVitePlusTypes(
         'vite.config.ts',
         "import type { UserConfig } from 'vite';\nexport default {} satisfies UserConfig;\n",
       ),
@@ -576,7 +597,7 @@ describe('addFmtIgnorePattern', () => {
       // A `satisfies` that is not around the config object.
       "import { defineConfig } from 'vite-plus';\nconst port = 3000 satisfies number;\nexport default defineConfig({ server: { port } });\n",
     ]) {
-      expect(usesOtherConfigTypes('vite.config.ts', source), source).toBe(false);
+      expect(needsVitePlusTypes('vite.config.ts', source), source).toBe(false);
     }
   });
 
@@ -695,6 +716,17 @@ describe('ignoreInFormatter', () => {
       "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
     );
     expect(ignoreInFormatter(dir, 'env.d.ts')).toMatchObject({ reason: 'other-config-types' });
+    // Another module can have the types of `vite-plus`, so the user only adds the pattern.
+    write(
+      'vite.config.ts',
+      "import { defineConfig } from 'vp';\nexport default defineConfig({});\n",
+    );
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      configFile: 'vite.config.ts',
+      pattern: 'env.d.ts',
+    });
+    write('vite.config.ts', viteTypes);
     // The root config of a workspace has the same reason.
     const app = path.join(dir, 'apps/web');
     fs.mkdirSync(app, { recursive: true });

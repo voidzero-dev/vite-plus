@@ -1,19 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { DraftFacts } from '../new-schema.ts';
-import { adaptDraft, hasExamplePlaceholder } from '../new-schema.ts';
-
-const PLACEHOLDER = `# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
-# @required @sensitive @example="example value"
-EXAMPLE_ITEM="delete me!"
-`;
-
-const HEADER = `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
-#
-# @defaultRequired=infer @defaultSensitive=false
-# @generateTsTypes(path=env.d.ts)
-# ----------
-`;
+import type { NewSchema, SchemaFacts } from '../new-schema.ts';
+import { newSchema } from '../new-schema.ts';
+import { itemValues, readValue } from '../schema-items.ts';
 
 const CLIENT_HEADER = `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
 #
@@ -27,67 +16,68 @@ const SERVER_HEADER = CLIENT_HEADER.replace(
   '@defaultSensitive=false @defaultDynamic=true',
 );
 
-/** The note that `varlock init` puts above the items that it adds from env files. */
-const NOTE = `
-# items added to schema by \`varlock init\`
-# that were missing in example, but detected in other .env files
-# PLEASE REVIEW THESE!
-# ---
-`;
-
-/** The same note for the items that it finds in the source code. */
-const CODE_NOTE = NOTE.replace(
-  'that were missing in example, but detected in other .env files',
-  'detected by scanning your source code for env var references',
-);
-
-function facts(
-  values: Record<string, Array<string>>,
-  overrides: Partial<Omit<DraftFacts, 'values'>> = {},
-): DraftFacts {
-  return {
-    clientApp: true,
-    examples: new Map(),
-    values: new Map(Object.entries(values)),
-    ...overrides,
-  };
+interface Project extends Partial<Omit<SchemaFacts, 'env' | 'shellNames'>> {
+  /** The text of each env file. */
+  envFiles?: ReadonlyArray<string>;
+  /** The values of the example files, as varlock resolves them. */
+  examples?: Record<string, string>;
+  shellNames?: ReadonlyArray<string>;
 }
 
-describe('hasExamplePlaceholder', () => {
-  it('finds the unchanged item that varlock init writes', () => {
-    expect(hasExamplePlaceholder(`${HEADER}\n${PLACEHOLDER}`)).toBe(true);
-    expect(hasExamplePlaceholder(PLACEHOLDER.replace('delete me!', 'real value'))).toBe(false);
-    expect(hasExamplePlaceholder(HEADER)).toBe(false);
+/** The schema of a client app, or of `project`. A value in an env file is its text here. */
+function schemaOf({
+  envFiles = [],
+  examples = {},
+  names = [],
+  shellNames = [],
+  ...facts
+}: Project): NewSchema {
+  const texts = new Map<string, Array<string>>();
+  for (const file of envFiles) {
+    for (const [key, text] of itemValues(file)) {
+      texts.set(key, [...(texts.get(key) ?? []), text]);
+    }
+  }
+  const values = Array.from(texts, ([key, raws]): [string, Array<string>] => [
+    key,
+    raws.map((raw) => readValue(raw).text).filter((text) => text !== ''),
+  ]);
+  return newSchema({
+    typesFile: 'env.d.ts',
+    publicPrefixes: ['VITE_'],
+    example: '',
+    names: [...texts.keys(), ...names],
+    shellNames: new Set(shellNames),
+    env: { texts, values: new Map(values), examples: new Map(Object.entries(examples)) },
+    ...facts,
   });
-});
+}
 
-describe('adaptDraft', () => {
+/** The lines of the item `key` in `schema`: its comments, and the line with its value. */
+function item(key: string, { schema }: Pick<NewSchema, 'schema'>): string {
+  const lines = schema.split('\n');
+  const end = lines.findIndex((line) => line.startsWith(`${key}=`));
+  const start = lines.slice(0, end).findLastIndex((line) => !line.startsWith('#')) + 1;
+  return lines.slice(start, end + 1).join('\n');
+}
+
+const HEX = '5f2a9c1b7d3e8a604c5f2a9c1b7d3e8a';
+
+describe('newSchema', () => {
   it('makes the schema of a client app from its env files', () => {
-    const draft = `${HEADER}
-${PLACEHOLDER}
-
-${NOTE}# @type=url
-VITE_API_URL=
-# @type=url
-DATABASE_URL=
-# @type=port
-PORT=
-# @sensitive @type=number
-TOKEN_LIMIT=
-# @sensitive
-SESSION_SECRET=
-CLIENT_REF=`;
-    const { schema, exposures, moved, removed } = adaptDraft(
-      draft,
-      facts({
-        VITE_API_URL: ['https://api.example.com'],
-        DATABASE_URL: ['postgres://user:password@localhost/app'],
-        PORT: ['3000', '8080'],
-        TOKEN_LIMIT: ['4096'],
-        SESSION_SECRET: ['1234567890123'],
-        CLIENT_REF: ['5f2a9c1b7d3e8a604c5f2a9c1b7d3e8a'],
-      }),
-    );
+    const { schema, exposures, moved, removed, copied } = schemaOf({
+      envFiles: [
+        `VITE_API_URL=https://api.example.com
+DATABASE_URL=postgres://user:password@localhost/app
+PORT=3000
+TOKEN_LIMIT=4096
+SESSION_SECRET=1234567890123
+CLIENT_REF=${HEX}
+`,
+        'PORT=8080\n',
+      ],
+      names: ['NODE_ENV'],
+    });
     expect(schema).toBe(`${CLIENT_HEADER}
 # @type=url
 VITE_API_URL=
@@ -95,19 +85,19 @@ VITE_API_URL=
 # @sensitive
 DATABASE_URL=
 
-# @type=port
-# @public @dynamic
+# @public @dynamic @type=port
 PORT=
 
-# @type=number
-# @public @dynamic
+# @public @dynamic @type=number
 TOKEN_LIMIT=
 
-# @sensitive
-# @type=string
+# @sensitive @type=string
 SESSION_SECRET=
 
 CLIENT_REF=
+
+# @public
+NODE_ENV=
 `);
     expect(Object.fromEntries(exposures)).toEqual({
       VITE_API_URL: 'public',
@@ -116,65 +106,83 @@ CLIENT_REF=
       TOKEN_LIMIT: 'server',
       SESSION_SECRET: 'sensitive',
       CLIENT_REF: 'unclear',
+      NODE_ENV: 'public',
     });
-    expect([...moved, ...removed]).toEqual([]);
+    expect([...moved, ...removed, ...copied]).toEqual([]);
   });
 
   it('makes the items of a server public and dynamic by default', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}${NOTE}# @type=port\nPORT=\n# @sensitive\nTOKEN_LIMIT=\nAPI_KEY=\n`;
-    const { schema } = adaptDraft(
-      draft,
-      facts({ PORT: ['3000'], TOKEN_LIMIT: ['4096'], API_KEY: ['abc'] }, { clientApp: false }),
-    );
+    const { schema } = schemaOf({
+      publicPrefixes: [],
+      envFiles: ['PORT=3000\nTOKEN_LIMIT=4096\nAPI_KEY=abc\nREGION=eu\n'],
+    });
     expect(schema).toBe(`${SERVER_HEADER}
 # @type=port
 PORT=
 
+# @type=number
 TOKEN_LIMIT=
 
 # @sensitive
 API_KEY=
+
+REGION=
 `);
   });
 
-  it('keeps the layout of an example file, and its values of public items', () => {
-    // varlock puts the header into the first comment block of the example file.
-    const draft = `# Settings for local work
-# @defaultRequired=infer @defaultSensitive=false
-# @generateTsTypes(path=env.d.ts)
+  it('uses the first prefix of the project in the header, and marks the public items without it', () => {
+    const { schema, exposures } = schemaOf({
+      publicPrefixes: ['REACT_APP_', 'APP_'],
+      envFiles: [`REACT_APP_REF=${HEX}\n`],
+      names: ['APP_NAME', 'VITE_NAME', 'REF'],
+      typesFile: 'env.varlock.d.ts',
+    });
+    expect(schema)
+      .toBe(`${CLIENT_HEADER.replace('VITE_', 'REACT_APP_').replace('env.d.ts', 'env.varlock.d.ts')}
+REACT_APP_REF=
 
-${PLACEHOLDER}
+# @public
+APP_NAME=
+
+# @public
+VITE_NAME=
+
+REF=
+`);
+    expect(exposures.get('REF')).toBe('unclear');
+  });
+
+  it('keeps the layout of an example file, and its values of public items', () => {
+    const { schema, moved, removed, defaults } = schemaOf({
+      example: `
+# Settings for local work
+
 # The address of the API
 VITE_API_URL=http://localhost:3000
 VITE_TITLE=Demo
 # --- Secrets ---
 # Ask the team
-# @sensitive @example=<your
 STRIPE_KEY=<your key>
-# @sensitive
-API_TOKEN=change-me
+API_TOKEN=change-me # Get it at https://shop.test/#keys
 WEBHOOK_SECRET=it's "here"
 CERTIFICATE=<path>
-${NOTE}DATABASE_URL=`;
-    const { schema, moved, removed } = adaptDraft(
-      draft,
-      facts({ DATABASE_URL: ['postgres://user:password@localhost/app'] }),
-    );
-    expect(schema).toBe(`# Settings for local work
-# @defaultRequired=infer @defaultSensitive=inferFromPrefix('VITE_')
-# @generateTsTypes(path=env.d.ts, importMetaEnv=none)
+
+`,
+      envFiles: ['DATABASE_URL=postgres://user:password@localhost/app\nVITE_TITLE=Shop\n'],
+    });
+    expect(schema).toBe(`${CLIENT_HEADER}
+# Settings for local work
 
 # The address of the API
+# @type=url
 VITE_API_URL=http://localhost:3000
 VITE_TITLE=Demo
 # --- Secrets ---
 # Ask the team
-# @sensitive
-# @example="<your key>"
+# @sensitive @example="<your key>"
 STRIPE_KEY=
-# @sensitive
-# @example="change-me"
-API_TOKEN=
+# @sensitive @example="change-me"
+API_TOKEN= # Get it at https://shop.test/#keys
 # @sensitive
 WEBHOOK_SECRET=
 # @example="<path>"
@@ -186,23 +194,45 @@ DATABASE_URL=
     expect(moved).toEqual(['STRIPE_KEY', 'API_TOKEN', 'CERTIFICATE']);
     // No quotes can take this value.
     expect(removed).toEqual(['WEBHOOK_SECRET']);
+    // The app has no value of `VITE_API_URL` until now. `.env` has one of `VITE_TITLE`.
+    expect(defaults).toEqual(['VITE_API_URL']);
+  });
+
+  it('reads an example file with CRLF line endings', () => {
+    const { schema } = schemaOf({ example: '# The port\r\nPORT=3000\r\nVITE_A=\r\n' });
+    expect(schema).toBe(
+      `${CLIENT_HEADER}\n# The port\n# @public @dynamic @type=port\nPORT=3000\nVITE_A=\n`,
+    );
+  });
+
+  it('never has a value of an env file', () => {
+    // `varlock init` copies a value in `<…>` into the schema.
+    const secrets = ['<q7Zr2LmN8v>', '<a "b" (c)>', 'your-real-key', 'https://example.com/hunter2'];
+    for (const secret of secrets) {
+      const { schema } = schemaOf({
+        example: 'API_KEY=\n# A comment\nVITE_A=\n',
+        envFiles: [`API_KEY='${secret}'\nVITE_A='${secret}'\nTEXT='${secret}'\n`],
+        examples: { API_KEY: '', VITE_A: '' },
+      });
+      expect(schema).not.toContain(secret);
+    }
+  });
+
+  it('names no item with a default that the shell sets, or that is an empty text', () => {
+    const { defaults } = schemaOf({
+      example: 'VITE_A=1\nVITE_B=2\nVITE_C=""\nVITE_D=\n',
+      shellNames: ['VITE_A'],
+    });
+    expect(defaults).toEqual(['VITE_B']);
   });
 
   it('writes no value that varlock got from the shell or from a command', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}
-# @sensitive
-API_KEY="your \\"key\\""
-# @sensitive
-API_TOKEN=$(op read op://app/token)
-`;
-    const examples = new Map([
-      ['API_KEY', 'the value of the shell'],
-      ['API_TOKEN', 'the output of op'],
-    ]);
-    const { schema, moved } = adaptDraft(draft, facts({}, { examples }));
+    const { schema, moved } = schemaOf({
+      example: 'API_KEY="your \\"key\\""\nAPI_TOKEN=$(op read op://app/token)\n',
+      examples: { API_KEY: 'the value of the shell', API_TOKEN: 'the output of op' },
+    });
     expect(schema).toBe(`${CLIENT_HEADER}
-# @sensitive
-# @example='your "key"'
+# @sensitive @example='your "key"'
 API_KEY=
 # @sensitive
 API_TOKEN=$(op read op://app/token)
@@ -214,8 +244,6 @@ API_TOKEN=$(op read op://app/token)
     // The value comes from another item or from a command, so the schema has no secret.
     ['DATABASE_URL', 'postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}/acme', undefined],
     ['UPSTREAM', '"amqp://acme:$MQ_PASSWORD@mq"', undefined],
-    ['API_KEY', '$OTHER_KEY', undefined],
-    ['API_KEY', '"${OTHER_KEY}"', undefined],
     ['API_KEY', 'exec(`op read op://app/key`)', undefined],
     // The value has a secret, or a text that looks like a reference.
     [
@@ -223,27 +251,17 @@ API_TOKEN=$(op read op://app/token)
       'postgres://acme:hunter2@${DB_HOST}/acme',
       `'postgres://acme:hunter2@\${DB_HOST}/acme'`,
     ],
-    ['DB_PASSWORD', "'$ecret'", "'$ecret'"],
+    ['DB_PASSWORD', "'$hunter2'", "'$hunter2'"],
     ['DB_PASSWORD', String.raw`"pa\$word"`, "'pa$word'"],
     ['DB_PASSWORD', 'prefix-$OTHER', "'prefix-$OTHER'"],
   ])('takes %s=%s for a secret', (key, value, example) => {
-    const { schema, exposures } = adaptDraft(
-      `${HEADER}\n${PLACEHOLDER}\n${key}=${value}\n`,
-      facts({}),
-    );
-    expect(exposures.get(key)).toBe('sensitive');
-    expect(schema).toContain(
+    const created = schemaOf({ example: `${key}=${value}\n` });
+    expect(created.exposures.get(key)).toBe('sensitive');
+    expect(item(key, created)).toBe(
       example === undefined
-        ? `\n# @sensitive\n${key}=${value}\n`
-        : `\n# @sensitive @example=${example}\n${key}=\n`,
+        ? `# @sensitive\n${key}=${value}`
+        : `# @sensitive @example=${example}\n${key}=`,
     );
-  });
-
-  it('keeps the secrets that the user marked', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}\n# @sensitive\nMAX_USERS=40\n# @sensitive\nREGION=eu\n`;
-    const { schema } = adaptDraft(draft, facts({}, { clientApp: false }));
-    expect(schema).toContain('# @sensitive\n# @type=string @example="40"\nMAX_USERS=\n');
-    expect(schema).toContain('# @sensitive\n# @example="eu"\nREGION=\n');
   });
 
   it('takes no text that asks for a value for the default', () => {
@@ -255,67 +273,312 @@ API_TOKEN=$(op read op://app/token)
       'replace-with-id',
       '...',
       '"<your key>"',
+      'yourdomain.com',
+      '/data/your/directory',
+      '/path/to/data',
+      'api-host.xxx.eu',
+      'A0XXXXXXX',
+      'bucket_name_here',
+      'get_a_key_from_aws',
+      'https://<name>.vault.azure.net',
+      'https://app-[project-id].nhost.app',
+      // No app has a domain that is reserved for examples.
+      'example.com',
+      '"Acme <hello@example.com>"',
     ];
     for (const value of placeholders) {
-      const { schema } = adaptDraft(`${HEADER}\n${PLACEHOLDER}\nVITE_A=${value}\n`, facts({}));
-      const text = value.replaceAll('"', '');
-      expect(schema).toContain(`\n# @example="${text}"\nVITE_A=\n`);
+      const created = schemaOf({ example: `VITE_A=${value}\n` });
+      expect(item('VITE_A', created)).toBe(`# @example="${value.replaceAll('"', '')}"\nVITE_A=`);
     }
     for (const value of [
       '"Your new app"',
       '"<b>Acme</b> 2026 <i>all rights</i>"',
-      'https://yourself.example',
       'exchange-metrics',
       '.',
+      '<b>Acme</b>',
+      'somewhere',
     ]) {
-      const { schema } = adaptDraft(`${HEADER}\n${PLACEHOLDER}\nVITE_A=${value}\n`, facts({}));
-      expect(schema).toContain(`\nVITE_A=${value}\n`);
+      expect(item('VITE_A', schemaOf({ example: `VITE_A=${value}\n` }))).toBe(`VITE_A=${value}`);
+    }
+    for (const value of ['https://yourself.example', 'http://[fe80::1]:3000']) {
+      expect(item('VITE_A', schemaOf({ example: `VITE_A=${value}\n` }))).toBe(
+        `# @type=url\nVITE_A=${value}`,
+      );
     }
   });
 
-  it('says where `varlock init` found each item', () => {
-    const { sources } = adaptDraft(
-      `${HEADER}\n${PLACEHOLDER}\nA=1\n${NOTE}B=\n${CODE_NOTE}C=\nD=\n`,
-      facts({ B: ['1'] }),
+  it('takes the type from an example with a reserved domain', () => {
+    const created = schemaOf({ example: 'VITE_API_URL=https://api.example.com\n' });
+    expect(item('VITE_API_URL', created)).toBe(
+      '# @type=url @example="https://api.example.com"\nVITE_API_URL=',
     );
-    expect(Object.fromEntries(sources)).toEqual({
-      A: 'example',
-      B: 'env-files',
-      C: 'code',
-      D: 'code',
+    expect(created.moved).toEqual(['VITE_API_URL']);
+  });
+
+  it('puts a list without quotes into single quotes, or varlock changes its text', () => {
+    const created = schemaOf({
+      example: `VITE_LANGS=["en", "de"]
+VITE_STAGE=[DEV] # The stage
+VITE_NONE={}
+VITE_QUOTED='["en"]'
+VITE_BOTH=["it's"]
+VITE_LINES=[
+  "a",
+]
+`,
     });
-  });
-
-  it('leaves out the keys that Vite sets, unless an env file has them', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}${CODE_NOTE}MODE=\nDEV=\nBASE_URL=\nNODE_ENV=\n`;
-    const { schema, exposures } = adaptDraft(draft, facts({ BASE_URL: ['/app/'] }));
-    expect(schema).toBe(`${CLIENT_HEADER}
-# @public @dynamic
-BASE_URL=
-
-# @public
-NODE_ENV=
+    expect(created.schema).toBe(`${CLIENT_HEADER}
+VITE_LANGS='["en", "de"]'
+VITE_STAGE='[DEV]' # The stage
+VITE_NONE='{}'
+VITE_QUOTED='["en"]'
+VITE_BOTH=["it's"]
+VITE_LINES=[
+  "a",
+]
 `);
-    expect([...exposures.keys()]).toEqual(['BASE_URL', 'NODE_ENV']);
-  });
-
-  it('leaves out the keys of dotenvx and dotenv-vault', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}${NOTE}DOTENV_VAULT=\nDOTENV_ME=\nDOTENV_PRIVATE_KEY_CI=\nPORT=\n`;
-    const { exposures } = adaptDraft(draft, facts({ PORT: ['3000'] }));
-    expect([...exposures.keys()]).toEqual(['PORT']);
-  });
-
-  it('keeps the marks of a draft that the user changed', () => {
-    const draft = `${HEADER}\n${PLACEHOLDER}\n# @public\nCLIENT_REF=\n# @type=enum(a, b)\nKIND=a\n`;
-    const { schema, exposures } = adaptDraft(draft, facts({ KIND: ['a'] }));
-    expect(schema).toContain('# @public\nCLIENT_REF=\n');
-    expect(schema).toContain('# @type=enum(a, b)\n# @public @dynamic\nKIND=a\n');
-    expect(exposures.get('CLIENT_REF')).toBe('public');
   });
 
   it('makes a schema without items when nothing reads a variable', () => {
-    const { schema, exposures } = adaptDraft(`${HEADER}\n${PLACEHOLDER}\n`, facts({}));
+    const { schema, exposures } = schemaOf({});
     expect(schema).toBe(CLIENT_HEADER);
     expect(exposures.size).toBe(0);
+    // An example file that has only comments. A user can remove the `#`.
+    expect(schemaOf({ example: '# PORT=3000\n' }).schema).toBe(`${CLIENT_HEADER}\n# PORT=3000\n`);
+  });
+});
+
+describe('the decorators in an example file', () => {
+  it('decide who may read an item', () => {
+    const { schema, exposures } = schemaOf({
+      example: `# @sensitive
+MAX_USERS=40
+REGION=eu # @sensitive
+# @public
+CLIENT_REF=${HEX}
+# @sensitive=false
+API_TOKEN=public-token
+# @public @dynamic
+DB_PASSWORD=
+# @dynamic
+PORT=3000
+# @static
+HOST=localhost
+`,
+    });
+    expect(schema).toBe(`${CLIENT_HEADER}
+# @sensitive
+# @type=string @example="40"
+MAX_USERS=
+# @example="eu"
+REGION= # @sensitive
+# @public
+CLIENT_REF=${HEX}
+# @sensitive=false
+API_TOKEN=public-token
+# @public @dynamic
+DB_PASSWORD=
+# @dynamic
+# @public @type=port
+PORT=3000
+# @static
+# @public
+HOST=localhost
+`);
+    expect(Object.fromEntries(exposures)).toEqual({
+      MAX_USERS: 'sensitive',
+      REGION: 'sensitive',
+      CLIENT_REF: 'public',
+      API_TOKEN: 'public',
+      DB_PASSWORD: 'server',
+      PORT: 'server',
+      HOST: 'server',
+    });
+  });
+
+  it('keep the type and the example of the user', () => {
+    const created = schemaOf({
+      example: '# @type=enum(a, b)\nKIND=a\n# @example=sk_live_1\nAPI_KEY=change-me\n',
+    });
+    expect(item('KIND', created)).toBe('# @type=enum(a, b)\n# @public @dynamic\nKIND=a');
+    expect(item('API_KEY', created)).toBe('# @example=sk_live_1\n# @sensitive\nAPI_KEY=');
+  });
+
+  it('give way to the header, which sets the same root decorators', () => {
+    const { schema } = schemaOf({
+      example: `# Settings
+# @defaultSensitive=false @currentEnv=$APP_ENV
+# @generateTsTypes(path=types/env.d.ts)
+# ---
+
+APP_ENV=development
+`,
+    });
+    // varlock takes one `@defaultSensitive`, also in two comment blocks.
+    expect(schema).toBe(`${CLIENT_HEADER}
+# Settings
+# @currentEnv=$APP_ENV
+# ---
+
+# @public @dynamic
+APP_ENV=development
+`);
+  });
+});
+
+describe('an item that can be empty', () => {
+  it('is optional when its default refers to an item without a value', () => {
+    // As in a Laravel app. Without `@optional`, varlock asks for a value of both.
+    const created = schemaOf({
+      example: `PUSHER_APP_KEY=
+VITE_PUSHER_APP_KEY="\${PUSHER_APP_KEY}"
+APP_NAME=Shop
+VITE_APP_NAME="\${APP_NAME}"
+VITE_BOTH=\${APP_NAME}\${PUSHER_APP_KEY}
+VITE_CHAIN=$VITE_PUSHER_APP_KEY
+VITE_TEXT=x\${PUSHER_APP_KEY}
+VITE_FALLBACK=\${PUSHER_APP_KEY:-x}
+VITE_CALL=exec("cat key")
+`,
+    });
+    const isOptional = (key: string) => item(key, created).includes('@optional');
+    expect(['VITE_PUSHER_APP_KEY', 'VITE_CHAIN'].filter(isOptional)).toHaveLength(2);
+    expect(['PUSHER_APP_KEY', 'APP_NAME', 'VITE_APP_NAME', 'VITE_BOTH'].filter(isOptional)).toEqual(
+      [],
+    );
+    expect(['VITE_TEXT', 'VITE_FALLBACK', 'VITE_CALL'].filter(isOptional)).toEqual([]);
+  });
+
+  it('is optional when its default refers to an example value or to itself', () => {
+    const created = schemaOf({
+      example: 'API_KEY=change-me\nVITE_KEY=$API_KEY\nVITE_A=$VITE_B\nVITE_B=$VITE_A\n',
+    });
+    expect(item('VITE_KEY', created)).toBe('# @optional\nVITE_KEY=$API_KEY');
+    expect(item('VITE_A', created)).toBe('# @optional\nVITE_A=$VITE_B');
+  });
+
+  it('is optional when an env file sets it to an empty text', () => {
+    const created = schemaOf({
+      example: 'VITE_A=http://localhost:3000\nVITE_B=demo\nVITE_C=$VITE_B\nVITE_D=\n',
+      envFiles: ['VITE_A=""\nVITE_B= # not here\nVITE_D=""\n'],
+    });
+    expect(item('VITE_A', created)).toBe('# @type=url @optional\nVITE_A=http://localhost:3000');
+    expect(item('VITE_B', created)).toBe('# @optional\nVITE_B=demo');
+    expect(item('VITE_C', created)).toBe('# @optional\nVITE_C=$VITE_B');
+    // An item without a default is optional anyway.
+    expect(item('VITE_D', created)).toBe('VITE_D=');
+  });
+
+  it('follows the mark of the user', () => {
+    const created = schemaOf({
+      example: '# @required\nVITE_A=$KEY\n# @optional\nVITE_B=$KEY\nKEY=\n',
+    });
+    expect(item('VITE_A', created)).toBe('# @required\nVITE_A=$KEY');
+    expect(item('VITE_B', created)).toBe('# @optional\nVITE_B=$KEY');
+  });
+});
+
+describe('an item whose value client code has', () => {
+  it('is public when the item with the public prefix has the same value or refers to it', () => {
+    const { exposures, copied } = schemaOf({
+      example: 'REVERB_APP_KEY=\nVITE_REVERB_APP_KEY="${REVERB_APP_KEY}"\n',
+      envFiles: [
+        `SENTRY_DSN=https://key@sentry.test/1
+VITE_SENTRY_DSN=https://key@sentry.test/1
+API_HOST=api.shop.test
+VITE_API_URL=https://\${API_HOST}/v1
+`,
+      ],
+    });
+    expect(Object.fromEntries(exposures)).toEqual({
+      REVERB_APP_KEY: 'server',
+      VITE_REVERB_APP_KEY: 'public',
+      SENTRY_DSN: 'server',
+      VITE_SENTRY_DSN: 'public',
+      API_HOST: 'server',
+      VITE_API_URL: 'public',
+    });
+    // Those that have the name of a secret.
+    expect(Object.fromEntries(copied)).toEqual({
+      REVERB_APP_KEY: 'VITE_REVERB_APP_KEY',
+      SENTRY_DSN: 'VITE_SENTRY_DSN',
+    });
+  });
+
+  it('stays a secret with the name or the value of one, and when two values are equal by accident', () => {
+    const { exposures, copied } = schemaOf({
+      envFiles: [
+        `API_SECRET=a-long-secret-value
+VITE_API_SECRET=a-long-secret-value
+MAPS_KEY=sk_live_51H8x9k2eZvKYlo2C
+VITE_MAPS_KEY=$MAPS_KEY
+SESSION_KEY=development-only
+VITE_STAGE=development-only
+SENTRY_DSN=https://key@sentry.test/1
+VITE_SENTRY_DSN=https://other@sentry.test/2
+`,
+      ],
+    });
+    const secrets = ['API_SECRET', 'MAPS_KEY', 'SESSION_KEY', 'SENTRY_DSN'];
+    expect(secrets.map((key) => exposures.get(key))).toEqual(secrets.map(() => 'sensitive'));
+    expect(copied.size).toBe(0);
+  });
+
+  it('keeps the mark of the user, and is nothing special for a server', () => {
+    const text = 'APP_KEY=\nVITE_APP_KEY=$APP_KEY\n';
+    expect(schemaOf({ example: `# @sensitive\n${text}` }).exposures.get('APP_KEY')).toBe(
+      'sensitive',
+    );
+    const ofServer = schemaOf({ example: text, publicPrefixes: [] });
+    expect(ofServer.exposures.get('APP_KEY')).toBe('sensitive');
+  });
+});
+
+describe('a reference to a variable without an item', () => {
+  it('gets an item, because varlock rejects it otherwise', () => {
+    const { schema } = schemaOf({
+      example: 'DATA_DIR=${home}/data\nAPI_KEY=$OTHER_KEY\n',
+      envFiles: ['VITE_VERSION=$npm_package_version\nVITE_USER="$USER"\nVITE_LINK=$API_HOST/v1\n'],
+      shellNames: ['USER', 'PATH'],
+    });
+    expect(schema).toBe(`${CLIENT_HEADER}
+DATA_DIR=\${home}/data
+# @sensitive @optional
+API_KEY=$OTHER_KEY
+
+VITE_VERSION=
+
+VITE_USER=
+
+VITE_LINK=
+
+# @public @dynamic
+home=
+
+# @sensitive
+OTHER_KEY=
+
+# @public @dynamic
+npm_package_version=
+
+# @public @dynamic
+USER=
+
+# @public @dynamic
+API_HOST=
+`);
+  });
+
+  it('gets no item when it can be a part of a password, or a text', () => {
+    const { exposures } = schemaOf({
+      envFiles: [
+        `DB_PASSWORD=pa$word1
+OTHER_PASSWORD=pa\\$WORD_1
+QUOTED='\${API_HOST}'
+STAGE=$VARLOCK_ENV
+`,
+      ],
+    });
+    expect([...exposures.keys()]).toEqual(['DB_PASSWORD', 'OTHER_PASSWORD', 'QUOTED', 'STAGE']);
   });
 });

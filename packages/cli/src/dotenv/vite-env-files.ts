@@ -27,8 +27,19 @@ export interface ViteEnvFile {
   isLoaded: boolean;
 }
 
+/** Run `action` with `environment` as `process.env`, which `loadEnv` of Vite reads and changes. */
+export function withEnvironment<T>(environment: NodeJS.ProcessEnv, action: () => T): T {
+  const before = process.env;
+  try {
+    process.env = environment;
+    return action();
+  } finally {
+    process.env = before;
+  }
+}
+
 /** The env files in `directory` that Vite reads for `mode`, the one with the lowest precedence first. */
-export function readEnvFiles(
+export function readViteEnvFiles(
   directory: string,
   mode: string,
 ): Array<{ file: string; variables: NodeJS.Dict<string> }> {
@@ -49,7 +60,7 @@ export function viteEnvFiles(
     return [];
   }
   const loaded = new Set((graph === undefined ? [] : loadedPaths(graph)).map(realPath));
-  return readEnvFiles(path.resolve(root, envDir ?? ''), mode).map(({ file, variables }) => ({
+  return readViteEnvFiles(path.resolve(root, envDir ?? ''), mode).map(({ file, variables }) => ({
     name: displayRelative(file, root),
     keys: new Set(Object.keys(variables)),
     isLoaded: loaded.has(realPath(file)),
