@@ -3,24 +3,13 @@
 
 import type { ArrayExpression, Node, ObjectExpression, Program, Span } from '@oxc-project/types';
 
-import { isString, memberName, parseSource, propertyName } from '../migration/ast-utils.ts';
-import { walk } from '../utils/ast.ts';
-
-// Expressions that wrap a config object without changing it.
-const TRANSPARENT_PARENTS = new Set([
-  'TSSatisfiesExpression',
-  'TSAsExpression',
-  'TSNonNullExpression',
-]);
-
-/** The nearest ancestor that does not just wrap its child, starting at `node`. */
-function unwrapParents(node: Node | undefined, parents: ReadonlyMap<Node, Node>): Node | undefined {
-  let current = node;
-  while (current !== undefined && TRANSPARENT_PARENTS.has(current.type)) {
-    current = parents.get(current);
-  }
-  return current;
-}
+import {
+  isString,
+  memberName,
+  propertyName,
+  unwrapTypeExpression,
+} from '../migration/ast-utils.ts';
+import { SourceEditor } from '../migration/vitest-v5/ast.ts';
 
 const CONFIG_HELPERS = new Set(['defineConfig', 'defineProject']);
 
@@ -48,50 +37,21 @@ function isDefineConfigCall(node: Node | undefined): boolean {
   );
 }
 
-/** The node types of functions with a body. */
-export const FUNCTIONS: ReadonlySet<string> = new Set([
-  'ArrowFunctionExpression',
-  'FunctionExpression',
-  'FunctionDeclaration',
-]);
-
 /**
  * Whether `object` is a Vite config: the argument of `defineConfig(...)`, the
  * default export, or the object that a `defineConfig` callback returns.
  */
-function isConfigObject(object: ObjectExpression, parents: ReadonlyMap<Node, Node>): boolean {
-  let parent = unwrapParents(parents.get(object), parents);
+function isConfigObject(editor: SourceEditor, object: ObjectExpression): boolean {
+  const parent = editor.parent(editor.withType(object));
   if (parent?.type === 'ExportDefaultDeclaration' || isDefineConfigCall(parent)) {
     return true;
   }
   // A callback returns the object from its body, or an arrow function as its expression body.
-  if (parent?.type === 'ReturnStatement') {
-    while (parent !== undefined && !FUNCTIONS.has(parent.type)) {
-      parent = parents.get(parent);
-    }
-  } else if (parent?.type !== 'ArrowFunctionExpression') {
-    return false;
-  }
-  return (
-    (parent?.type === 'ArrowFunctionExpression' || parent?.type === 'FunctionExpression') &&
-    isDefineConfigCall(unwrapParents(parents.get(parent), parents))
-  );
-}
-
-/** The types of the `satisfies` expressions that wrap `object`, without another node between. */
-function satisfiesTypesAround(
-  object: ObjectExpression,
-  parents: ReadonlyMap<Node, Node>,
-): Array<Node> {
-  const types: Array<Node> = [];
-  let current = parents.get(object);
-  while (current !== undefined && TRANSPARENT_PARENTS.has(current.type)) {
-    if (current.type === 'TSSatisfiesExpression') {
-      types.push(current.typeAnnotation);
-    }
-    current = parents.get(current);
-  }
-  return types;
+  const callback =
+    parent?.type === 'ReturnStatement' || parent?.type === 'ArrowFunctionExpression'
+      ? editor.functionParent(object)
+      : undefined;
+  return callback !== undefined && isDefineConfigCall(editor.parent(editor.withType(callback)));
 }
 
 export interface ConfigSource {
@@ -108,28 +68,33 @@ export interface ConfigSource {
 }
 
 /** Parse a Vite config `file` for edits that keep its style. */
-export function parseConfig(file: string, source: string): ConfigSource {
-  const { program, comments } = parseSource(file, source);
-  // `walk` enters a node before its children, so the ancestors of a node are
-  // in `parents` when it is checked.
-  const parents = new Map<Node, Node>();
+export function parseConfig(
+  file: string,
+  source: string,
+  editor: SourceEditor = new SourceEditor(file, source),
+): ConfigSource {
   const objects: Array<ObjectExpression> = [];
   const satisfiesTypes: Array<Node> = [];
   let quote: ConfigSource['quote'] | undefined;
-  walk(program, (node, parent) => {
-    if (parent) {
-      parents.set(node, parent);
-    }
-    if (node.type === 'ObjectExpression' && isConfigObject(node, parents)) {
-      objects.push(node);
-      satisfiesTypes.push(...satisfiesTypesAround(node, parents));
-    }
-    if (quote === undefined && isString(node)) {
+  editor.visit({
+    ObjectExpression(object) {
+      if (isConfigObject(editor, object)) {
+        objects.push(object);
+      }
+    },
+    TSSatisfiesExpression(node) {
+      const object = unwrapTypeExpression(node);
+      if (object.type === 'ObjectExpression' && isConfigObject(editor, object)) {
+        satisfiesTypes.push(node.typeAnnotation);
+      }
+    },
+    Literal(node) {
       const first = source[node.start];
-      quote = first === "'" || first === '"' ? first : undefined;
-    }
+      quote ??= isString(node) && (first === "'" || first === '"') ? first : undefined;
+    },
   });
-  return { objects, satisfiesTypes, body: program.body, comments, quote: quote ?? '"' };
+  const { ast, comments } = editor;
+  return { objects, satisfiesTypes, body: ast.body, comments, quote: quote ?? '"' };
 }
 
 /** The values of the `key` properties of `objects`. */
@@ -168,18 +133,18 @@ export function afterTrailingComment(
 }
 
 /**
- * `source` with `entry` added as the first entry of the object or array
- * literal `literal`, whose first entry starts at `firstStart`, on its own line
- * when the literal spans lines. The comments above the first entry stay with
- * it.
+ * `source` with `entry`, such as `fmt: { ... }`, added as the first entry of
+ * `literal`, on its own line when the literal spans lines. The comments above the
+ * first entry stay with it.
  */
-function insertFirstEntry(
+export function insertFirstEntry(
   source: string,
-  literal: Span,
-  firstStart: number | undefined,
+  literal: ArrayExpression | ObjectExpression,
   entry: string,
   comments: ReadonlyArray<Span>,
 ): string {
+  const isObject = literal.type === 'ObjectExpression';
+  const firstStart = (isObject ? literal.properties[0] : literal.elements[0])?.start;
   const end = firstStart ?? literal.end - 1;
   const multiline = source.slice(literal.start, end).includes('\n');
   // In a literal that spans lines, a comment on the line of `{` or `[` belongs to that line.
@@ -195,7 +160,6 @@ function insertFirstEntry(
   // line of its own takes the place of the first entry. Objects pad their
   // braces with spaces, and arrays do not.
   if (firstStart === undefined && (leading === undefined || !multiline)) {
-    const isObject = source[literal.start] === '{';
     const hasComments = comments.some(
       (comment) => comment.start > literal.start && comment.end < literal.end,
     );
@@ -206,36 +170,9 @@ function insertFirstEntry(
     const [open, close] = isObject ? ['{ ', ' }'] : ['[', ']'];
     return `${source.slice(0, literal.start)}${open}${entry}${close}${source.slice(literal.end)}`;
   }
-  const anchor = leading?.start ?? firstStart ?? end;
+  const anchor = leading?.start ?? end;
   const separator = multiline ? newLineAt(source, anchor) : ' ';
   return insert(anchor, `${entry},${separator}`);
-}
-
-/**
- * `source` with `property`, such as `fmt: { ... }`, added as the first
- * property of `object`, on its own line when the object spans lines. The
- * comments above the first property stay with it.
- */
-export function insertFirstProperty(
-  source: string,
-  object: ObjectExpression,
-  property: string,
-  comments: ReadonlyArray<Span>,
-): string {
-  return insertFirstEntry(source, object, object.properties[0]?.start, property, comments);
-}
-
-/**
- * `source` with `element` added as the first element of `array`, on its own
- * line when the array spans lines.
- */
-export function insertFirstElement(
-  source: string,
-  array: ArrayExpression,
-  element: string,
-  comments: ReadonlyArray<Span>,
-): string {
-  return insertFirstEntry(source, array, array.elements[0]?.start, element, comments);
 }
 
 /** `value` as a string literal in `quote`. */

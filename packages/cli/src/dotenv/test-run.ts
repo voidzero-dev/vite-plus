@@ -151,17 +151,10 @@ function keepTestEnv(
   }
 }
 
-const inlinedValues = new WeakMap<LoadedEnvGraph, string>();
-
 /** The values that the integration writes into code, as a part of a cache key. */
 function inlinedValuesKey(graph: LoadedEnvGraph): string {
-  let key = inlinedValues.get(graph);
-  if (key === undefined) {
-    const inlined = Object.entries(graph.config).filter(([, item]) => isInlined(item));
-    key = JSON.stringify(inlined.map(([name, { value }]) => [name, value]));
-    inlinedValues.set(graph, key);
-  }
-  return key;
+  const inlined = Object.entries(graph.config).filter(([, item]) => isInlined(item));
+  return JSON.stringify(inlined.map(([name, { value }]) => [name, value]));
 }
 
 export interface TestHooks {

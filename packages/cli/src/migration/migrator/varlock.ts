@@ -34,35 +34,15 @@ import {
   VITE_PLUGIN,
 } from '../varlock/vite-config.ts';
 import type { DependencyBag } from './shared.ts';
-import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
+import { CODE_EXTENSIONS, findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
 const VARLOCK = 'varlock';
 const LAZY_PLUGINS = 'lazyPlugins';
 
 const VITE_INTEGRATION_REFERENCE = /['"`]@varlock\/vite-integration(?:\/[^'"`]*)?['"`]/;
-// Framework components import modules in their script blocks.
-const CODE_EXTENSIONS = new Set([
-  '.ts',
-  '.mts',
-  '.cts',
-  '.tsx',
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.jsx',
-  '.vue',
-  '.svelte',
-  '.astro',
-]);
 
-function installedPackages(pkg: DependencyBag | undefined): Set<string> {
-  const names = new Set<string>();
-  for (const field of INSTALL_FIELDS) {
-    for (const name of Object.keys(pkg?.[field] ?? {})) {
-      names.add(name);
-    }
-  }
-  return names;
+function installs(pkg: DependencyBag | undefined, name: string): boolean {
+  return INSTALL_FIELDS.some((field) => pkg?.[field]?.[name] !== undefined);
 }
 
 /** The Vite and Vitest configs in `dir`. `vp test` prefers a Vitest config, which can have the plugin too. */
@@ -81,21 +61,13 @@ function importsViteIntegration(file: string): boolean {
   }
 }
 
-/**
- * The configs in `dir` that import the integration and set `dotenv.schema`
- * to `false`: the project keeps its own integration there.
- */
-function ownIntegrationConfigs(dir: string): Array<string> {
-  return configFiles(dir).filter((file) => {
-    if (!importsViteIntegration(file)) {
-      return false;
-    }
-    try {
-      return vitePlusIntegration(file, fs.readFileSync(file, 'utf8'), dir).state === 'off';
-    } catch {
-      return false;
-    }
-  });
+/** Whether the config `file` in `dir` sets `dotenv.schema` to `false`: the project keeps its own integration there. */
+function keepsOwnIntegration(file: string, dir: string): boolean {
+  try {
+    return vitePlusIntegration(file, fs.readFileSync(file, 'utf8'), dir).state === 'off';
+  } catch {
+    return false;
+  }
 }
 
 interface VarlockProjects {
@@ -123,8 +95,9 @@ function varlockProjects(
     return {
       dir,
       configs,
-      own: ownIntegrationConfigs(dir),
-      installed: installedPackages(readPackageJsonIfExists(path.join(dir, 'package.json'))).has(
+      own: configs.filter((file) => keepsOwnIntegration(file, dir)),
+      installed: installs(
+        readPackageJsonIfExists(path.join(dir, 'package.json')),
         VITE_INTEGRATION,
       ),
     };
@@ -212,41 +185,35 @@ function findUse(
   return found === undefined ? undefined : displayRelative(found);
 }
 
-function removeDependency(packageJsonPath: string, name: string): boolean {
-  let removed = false;
+function removeDependency(packageJsonPath: string, name: string): void {
   editJsonFile<DependencyBag>(packageJsonPath, (json) => {
     for (const field of INSTALL_FIELDS) {
       const dependencies = json[field];
       if (dependencies?.[name] !== undefined) {
         delete dependencies[name];
-        removed = true;
         if (Object.keys(dependencies).length === 0) {
           delete json[field];
         }
       }
     }
-    return removed ? json : undefined;
+    return json;
   });
-  return removed;
 }
 
 /**
  * Add `varlock` to `dependencies`. A project that got it only as a peer of
  * the integration would lose it with the integration.
  */
-function addVarlockDependency(packageJsonPath: string): boolean {
-  let added = false;
+function addVarlockDependency(packageJsonPath: string): void {
   editJsonFile<DependencyBag>(packageJsonPath, (json) => {
-    if (installedPackages(json).has(VARLOCK)) {
+    if (installs(json, VARLOCK)) {
       return undefined;
     }
     // Package managers keep `dependencies` sorted when they add one.
     const entries = Object.entries({ ...json.dependencies, [VARLOCK]: supportedVarlockRange() });
     json.dependencies = Object.fromEntries(entries.toSorted(([a], [b]) => (a < b ? -1 : 1)));
-    added = true;
     return json;
   });
-  return added;
 }
 
 /**
@@ -315,13 +282,12 @@ export function migrateVarlockToVitePlus(
     const isRoot = dir === rootDir;
     const packageJsonPath = path.join(dir, 'package.json');
     const packageJson = readPackageJsonIfExists(packageJsonPath);
-    const installed = installedPackages(packageJson);
-    if (installed.has(VITE_INTEGRATION)) {
+    if (installs(packageJson, VITE_INTEGRATION)) {
       const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));
       if (use === undefined) {
-        dependencyChanged =
-          removeDependency(packageJsonPath, VITE_INTEGRATION) || dependencyChanged;
-        dependencyChanged = addVarlockDependency(packageJsonPath) || dependencyChanged;
+        removeDependency(packageJsonPath, VITE_INTEGRATION);
+        addVarlockDependency(packageJsonPath);
+        dependencyChanged = true;
       } else if (!ownConfigs.has(use)) {
         // A config that keeps its own integration uses the dependency by choice.
         addMigrationWarning(

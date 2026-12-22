@@ -17,7 +17,7 @@ import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { readJsonFile } from '../utils/json.ts';
 import { splitPackageSpecifier } from '../utils/package.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isInside } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { runViteFmt, runViteInstall } from '../utils/prompts.ts';
 import { accent, log, muted } from '../utils/terminal.ts';
@@ -86,11 +86,6 @@ function fail(message: string, details: Array<string> = [], closing = 'No files 
     promptLog.info(detail);
   }
   cancelAndExit(closing, 1);
-}
-
-function isInside(parent: string, child: string) {
-  const relative = path.relative(parent, child);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export function parseGitStatus(output: string): Array<GitStatusEntry> {

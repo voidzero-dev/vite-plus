@@ -1,11 +1,11 @@
 // `import.meta.env` and `%KEY%` in HTML: the values that Vite gives to client code.
 
-import fs from 'node:fs';
 import path from 'node:path';
 
 import type { ResolvedConfig, ResolvedEnvironmentOptions } from 'vite';
 
 import { hookError } from '../utils/error.ts';
+import { realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
 import {
   loadedEnvironment,
@@ -16,7 +16,7 @@ import {
 } from './integration.ts';
 import { isVitestConfig } from './process-schema.ts';
 import { itemNames } from './schema-items.ts';
-import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, readSchemas } from './varlock.ts';
 import type { ViteEnvFile } from './vite-env-files.ts';
 import { envPrefixes, isClientKey, viteEnvFiles } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
@@ -45,11 +45,8 @@ function schemaTexts(graph: LoadedEnvGraph): Array<string> {
   const valueFiles = new Set(
     ['.env', `.env.${environment}`].flatMap((name) => [name, `${name}.local`]),
   );
-  return loadedPaths(graph).flatMap((file) =>
-    valueFiles.has(path.basename(file)) || !fs.existsSync(file)
-      ? []
-      : fs.readFileSync(file, 'utf8'),
-  );
+  const files = loadedPaths(graph).filter((file) => !valueFiles.has(path.basename(file)));
+  return Array.from(readSchemas(files), ({ schema }) => schema);
 }
 
 /** The reasons for `keys`, which varlock treats as sensitive. */

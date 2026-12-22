@@ -152,12 +152,18 @@ export function outliveSignalsWith(
   };
 }
 
-export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
+export async function runCommand(
+  options: RunInteractiveCommandOptions,
+  onStdout?: (data: Buffer) => void,
+): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
-    stdio: 'inherit',
+    stdio: ['inherit', onStdout ? 'pipe' : 'inherit', 'inherit'],
     cwd: options.cwd,
     env: options.envs,
   });
+  if (onStdout) {
+    child.stdout?.on('data', onStdout);
+  }
   const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
@@ -178,26 +184,9 @@ export async function runCommand(options: RunInteractiveCommandOptions): Promise
 export async function runCommandCapturingStdout(
   options: RunInteractiveCommandOptions,
 ): Promise<ExecutionResult & { stdout: Buffer }> {
-  const child = spawn(options.command, options.args, {
-    stdio: ['inherit', 'pipe', 'inherit'],
-    cwd: options.cwd,
-    env: options.envs,
-  });
-  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
-  return new Promise((resolve, reject) => {
-    const stdout: Array<Buffer> = [];
-    child.stdout?.on('data', (data: Buffer) => {
-      stdout.push(data);
-    });
-    child.on('close', (code, signal) => {
-      stopOutliving?.();
-      resolve({ exitCode: exitCodeFromClose(code, signal), stdout: Buffer.concat(stdout) });
-    });
-    child.on('error', (err) => {
-      stopOutliving?.();
-      reject(err);
-    });
-  });
+  const stdout: Array<Buffer> = [];
+  const { exitCode } = await runCommand(options, (data) => stdout.push(data));
+  return { exitCode, stdout: Buffer.concat(stdout) };
 }
 
 // Keep each argument list of a command that takes many paths, such as

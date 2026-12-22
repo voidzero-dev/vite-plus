@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { insertFirstProperty, parseConfig, stringLiteral } from '../config-edit.ts';
+import { insertFirstEntry, parseConfig, stringLiteral } from '../config-edit.ts';
 
 function parse(source: string) {
   return parseConfig('vite.config.ts', source);
@@ -9,15 +9,10 @@ function parse(source: string) {
 /** Add a property to the first config object in `source`. */
 function add(source: string) {
   const { objects, comments } = parse(source);
-  return insertFirstProperty(
-    source,
-    objects[0],
-    "dotenv: { ssrInjectMode: 'auto-load' }",
-    comments,
-  );
+  return insertFirstEntry(source, objects[0], "dotenv: { ssrInjectMode: 'auto-load' }", comments);
 }
 
-describe('insertFirstProperty', () => {
+describe('insertFirstEntry', () => {
   it('keeps semicolons, indentation, and one-line objects', () => {
     expect(add('export default {};\n')).toBe(
       "export default { dotenv: { ssrInjectMode: 'auto-load' } };\n",

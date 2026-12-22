@@ -4,12 +4,11 @@
 import type { ResolvedConfig } from 'vite';
 import { loadEnv } from 'vite';
 
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedEnvironment, loadedText } from './integration.ts';
 import { appliedGraph } from './load-request.ts';
 import { envFileDirectories, startEnvironment } from './process-schema.ts';
-import { realPath } from './varlock.ts';
 import { hiddenVariable } from './task-env.ts';
 import { readViteEnvFiles, withEnvironment } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';

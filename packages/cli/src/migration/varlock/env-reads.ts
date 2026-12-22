@@ -9,8 +9,9 @@ import type { Node, ObjectAssignmentTarget, ObjectPattern } from '@oxc-project/t
 
 import { ResolverFactory } from '../../../binding/index.js';
 import { itemNames } from '../../dotenv/schema-items.ts';
-import { realPath, varlockLoadPaths } from '../../dotenv/varlock.ts';
-import { displayRelative } from '../../utils/path.ts';
+import { varlockLoadPaths } from '../../dotenv/varlock.ts';
+import { displayRelative, realPath } from '../../utils/path.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import { isString, memberName, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 
@@ -21,7 +22,6 @@ const PROCESS_MODULES = new Set(['node:process', 'process']);
 /** The most modules that the scan reads for one config. */
 const MODULE_LIMIT = 100;
 
-const SCRIPT_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
 /** The module of `sveltekit()`, which imports one of these files when the config calls it. */
 const SVELTEKIT_MODULE = '@sveltejs/kit/vite';
 const SVELTE_CONFIG_FILES = ['svelte.config.js', 'svelte.config.ts'];

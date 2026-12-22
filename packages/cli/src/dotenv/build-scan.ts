@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Plugin } from 'vite';
 
 import { hookError } from '../utils/error.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isInside } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import type { Leak, SensitiveItem } from './leak-scan.ts';
 import { findLeaks, leakLines, readText, sensitiveItems } from './leak-scan.ts';
@@ -63,12 +63,6 @@ function reportLeaks(leaks: ReadonlyArray<Leak>, root: string): void {
   }
 }
 
-/** Whether `directory` is `root` or a directory above it. */
-function contains(directory: string, root: string): boolean {
-  const relative = path.relative(directory, root);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
 /**
  * The hooks that fail a build when its client output has the value of a
  * sensitive item of `graph`, the env of the build. The scan reads the files on
@@ -104,7 +98,7 @@ export function scanHooks(
         );
         const output: ClientOutput = {
           // An output directory with the project in it also has the env files.
-          listFiles: contains(directory, root)
+          listFiles: isInside(directory, root)
             ? () => Object.keys(bundle).map((name) => path.join(directory, name))
             : () => filesIn(directory, servers),
           scanned: new Map(),
